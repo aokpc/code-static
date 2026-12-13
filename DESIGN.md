@@ -1,0 +1,113 @@
+# ブラウザIDE（vscode.dev風・静的ページ）設計
+
+目標: 静的配信のみ（サーバなし）で、仮想シェル / 仮想FS / Chromeフォルダ編集・同期 /
+C(clang) / Python / clangd相当 / Python拡張相当 / git を実現する。
+
+## 前提となる事実
+
+- 本家VSCode拡張（vscode-clangd、Python拡張/Pylance）はそのままでは動かない。
+  ネイティブバイナリ・Node依存のため。実体は「clangd.wasm / pyright を
+  LSPサーバとしてWorkerで動かし、エディタに接続する」ことになる。
+- 重い部品はすべて遅延ロード必須:
+  clang 約23MB（圧縮後、実測済み）/ Pyodide 約7MB〜 / clangd.wasm 数十MB級 /
+  pyright バンドル / Monaco or VSCode workbench 数MB。
+- 静的ホスティング（GitHub Pages等）では COOP/COEP ヘッダを設定できない。
+  SharedArrayBuffer が要る機能（PyodideのCtrl+C割り込み、clangdのスレッド）は
+  coi-serviceworker で cross-origin isolation を後付けするか、
+  Worker terminate で代替する。
+
+## エディタ基盤の選択（最重要の分岐）
+
+### A. Monaco + 自作UI
+- Monaco Editor + 自作のファイルツリー/タブ/ターミナルパネル（xterm.js）。
+- LSP接続は monaco-languageclient（clangd.wasm / pyright-browser とも実績あり）。
+- 利点: 軽い、制御が効く、ビルドが単純。シェル/FS/gitの統合が自由。
+- 欠点: VSCodeのUI（設定、SCMビュー、拡張機能ギャラリー等）は自作分だけ。
+  本物の.vsix拡張は動かない。
+
+### B. @codingame/monaco-vscode-api で本物のVSCode workbench
+- VSCodeのサービス群（files/extensions/terminal/scm/search等）を
+  service override として差し込み、workbench UIごと埋め込む。
+  Web拡張（.vsixのweb版）も extension host Worker で動く。
+- 自作のweb拡張として「仮想FSプロバイダ + 疑似ターミナル + コマンド」を
+  localExtensionHost に登録する形になる。
+- 利点: 見た目・操作がほぼvscode.dev。設定・キーバインド・テーマが本物。
+- 欠点: バンドルが重くビルドが複雑（Vite + 各種Worker、
+  extension host は別ドメイン配信が前提の構成がある）。
+  それでも clangd/Python 本家拡張は動かず、自作web拡張でLSPを包む必要がある。
+
+推奨: まずAで基盤（VFS/シェル/ツール）を作り、部品をUI非依存にしておく。
+Bへ移る場合も VFS/シェル/各Worker はそのまま流用できる。
+
+**決定（2026-12-13）: Bを採用。** シェル等の部品はUI非依存に分離して作る。
+
+## 仮想FS（中心設計）
+
+ZenFS（Node fs互換API）を中核にし、複数バックエンドをマウントする。
+
+- `/workspace` … OPFS または IndexedDB（永続化される既定ワークスペース）
+- `/mnt/local` … File System Access API（showDirectoryPicker）で開いた
+  Chromeの実フォルダ。ZenFSのWebAccessバックエンドでマウント。
+  ミラー同期ではなく直接編集（edit-in-place）が基本。
+  ハンドルはIndexedDBに保存し、次回はクリックで権限再付与。
+  外部変更の検知はポーリング（FileSystemObserverは実験的）。
+- `/tmp` … InMemory
+
+各ツールとの接続:
+- エディタ / シェル / git(isomorphic-git) / pyright … ZenFSを直接共有
+- clang(YoWASP) … 仮想FSツリーを渡して受け取る方式なので、
+  ワークスペース⇄ツリー変換のブリッジを書く（ヘッダ含む複数ファイル対応）
+- Pyodide … FSが別（MEMFS）。mountNativeFSで同じディレクトリハンドル
+  （実フォルダ or OPFS）をマウントし、syncfsで同期する
+- clangd.wasm … 自前のVFSにワークスペースとsysrootヘッダを供給し、
+  compile_commands.json（シェルのコンパイル履歴から生成）か .clangd で設定
+
+## 仮想シェル
+
+xterm.js + 自作シェル。プロセスは存在しないので
+「コマンド = Worker上の非同期タスク」として実装する。
+
+- パーサ: クォート、パイプ、リダイレクト、&& / ||、環境変数、$? 程度
+- coreutils相当（JS実装）: ls cat echo mkdir rm cp mv pwd cd touch head tail grep wc find clear
+- clang / clang++ … YoWASP clang をWorkerで実行（既存 clang-wasm-min の移植）
+- ./a.out … wasmバイナリを検出してWASIシムで実行。
+  対話stdinはJSPI対応Chromeなら可能、無ければ事前入力方式
+- python / python3 … Pyodide Worker。スクリプト実行とREPL。
+  Ctrl+CはSAB割り込み or Worker再起動
+- git … isomorphic-git（下記）
+- Ctrl+C / タイムアウトでWorkerをterminateして再生成
+
+## 言語機能（拡張相当）
+
+- C/C++: clangd.wasm（guyutongxue/clangd-in-browser 系、wandbox、
+  cppsocialのホスト済みアセット等の既存ビルドを利用）。
+  補完・診断・hover・定義ジャンプ。sysrootヘッダ同梱が必須。
+- Python: pyright-browser（@typefox）または browser-basedpyright を
+  Workerで実行 + typeshedスタブ。補完・診断・hover・定義ジャンプ。
+  整形は ruff-wasm 等を任意追加。
+
+## git
+
+- isomorphic-git（純JS）+ ZenFS。init/add/commit/log/status/diff/
+  branch/checkout/merge 等のローカル操作はオフラインで完結。
+- clone/fetch/push はGitHub等がCORSを許可しないためプロキシ必須。
+  **決定（2026-12-13）: 公共プロキシ（cors.isomorphic-git.org）を使う。**
+  認証はPAT入力方式（保存方法に注意。公共プロキシ経由になる点に留意）。
+
+## フェーズ計画
+
+1. 基盤: Vite + VSCode workbench（monaco-vscode-api）、オーバーレイFSで
+   サンプルワークスペース表示・編集、疑似ターミナル + 最小シェル、
+   GitHub Pages配信（coi-serviceworkerでcross-origin isolation後付け）
+2. 仮想FS: ZenFS(OPFS)への置換、フォルダを開く（File System Access）
+3. 実行系: clang Worker化 + ./a.out、Pyodide python
+4. git: ローカル操作 → clone/push（公共CORSプロキシ経由）
+5. LSP: clangd.wasm、pyright
+6. 仕上げ: PWA/キャッシュ、設定・キーバインド
+
+## 決定事項（2026-12-13）
+
+- エディタ基盤: B（@codingame/monaco-vscode-api で本物のVSCode workbench）
+- git用CORSプロキシ: 公共プロキシ（cors.isomorphic-git.org）許容
+- 配信先: GitHub Pages（COOP/COEPは設定不可のためcoi-serviceworkerで後付け）
+- gitリポジトリを作って進める（GitHubリモート名・公開範囲は未決）
