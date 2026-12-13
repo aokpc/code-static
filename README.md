@@ -7,7 +7,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 エディタ基盤は @codingame/monaco-vscode-api（本物のVSCode workbench埋め込み）、
 配信はGitHub Pages想定。
 
-## 現状（Phase 4: LSP（clangd / Pyright））
+## 現状（Phase 5: git）
 
 - VSCode workbenchが起動し、エクスプローラ・タブエディタ・ターミナルパネルが表示される
 - 仮想FSはZenFS（@zenfs/core + @zenfs/dom）が中核:
@@ -21,7 +21,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 - シェル（疑似ターミナル「Browser IDE Shell」）:
   help / echo / printf / ls [-la] / cat / pwd / cd / mkdir [-p] / touch / rm [-rf] /
   cp [-r] / mv / grep / wc / head / tail / env / export / clear / whoami / date、
-  パイプ `|`、リダイレクト `>` `>>` `<`、`&&` `||` `;`、`$?`、履歴・行編集つき
+  パイプ `|`、リダイレクト `>` `>>` `<` `2>`、`&&` `||` `;`、`$?`、履歴・行編集つき
 - C実行: `clang main.c -o a.out && ./a.out`。YoWASP clang 22.0.0-git20695-13 を
   専用WorkerでjsDelivr CDNから遅延ロード（初回約23MB、進捗表示、以後キャッシュ）。
   cwd配下を仮想FSツリーへ変換してコンパイルし、生成物をZenFSへ書き戻す。
@@ -63,6 +63,24 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     設定 browser-ide.lsp.clangd.enabled / browser-ide.lsp.pyright.enabled で無効化、
     browser-ide.lsp.pyright.typeCheckingMode で型チェックモード変更（再起動で反映）。
     サーバが落ちてもエディタ本体は壊れない（自動再起動ループはしない）
+- git: シェルの `git` コマンド（isomorphic-git 1.45.10 + buffer 6.0.3 を
+  初回実行時に遅延ロード、ZenFS直結）とVSCodeのSCMビュー統合。
+  - ローカル: init / status [-s] / add（`.`・個別・ディレクトリ・-f）/
+    commit -m [-a] [--amend] / log [--oneline] / diff [--staged] /
+    branch [-a] / checkout・switch [-b] / merge [--abort] / restore / reset /
+    rm / mv / config / remote / stash / tag / rev-parse / show。
+    .gitignoreを尊重し、cwdがサブディレクトリや /mnt 配下でもルートを発見する。
+    作者は GIT_AUTHOR_NAME / GIT_AUTHOR_EMAIL 環境変数、次に .git/config の
+    user.name / user.email
+  - リモート: clone / fetch / pull / push は公共CORSプロキシ
+    https://cors.isomorphic-git.org 経由。認証PATは入力ボックスで受け取り、
+    セッション内メモリのみに保持して永続保存しない
+    （GITHUB_TOKEN / GIT_TOKEN 環境変数でも可）。
+    公共プロキシを経由する点に留意すること
+  - SCMビュー: ステージ済み / 変更 / 未追跡のグループ表示、A/M/D/Uバッジ、
+    コミットボックス（Ctrl+Enter）、ファイルクリックでdiff、
+    ステージ / アンステージ / すべてステージ、ブランチ表示・切替（ステータスバー）。
+    FS変更で自動更新される
 - C / Python / Markdown / JSON のシンタックスハイライト
 - GitHub Pages向け: `base: './'`、coi-serviceworkerでcross-origin isolationを後付け
 
@@ -71,7 +89,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 Worker専用でメインスレッドでは結局asyncになるため、実フォルダ用の
 WebAccess経路と役割を分けた。
 
-未実装: git。
+未実装: 仕上げ（PWA / キャッシュ、設定・キーバインド）。
 
 ## 開発
 
@@ -79,7 +97,7 @@ WebAccess経路と役割を分けた。
 npm install
 npm run dev        # http://localhost:5173 （COOP/COEPヘッダ付き）
 npm run typecheck
-npm run build      # dist/ に出力（約24MB）
+npm run build      # dist/ に出力（約25MB）
 npm run preview
 ```
 
@@ -102,6 +120,8 @@ mainへpushすると `.github/workflows/pages.yml` がbuildしてPagesへデプ�
 - `src/tool-protocol.ts` … メイン⇄Workerの共通プロトコル
 - `src/terminal.ts` … 疑似ターミナルと既定ターミナル用バックエンド
 - `src/main.ts` … 初期化とカスタム拡張（ターミナルプロファイル・コマンド）登録
+- `src/git.ts` … シェルgitコマンド本体（isomorphic-git遅延ロード、diff生成、認証）
+- `src/scm.ts` … SCMビュー統合（SourceControl、diff内容プロバイダ、ブランチ切替）
 - `src/lsp/` … LSPクライアント（client.ts）、VSCode API橋渡し（bridge.ts）、
   clangd / Pyright起動（clangd.ts / pyright.ts）、遅延起動・ステータスバー（index.ts）
 - `public/lsp/clangd.worker.js` … clangd.wasm実行用classic Worker

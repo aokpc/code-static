@@ -349,6 +349,10 @@ export async function runExternalCommand(ctx: ExternalContext): Promise<number |
   try {
     if (ctx.command === 'clang' || ctx.command === 'clang++') return await runClang(ctx)
     if (ctx.command === 'python' || ctx.command === 'python3') return await runPython(ctx)
+    if (ctx.command === 'git') {
+      const { runGitCommand } = await import('./git')
+      return await runGitCommand(ctx)
+    }
     if (ctx.command.includes('/')) return await runWasm(ctx)
     return null
   } catch (e) {

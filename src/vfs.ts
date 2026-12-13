@@ -495,3 +495,6 @@ export async function writeBytes(path: string, data: Uint8Array): Promise<void> 
 
 /** テスト・デバッグ用にZenFSのpromises APIを公開する。 */
 export const zenfsPromises = pfs
+
+/** isomorphic-git等、fsオブジェクト（.promises付き）を要求するライブラリ向け。 */
+export const zenfsFs = fs

@@ -1,0 +1,1244 @@
+// git（isomorphic-git + ZenFS）。
+//
+// シェルの git コマンドと SCM ビュー（src/scm.ts）の共通基盤。
+// isomorphic-git 本体は初回利用時に動的importする（遅延ロード）ため、
+// このモジュールを静的importしてもdistの初期ロードには含まれない。
+//
+// ローカル操作は静的ページ内で完結する。clone/fetch/pull/push は
+// 公共CORSプロキシ（cors.isomorphic-git.org）経由。
+// PATはセッション内メモリのみに保持し、永続保存しない。
+import * as vscode from 'vscode'
+import type { ExternalContext } from './shell'
+import { notifyChange, zenfsFs, zenfsPromises } from './vfs'
+import { FileChangeType } from '@codingame/monaco-vscode-files-service-override'
+
+type GitModule = typeof import('isomorphic-git')
+type HttpModule = typeof import('isomorphic-git/http/web')
+
+const CORS_PROXY = 'https://cors.isomorphic-git.org'
+
+let gitPromise: Promise<{ git: GitModule; http: HttpModule['default'] }> | null = null
+
+export function loadGit(): Promise<{ git: GitModule; http: HttpModule['default'] }> {
+  gitPromise ??= (async () => {
+    // isomorphic-gitはBufferを参照する。ブラウザには無いので先に用意する
+    if ((globalThis as { Buffer?: unknown }).Buffer == null) {
+      const { Buffer } = await import('buffer')
+      ;(globalThis as { Buffer?: unknown }).Buffer = Buffer
+    }
+    const [git, http] = await Promise.all([
+      import('isomorphic-git'),
+      import('isomorphic-git/http/web')
+    ])
+    return { git, http: http.default }
+  })()
+  return gitPromise
+}
+
+// --- git操作の通知（SCMビュー更新用） ---
+const gitChangeListeners = new Set<(root: string) => void>()
+export function onGitChange(listener: (root: string) => void): void {
+  gitChangeListeners.add(listener)
+}
+export function notifyGitChange(root: string): void {
+  for (const listener of gitChangeListeners) listener(root)
+}
+
+/** シェル操作で見つけたリポジトリルート（SCMの発見対象に加える）。 */
+export const knownRepoRoots = new Set<string>()
+
+const pfs = zenfsPromises
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await pfs.stat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** cwdから上方向に .git を探してリポジトリルートを返す。 */
+export async function findRepoRoot(cwd: string): Promise<string | null> {
+  let dir = cwd
+  for (;;) {
+    if (await pathExists(`${dir}/.git`)) return dir
+    if (dir === '/') return null
+    dir = dir.slice(0, dir.lastIndexOf('/')) || '/'
+  }
+}
+
+export async function isRepoRoot(dir: string): Promise<boolean> {
+  return pathExists(`${dir}/.git`)
+}
+
+function joinPath(base: string, rel: string): string {
+  return base === '/' ? `/${rel}` : `${base}/${rel}`
+}
+
+/** 絶対パスをリポジトリ相対パスにする。ルート外ならnull。 */
+function repoRelative(root: string, abs: string): string | null {
+  if (abs === root) return ''
+  if (abs.startsWith(`${root}/`)) return abs.slice(root.length + 1)
+  return null
+}
+
+function resolvePath(cwd: string, path: string): string {
+  const abs = path.startsWith('/') ? path : `${cwd}/${path}`
+  const parts: string[] = []
+  for (const part of abs.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') parts.pop()
+    else parts.push(part)
+  }
+  return '/' + parts.join('/')
+}
+
+// --- ステータス ---
+export type ChangeKind = 'added' | 'modified' | 'deleted' | 'untracked'
+
+export interface FileStatus {
+  filepath: string
+  headOid?: string
+  stageOid?: string
+  workOid?: string
+  staged?: ChangeKind
+  unstaged?: ChangeKind
+}
+
+/**
+ * HEAD / index / worktree の3面比較でステータスを得る。
+ * 対象ファイル集合は statusMatrix（.gitignore尊重）で決め、
+ * oid比較で「ステージ済み+さらに変更」も正しく分ける。
+ */
+export async function getStatuses(root: string): Promise<FileStatus[]> {
+  const { git } = await loadGit()
+  const matrix = await git.statusMatrix({ fs: zenfsFs, dir: root })
+  const included = new Set(matrix.map(([filepath]) => filepath))
+  const oids = new Map<string, { head?: string; stage?: string; work?: string }>()
+  const hasHead = await git
+    .resolveRef({ fs: zenfsFs, dir: root, ref: 'HEAD' })
+    .then(() => true)
+    .catch(() => false)
+  const trees = hasHead
+    ? [git.TREE({ ref: 'HEAD' }), git.STAGE(), git.WORKDIR()]
+    : [git.STAGE(), git.WORKDIR()]
+  await git.walk({
+    fs: zenfsFs,
+    dir: root,
+    trees,
+    map: async (filepath, entries) => {
+      if (filepath === '.git') return null // 配下を走査しない
+      if (filepath === '.' || !included.has(filepath)) return undefined
+      const [head, stage, work] = hasHead ? entries : [null, ...entries]
+      const entry: { head?: string; stage?: string; work?: string } = {}
+      if (head != null && (await head.type()) === 'blob') entry.head = await head.oid()
+      if (stage != null && (await stage.type()) === 'blob') entry.stage = await stage.oid()
+      if (work != null && (await work.type()) === 'blob') entry.work = await work.oid()
+      oids.set(filepath, entry)
+      return undefined
+    }
+  })
+  const statuses: FileStatus[] = []
+  for (const [filepath] of matrix) {
+    const { head, stage, work } = oids.get(filepath) ?? {}
+    const status: FileStatus = {
+      filepath,
+      headOid: head,
+      stageOid: stage,
+      workOid: work
+    }
+    if (head == null && stage != null) status.staged = 'added'
+    else if (head != null && stage == null) status.staged = 'deleted'
+    else if (head != null && stage != null && head !== stage) status.staged = 'modified'
+    if (stage == null && work != null && head == null) status.unstaged = 'untracked'
+    else if (stage != null && work == null) status.unstaged = 'deleted'
+    else if (stage != null && work != null && stage !== work) status.unstaged = 'modified'
+    else if (stage == null && work != null && head != null) status.unstaged = 'untracked'
+    if (status.staged != null || status.unstaged != null) statuses.push(status)
+  }
+  statuses.sort((a, b) => a.filepath.localeCompare(b.filepath))
+  return statuses
+}
+
+/** HEAD版の内容（無ければnull）。 */
+export async function readHeadContent(
+  root: string,
+  filepath: string
+): Promise<Uint8Array | null> {
+  const { git } = await loadGit()
+  try {
+    const oid = await git.resolveRef({ fs: zenfsFs, dir: root, ref: 'HEAD' })
+    const { blob } = await git.readBlob({ fs: zenfsFs, dir: root, oid, filepath })
+    return blob
+  } catch {
+    return null
+  }
+}
+
+/** index（ステージ済み）版の内容（無ければnull）。 */
+export async function readStageContent(
+  root: string,
+  filepath: string
+): Promise<Uint8Array | null> {
+  const { git } = await loadGit()
+  // STAGE walkerのcontent()はundefinedを返すため、oidからreadBlobする
+  let oid: string | null = null
+  await git.walk({
+    fs: zenfsFs,
+    dir: root,
+    trees: [git.STAGE()],
+    map: async (path, [stage]) => {
+      if (path === filepath && stage != null && (await stage.type()) === 'blob') {
+        oid = await stage.oid()
+      }
+      return undefined
+    }
+  })
+  if (oid == null) return null
+  try {
+    const { blob } = await git.readBlob({ fs: zenfsFs, dir: root, oid })
+    return blob
+  } catch {
+    return null
+  }
+}
+
+export async function listRemoteBranches(root: string): Promise<string[]> {
+  const { git } = await loadGit()
+  const out: string[] = []
+  for (const remote of await git.listRemotes({ fs: zenfsFs, dir: root })) {
+    const names = await git
+      .listBranches({ fs: zenfsFs, dir: root, remote: remote.remote })
+      .catch(() => [] as string[])
+    for (const name of names) {
+      out.push(name.startsWith(`${remote.remote}/`) ? name : `${remote.remote}/${name}`)
+    }
+  }
+  return out
+}
+
+export async function currentBranch(root: string): Promise<string | null> {
+  const { git } = await loadGit()
+  try {
+    return (await git.currentBranch({ fs: zenfsFs, dir: root })) ?? null
+  } catch {
+    return null
+  }
+}
+
+// --- 作者情報 ---
+export interface Author {
+  name: string
+  email: string
+}
+
+export async function getAuthor(
+  root: string,
+  env: Record<string, string> = {}
+): Promise<Author | null> {
+  const { git } = await loadGit()
+  const name =
+    env.GIT_AUTHOR_NAME ??
+    (await git.getConfig({ fs: zenfsFs, dir: root, path: 'user.name' }).catch(() => undefined))
+  const email =
+    env.GIT_AUTHOR_EMAIL ??
+    (await git.getConfig({ fs: zenfsFs, dir: root, path: 'user.email' }).catch(() => undefined))
+  if (!name || !email) return null
+  return { name, email }
+}
+
+const AUTHOR_HINT =
+  '作者情報が未設定です。次を実行してください:\n' +
+  '  git config user.name "Your Name"\n' +
+  '  git config user.email "you@example.com"\n'
+
+// --- ステージ / コミット（シェルとSCMで共用） ---
+export async function stageFile(root: string, filepath: string): Promise<void> {
+  const { git } = await loadGit()
+  const exists = await pathExists(joinPath(root, filepath))
+  if (exists) await git.add({ fs: zenfsFs, dir: root, filepath })
+  else await git.remove({ fs: zenfsFs, dir: root, filepath })
+  notifyGitChange(root)
+}
+
+export async function unstageFile(root: string, filepath: string): Promise<void> {
+  const { git } = await loadGit()
+  await git.resetIndex({ fs: zenfsFs, dir: root, filepath })
+  notifyGitChange(root)
+}
+
+/** ステージ済みをコミットする。oidを返す。 */
+export async function commitRepo(
+  root: string,
+  message: string,
+  author: Author,
+  amend = false
+): Promise<string> {
+  const { git } = await loadGit()
+  const oid = await git.commit({
+    fs: zenfsFs,
+    dir: root,
+    message,
+    author,
+    amend,
+    disallowEmpty: !amend
+  })
+  notifyGitChange(root)
+  return oid
+}
+
+// --- 作業ツリー全体が変わる操作の後の通知 ---
+async function listTree(root: string): Promise<Set<string>> {
+  const out = new Set<string>()
+  const walk = async (dir: string): Promise<void> => {
+    if (out.size > 5000) return
+    let entries
+    try {
+      entries = await pfs.readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (entry.name === '.git' || entry.name === 'node_modules') continue
+      const path = `${dir}/${entry.name}`
+      out.add(path)
+      if (entry.isDirectory()) await walk(path)
+    }
+  }
+  await walk(root)
+  return out
+}
+
+/** before/after の差分をエクスプローラ・エディタへ通知する。 */
+async function notifyTreeDiff(root: string, before: Set<string>): Promise<void> {
+  const after = await listTree(root)
+  for (const path of after) {
+    notifyChange(path, before.has(path) ? FileChangeType.UPDATED : FileChangeType.ADDED)
+  }
+  for (const path of before) {
+    if (!after.has(path)) notifyChange(path, FileChangeType.DELETED)
+  }
+  notifyChange(root, FileChangeType.UPDATED)
+  notifyGitChange(root)
+}
+
+// --- 認証（PATはセッション内メモリのみ） ---
+const sessionTokens = new Map<string, string>()
+
+function makeAuth(env: Record<string, string>) {
+  let attempts = 0
+  return {
+    onAuth: async (url: string) => {
+      const host = new URL(url).host
+      const fromEnv = env.GITHUB_TOKEN ?? env.GIT_TOKEN
+      if (fromEnv) return { username: 'x-access-token', password: fromEnv }
+      const cached = sessionTokens.get(host)
+      if (cached && attempts === 0) {
+        attempts++
+        return { username: 'x-access-token', password: cached }
+      }
+      if (attempts >= 3) return undefined
+      attempts++
+      const token = await vscode.window.showInputBox({
+        title: `git認証（${host}）`,
+        prompt:
+          'Personal Access Tokenを入力してください。' +
+          '公共CORSプロキシ（cors.isomorphic-git.org）経由で送信され、' +
+          'このセッション内メモリにのみ保持されます（保存されません）',
+        password: true,
+        ignoreFocusOut: true
+      })
+      if (!token) return undefined
+      sessionTokens.set(host, token)
+      return { username: 'x-access-token', password: token }
+    },
+    onAuthFailure: (url: string) => {
+      sessionTokens.delete(new URL(url).host)
+    }
+  }
+}
+
+function progressReporter(ctx: ExternalContext) {
+  let lastPhase = ''
+  let lastPercent = -1
+  return ({ phase, loaded, total }: { phase: string; loaded: number; total?: number }) => {
+    const percent = total ? Math.floor((loaded / total) * 100) : -1
+    if (phase !== lastPhase) {
+      if (lastPhase !== '') ctx.write('\n')
+      ctx.write(`${phase}...`)
+      lastPhase = phase
+      lastPercent = -1
+    }
+    if (percent >= 0 && percent !== lastPercent && percent % 10 === 0) {
+      ctx.write(` ${percent}%`)
+      lastPercent = percent
+    }
+  }
+}
+
+// --- シェルの git コマンド ---
+const GIT_HELP = [
+  '使い方: git <command> [args]',
+  '  init [-b <branch>]        リポジトリを作成',
+  '  status [-s]               状態表示',
+  '  add [-f] <path>...        ステージ（. で全部）',
+  '  commit -m <msg> [-a]      コミット（--amend可）',
+  '  log [--oneline] [-n N]    履歴',
+  '  diff [--staged] [path]    差分',
+  '  branch [-a] [name] [-d <name>]  ブランチ一覧・作成・削除',
+  '  checkout [-b] <branch> / checkout -- <path>',
+  '  switch [-c] <branch>      ブランチ切替',
+  '  merge <branch> / merge --abort',
+  '  restore [--staged] <path> 変更を破棄 / ステージ解除',
+  '  reset [--hard|--mixed]    HEADへ戻す',
+  '  rm [--cached] <path> / mv <from> <to>',
+  '  config [key] [value]      設定（user.name / user.email 等）',
+  '  remote [-v] / remote add <name> <url> / remote remove <name>',
+  '  clone [--depth N] <url> [dir]',
+  '  fetch [remote] / pull [remote] [branch] / push [-u] [-f] [remote] [branch]',
+  '  stash [push|pop|apply|list|drop] / tag [name]',
+  'clone/fetch/pull/pushは公共CORSプロキシ経由。PATはセッション内のみ保持。'
+].join('\n')
+
+interface ParsedArgs {
+  flags: Set<string>
+  /** 値を取るオプション（-m msg、--depth=1 等） */
+  options: Map<string, string[]>
+  operands: string[]
+}
+
+function parseArgs(
+  args: string[],
+  valueOptions: Record<string, string> = {}
+): ParsedArgs {
+  const flags = new Set<string>()
+  const options = new Map<string, string[]>()
+  const operands: string[] = []
+  const pushOption = (name: string, value: string) => {
+    const list = options.get(name) ?? []
+    list.push(value)
+    options.set(name, list)
+  }
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--') {
+      operands.push('--', ...args.slice(i + 1))
+      break
+    }
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=')
+      const name = eq >= 0 ? arg.slice(2, eq) : arg.slice(2)
+      if (valueOptions[name] != null) {
+        const value = eq >= 0 ? arg.slice(eq + 1) : (args[++i] ?? '')
+        pushOption(name, value)
+        if (valueOptions[name] !== name) pushOption(valueOptions[name], value)
+      } else {
+        flags.add(name)
+      }
+    } else if (arg.startsWith('-') && arg.length > 1) {
+      const chars = arg.slice(1)
+      let consumedNext = false
+      for (let j = 0; j < chars.length; j++) {
+        const c = chars[j]
+        if (valueOptions[c] != null) {
+          const rest = chars.slice(j + 1)
+          const value = rest !== '' ? rest : (args[i + 1] ?? '')
+          pushOption(c, value)
+          if (valueOptions[c] !== c) pushOption(valueOptions[c], value)
+          consumedNext = rest === ''
+          break
+        }
+        flags.add(c)
+      }
+      if (consumedNext) i++
+    } else {
+      operands.push(arg)
+    }
+  }
+  return { flags, options, operands }
+}
+
+class GitError extends Error {
+  constructor(
+    message: string,
+    readonly code = 1
+  ) {
+    super(message)
+  }
+}
+
+export async function runGitCommand(ctx: ExternalContext): Promise<number> {
+  const [sub, ...rest] = ctx.args
+  const write = (text: string) => ctx.write(text)
+  const line = (text = '') => write(text + '\n')
+  try {
+    if (sub == null || sub === '--help' || sub === '-h' || sub === 'help') {
+      line(GIT_HELP)
+      return sub == null ? 1 : 0
+    }
+    if (sub === '--version' || sub === 'version') {
+      line('git version 2.x (isomorphic-git 1.45.10, browser-ide)')
+      return 0
+    }
+    const { git, http } = await loadGit()
+    const fs = zenfsFs
+
+    // リポジトリ不要なコマンド
+    if (sub === 'init') {
+      const { options, operands } = parseArgs(rest, { b: 'branch', 'initial-branch': 'branch' })
+      const dir = resolvePath(ctx.cwd, operands[0] ?? '.')
+      const existed = await isRepoRoot(dir)
+      await pfs.mkdir(dir, { recursive: true })
+      await git.init({
+        fs,
+        dir,
+        defaultBranch: options.get('b')?.[0] ?? options.get('initial-branch')?.[0] ?? 'main'
+      })
+      knownRepoRoots.add(dir)
+      notifyChange(dir, FileChangeType.UPDATED)
+      notifyGitChange(dir)
+      line(
+        existed
+          ? `Reinitialized existing Git repository in ${dir}/.git/`
+          : `Initialized empty Git repository in ${dir}/.git/`
+      )
+      return 0
+    }
+    if (sub === 'clone') {
+      const { flags, options, operands } = parseArgs(rest, { depth: 'depth', b: 'branch' })
+      const url = operands[0]
+      if (!url) throw new GitError('使い方: git clone [--depth N] <url> [dir]', 129)
+      const name =
+        operands[1] ?? url.replace(/\/+$/, '').split('/').pop()!.replace(/\.git$/, '')
+      const dir = resolvePath(ctx.cwd, name)
+      if ((await pathExists(dir)) && (await pfs.readdir(dir)).length > 0) {
+        throw new GitError(`fatal: destination path '${name}' already exists and is not an empty directory.`)
+      }
+      line(`Cloning into '${name}'...`)
+      const before = await listTree(ctx.cwd)
+      await git.clone({
+        fs,
+        http,
+        dir,
+        url,
+        corsProxy: CORS_PROXY,
+        ref: options.get('b')?.[0],
+        depth: options.has('depth') ? Number(options.get('depth')![0]) : undefined,
+        singleBranch: flags.has('single-branch'),
+        onProgress: progressReporter(ctx),
+        onMessage: (message) => write(message),
+        ...makeAuth(ctx.env)
+      })
+      write('\n')
+      knownRepoRoots.add(dir)
+      await notifyTreeDiff(ctx.cwd, before)
+      notifyGitChange(dir)
+      return 0
+    }
+
+    const root = await findRepoRoot(ctx.cwd)
+    if (root == null) {
+      throw new GitError(
+        'fatal: not a git repository (or any of the parent directories): .git\n' +
+          'git init でリポジトリを作成できます'
+      )
+    }
+    knownRepoRoots.add(root)
+    const rel = (path: string): string => {
+      const r = repoRelative(root, resolvePath(ctx.cwd, path))
+      if (r == null) throw new GitError(`fatal: ${path}: リポジトリの外です`)
+      return r
+    }
+    const authorOrThrow = async (): Promise<Author> => {
+      const author = await getAuthor(root, ctx.env)
+      if (author == null) throw new GitError(AUTHOR_HINT.trimEnd())
+      return author
+    }
+
+    switch (sub) {
+      case 'status': {
+        const { flags } = parseArgs(rest)
+        const statuses = await getStatuses(root)
+        const branch = await currentBranch(root)
+        if (flags.has('s') || flags.has('short')) {
+          for (const s of statuses) {
+            const x =
+              s.staged === 'added'
+                ? 'A'
+                : s.staged === 'modified'
+                  ? 'M'
+                  : s.staged === 'deleted'
+                    ? 'D'
+                    : s.unstaged === 'untracked'
+                      ? '?'
+                      : ' '
+            const y =
+              s.unstaged === 'modified'
+                ? 'M'
+                : s.unstaged === 'deleted'
+                  ? 'D'
+                  : s.unstaged === 'untracked'
+                    ? '?'
+                    : ' '
+            line(`${x}${y} ${s.filepath}`)
+          }
+          return 0
+        }
+        line(branch != null ? `On branch ${branch}` : 'HEAD detached')
+        const staged = statuses.filter((s) => s.staged != null)
+        const unstaged = statuses.filter(
+          (s) => s.unstaged === 'modified' || s.unstaged === 'deleted'
+        )
+        const untracked = statuses.filter((s) => s.unstaged === 'untracked')
+        if (staged.length > 0) {
+          line('\nChanges to be committed:')
+          for (const s of staged) line(`\t${kindLabel(s.staged!)}:   ${s.filepath}`)
+        }
+        if (unstaged.length > 0) {
+          line('\nChanges not staged for commit:')
+          for (const s of unstaged) line(`\t${kindLabel(s.unstaged!)}:   ${s.filepath}`)
+        }
+        if (untracked.length > 0) {
+          line('\nUntracked files:')
+          for (const s of untracked) line(`\t${s.filepath}`)
+        }
+        if (statuses.length === 0) line('nothing to commit, working tree clean')
+        else if (staged.length === 0) line('\nno changes added to commit (use "git add")')
+        return 0
+      }
+      case 'add': {
+        const { flags, operands } = parseArgs(rest)
+        if (operands.length === 0 && !flags.has('A') && !flags.has('all')) {
+          throw new GitError('使い方: git add [-f] <path>...（. で全部）', 129)
+        }
+        const targets = flags.has('A') || flags.has('all') ? ['.'] : operands
+        const statuses = await getStatuses(root)
+        for (const target of targets) {
+          const prefix = rel(target)
+          const matched = statuses.filter(
+            (s) =>
+              prefix === '' ||
+              s.filepath === prefix ||
+              s.filepath.startsWith(`${prefix}/`)
+          )
+          if (matched.length === 0) {
+            // 変更なし or 無視対象。存在確認とignore判定だけする
+            const abs = resolvePath(ctx.cwd, target)
+            if (!(await pathExists(abs))) {
+              throw new GitError(`fatal: pathspec '${target}' did not match any files`)
+            }
+            if (
+              prefix !== '' &&
+              (await git.isIgnored({ fs, dir: root, filepath: prefix })) &&
+              !flags.has('f') &&
+              !flags.has('force')
+            ) {
+              throw new GitError(
+                `The following paths are ignored by one of your .gitignore files:\n${prefix}\nhint: Use -f if you really want to add them.`
+              )
+            }
+            if (prefix !== '' && (await pfs.stat(abs)).isFile()) {
+              await git.add({ fs, dir: root, filepath: prefix, force: flags.has('f') })
+            }
+            continue
+          }
+          for (const s of matched) await stageFile(root, s.filepath)
+        }
+        notifyGitChange(root)
+        return 0
+      }
+      case 'commit': {
+        const { flags, options } = parseArgs(rest, { m: 'message' })
+        const messages = options.get('message') ?? options.get('m') ?? []
+        if (messages.length === 0) {
+          throw new GitError('使い方: git commit -m <message>（エディタ起動は未対応）', 129)
+        }
+        if (flags.has('a') || flags.has('all')) {
+          for (const s of await getStatuses(root)) {
+            if (s.unstaged != null && s.unstaged !== 'untracked') {
+              await stageFile(root, s.filepath)
+            }
+          }
+        }
+        const statuses = await getStatuses(root)
+        if (!flags.has('amend') && !statuses.some((s) => s.staged != null)) {
+          line('nothing to commit (use "git add" to stage changes)')
+          return 1
+        }
+        const author = await authorOrThrow()
+        const oid = await commitRepo(root, messages.join('\n\n'), author, flags.has('amend'))
+        const branch = await currentBranch(root)
+        line(`[${branch ?? 'detached HEAD'} ${oid.slice(0, 7)}] ${messages[0]}`)
+        return 0
+      }
+      case 'log': {
+        const { flags, options, operands } = parseArgs(rest, { n: 'n', 'max-count': 'n' })
+        const depth = Number(options.get('n')?.[0] ?? options.get('max-count')?.[0] ?? 0) || undefined
+        let commits
+        try {
+          commits = await git.log({
+            fs,
+            dir: root,
+            depth,
+            filepath: operands[0] != null ? rel(operands[0]) : undefined
+          })
+        } catch {
+          throw new GitError(
+            `fatal: your current branch '${(await currentBranch(root)) ?? ''}' does not have any commits yet`
+          )
+        }
+        for (const entry of commits) {
+          const message = entry.commit.message.trim()
+          if (flags.has('oneline')) {
+            line(`${entry.oid.slice(0, 7)} ${message.split('\n')[0]}`)
+          } else {
+            line(`commit ${entry.oid}`)
+            line(
+              `Author: ${entry.commit.author.name} <${entry.commit.author.email}>`
+            )
+            line(
+              `Date:   ${new Date(entry.commit.author.timestamp * 1000).toString()}`
+            )
+            line('')
+            for (const l of message.split('\n')) line(`    ${l}`)
+            line('')
+          }
+        }
+        return 0
+      }
+      case 'diff': {
+        const { flags, operands } = parseArgs(rest)
+        const staged = flags.has('staged') || flags.has('cached')
+        const filter = operands[0] != null ? rel(operands[0]) : null
+        const statuses = (await getStatuses(root)).filter(
+          (s) =>
+            (staged ? s.staged != null : s.unstaged === 'modified' || s.unstaged === 'deleted') &&
+            (filter == null || s.filepath === filter || s.filepath.startsWith(`${filter}/`))
+        )
+        for (const s of statuses) {
+          const oldBytes = staged
+            ? await readHeadContent(root, s.filepath)
+            : await readStageContent(root, s.filepath)
+          const newBytes = staged
+            ? await readStageContent(root, s.filepath)
+            : await pfs.readFile(joinPath(root, s.filepath)).catch(() => null)
+          write(
+            unifiedDiff(
+              s.filepath,
+              oldBytes,
+              newBytes == null ? null : new Uint8Array(newBytes)
+            )
+          )
+        }
+        return 0
+      }
+      case 'branch': {
+        const { flags, operands } = parseArgs(rest)
+        if (flags.has('d') || flags.has('D')) {
+          if (!operands[0]) throw new GitError('使い方: git branch -d <name>', 129)
+          await git.deleteBranch({ fs, dir: root, ref: operands[0] })
+          line(`Deleted branch ${operands[0]}.`)
+          notifyGitChange(root)
+          return 0
+        }
+        if (operands[0] != null) {
+          await git.branch({ fs, dir: root, ref: operands[0] })
+          notifyGitChange(root)
+          return 0
+        }
+        const current = await currentBranch(root)
+        for (const name of await git.listBranches({ fs, dir: root })) {
+          line(`${name === current ? '* ' : '  '}${name}`)
+        }
+        if (flags.has('a') || flags.has('all') || flags.has('r')) {
+          for (const name of await listRemoteBranches(root)) {
+            line(`  remotes/${name}`)
+          }
+        }
+        return 0
+      }
+      case 'checkout':
+      case 'switch': {
+        const { flags, operands } = parseArgs(rest)
+        const create = flags.has('b') || flags.has('c')
+        const dashDash = operands.indexOf('--')
+        if (dashDash >= 0) {
+          // git checkout -- <path>: index版で上書き
+          for (const target of operands.slice(dashDash + 1)) {
+            const filepath = rel(target)
+            const content = await readStageContent(root, filepath)
+            if (content == null) {
+              await pfs.rm(joinPath(root, filepath), { force: true })
+              notifyChange(joinPath(root, filepath), FileChangeType.DELETED)
+            } else {
+              await pfs.writeFile(joinPath(root, filepath), content)
+              notifyChange(joinPath(root, filepath), FileChangeType.UPDATED)
+            }
+          }
+          notifyGitChange(root)
+          return 0
+        }
+        const target = operands[0]
+        if (!target) throw new GitError(`使い方: git ${sub} [-${sub === 'switch' ? 'c' : 'b'}] <branch>`, 129)
+        const before = await listTree(root)
+        if (create) {
+          await git.branch({ fs, dir: root, ref: target, checkout: true })
+          line(`Switched to a new branch '${target}'`)
+        } else {
+          const locals = await git.listBranches({ fs, dir: root })
+          const remotes = await listRemoteBranches(root)
+          if (!locals.includes(target) && remotes.includes(target)) {
+            // origin/main 形式: ローカルブランチを作って追跡設定
+            const local = target.split('/').slice(1).join('/')
+            await git.branch({ fs, dir: root, ref: local, object: target, checkout: true })
+            await git.setConfig({
+              fs,
+              dir: root,
+              path: `branch.${local}.remote`,
+              value: target.split('/')[0]
+            })
+            await git.setConfig({
+              fs,
+              dir: root,
+              path: `branch.${local}.merge`,
+              value: `refs/heads/${local}`
+            })
+            line(`branch '${local}' set up to track '${target}'.`)
+            line(`Switched to a new branch '${local}'`)
+          } else {
+            await git.checkout({ fs, dir: root, ref: target })
+            line(`Switched to branch '${target}'`)
+          }
+        }
+        await notifyTreeDiff(root, before)
+        return 0
+      }
+      case 'merge': {
+        const { flags, operands } = parseArgs(rest)
+        if (flags.has('abort')) {
+          await git.abortMerge({ fs, dir: root })
+          line('Merge aborted.')
+          notifyGitChange(root)
+          return 0
+        }
+        const theirs = operands[0]
+        if (!theirs) throw new GitError('使い方: git merge <branch>', 129)
+        const author = await authorOrThrow()
+        const before = await listTree(root)
+        try {
+          const result = await git.merge({ fs, dir: root, theirs, author })
+          if (!result.alreadyMerged) {
+            // isomorphic-gitのmergeは作業ツリーを更新しないため、明示的にcheckoutする
+            const branch = await currentBranch(root)
+            await git.checkout({ fs, dir: root, ref: branch ?? 'HEAD' })
+          }
+          if (result.alreadyMerged) line('Already up to date.')
+          else if (result.fastForward) line(`Fast-forward to ${result.oid?.slice(0, 7) ?? theirs}`)
+          else line(`Merge made by the 'ort' strategy. (${result.oid?.slice(0, 7) ?? ''})`)
+        } catch (e) {
+          const err = e as { code?: string; data?: { filepaths?: string[] } }
+          if (err.code === 'MergeConflictError') {
+            const files = err.data?.filepaths ?? []
+            for (const f of files) line(`CONFLICT (content): Merge conflict in ${f}`)
+            line('Automatic merge failed; fix conflicts and then commit the result.')
+            line('（競合マーカー入りファイルは未生成。git merge --abort で戻せます）')
+            await notifyTreeDiff(root, before)
+            return 1
+          }
+          throw e
+        }
+        await notifyTreeDiff(root, before)
+        return 0
+      }
+      case 'restore': {
+        const { flags, operands } = parseArgs(rest)
+        if (operands.length === 0) throw new GitError('使い方: git restore [--staged] <path>...', 129)
+        for (const target of operands) {
+          const filepath = rel(target)
+          if (flags.has('staged')) {
+            await unstageFile(root, filepath)
+          } else {
+            const content = await readStageContent(root, filepath)
+            if (content == null) {
+              throw new GitError(`error: pathspec '${target}' did not match any file(s) known to git`)
+            }
+            await pfs.writeFile(joinPath(root, filepath), content)
+            notifyChange(joinPath(root, filepath), FileChangeType.UPDATED)
+          }
+        }
+        notifyGitChange(root)
+        return 0
+      }
+      case 'reset': {
+        const { flags, operands } = parseArgs(rest)
+        if (operands[0] != null && operands[0] !== 'HEAD') {
+          throw new GitError('git reset はHEADへの --hard / --mixed のみ対応しています')
+        }
+        const before = await listTree(root)
+        if (flags.has('hard')) {
+          const branch = await currentBranch(root)
+          await git.checkout({ fs, dir: root, ref: branch ?? 'HEAD' })
+          const oid = await git.resolveRef({ fs, dir: root, ref: 'HEAD' }).catch(() => '')
+          line(`HEAD is now at ${oid.slice(0, 7)}`)
+        } else {
+          for (const s of await getStatuses(root)) {
+            if (s.staged != null) await unstageFile(root, s.filepath)
+          }
+          line('Unstaged changes after reset:')
+          for (const s of await getStatuses(root)) {
+            if (s.unstaged === 'modified' || s.unstaged === 'deleted') {
+              line(`${s.unstaged === 'modified' ? 'M' : 'D'}\t${s.filepath}`)
+            }
+          }
+        }
+        await notifyTreeDiff(root, before)
+        return 0
+      }
+      case 'rm': {
+        const { flags, operands } = parseArgs(rest)
+        if (operands.length === 0) throw new GitError('使い方: git rm [--cached] <path>...', 129)
+        for (const target of operands) {
+          const filepath = rel(target)
+          await git.remove({ fs, dir: root, filepath })
+          if (!flags.has('cached')) {
+            await pfs.rm(joinPath(root, filepath), { force: true })
+            notifyChange(joinPath(root, filepath), FileChangeType.DELETED)
+          }
+          line(`rm '${filepath}'`)
+        }
+        notifyGitChange(root)
+        return 0
+      }
+      case 'mv': {
+        const { operands } = parseArgs(rest)
+        if (operands.length < 2) throw new GitError('使い方: git mv <from> <to>', 129)
+        const from = rel(operands[0])
+        let to = rel(operands[1])
+        const toAbs = joinPath(root, to)
+        const toStat = await pfs.stat(toAbs).catch(() => null)
+        if (toStat?.isDirectory()) to = `${to}/${from.split('/').pop()}`
+        await pfs.mkdir(joinPath(root, to).slice(0, joinPath(root, to).lastIndexOf('/')), {
+          recursive: true
+        })
+        await pfs.rename(joinPath(root, from), joinPath(root, to))
+        await git.remove({ fs, dir: root, filepath: from }).catch(() => {})
+        await git.add({ fs, dir: root, filepath: to })
+        notifyChange(joinPath(root, from), FileChangeType.DELETED)
+        notifyChange(joinPath(root, to), FileChangeType.ADDED)
+        notifyGitChange(root)
+        return 0
+      }
+      case 'config': {
+        const { flags, operands } = parseArgs(rest)
+        if (flags.has('list') || flags.has('l')) {
+          const text = await pfs
+            .readFile(`${root}/.git/config`, 'utf8')
+            .catch(() => '')
+          let section = ''
+          for (const raw of String(text).split('\n')) {
+            const l = raw.trim()
+            const sec = l.match(/^\[(.+?)(?:\s+"(.+)")?\]$/)
+            if (sec) {
+              section = sec[2] ? `${sec[1]}.${sec[2]}` : sec[1]
+              continue
+            }
+            const kv = l.match(/^([^=]+?)\s*=\s*(.*)$/)
+            if (kv && section) line(`${section}.${kv[1].trim()}=${kv[2].trim()}`)
+          }
+          return 0
+        }
+        const [key, value] = operands
+        if (!key) throw new GitError('使い方: git config [--list] [key] [value]', 129)
+        if (value == null) {
+          const current = await git
+            .getConfig({ fs, dir: root, path: key })
+            .catch(() => undefined)
+          if (current == null) return 1
+          line(String(current))
+          return 0
+        }
+        await git.setConfig({ fs, dir: root, path: key, value })
+        notifyGitChange(root)
+        return 0
+      }
+      case 'remote': {
+        const { flags, operands } = parseArgs(rest)
+        if (operands[0] === 'add') {
+          if (!operands[1] || !operands[2]) {
+            throw new GitError('使い方: git remote add <name> <url>', 129)
+          }
+          await git.addRemote({ fs, dir: root, remote: operands[1], url: operands[2] })
+          notifyGitChange(root)
+          return 0
+        }
+        if (operands[0] === 'remove' || operands[0] === 'rm') {
+          if (!operands[1]) throw new GitError('使い方: git remote remove <name>', 129)
+          await git.deleteRemote({ fs, dir: root, remote: operands[1] })
+          notifyGitChange(root)
+          return 0
+        }
+        for (const remote of await git.listRemotes({ fs, dir: root })) {
+          if (flags.has('v') || flags.has('verbose')) {
+            line(`${remote.remote}\t${remote.url} (fetch)`)
+            line(`${remote.remote}\t${remote.url} (push)`)
+          } else {
+            line(remote.remote)
+          }
+        }
+        return 0
+      }
+      case 'fetch': {
+        const { operands } = parseArgs(rest)
+        const result = await git.fetch({
+          fs,
+          http,
+          dir: root,
+          remote: operands[0] ?? 'origin',
+          ref: operands[1],
+          corsProxy: CORS_PROXY,
+          onProgress: progressReporter(ctx),
+          onMessage: (message) => write(message),
+          ...makeAuth(ctx.env)
+        })
+        write('\n')
+        line(
+          result.fetchHead != null
+            ? `From ${operands[0] ?? 'origin'}: FETCH_HEAD ${result.fetchHead.slice(0, 7)}`
+            : 'Already up to date.'
+        )
+        notifyGitChange(root)
+        return 0
+      }
+      case 'pull': {
+        const { operands } = parseArgs(rest)
+        const author = await authorOrThrow()
+        const before = await listTree(root)
+        await git.pull({
+          fs,
+          http,
+          dir: root,
+          remote: operands[0] ?? 'origin',
+          ref: operands[1],
+          corsProxy: CORS_PROXY,
+          author,
+          onProgress: progressReporter(ctx),
+          onMessage: (message) => write(message),
+          ...makeAuth(ctx.env)
+        })
+        write('\n')
+        await notifyTreeDiff(root, before)
+        return 0
+      }
+      case 'push': {
+        const { flags, operands } = parseArgs(rest)
+        const remote = operands[0] ?? 'origin'
+        const branch = operands[1] ?? (await currentBranch(root))
+        if (branch == null) throw new GitError('fatal: HEAD detached ではpushできません')
+        const result = await git.push({
+          fs,
+          http,
+          dir: root,
+          remote,
+          ref: branch,
+          remoteRef: branch,
+          force: flags.has('f') || flags.has('force'),
+          corsProxy: CORS_PROXY,
+          onProgress: progressReporter(ctx),
+          onMessage: (message) => write(message),
+          ...makeAuth(ctx.env)
+        })
+        write('\n')
+        if (result.ok) line(`To ${remote}: ${branch} -> ${branch}`)
+        else line(`push結果: ${JSON.stringify(result)}`)
+        if (flags.has('u') || flags.has('set-upstream')) {
+          await git.setConfig({ fs, dir: root, path: `branch.${branch}.remote`, value: remote })
+          await git.setConfig({
+            fs,
+            dir: root,
+            path: `branch.${branch}.merge`,
+            value: `refs/heads/${branch}`
+          })
+          line(`branch '${branch}' set up to track '${remote}/${branch}'.`)
+        }
+        notifyGitChange(root)
+        return result.ok ? 0 : 1
+      }
+      case 'stash': {
+        const { operands } = parseArgs(rest)
+        const op = operands[0] ?? 'push'
+        const before = await listTree(root)
+        if (op === 'list') {
+          const result = (await git.stash({ fs, dir: root, op: 'list' })) as unknown
+          if (Array.isArray(result)) for (const entry of result) line(String(entry))
+          else if (typeof result === 'string' && result !== '') line(result.trimEnd())
+          return 0
+        }
+        if (op === 'push' || op === 'save') {
+          await git.stash({ fs, dir: root, op: 'push', message: operands[1] })
+          line('Saved working directory and index state')
+        } else if (op === 'pop' || op === 'apply' || op === 'drop') {
+          await git.stash({ fs, dir: root, op })
+          line(`stash ${op} 完了`)
+        } else {
+          throw new GitError(`git stash ${op} は未対応です（push/pop/apply/list/drop）`)
+        }
+        await notifyTreeDiff(root, before)
+        return 0
+      }
+      case 'tag': {
+        const { operands } = parseArgs(rest)
+        if (operands[0] == null) {
+          for (const name of await git.listTags({ fs, dir: root })) line(name)
+          return 0
+        }
+        await git.tag({ fs, dir: root, ref: operands[0] })
+        notifyGitChange(root)
+        return 0
+      }
+      case 'rev-parse': {
+        const { flags, operands } = parseArgs(rest)
+        if (flags.has('abbrev-ref')) {
+          line((await currentBranch(root)) ?? 'HEAD')
+          return 0
+        }
+        const ref = operands[0] ?? 'HEAD'
+        line(await git.resolveRef({ fs, dir: root, ref }))
+        return 0
+      }
+      case 'show': {
+        const { operands } = parseArgs(rest)
+        const ref = operands[0] ?? 'HEAD'
+        const oid = await git.resolveRef({ fs, dir: root, ref })
+        const { commit } = await git.readCommit({ fs, dir: root, oid })
+        line(`commit ${oid}`)
+        line(`Author: ${commit.author.name} <${commit.author.email}>`)
+        line('')
+        for (const l of commit.message.trim().split('\n')) line(`    ${l}`)
+        return 0
+      }
+      default:
+        throw new GitError(
+          `git: '${sub}' is not a git command（未対応。git --help を参照）`,
+          1
+        )
+    }
+  } catch (e) {
+    if (e instanceof GitError) {
+      ctx.writeErr(e.message + '\n')
+      return e.code
+    }
+    const err = e as { code?: string; message?: string; data?: unknown }
+    ctx.writeErr(`fatal: ${err.message ?? String(e)}\n`)
+    return 1
+  }
+}
+
+function kindLabel(kind: ChangeKind): string {
+  switch (kind) {
+    case 'added':
+      return 'new file'
+    case 'modified':
+      return 'modified'
+    case 'deleted':
+      return 'deleted'
+    case 'untracked':
+      return 'untracked'
+  }
+}
+
+// --- unified diff（行単位LCS、コンテキスト3行） ---
+function unifiedDiff(
+  filepath: string,
+  oldBytes: Uint8Array | null,
+  newBytes: Uint8Array | null
+): string {
+  const isBinary = (bytes: Uint8Array | null) =>
+    bytes != null && bytes.subarray(0, 8000).includes(0)
+  const header =
+    `diff --git a/${filepath} b/${filepath}\n` +
+    `--- ${oldBytes == null ? '/dev/null' : `a/${filepath}`}\n` +
+    `+++ ${newBytes == null ? '/dev/null' : `b/${filepath}`}\n`
+  if (isBinary(oldBytes) || isBinary(newBytes)) {
+    return header + `Binary files differ\n`
+  }
+  const oldLines = oldBytes == null ? [] : splitLines(new TextDecoder().decode(oldBytes))
+  const newLines = newBytes == null ? [] : splitLines(new TextDecoder().decode(newBytes))
+  const ops = diffLines(oldLines, newLines)
+  // ハンク化（コンテキスト3行、近い変更は結合）
+  const CONTEXT = 3
+  const hunks: { start: number; end: number }[] = []
+  for (let i = 0; i < ops.length; i++) {
+    if (ops[i].type === 'same') continue
+    const start = Math.max(0, i - CONTEXT)
+    const end = Math.min(ops.length, i + CONTEXT + 1)
+    const last = hunks[hunks.length - 1]
+    if (last && start <= last.end) last.end = Math.max(last.end, end)
+    else hunks.push({ start, end })
+  }
+  let out = header
+  for (const hunk of hunks) {
+    const slice = ops.slice(hunk.start, hunk.end)
+    const oldStart = ops.slice(0, hunk.start).filter((o) => o.type !== 'add').length
+    const newStart = ops.slice(0, hunk.start).filter((o) => o.type !== 'del').length
+    const oldCount = slice.filter((o) => o.type !== 'add').length
+    const newCount = slice.filter((o) => o.type !== 'del').length
+    out += `@@ -${oldCount === 0 ? oldStart : oldStart + 1},${oldCount} +${newCount === 0 ? newStart : newStart + 1},${newCount} @@\n`
+    for (const op of slice) {
+      out += `${op.type === 'add' ? '+' : op.type === 'del' ? '-' : ' '}${op.line}\n`
+    }
+  }
+  return out
+}
+
+function splitLines(text: string): string[] {
+  if (text === '') return []
+  const lines = text.split('\n')
+  if (lines[lines.length - 1] === '') lines.pop()
+  return lines
+}
+
+interface DiffOp {
+  type: 'same' | 'add' | 'del'
+  line: string
+}
+
+function diffLines(oldLines: string[], newLines: string[]): DiffOp[] {
+  const n = oldLines.length
+  const m = newLines.length
+  if (n * m > 4_000_000) {
+    // 大きすぎる場合は全置換として出す
+    return [
+      ...oldLines.map((line): DiffOp => ({ type: 'del', line })),
+      ...newLines.map((line): DiffOp => ({ type: 'add', line }))
+    ]
+  }
+  const dp: Uint32Array[] = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1))
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      dp[i][j] =
+        oldLines[i] === newLines[j]
+          ? dp[i + 1][j + 1] + 1
+          : Math.max(dp[i + 1][j], dp[i][j + 1])
+    }
+  }
+  const ops: DiffOp[] = []
+  let i = 0
+  let j = 0
+  while (i < n && j < m) {
+    if (oldLines[i] === newLines[j]) {
+      ops.push({ type: 'same', line: oldLines[i] })
+      i++
+      j++
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      ops.push({ type: 'del', line: oldLines[i] })
+      i++
+    } else {
+      ops.push({ type: 'add', line: newLines[j] })
+      j++
+    }
+  }
+  while (i < n) ops.push({ type: 'del', line: oldLines[i++] })
+  while (j < m) ops.push({ type: 'add', line: newLines[j++] })
+  return ops
+}

@@ -75,10 +75,11 @@ const HELP = [
   '  clang <args>         Cをコンパイル（clang++でC++）',
   '  ./a.out [args]       コンパイル済みwasmを実行',
   '  python [script.py]   Python実行（引数なしでREPL、python3も可）',
+  '  git <command>        git（git --help で詳細）',
   '  env / export K=V     環境変数',
   '  clear / whoami / date / true / false',
   '',
-  'パイプ | 、リダイレクト > >> < 、&& || ; 、$? が使えます。',
+  'パイプ | 、リダイレクト > >> < 2> 、&& || ; 、$? が使えます。',
   '/workspace は永続化されます。開いた実フォルダは /mnt/<名前> にマウントされます。',
   'clang / python は初回のみCDNからダウンロードされます。'
 ].join('\n')
@@ -95,6 +96,7 @@ interface Stage {
   args: string[]
   stdinFile: string | null
   stdoutFile: { path: string; append: boolean } | null
+  stderrFile: { path: string; append: boolean } | null
 }
 
 export class Shell {
@@ -168,26 +170,33 @@ export class Shell {
       // 出力先: パイプ途中 or リダイレクトならキャプチャ、それ以外はターミナルへ
       const capture = !isLast || stage.stdoutFile != null
       let captured = ''
+      let capturedErr = ''
       const write = capture
         ? (text: string) => {
             captured += text
           }
         : (text: string) => io.write(text)
+      const writeErr =
+        stage.stderrFile != null
+          ? (text: string) => {
+              capturedErr += text
+            }
+          : (text: string) => io.writeErr(text)
       if (stage.args.length === 0) {
         // `> file` だけなら空ファイル化 / 作成
         code = 0
       } else {
-        code = await this.execCommand(stage.args, stdinBytes, write, io)
+        code = await this.execCommand(stage.args, stdinBytes, write, writeErr, io)
       }
-      if (stage.stdoutFile != null) {
+      for (const [file, content] of [
+        [stage.stdoutFile, captured],
+        [stage.stderrFile, capturedErr]
+      ] as const) {
+        if (file == null) continue
         try {
-          await this.fs.write(
-            this.resolve(stage.stdoutFile.path),
-            captured,
-            stage.stdoutFile.append
-          )
+          await this.fs.write(this.resolve(file.path), content, file.append)
         } catch (e) {
-          io.writeErr(`${stage.stdoutFile.path}: ${errorMessage(e)}\n`)
+          io.writeErr(`${file.path}: ${errorMessage(e)}\n`)
           return 1
         }
       }
@@ -200,20 +209,29 @@ export class Shell {
     const args: string[] = []
     let stdinFile: string | null = null
     let stdoutFile: Stage['stdoutFile'] = null
+    let stderrFile: Stage['stderrFile'] = null
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i]
-      if (token.op === '>' || token.op === '>>' || token.op === '<') {
+      if (
+        token.op === '>' ||
+        token.op === '>>' ||
+        token.op === '<' ||
+        token.op === '2>' ||
+        token.op === '2>>'
+      ) {
         const target = tokens[i + 1]
         if (target == null || target.op != null) return null
         const path = this.expand(target)
         if (token.op === '<') stdinFile = path
-        else stdoutFile = { path, append: token.op === '>>' }
+        else if (token.op === '2>' || token.op === '2>>') {
+          stderrFile = { path, append: token.op === '2>>' }
+        } else stdoutFile = { path, append: token.op === '>>' }
         i++
       } else {
         args.push(this.expand(token))
       }
     }
-    return { args, stdinFile, stdoutFile }
+    return { args, stdinFile, stdoutFile, stderrFile }
   }
 
   private expand(token: Token): string {
@@ -227,10 +245,10 @@ export class Shell {
     args: string[],
     stdinBytes: Uint8Array | null,
     write: (text: string) => void,
+    writeErr: (text: string) => void,
     io: ShellIO
   ): Promise<number> {
     const [cmd, ...rest] = args
-    const writeErr = (text: string) => io.writeErr(text)
     const line = (text: string) => write(text + '\n')
     try {
       switch (cmd) {
@@ -572,8 +590,15 @@ function parseTokens(line: string): Token[] {
     const c = line[i]
     if (quote != null) {
       if (c === quote) quote = null
-      else if (c === '\\' && quote === '"' && i + 1 < line.length) current += line[++i]
-      else current += c
+      else if (
+        c === '\\' &&
+        quote === '"' &&
+        i + 1 < line.length &&
+        '$`"\\'.includes(line[i + 1])
+      ) {
+        // ダブルクォート内のバックスラッシュは $ ` " \ の前でのみエスケープ（bash互換）
+        current += line[++i]
+      } else current += c
     } else if (c === '"' || c === "'") {
       quote = c
       started = true
@@ -582,11 +607,17 @@ function parseTokens(line: string): Token[] {
       current += line[++i]
       started = true
     } else if (c === '>' || c === '<' || c === ';') {
+      // 1> / 2> / 2>> はfdリダイレクト（直前の1文字が数字だけのとき）
+      const fd = c === '>' && (current === '1' || current === '2') ? current : null
+      if (fd != null) {
+        current = ''
+        started = false
+      }
       if (c === '>' && line[i + 1] === '>') {
-        pushOp('>>')
+        pushOp(fd === '2' ? '2>>' : '>>')
         i++
       } else {
-        pushOp(c)
+        pushOp(fd === '2' ? '2>' : c)
       }
     } else if (c === '|') {
       if (line[i + 1] === '|') {

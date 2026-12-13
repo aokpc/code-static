@@ -9,6 +9,7 @@ import {
   reopenFolderCommand
 } from './folder'
 import { initLsp, restartLspServer } from './lsp'
+import { registerGitScm } from './scm'
 import { constructOptions, envOptions, services } from './setup'
 import { ShellPseudoterminal } from './terminal'
 import './style.css'
@@ -20,7 +21,7 @@ document.body.replaceChildren(container)
 await initialize(services, container, constructOptions, envOptions)
 
 // カスタム拡張として疑似ターミナルプロファイルとコマンドを登録する。
-// LSP（clangd / Pyright）は src/lsp/ から接続する。gitコマンドは将来ここに足す。
+// LSP（clangd / Pyright）は src/lsp/、git SCMは src/scm.ts から接続する。
 await registerExtension(
   {
     name: 'browser-ide',
@@ -43,8 +44,49 @@ await registerExtension(
         {
           command: 'browser-ide.lsp.restart.pyright',
           title: 'Browser IDE: Pyrightを再起動'
-        }
+        },
+        { command: 'browser-ide.git.commit', title: 'Git: コミット' },
+        {
+          command: 'browser-ide.git.stage',
+          title: 'Git: 変更をステージ',
+          icon: '$(add)'
+        },
+        {
+          command: 'browser-ide.git.unstage',
+          title: 'Git: ステージを解除',
+          icon: '$(remove)'
+        },
+        { command: 'browser-ide.git.stageAll', title: 'Git: すべての変更をステージ' },
+        { command: 'browser-ide.git.refresh', title: 'Git: 更新' },
+        { command: 'browser-ide.git.checkoutBranch', title: 'Git: ブランチを切り替える' },
+        { command: 'browser-ide.git.openDiff', title: 'Git: 差分を開く' }
       ],
+      menus: {
+        'scm/resourceState/context': [
+          {
+            command: 'browser-ide.git.stage',
+            when: 'scmProvider == git && scmResourceGroup != index',
+            group: 'inline'
+          },
+          {
+            command: 'browser-ide.git.unstage',
+            when: 'scmProvider == git && scmResourceGroup == index',
+            group: 'inline'
+          }
+        ],
+        'scm/title': [
+          {
+            command: 'browser-ide.git.stageAll',
+            when: 'scmProvider == git',
+            group: 'navigation'
+          },
+          {
+            command: 'browser-ide.git.refresh',
+            when: 'scmProvider == git',
+            group: 'navigation'
+          }
+        ]
+      },
       configuration: {
         title: 'Browser IDE LSP',
         properties: {
@@ -98,6 +140,7 @@ vscode.commands.registerCommand('browser-ide.lsp.restart.pyright', () =>
 )
 
 initLsp()
+registerGitScm()
 
 installTestHook()
 void promptReopenLastFolder()

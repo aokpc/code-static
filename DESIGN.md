@@ -110,13 +110,26 @@ workbench内蔵APIとの二重登録やバージョン整合のリスクを避�
   didOpen/didChangeで同期する。
 - 整形（ruff-wasm等）は任意追加として未実装。
 
-## git
+## git【完了 2026-12-13】
 
-- isomorphic-git（純JS）+ ZenFS。init/add/commit/log/status/diff/
-  branch/checkout/merge 等のローカル操作はオフラインで完結。
-- clone/fetch/push はGitHub等がCORSを許可しないためプロキシ必須。
+- isomorphic-git 1.45.10（純JS）+ buffer 6.0.3 + ZenFS。初回gitコマンド
+  実行時に遅延ロード（別チャンク約226kB、gzip約68kB）。
+  ローカル操作（init/status/add/commit/log/diff/branch/checkout/switch/
+  merge/restore/reset/rm/mv/config/remote/stash/tag/rev-parse/show）は
+  オフラインで完結。.gitignore尊重、サブディレクトリ・/mnt配下から
+  ルート発見。mergeは作業ツリーを更新しないためmerge後にcheckoutする。
+- clone/fetch/pull/push はGitHub等がCORSを許可しないためプロキシ必須。
   **決定（2026-12-13）: 公共プロキシ（cors.isomorphic-git.org）を使う。**
-  認証はPAT入力方式（保存方法に注意。公共プロキシ経由になる点に留意）。
+  認証PATは入力ボックスで受け取りセッション内メモリのみ（永続保存しない）。
+  公共プロキシ経由になる点は入力ボックスにも明記。
+- SCMビュー統合（src/scm.ts）: ステージ済み/変更/未追跡グループ、
+  A/M/D/Uバッジ、コミットボックス、diff表示（HEAD版はgitオブジェクト、
+  index版はSTAGEのoidからreadBlob）、ステージ/アンステージ、
+  ステータスバーのブランチ表示・切替。onVfsChangeでデバウンス更新。
+- 検証: ヘッドレスChromeでローカル操作とSCM表示・stage・コミットボックス
+  まで確認。cloneはNodeで同一コード経路（isomorphic-git + ZenFS）を
+  直接接続で検証済み。公共CORSプロキシへのPOSTは開発VM環境から
+  タイムアウトし、ブラウザ実機のclone/pushは未検証。
 
 ## フェーズ計画
 
@@ -126,7 +139,7 @@ workbench内蔵APIとの二重登録やバージョン整合のリスクを避�
 2. 仮想FS: ZenFS(IndexedDB)への置換、フォルダを開く（File System Access）【完了】
 3. 実行系: clang Worker化 + ./a.out、Pyodide python【完了】
 4. LSP: clangd.wasm、pyright【完了。ユーザーの指示でgitより先に実施】
-5. git: ローカル操作 → clone/push（公共CORSプロキシ経由）
+5. git: ローカル操作 → clone/push（公共CORSプロキシ経由）【完了】
 6. 仕上げ: PWA/キャッシュ、設定・キーバインド
 
 ## 決定事項（2026-12-13）
