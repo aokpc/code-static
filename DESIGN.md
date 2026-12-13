@@ -176,3 +176,54 @@ SWは1本しか置けないため。ファイル名も既存登録との互換�
 - git用CORSプロキシ: 公共プロキシ（cors.isomorphic-git.org）許容
 - 配信先: GitHub Pages（COOP/COEPは設定不可のためcoi-serviceworkerで後付け）
 - gitリポジトリを作って進める（GitHubリモート名・公開範囲は未決）
+
+## JS/HTML/CSS言語サポート【Phase 7で実装】
+
+@codingame/monaco-vscode-api のdefault-extension（41.0.0）を追加:
+html / css / javascript / typescript-basics（文法・言語設定）と
+html-language-features / css-language-features /
+typescript-language-features（補完・hover・診断・定義ジャンプ。
+tsserverはweb版が拡張ホストWorker内で動く）。
+
+- 資源（htmlServerMain 8.2MB、tsserver.web 6.1MB、TS拡張本体2.9MB、
+  lib.dom.d.ts等）はregisterFileUrlの資産ファイルとしてdistに出力され、
+  対象ファイルを開いて拡張が有効化されるまで取得されない（遅延ロード）。
+  取得後はSWの/assets/ cache-firstで保持される
+- sourcemap（合計約43MB）と他言語diagnosticMessages（約3.5MB）は
+  viteプラグインで登録URLを空JSONに差し替えてdistから除外
+- distは25MB→49MB（gzip約6.8MB→約13MB）。プリキャッシュ分は不変
+
+## プレビュー配信（SW疑似HTTPサーバー）【Phase 7で実装】
+
+コマンド「Browser IDE: フォルダをプレビュー配信」で /workspace・/mnt 配下の
+フォルダを指定し、エディタ横パネル（iframeオーバーレイ。VSCode Webviewは
+内側iframeがCOOPでブロックされるため不使用）と新規タブの両方で開ける。
+ファイル保存でライブリロード。ファイル供給層は2方式で、
+設定 browser-ide.preview.hostUrl で切り替える。
+
+- 同一オリジン版（hostUrlが空のとき）: IDEのSWが
+  ./preview/<セッションID>/... を横取りし、IDEページへpostMessageで
+  問い合わせてZenFSから読む（/mnt実フォルダも直接配信、保存が即反映）。
+  セッション登録はCache Storageに永続化。IDEタブが閉じていると503。
+  ライブリロードはHTMLへ注入するロングポーリングスクリプト。
+  配信コンテンツのJSはIDEと同一オリジンで動くため、ワークスペースへ
+  アクセスし得る（信頼できる自分のコード用）
+- 別オリジン版（既定 https://sw-preview.f5.si/）: preview-host/ を
+  別リポジトリ（aokpc/code-static-prev-host）+カスタムドメインで配信し、
+  IDEからpostMessageでファイル群を送ってホスト側Cache Storageへ格納、
+  ホストのSWが配信する。配信コンテンツはIDEオリジンへアクセスできない。
+  同期はスナップショット方式（変更ファイルのみ再送）、ライブリロードは
+  BroadcastChannel。IDEのCOEP下で別オリジンを埋め込むため
+  credentialless iframeを使う（SW後付けCOEPヘッダは埋め込み判定に
+  使われない）。新規タブ表示は分離パーティション問題のため
+  URLフラグメント転送（700KBまで）で取り込む。
+  接続失敗時は同一オリジン版へのフォールバックを確認。
+  aokpc.github.io配下の別リポジトリは同一オリジンで隔離にならないため
+  カスタムドメインが必須。セッション同士はホストの同一オリジンを共有し、
+  完全隔離にはセッションごとのサブドメインが必要（未対応）
+
+共通: index.html既定、MIME正確、相対パス解決、ディレクトリは末尾
+スラッシュへ301、404は説明ページ、トラバーサル防止、Range/HEAD対応、
+Cache-Control: no-store、COEP credentialless + COOP same-origin +
+CORP cross-origin（iframe埋め込みとisolationを壊さない）。
+未保存の変更は反映されない（保存時にライブリロード）。

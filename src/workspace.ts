@@ -12,6 +12,10 @@ const SAMPLE_FILES: Record<string, string> = {
 
 - 左のエクスプローラから \`main.c\` / \`main.py\` を編集できます。
   C/C++とPythonは診断・補完・hover・定義ジャンプが効きます（下記LSP参照）
+- HTML/CSS/JavaScript/TypeScriptも補完・hover・診断・定義ジャンプが効きます。
+  \`site/\` のサンプルはコマンドパレット
+  「Browser IDE: フォルダをプレビュー配信」で \`site\` を選ぶと
+  エディタ横にプレビュー表示され、保存でライブリロードされます
 - 下のターミナル（Ctrl+\` で表示切替）で \`help\` と打つとコマンド一覧が出ます
 - C: \`clang main.c -o a.out && ./a.out\`（clang++も可、scanfの対話入力可）
 - Python: \`python main.py\` / \`python\` でREPL / \`python -m pip install <pkg>\`
@@ -53,6 +57,53 @@ int main(void) {
 
 if __name__ == "__main__":
     print(f"fib(10) = {fib(10)}")
+`,
+  'site/index.html': `<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>browser-ide preview sample</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <h1 id="title">Hello, preview!</h1>
+    <p>このページはService Worker経由でワークスペースから配信されています。</p>
+    <button id="counter" type="button">count: 0</button>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
+`,
+  'site/style.css': `body {
+  font-family: system-ui, sans-serif;
+  margin: 2rem;
+  color: #1e1e1e;
+  background: #f5f5f5;
+}
+
+main {
+  max-width: 36rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+  background: #fff;
+  border-radius: 0.75rem;
+  box-shadow: 0 2px 12px rgb(0 0 0 / 12%);
+}
+
+button {
+  font-size: 1rem;
+  padding: 0.5rem 1rem;
+  cursor: pointer;
+}
+`,
+  'site/app.js': `let count = 0
+const button = document.getElementById('counter')
+button.addEventListener('click', () => {
+  count += 1
+  button.textContent = \`count: \${count}\`
+})
 `
 }
 

@@ -300,7 +300,9 @@ export async function initVfs(sampleFiles: Record<string, string>): Promise<void
   const existing = await pfs.readdir(WORKSPACE_DIR)
   if (existing.length === 0) {
     for (const [name, content] of Object.entries(sampleFiles)) {
-      await pfs.writeFile(`${WORKSPACE_DIR}/${name}`, content)
+      const path = `${WORKSPACE_DIR}/${name}`
+      await pfs.mkdir(parentOf(path), { recursive: true })
+      await pfs.writeFile(path, content)
     }
   }
   await pfs.writeFile(

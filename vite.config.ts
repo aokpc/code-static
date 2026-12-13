@@ -91,6 +91,23 @@ export default defineConfig({
   plugins: [
     serviceWorkerPlugin(),
     {
+      // 言語機能拡張（html/css/typescript-language-features等）の資源から
+      // sourcemapと他言語のdiagnosticMessagesを除外する（合計約45MB。
+      // 実行には不要で、登録URLを空JSONに差し替えてdistへ出さない）
+      name: 'strip-language-extension-maps',
+      enforce: 'pre',
+      transform(code, id) {
+        if (!id.includes('@codingame/monaco-vscode-') || !id.includes('-default-extension/')) {
+          return null
+        }
+        const stripped = code.replace(
+          /new URL\('\.\/resources\/[^']*(?:\.map|diagnosticMessages\d+\.generated\.json)', import\.meta\.url\)\.toString\(\)/g,
+          "'data:application/json,{}'"
+        )
+        return stripped === code ? null : { code: stripped, map: null }
+      }
+    },
+    {
       // VSCodeのCSSは文字列として読み込む必要がある（monaco-vscode-api demoと同じ処理）
       name: 'load-vscode-css-as-string',
       enforce: 'pre',

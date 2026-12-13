@@ -7,7 +7,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 エディタ基盤は @codingame/monaco-vscode-api（本物のVSCode workbench埋め込み）、
 配信はGitHub Pages想定。
 
-## 現状（Phase 6: 仕上げまで完了）
+## 現状（Phase 7: JS/HTML/CSS言語サポート + プレビュー配信まで完了）
 
 - VSCode workbenchが起動し、エクスプローラ・タブエディタ・ターミナルパネルが表示される
 - 仮想FSはZenFS（@zenfs/core + @zenfs/dom）が中核:
@@ -82,6 +82,38 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     ステージ / アンステージ / すべてステージ、ブランチ表示・切替（ステータスバー）。
     FS変更で自動更新される
 - C / Python / Markdown / JSON のシンタックスハイライト
+- HTML / CSS / JavaScript / TypeScript の言語サポート
+  （公式default-extension: html / css / javascript / typescript-basics +
+  html-language-features / css-language-features /
+  typescript-language-features、すべて41.0.0）。
+  タグ補完・CSSプロパティ補完・JS/TS補完・hover・診断（TS型チェック含む）・
+  定義ジャンプが効く。言語サーバ資産（htmlServerMain / tsserver.web 等）は
+  対象ファイルを開くまで取得されない遅延ロードで、取得後はSWキャッシュに残る。
+  サンプルは `site/index.html` / `site/style.css` / `site/app.js`
+- プレビュー配信（SW疑似HTTPサーバー）:
+  コマンドパレット「Browser IDE: フォルダをプレビュー配信」
+  （Ctrl+Alt+V、エクスプローラのフォルダ右クリックでも可）で
+  `/workspace`・`/mnt` 配下のフォルダを指定すると、
+  エディタ横のパネル（iframeオーバーレイ）と新規タブで開けるURL
+  （`preview/<セッションID>/`）でHTTP配信する。
+  index.html既定、相対パスのCSS/JS/画像解決、404表示、
+  保存時のライブリロードに対応。「プレビュー配信を停止」で終了
+  - 既定は別オリジン版: 設定 `browser-ide.preview.hostUrl`
+    （既定 `https://sw-preview.f5.si/`）のプレビューホストへ
+    ファイル群をpostMessageで同期し、そちらのSWが配信する。
+    配信コンテンツのJSはIDEオリジン（ワークスペース）へアクセスできない。
+    ホストの構成とデプロイ手順は [preview-host/README.md](preview-host/README.md)
+  - 設定を空にすると同一オリジン版: IDEのSWが
+    `./preview/<セッションID>/...` を横取りし、IDEページへ問い合わせて
+    ZenFSから直接配信する（/mnt実フォルダもそのまま配信可能）。
+    **注意: 配信コンテンツのJSはIDEと同一オリジンで動くため、
+    ワークスペース（IndexedDB）へアクセスし得る。信頼できる自分の
+    コード専用。** IDEタブを閉じている間は配信できない（503）
+  - ホストに接続できない場合は同一オリジン版へのフォールバックを確認する。
+    別オリジン版の新規タブ表示はファイル群をURLフラグメントで転送するため
+    合計700KBまで（超える場合は同一オリジン版を新規タブで開く）。
+    新規タブは開いた時点のスナップショットで、ライブリロードはパネルのみ。
+    未保存のエディタ変更は反映されない（保存時にライブリロード）
 - PWA / キャッシュ: manifest + アイコン（自前SVG/PNG）でインストール可能。
   Service Workerは1本（`public/coi-serviceworker.js`）で
   cross-origin isolationの後付けとキャッシュを兼ねる:
@@ -101,7 +133,8 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 - キーバインド（ユーザーのkeybindings.jsonで上書き可能）:
   Ctrl+` ターミナル表示切替（VSCode既定）、Ctrl+Alt+T 新しいシェル、
   Ctrl+K Ctrl+O フォルダを開く、Ctrl+K Ctrl+Shift+O 前回のフォルダを再度開く、
-  Ctrl+Alt+C clangd再起動、Ctrl+Alt+P Pyright再起動
+  Ctrl+Alt+C clangd再起動、Ctrl+Alt+P Pyright再起動、
+  Ctrl+Alt+V フォルダをプレビュー配信
 - 起動時はローディング表示を出し、workbench初期化完了で消す
   （読み込み失敗時は理由を表示）。サンプルREADMEに使い方と
   初回ダウンロード量の注意を記載（既存ワークスペースは上書きしない）
@@ -112,13 +145,14 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 | 対象 | タイミング | サイズ |
 |---|---|---|
 | アプリ本体（プリキャッシュ分） | 初回訪問 | 約3.6MB |
-| アプリ本体（dist全体、遅延チャンク含む） | 必要に応じて | 約6.8MB（生25.1MB） |
+| アプリ本体（dist全体、遅延チャンク含む） | 必要に応じて | 約13MB（生49MB） |
+| HTML/CSS/JS/TS言語サーバ資産（dist内、対象ファイルを開いたとき） | 初回HTML/CSS/JS/TS表示 | 約5MB（生約20MB。sourcemap等は除外済み） |
 | clang（YoWASP: bundle + llvm.core.wasm + sysroot tar） | 初回clang実行 | 約27MB |
 | Pyodide | 初回python実行 | 約6.4MB |
 | clangd（wasm + sysroot tar ※clangと共有） | 初回C/C++ファイル表示 | 約21.6MB（clang取得済みなら約17.3MB） |
 | Pyright | 初回Pythonファイル表示 | 約3.2MB |
 
-すべて使った場合の合計は約60MB前後。いずれもService Workerに
+すべて使った場合の合計は約65MB前後。いずれもService Workerに
 キャッシュされ、2回目以降とオフライン再訪では再ダウンロードされない。
 CDNの圧縮方式（brotli等）で実際の転送量は変わる。
 
@@ -140,7 +174,7 @@ clang再コンパイル、manifest/SWキャッシュ、既定設定、キーバ�
 npm install
 npm run dev        # http://localhost:5173 （COOP/COEPヘッダ付き）
 npm run typecheck
-npm run build      # dist/ に出力（約25MB。SWのバージョン/プリキャッシュ一覧を注入）
+npm run build      # dist/ に出力（約49MB。SWのバージョン/プリキャッシュ一覧を注入）
 python3 scripts/generate-icons.py  # アイコンPNG再生成（PIL使用）
 npm run preview
 ```
@@ -177,6 +211,11 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   （CDNからclangd本体とsysrootヘッダを取得してMEMFSへ展開）
 - `public/coi-serviceworker.js` … Service Worker（COOP/COEP後付け + PWAキャッシュ。
   ビルド時にviteプラグインがバージョンとプリキャッシュ一覧を注入）
+- `src/preview.ts` … プレビュー配信（同一オリジン版のSW連携と
+  別オリジンホストへの同期、フォルダ選択、Webviewパネル、ライブリロード）
+- `preview-host/` … 別オリジンプレビューホスト（SW + コントローラページ。
+  別リポジトリ aokpc/code-static-prev-host へそのままデプロイする。
+  CNAME=sw-preview.f5.si 同梱、手順は preview-host/README.md）
 - `public/manifest.webmanifest` / `public/icon.svg` / `public/icons/` … PWAマニフェストとアイコン
 - `scripts/generate-icons.py` … アイコンPNG生成
 
@@ -211,7 +250,16 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   後から追加したファイルはfallbackフラグで解析される。
 - LSPで対象にするのは /workspace と /mnt 配下のファイルのみ
   （最大2000ファイル・合計32MB、.git / node_modules / __pycache__ 除外）。
+- プレビュー配信の制約: 同一オリジン版はIDEタブが開いている間だけ配信でき、
+  配信コンテンツはIDEと同一オリジン（上記注意）。別オリジン版は
+  スナップショット同期（上限2000ファイル・64MB、.git / node_modules 除外）で、
+  セッション同士はホストの同一オリジンを共有する（完全隔離には
+  セッションごとのサブドメインが必要）。どちらの版もURLを知る人は閲覧できるため、
+  秘密情報を含むフォルダは配信しないこと。HTMLへのライブリロード
+  スクリプト注入はCSP meta等でブロックされる場合がある
+  （その場合はパネル側の再読み込みで代替）。
 - 未検証（実機確認待ち）: 実CDNからのツールチェーン取得、
   実フォルダピッカー（showDirectoryPicker）と権限再付与、
   公共CORSプロキシ経由のgit clone/push、GitHub Pages実機配信、
-  PWAインストール（beforeinstallprompt）の実機挙動。
+  PWAインストール（beforeinstallprompt）の実機挙動、
+  sw-preview.f5.si 実機配信（DNS/Pages有効化後）。

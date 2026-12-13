@@ -9,6 +9,7 @@ import {
   reopenFolderCommand
 } from './folder'
 import { initLsp, restartLspServer } from './lsp'
+import { registerPreview } from './preview'
 import { registerGitScm } from './scm'
 import { constructOptions, envOptions, services } from './setup'
 import { ShellPseudoterminal } from './terminal'
@@ -60,7 +61,17 @@ await registerExtension(
         { command: 'browser-ide.git.stageAll', title: 'Git: すべての変更をステージ' },
         { command: 'browser-ide.git.refresh', title: 'Git: 更新' },
         { command: 'browser-ide.git.checkoutBranch', title: 'Git: ブランチを切り替える' },
-        { command: 'browser-ide.git.openDiff', title: 'Git: 差分を開く' }
+        { command: 'browser-ide.git.openDiff', title: 'Git: 差分を開く' },
+        {
+          command: 'browser-ide.preview.serve',
+          title: 'Browser IDE: フォルダをプレビュー配信'
+        },
+        {
+          command: 'browser-ide.preview.serveExternal',
+          title: 'Browser IDE: フォルダをプレビュー配信して新規タブで開く'
+        },
+        { command: 'browser-ide.preview.stop', title: 'Browser IDE: プレビュー配信を停止' },
+        { command: 'browser-ide.preview.refresh', title: 'Browser IDE: プレビューを再読み込み' }
       ],
       menus: {
         'scm/resourceState/context': [
@@ -73,6 +84,18 @@ await registerExtension(
             command: 'browser-ide.git.unstage',
             when: 'scmProvider == git && scmResourceGroup == index',
             group: 'inline'
+          }
+        ],
+        'explorer/context': [
+          {
+            command: 'browser-ide.preview.serve',
+            when: 'explorerResourceIsFolder',
+            group: 'navigation'
+          },
+          {
+            command: 'browser-ide.preview.serveExternal',
+            when: 'explorerResourceIsFolder',
+            group: 'navigation'
           }
         ],
         'scm/title': [
@@ -106,6 +129,12 @@ await registerExtension(
             enum: ['off', 'basic', 'standard', 'strict'],
             default: 'standard',
             description: 'Pyrightの型チェックモード（変更後はPyright再起動で反映）'
+          },
+          'browser-ide.preview.hostUrl': {
+            type: 'string',
+            default: 'https://sw-preview.f5.si/',
+            description:
+              '別オリジンプレビューホストのURL。設定するとプレビュー配信を別オリジンで行い、配信コンテンツをIDEから隔離する。空にすると同一オリジン版を使う。接続できない場合は同一オリジン版へのフォールバックを確認する（preview-host/README.md参照）'
           }
         }
       },
@@ -116,7 +145,8 @@ await registerExtension(
         { command: 'browser-ide.reopenFolder', key: 'ctrl+k ctrl+shift+o' },
         { command: 'browser-ide.openShell', key: 'ctrl+alt+t' },
         { command: 'browser-ide.lsp.restart.clangd', key: 'ctrl+alt+c' },
-        { command: 'browser-ide.lsp.restart.pyright', key: 'ctrl+alt+p' }
+        { command: 'browser-ide.lsp.restart.pyright', key: 'ctrl+alt+p' },
+        { command: 'browser-ide.preview.serve', key: 'ctrl+alt+v' }
       ],
       terminal: {
         profiles: [{ id: 'browser-ide.shell', title: 'Browser IDE Shell' }]
@@ -151,6 +181,7 @@ vscode.commands.registerCommand('browser-ide.lsp.restart.pyright', () =>
 
 initLsp()
 registerGitScm()
+registerPreview()
 
 installTestHook()
 void promptReopenLastFolder()
