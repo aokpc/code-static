@@ -2,6 +2,12 @@ import { initialize } from '@codingame/monaco-vscode-api'
 import { registerExtension } from '@codingame/monaco-vscode-api/extensions'
 import { ExtensionHostKind } from '@codingame/monaco-vscode-extensions-service-override'
 import * as vscode from 'vscode'
+import {
+  installTestHook,
+  openFolderCommand,
+  promptReopenLastFolder,
+  reopenFolderCommand
+} from './folder'
 import { constructOptions, envOptions, services } from './setup'
 import { ShellPseudoterminal } from './terminal'
 import './style.css'
@@ -23,7 +29,12 @@ await registerExtension(
     activationEvents: ['onStartupFinished'],
     contributes: {
       commands: [
-        { command: 'browser-ide.openShell', title: 'Browser IDE: Open Shell' }
+        { command: 'browser-ide.openShell', title: 'Browser IDE: シェルを開く' },
+        { command: 'browser-ide.openFolder', title: 'Browser IDE: フォルダを開く' },
+        {
+          command: 'browser-ide.reopenFolder',
+          title: 'Browser IDE: 前回のフォルダを再度開く'
+        }
       ],
       terminal: {
         profiles: [{ id: 'browser-ide.shell', title: 'Browser IDE Shell' }]
@@ -46,6 +57,12 @@ vscode.commands.registerCommand('browser-ide.openShell', () => {
   })
   terminal.show()
 })
+
+vscode.commands.registerCommand('browser-ide.openFolder', () => openFolderCommand())
+vscode.commands.registerCommand('browser-ide.reopenFolder', () => reopenFolderCommand())
+
+installTestHook()
+void promptReopenLastFolder()
 
 // 起動時にターミナルパネルを開く（既存ターミナルがある場合は何もしない）
 if (vscode.window.terminals.length === 0) {

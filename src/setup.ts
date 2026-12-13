@@ -52,7 +52,7 @@ import '@codingame/monaco-vscode-theme-defaults-default-extension'
 import '@codingame/monaco-vscode-theme-seti-default-extension'
 
 import { ShellTerminalBackend } from './terminal'
-import { WORKSPACE_DIR, WORKSPACE_FILE, registerSampleWorkspace } from './workspace'
+import { WORKSPACE_DIR, WORKSPACE_FILE, initWorkspace } from './workspace'
 
 // --- Workers ---
 // ?worker importでViteにバンドルさせる（new URL方式だと小さい再exportファイルが
@@ -81,8 +81,8 @@ window.MonacoEnvironment = {
   getWorkerOptions: () => ({ type: 'module' }) as WorkerOptions
 }
 
-// --- ワークスペース（オーバーレイFS） ---
-registerSampleWorkspace()
+// --- ワークスペース（ZenFS + オーバーレイFSプロバイダ） ---
+await initWorkspace()
 
 // --- ユーザー設定の初期値（テーマのちらつき防止のため初期化前に投入） ---
 await Promise.all([
@@ -91,7 +91,8 @@ await Promise.all([
       'workbench.colorTheme': 'Default Dark Modern',
       'workbench.iconTheme': 'vs-seti',
       'editor.fontSize': 14,
-      'terminal.integrated.fontSize': 13
+      'terminal.integrated.fontSize': 13,
+      'terminal.integrated.cwd': WORKSPACE_DIR
     })
   ),
   initUserKeybindings('[]')

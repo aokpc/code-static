@@ -7,7 +7,7 @@ import * as vscode from 'vscode'
 import { Shell } from './shell'
 import { shellFileSystem, WORKSPACE_DIR } from './workspace'
 
-const BANNER = 'browser-ide shell (Phase 1) — help でコマンド一覧\r\n'
+const BANNER = 'browser-ide shell — help でコマンド一覧（/workspace は永続化されます）\r\n'
 
 /** 行編集つきのシェルセッション。疑似ターミナルとTerminalBackendで共有する。 */
 class ShellSession {

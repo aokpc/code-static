@@ -45,9 +45,11 @@ Bへ移る場合も VFS/シェル/各Worker はそのまま流用できる。
 
 ZenFS（Node fs互換API）を中核にし、複数バックエンドをマウントする。
 
-- `/workspace` … OPFS または IndexedDB（永続化される既定ワークスペース）
-- `/mnt/local` … File System Access API（showDirectoryPicker）で開いた
-  Chromeの実フォルダ。ZenFSのWebAccessバックエンドでマウント。
+- `/workspace` … IndexedDB（永続化される既定ワークスペース。Phase 2で実装。
+  promises APIでトランザクション完了まで待てる耐久性の単純さと権限不要で選定。
+  OPFS同期アクセスはWorker専用でメインスレッドではasyncになるため見送り）
+- `/mnt/<名前>` … File System Access API（showDirectoryPicker）で開いた
+  Chromeの実フォルダ。ZenFSのWebAccessバックエンドでマウント（Phase 2で実装）。
   ミラー同期ではなく直接編集（edit-in-place）が基本。
   ハンドルはIndexedDBに保存し、次回はクリックで権限再付与。
   外部変更の検知はポーリング（FileSystemObserverは実験的）。
@@ -99,7 +101,7 @@ xterm.js + 自作シェル。プロセスは存在しないので
 1. 基盤: Vite + VSCode workbench（monaco-vscode-api）、オーバーレイFSで
    サンプルワークスペース表示・編集、疑似ターミナル + 最小シェル、
    GitHub Pages配信（coi-serviceworkerでcross-origin isolation後付け）
-2. 仮想FS: ZenFS(OPFS)への置換、フォルダを開く（File System Access）
+2. 仮想FS: ZenFS(IndexedDB)への置換、フォルダを開く（File System Access）【完了】
 3. 実行系: clang Worker化 + ./a.out、Pyodide python
 4. git: ローカル操作 → clone/push（公共CORSプロキシ経由）
 5. LSP: clangd.wasm、pyright

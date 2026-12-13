@@ -1,0 +1,468 @@
+// ZenFS を中核にした仮想FS。
+//
+// マウント構成:
+//   /            InMemory（ルート。workspace.code-workspace 等）
+//   /workspace   IndexedDB（永続化される既定ワークスペース）
+//   /tmp         InMemory
+//   /mnt/<name>  File System Access で開いた実フォルダ（WebAccess、直接編集）
+//
+// VSCode側はオーバーレイFSプロバイダ（優先度1）として登録し、
+// シェルも同じZenFSを共有する。どちらで変更しても onDidChangeFile を発火する。
+import { InMemory, configure, fs, resolveMountConfig } from '@zenfs/core'
+import { IndexedDB, WebAccess } from '@zenfs/dom'
+import {
+  FileChangeType,
+  FileSystemProviderCapabilities,
+  FileSystemProviderError,
+  FileSystemProviderErrorCode,
+  FileType,
+  registerFileSystemOverlay,
+  type IFileChange
+} from '@codingame/monaco-vscode-files-service-override'
+import * as vscode from 'vscode'
+import type { ShellFileSystem } from './shell'
+
+export const WORKSPACE_DIR = '/workspace'
+export const WORKSPACE_FILE = vscode.Uri.file('/workspace.code-workspace')
+
+const pfs = fs.promises
+
+// --- 変更イベント ---
+type ChangeListener = (changes: readonly IFileChange[]) => void
+const changeListeners = new Set<ChangeListener>()
+
+function fireChanges(changes: IFileChange[]): void {
+  for (const listener of changeListeners) listener(changes)
+}
+
+/** 自分（エディタ保存・シェル操作）による変更。ポーリングでの二重通知を抑える。 */
+const ownWrites = new Map<string, number>()
+function markOwnWrite(path: string): void {
+  ownWrites.set(path, Date.now())
+}
+
+function parentOf(path: string): string {
+  const i = path.lastIndexOf('/')
+  return i <= 0 ? '/' : path.slice(0, i)
+}
+
+/** 変更を通知する。親ディレクトリの更新も併せて通知してエクスプローラを再描画させる。 */
+export function notifyChange(path: string, type: FileChangeType): void {
+  markOwnWrite(path)
+  const changes: IFileChange[] = [{ type, resource: vscode.Uri.file(path) }]
+  if (path !== '/') {
+    changes.push({ type: FileChangeType.UPDATED, resource: vscode.Uri.file(parentOf(path)) })
+  }
+  fireChanges(changes)
+}
+
+// --- パス判定 ---
+/** このプロバイダが担当するパスか。担当外は FileNotFound を投げて既定プロバイダへ委ねる。 */
+function isHandled(path: string): boolean {
+  return (
+    path === '/' ||
+    path === '/workspace.code-workspace' ||
+    /^\/(workspace|tmp|mnt)(\/|$)/.test(path)
+  )
+}
+
+function toProviderError(e: unknown): FileSystemProviderError {
+  if (e instanceof FileSystemProviderError) return e
+  const code = (e as { code?: string })?.code
+  const message = e instanceof Error ? e.message : String(e)
+  switch (code) {
+    case 'ENOENT':
+      return FileSystemProviderError.create(message, FileSystemProviderErrorCode.FileNotFound)
+    case 'EEXIST':
+      return FileSystemProviderError.create(message, FileSystemProviderErrorCode.FileExists)
+    case 'ENOTDIR':
+      return FileSystemProviderError.create(message, FileSystemProviderErrorCode.FileNotADirectory)
+    case 'EISDIR':
+      return FileSystemProviderError.create(message, FileSystemProviderErrorCode.FileIsADirectory)
+    case 'EACCES':
+    case 'EPERM':
+      return FileSystemProviderError.create(message, FileSystemProviderErrorCode.NoPermissions)
+    default:
+      return FileSystemProviderError.create(message, FileSystemProviderErrorCode.Unknown)
+  }
+}
+
+function notHandled(path: string): FileSystemProviderError {
+  return FileSystemProviderError.create(
+    `not handled: ${path}`,
+    FileSystemProviderErrorCode.FileNotFound
+  )
+}
+
+interface ResourceLike {
+  path: string
+  fsPath?: string
+}
+
+function resourcePath(resource: ResourceLike): string {
+  return resource.fsPath ?? decodeURIComponent(resource.path)
+}
+
+// --- VSCode向けファイルシステムプロバイダ ---
+class ZenFSProvider {
+  capabilities =
+    FileSystemProviderCapabilities.FileReadWrite |
+    FileSystemProviderCapabilities.PathCaseSensitive
+
+  onDidChangeCapabilities = (): { dispose(): void } => ({ dispose() {} })
+
+  onDidChangeFile = (listener: ChangeListener): { dispose(): void } => {
+    changeListeners.add(listener)
+    return { dispose: () => changeListeners.delete(listener) }
+  }
+
+  watch(): { dispose(): void } {
+    // 外部変更は /mnt 配下のポーリングで検知する（startPolling）
+    return { dispose() {} }
+  }
+
+  async stat(resource: ResourceLike) {
+    const path = resourcePath(resource)
+    if (!isHandled(path)) throw notHandled(path)
+    try {
+      const st = await pfs.stat(path)
+      return {
+        type: st.isDirectory() ? FileType.Directory : FileType.File,
+        ctime: st.ctimeMs,
+        mtime: st.mtimeMs,
+        size: st.size
+      }
+    } catch (e) {
+      throw toProviderError(e)
+    }
+  }
+
+  async readdir(resource: ResourceLike): Promise<[string, FileType][]> {
+    const path = resourcePath(resource)
+    if (!isHandled(path)) throw notHandled(path)
+    try {
+      const entries = await pfs.readdir(path, { withFileTypes: true })
+      return entries.map((entry) => [
+        entry.name,
+        entry.isDirectory() ? FileType.Directory : FileType.File
+      ])
+    } catch (e) {
+      throw toProviderError(e)
+    }
+  }
+
+  async readFile(resource: ResourceLike): Promise<Uint8Array> {
+    const path = resourcePath(resource)
+    if (!isHandled(path)) throw notHandled(path)
+    try {
+      return new Uint8Array(await pfs.readFile(path))
+    } catch (e) {
+      throw toProviderError(e)
+    }
+  }
+
+  async writeFile(
+    resource: ResourceLike,
+    content: Uint8Array,
+    opts: { create: boolean; overwrite: boolean }
+  ): Promise<void> {
+    const path = resourcePath(resource)
+    if (!isHandled(path)) throw notHandled(path)
+    try {
+      const exists = await pathExists(path)
+      if (!exists && !opts.create) {
+        throw FileSystemProviderError.create(path, FileSystemProviderErrorCode.FileNotFound)
+      }
+      if (exists && !opts.overwrite) {
+        throw FileSystemProviderError.create(path, FileSystemProviderErrorCode.FileExists)
+      }
+      await pfs.writeFile(path, content)
+      notifyChange(path, exists ? FileChangeType.UPDATED : FileChangeType.ADDED)
+    } catch (e) {
+      throw toProviderError(e)
+    }
+  }
+
+  async mkdir(resource: ResourceLike): Promise<void> {
+    const path = resourcePath(resource)
+    if (!isHandled(path)) throw notHandled(path)
+    try {
+      const st = await pfs.stat(path).catch(() => null)
+      if (st != null) {
+        if (st.isDirectory()) return
+        throw FileSystemProviderError.create(path, FileSystemProviderErrorCode.FileExists)
+      }
+      await pfs.mkdir(path, { recursive: true })
+      notifyChange(path, FileChangeType.ADDED)
+    } catch (e) {
+      throw toProviderError(e)
+    }
+  }
+
+  async delete(resource: ResourceLike, opts: { recursive: boolean }): Promise<void> {
+    const path = resourcePath(resource)
+    if (!isHandled(path)) throw notHandled(path)
+    try {
+      await pfs.rm(path, { recursive: opts.recursive, force: false })
+      notifyChange(path, FileChangeType.DELETED)
+    } catch (e) {
+      throw toProviderError(e)
+    }
+  }
+
+  async rename(
+    from: ResourceLike,
+    to: ResourceLike,
+    opts: { overwrite: boolean }
+  ): Promise<void> {
+    const fromPath = resourcePath(from)
+    const toPath = resourcePath(to)
+    if (!isHandled(fromPath) || !isHandled(toPath)) throw notHandled(fromPath)
+    try {
+      if (!opts.overwrite && (await pathExists(toPath))) {
+        throw FileSystemProviderError.create(toPath, FileSystemProviderErrorCode.FileExists)
+      }
+      await movePath(fromPath, toPath)
+      notifyChange(fromPath, FileChangeType.DELETED)
+      notifyChange(toPath, FileChangeType.ADDED)
+    } catch (e) {
+      throw toProviderError(e)
+    }
+  }
+}
+
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await pfs.stat(path)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** マウントを跨ぐ移動にも対応する（rename失敗時はコピー+削除）。 */
+export async function movePath(from: string, to: string): Promise<void> {
+  try {
+    await pfs.rename(from, to)
+  } catch {
+    await copyPath(from, to)
+    await pfs.rm(from, { recursive: true, force: true })
+  }
+}
+
+export async function copyPath(from: string, to: string): Promise<void> {
+  const st = await pfs.stat(from)
+  if (st.isDirectory()) {
+    await pfs.mkdir(to, { recursive: true })
+    for (const name of await pfs.readdir(from)) {
+      await copyPath(`${from}/${name}`, `${to}/${name}`)
+    }
+  } else {
+    await pfs.writeFile(to, await pfs.readFile(from))
+  }
+}
+
+// --- 初期化 ---
+let initialized = false
+
+export async function initVfs(sampleFiles: Record<string, string>): Promise<void> {
+  if (initialized) return
+  initialized = true
+  await configure({
+    mounts: {
+      [WORKSPACE_DIR]: { backend: IndexedDB, storeName: 'browser-ide-workspace' },
+      '/tmp': InMemory,
+      '/mnt': InMemory
+    }
+  })
+  // サンプルは /workspace が空のときだけ投入（編集内容をリロードで上書きしない）
+  const existing = await pfs.readdir(WORKSPACE_DIR)
+  if (existing.length === 0) {
+    for (const [name, content] of Object.entries(sampleFiles)) {
+      await pfs.writeFile(`${WORKSPACE_DIR}/${name}`, content)
+    }
+  }
+  await pfs.writeFile(
+    '/workspace.code-workspace',
+    JSON.stringify({ folders: [{ path: WORKSPACE_DIR }] }, null, 2)
+  )
+  registerFileSystemOverlay(
+    1,
+    new ZenFSProvider() as Parameters<typeof registerFileSystemOverlay>[1]
+  )
+}
+
+// --- シェル用FSアダプタ（同じZenFSを共有） ---
+export const shellFileSystem: ShellFileSystem = {
+  async list(dir) {
+    const entries = await pfs.readdir(dir, { withFileTypes: true })
+    return entries.map((entry) => ({ name: entry.name, directory: entry.isDirectory() }))
+  },
+  async read(path) {
+    return new TextDecoder().decode(await pfs.readFile(path))
+  },
+  async write(path, content, append) {
+    const exists = await pathExists(path)
+    if (append) await pfs.appendFile(path, content)
+    else await pfs.writeFile(path, content)
+    notifyChange(path, exists ? FileChangeType.UPDATED : FileChangeType.ADDED)
+  },
+  async mkdir(path, recursive) {
+    await pfs.mkdir(path, { recursive })
+    notifyChange(path, FileChangeType.ADDED)
+  },
+  async remove(path, recursive) {
+    await pfs.rm(path, { recursive, force: false })
+    notifyChange(path, FileChangeType.DELETED)
+  },
+  async copy(from, to) {
+    await copyPath(from, to)
+    notifyChange(to, FileChangeType.ADDED)
+  },
+  async move(from, to) {
+    await movePath(from, to)
+    notifyChange(from, FileChangeType.DELETED)
+    notifyChange(to, FileChangeType.ADDED)
+  },
+  async stat(path) {
+    try {
+      const st = await pfs.stat(path)
+      return { directory: st.isDirectory(), size: st.size, mtime: st.mtimeMs }
+    } catch {
+      return null
+    }
+  },
+  async touch(path) {
+    if (await pathExists(path)) {
+      const now = new Date()
+      await pfs.utimes(path, now, now).catch(() => {})
+      notifyChange(path, FileChangeType.UPDATED)
+    } else {
+      await pfs.writeFile(path, '')
+      notifyChange(path, FileChangeType.ADDED)
+    }
+  }
+}
+
+// --- 実フォルダのマウント ---
+const mounts = new Map<string, FileSystemDirectoryHandle>()
+
+export function mountedFolders(): string[] {
+  return [...mounts.keys()]
+}
+
+/**
+ * ディレクトリハンドルを /mnt/<name> にマウントする。
+ * 同名が既にあれば連番を付ける。マウント先パスを返す。
+ */
+export async function mountDirectoryHandle(
+  handle: FileSystemDirectoryHandle,
+  name: string
+): Promise<string> {
+  const base = name.replace(/[\\/:*?"<>|]/g, '_') || 'folder'
+  let mountPoint = `/mnt/${base}`
+  for (let i = 2; mounts.has(mountPoint); i++) {
+    mountPoint = `/mnt/${base}-${i}`
+  }
+  await pfs.mkdir(mountPoint, { recursive: true })
+  const filesystem = await resolveMountConfig({ backend: WebAccess, handle })
+  fs.mount(mountPoint, filesystem)
+  mounts.set(mountPoint, handle)
+  await refreshSnapshot(mountPoint)
+  startPolling()
+  notifyChange(mountPoint, FileChangeType.ADDED)
+  return mountPoint
+}
+
+// --- 外部変更のポーリング（/mnt 配下のみ、3秒間隔） ---
+const POLL_INTERVAL_MS = 3000
+const POLL_MAX_ENTRIES = 5000
+const POLL_EXCLUDE = new Set(['.git', 'node_modules'])
+const snapshot = new Map<string, string>() // path -> `${mtime}:${size}`
+let polling = false
+
+async function walkMount(
+  dir: string,
+  out: Map<string, string>,
+  budget: { remaining: number }
+): Promise<void> {
+  let entries
+  try {
+    entries = await pfs.readdir(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const entry of entries) {
+    if (budget.remaining-- <= 0) return
+    if (POLL_EXCLUDE.has(entry.name)) continue
+    const path = `${dir}/${entry.name}`
+    try {
+      const st = await pfs.stat(path)
+      out.set(path, `${st.mtimeMs}:${st.size}:${entry.isDirectory() ? 'd' : 'f'}`)
+      if (entry.isDirectory()) await walkMount(path, out, budget)
+    } catch {
+      // 走査中に消えた等は無視
+    }
+  }
+}
+
+async function refreshSnapshot(mountPoint: string): Promise<void> {
+  const current = new Map<string, string>()
+  await walkMount(mountPoint, current, { remaining: POLL_MAX_ENTRIES })
+  for (const path of [...snapshot.keys()]) {
+    if (path === mountPoint || path.startsWith(`${mountPoint}/`)) snapshot.delete(path)
+  }
+  for (const [path, sig] of current) snapshot.set(path, sig)
+}
+
+function startPolling(): void {
+  if (polling) return
+  polling = true
+  setInterval(() => {
+    void pollOnce()
+  }, POLL_INTERVAL_MS)
+}
+
+async function pollOnce(): Promise<void> {
+  const now = Date.now()
+  for (const mountPoint of mounts.keys()) {
+    const current = new Map<string, string>()
+    await walkMount(mountPoint, current, { remaining: POLL_MAX_ENTRIES })
+    const changes: IFileChange[] = []
+    const seen = new Set<string>()
+    for (const [path, sig] of current) {
+      seen.add(path)
+      const before = snapshot.get(path)
+      if (before === sig) continue
+      snapshot.set(path, sig)
+      // 自分の書き込み直後は通知済みなので二重通知しない
+      const ownAt = ownWrites.get(path)
+      if (ownAt != null && now - ownAt < POLL_INTERVAL_MS * 2) continue
+      changes.push({
+        type: before == null ? FileChangeType.ADDED : FileChangeType.UPDATED,
+        resource: vscode.Uri.file(path)
+      })
+    }
+    for (const path of [...snapshot.keys()]) {
+      if (!path.startsWith(`${mountPoint}/`) || seen.has(path)) continue
+      snapshot.delete(path)
+      const ownAt = ownWrites.get(path)
+      if (ownAt != null && now - ownAt < POLL_INTERVAL_MS * 2) continue
+      changes.push({ type: FileChangeType.DELETED, resource: vscode.Uri.file(path) })
+    }
+    if (changes.length > 0) {
+      changes.push({
+        type: FileChangeType.UPDATED,
+        resource: vscode.Uri.file(mountPoint)
+      })
+      fireChanges(changes)
+    }
+  }
+  // 古い ownWrites を掃除
+  for (const [path, at] of ownWrites) {
+    if (now - at > POLL_INTERVAL_MS * 4) ownWrites.delete(path)
+  }
+}
+
+/** テスト・デバッグ用にZenFSのpromises APIを公開する。 */
+export const zenfsPromises = pfs
