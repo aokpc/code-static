@@ -46,7 +46,13 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 - シェル（疑似ターミナル「Browser IDE Shell」）:
   help / echo / printf / ls [-la] / cat / pwd / cd / mkdir [-p] / touch / rm [-rf] /
   cp [-r] / mv / grep / wc / head / tail / env / export / clear / whoami / date、
-  パイプ `|`、リダイレクト `>` `>>` `<` `2>`、`&&` `||` `;`、`$?`、履歴・行編集つき
+  パイプ `|`、リダイレクト `>` `>>` `<` `2>`、`&&` `||` `;`、`$?`。
+  行編集は←→/Home/End/Delete、Ctrl+A/E/K/U/W、Alt+B/F/D、↑↓履歴
+  （打ちかけ行の復帰つき）、日本語等の全角文字対応。
+  色付け: プロンプト、lsのファイル種別、grepのマッチ、エラー、help見出し、
+  入力行のシンタックスハイライト（既知コマンド緑・未知赤・文字列黄・演算子シアン）。
+  パイプ/リダイレクト先には色コードを出さない。無効化はNO_COLOR環境変数か
+  設定 browser-ide.shell.color（auto/always/never）
 - C実行: `clang main.c -o a.out && ./a.out`。YoWASP clang 22.0.0-git20695-13 を
   専用WorkerでjsDelivr CDNから遅延ロード（初回約23MB、進捗表示、以後キャッシュ）。
   cwd配下を仮想FSツリーへ変換してコンパイルし、生成物をZenFSへ書き戻す。
@@ -67,7 +73,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   外部変更は3秒間隔ポーリング（.git / node_modules 除外、最大5000件）で検知
 - LSP（言語サーバもWorker内のみ、対象ファイルを開いたときに遅延起動）:
   - C/C++: clangd 23.1.5（@decompme/clangd-wasm-core-small、LLVMライセンス）。
-    診断・補完・hover・定義ジャンプ・シグネチャヘルプ。
+    診断・補完・hover・定義ジャンプ・シグネチャヘルプ・セマンティックハイライト。
     clangd.wasm 61.6MB（gzip約17MB）はunpkgから、sysrootヘッダ
     （YoWASP clangのllvm-resources.tar、gzip約4.3MB）はjsDelivrから遅延ロードし、
     distには同梱しない。既定フラグはwasm32-wasip1前提
@@ -76,7 +82,9 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     compile_commands.jsonが無いルートには既定フラグで生成してclangd内FSにだけ置き、
     既存のcompile_commands.json / .clangd は尊重する
   - Python: basedpyright 1.40.2（browser-basedpyright、MIT、typeshed同梱）。
-    診断・補完・hover・定義ジャンプ。worker 18.0MB（gzip約3.2MB）を
+    診断・補完・hover・定義ジャンプ・セマンティックハイライト
+    （変数・引数・関数・クラス等の色分け。TextMate文法は通常の変数参照に
+    スコープを付けないため、これが無いと変数が既定色=白になる）。worker 18.0MB（gzip約3.2MB）を
     jsDelivrから遅延ロード。型チェックはstandard、Python 3.14想定
   - 接続は自前の最小LSPクライアント + VSCode APIプロバイダ橋渡し
     （vscode-languageclient / monaco-languageclient は使わない）。

@@ -121,7 +121,10 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   'files.autoSave': 'off',
   'files.eol': '\n',
   'terminal.integrated.fontSize': 13,
-  'terminal.integrated.cwd': WORKSPACE_DIR
+  'terminal.integrated.cwd': WORKSPACE_DIR,
+  // セマンティックハイライト（LSPの変数・関数等の色分け）を常時有効化。
+  // 既定のconfiguredByThemeだとDark Modernで効かず、Pythonの変数が白くなる
+  'editor.semanticHighlighting.enabled': true
 }
 // ユーザーデータ（settings.json / インストール済み拡張のextensions.json等）を
 // IndexedDBへ永続化する。これを呼ばないとvscode-userdata:がInMemoryのままで、

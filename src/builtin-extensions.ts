@@ -149,7 +149,19 @@ const shellExtension: BuiltinExtension = {
       commands: [
         { command: 'browser-ide.openShell', title: 'Browser IDE: シェルを開く' }
       ],
-      keybindings: [{ command: 'browser-ide.openShell', key: 'ctrl+alt+t' }]
+      keybindings: [{ command: 'browser-ide.openShell', key: 'ctrl+alt+t' }],
+      configuration: {
+        title: 'Browser IDE Shell',
+        properties: {
+          'browser-ide.shell.color': {
+            type: 'string',
+            enum: ['auto', 'always', 'never'],
+            default: 'auto',
+            description:
+              'シェルの色付け。auto=ターミナル直結時のみ（NO_COLOR環境変数で無効化）、always=NO_COLORを無視、never=無効。パイプ・リダイレクト先には常に色コードを出しません'
+          }
+        }
+      }
       // 注: contributes.terminal.profiles を書くと拡張自体が無効判定される
       // （検証済み）。プロファイルはAPI登録のみで提供する
     }

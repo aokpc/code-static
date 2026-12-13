@@ -3,7 +3,13 @@
 // clangd / Pyright はそれぞれ独立した内蔵拡張から registerLspServer で登録する。
 import * as vscode from 'vscode'
 import { onVfsChange } from '../vfs'
-import { LspSession, isSupportedDocument, type LspServerDefinition } from './bridge'
+import {
+  LspSession,
+  SEMANTIC_TOKEN_MODIFIERS,
+  SEMANTIC_TOKEN_TYPES,
+  isSupportedDocument,
+  type LspServerDefinition
+} from './bridge'
 
 export { clangdDefinition } from './clangd'
 export { pyrightDefinition } from './pyright'
@@ -92,6 +98,19 @@ export function registerLspServer(
         return session.hover(document, position)
       }
     }),
+    api.languages.registerDocumentSemanticTokensProvider(
+      selector,
+      {
+        onDidChangeSemanticTokens: session.onDidChangeSemanticTokens,
+        provideDocumentSemanticTokens: (document) => {
+          if (!isEnabled(definition) || !isSupportedDocument(definition, document)) {
+            return null
+          }
+          return session.semanticTokens(document)
+        }
+      },
+      new api.SemanticTokensLegend(SEMANTIC_TOKEN_TYPES, SEMANTIC_TOKEN_MODIFIERS)
+    ),
     api.languages.registerDefinitionProvider(selector, {
       provideDefinition: (document, position) => {
         if (!isEnabled(definition) || !isSupportedDocument(definition, document)) {

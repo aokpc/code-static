@@ -7,9 +7,51 @@ import * as vscode from 'vscode'
 import {
   Shell,
   dispatchExternalCommand,
+  highlightShellLine,
   type RunningProcess,
+  type ShellColorMode,
   type ShellIO
 } from './shell'
+
+/** 文字の表示幅（東アジア全角=2、それ以外=1。結合文字は0）。 */
+function charWidth(cp: number): number {
+  if (cp === 0) return 0
+  if (cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) || // Hangul Jamo
+    (cp >= 0x2e80 && cp <= 0xa4cf) || // CJK部首・漢字・かな等
+    (cp >= 0xac00 && cp <= 0xd7a3) || // Hangul音節
+    (cp >= 0xf900 && cp <= 0xfaff) || // CJK互換漢字
+    (cp >= 0xfe30 && cp <= 0xfe6f) || // CJK互換形
+    (cp >= 0xff00 && cp <= 0xff60) || // 全角形
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1f9ff) || // 絵文字
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  ) {
+    return 2
+  }
+  if (cp >= 0x300 && cp <= 0x36f) return 0 // 結合ダイアクリティカル
+  return 1
+}
+
+function displayWidth(text: string): number {
+  let width = 0
+  for (const ch of text) width += charWidth(ch.codePointAt(0) ?? 0)
+  return width
+}
+
+/** カーソルを1コードポイント分動かす先のindex。 */
+function stepIndex(text: string, index: number, delta: 1 | -1): number {
+  if (delta > 0) {
+    if (index >= text.length) return text.length
+    const cp = text.codePointAt(index) ?? 0
+    return index + (cp > 0xffff ? 2 : 1)
+  }
+  if (index <= 0) return 0
+  const prev = text.charCodeAt(index - 1)
+  // サロゲートペアの下位なら2つ戻る
+  return prev >= 0xdc00 && prev <= 0xdfff && index >= 2 ? index - 2 : index - 1
+}
 import { shellFileSystem, WORKSPACE_DIR } from './workspace'
 
 /**
@@ -37,13 +79,18 @@ export function disposeAllShellSessions(): void {
 class ShellSession {
   private shell = new Shell(shellFileSystem, dispatchExternalCommand)
   private line = ''
+  /** line内のカーソル位置（文字列index） */
+  private cursor = 0
   private history: string[] = []
   private historyIndex = -1
+  /** 履歴を遡る前の打ちかけ行（↓で戻る用） */
+  private historyStash = ''
   private running = false
   /** 実行中プロセス（clang/python/wasm等）。入力行とCtrl+C/Dを届ける。 */
   private process: RunningProcess | null = null
   /** 実行中プロセスへの入力行バッファ（cooked mode相当） */
   private stdinLine = ''
+  private stdinCursor = 0
   /** 組み込みコマンドのreadLine待ち */
   private pendingReadLine: {
     resolve: (line: string | null) => void
@@ -59,7 +106,25 @@ class ShellSession {
   }
 
   start(): void {
+    this.applyColorSetting()
     this.write(BANNER + this.shell.prompt())
+  }
+
+  /** 設定 browser-ide.shell.color をシェルへ反映する。 */
+  private applyColorSetting(): void {
+    let mode = 'auto'
+    try {
+      // 既定ターミナルはworkbench初期化中に作られることがあり、
+      // その時点ではvscode APIがまだ使えない（既定値で進める）
+      mode = vscode.workspace
+        .getConfiguration('browser-ide.shell')
+        .get<string>('color', 'auto')
+    } catch {
+      mode = 'auto'
+    }
+    this.shell.colorMode = (
+      mode === 'always' || mode === 'never' ? mode : 'auto'
+    ) as ShellColorMode
   }
 
   /** 拡張無効化時の後始末: 実行中プロセスを割り込み、入力待ちを解放する。 */
@@ -80,41 +145,236 @@ class ShellSession {
     while (i < data.length) {
       const c = data[i]
       if (c === '\x1b') {
-        // エスケープシーケンス（上下キーで履歴。実行中は無視）
-        const seq = data.slice(i, i + 3)
-        if (!this.running) {
-          if (seq === '\x1b[A') this.recallHistory(1)
-          else if (seq === '\x1b[B') this.recallHistory(-1)
-        }
-        i += seq.length
+        i += this.inputEscape(data.slice(i))
         continue
       }
-      i++
-      if (this.running) this.inputWhileRunning(c)
-      else this.inputWhileIdle(c)
+      const cp = data.codePointAt(i) ?? 0
+      const ch = String.fromCodePoint(cp)
+      i += ch.length
+      if (this.running) this.inputWhileRunning(ch)
+      else this.inputWhileIdle(ch)
     }
+  }
+
+  /** エスケープシーケンスを処理し、消費した長さを返す。 */
+  private inputEscape(rest: string): number {
+    // CSI: ESC [ params final(@-~)
+    if (rest[1] === '[') {
+      let j = 2
+      while (j < rest.length && !(rest[j] >= '@' && rest[j] <= '~')) j++
+      if (j >= rest.length) return rest.length
+      const params = rest.slice(2, j)
+      const final = rest[j]
+      this.handleCsi(params, final)
+      return j + 1
+    }
+    // SS3: ESC O X（矢印・Home/Endの別形式）
+    if (rest[1] === 'O' && rest.length >= 3) {
+      this.handleCsi('', rest[2])
+      return 3
+    }
+    // Alt+キー
+    if (rest.length >= 2) {
+      const key = rest[1]
+      if (!this.running) {
+        if (key === 'b') this.moveWord(-1)
+        else if (key === 'f') this.moveWord(1)
+        else if (key === 'd') this.killWordForward()
+        else if (key === '\x7f') this.killWordBackward()
+      }
+      return 2
+    }
+    return 1
+  }
+
+  private handleCsi(params: string, final: string): void {
+    const parts = params.split(';').map((n) => Number.parseInt(n, 10) || 0)
+    const modifier = parts[1] ?? 0
+    const ctrl = modifier >= 5 // 5=Ctrl, 6=Shift+Ctrl, 7=Alt+Ctrl, 8=全部
+    if (this.running) {
+      // 実行中はstdin行の左右移動とDeleteだけ受ける（履歴は無効）
+      if (final === 'D') this.moveStdinCursor(-1)
+      else if (final === 'C') this.moveStdinCursor(1)
+      else if (final === 'H') this.moveStdinCursorTo(0)
+      else if (final === 'F') this.moveStdinCursorTo(this.stdinLine.length)
+      else if (final === '~' && parts[0] === 3) this.deleteStdinChar()
+      return
+    }
+    switch (final) {
+      case 'A':
+        this.recallHistory(1)
+        break
+      case 'B':
+        this.recallHistory(-1)
+        break
+      case 'C':
+        if (ctrl) this.moveWord(1)
+        else this.moveCursor(1)
+        break
+      case 'D':
+        if (ctrl) this.moveWord(-1)
+        else this.moveCursor(-1)
+        break
+      case 'H':
+        this.moveCursorTo(0)
+        break
+      case 'F':
+        this.moveCursorTo(this.line.length)
+        break
+      case '~':
+        if (parts[0] === 1 || parts[0] === 7) this.moveCursorTo(0)
+        else if (parts[0] === 4 || parts[0] === 8) this.moveCursorTo(this.line.length)
+        else if (parts[0] === 3) this.deleteChar()
+        break
+      default:
+        break
+    }
+  }
+
+  /** プロンプト＋ハイライト済み入力行を再描画し、カーソル位置へ戻す。 */
+  private redrawLine(): void {
+    const rendered = this.shell.colorEnabled()
+      ? highlightShellLine(this.line, (name) => this.shell.isExternalCommand(name))
+      : this.line
+    let out = '\r\x1b[K' + this.shell.prompt() + rendered
+    if (this.cursor < this.line.length) {
+      const col =
+        displayWidth(this.shell.promptPlain()) +
+        displayWidth(this.line.slice(0, this.cursor))
+      out += `\r\x1b[${col}C`
+    }
+    this.write(out)
+  }
+
+  private moveCursor(delta: 1 | -1): void {
+    this.cursor = stepIndex(this.line, this.cursor, delta)
+    this.redrawLine()
+  }
+
+  private moveCursorTo(index: number): void {
+    this.cursor = Math.max(0, Math.min(this.line.length, index))
+    this.redrawLine()
+  }
+
+  private moveWord(delta: 1 | -1): void {
+    let i = this.cursor
+    if (delta < 0) {
+      while (i > 0 && /\s/.test(this.line[i - 1])) i--
+      while (i > 0 && !/\s/.test(this.line[i - 1])) i--
+    } else {
+      while (i < this.line.length && /\s/.test(this.line[i])) i++
+      while (i < this.line.length && !/\s/.test(this.line[i])) i++
+    }
+    this.moveCursorTo(i)
+  }
+
+  private deleteChar(): void {
+    if (this.cursor >= this.line.length) return
+    const next = stepIndex(this.line, this.cursor, 1)
+    this.line = this.line.slice(0, this.cursor) + this.line.slice(next)
+    this.redrawLine()
+  }
+
+  private killWordBackward(): void {
+    const before = this.cursor
+    let i = this.cursor
+    while (i > 0 && /\s/.test(this.line[i - 1])) i--
+    while (i > 0 && !/\s/.test(this.line[i - 1])) i--
+    this.line = this.line.slice(0, i) + this.line.slice(before)
+    this.cursor = i
+    this.redrawLine()
+  }
+
+  private killWordForward(): void {
+    let i = this.cursor
+    while (i < this.line.length && /\s/.test(this.line[i])) i++
+    while (i < this.line.length && !/\s/.test(this.line[i])) i++
+    this.line = this.line.slice(0, this.cursor) + this.line.slice(i)
+    this.redrawLine()
   }
 
   private inputWhileIdle(c: string): void {
     if (c === '\r' || c === '\n') {
+      this.cursor = this.line.length
+      this.redrawLine()
       this.write('\r\n')
       void this.runLine()
     } else if (c === '\x7f' || c === '\b') {
-      if (this.line.length > 0) {
-        this.line = this.line.slice(0, -1)
-        this.write('\b \b')
+      if (this.cursor > 0) {
+        const prev = stepIndex(this.line, this.cursor, -1)
+        this.line = this.line.slice(0, prev) + this.line.slice(this.cursor)
+        this.cursor = prev
+        this.redrawLine()
       }
     } else if (c === '\x03') {
       // Ctrl+C
       this.line = ''
+      this.cursor = 0
+      this.historyIndex = -1
       this.write('^C\r\n' + this.shell.prompt())
+    } else if (c === '\x01') {
+      this.moveCursorTo(0) // Ctrl+A
+    } else if (c === '\x05') {
+      this.moveCursorTo(this.line.length) // Ctrl+E
+    } else if (c === '\x0b') {
+      // Ctrl+K: カーソル以降を削除
+      this.line = this.line.slice(0, this.cursor)
+      this.redrawLine()
+    } else if (c === '\x15') {
+      // Ctrl+U: 行全体を削除
+      this.line = ''
+      this.cursor = 0
+      this.redrawLine()
+    } else if (c === '\x17') {
+      this.killWordBackward() // Ctrl+W
+    } else if (c === '\x04') {
+      // Ctrl+D: 行があればカーソル位置の文字を削除、空なら何もしない
+      this.deleteChar()
     } else if (c === '\x0c') {
       // Ctrl+L
-      this.write('\x1b[2J\x1b[H' + this.shell.prompt() + this.line)
+      this.write('\x1b[2J\x1b[H')
+      this.redrawLine()
     } else if (c >= ' ') {
-      this.line += c
-      this.write(c)
+      this.line =
+        this.line.slice(0, this.cursor) + c + this.line.slice(this.cursor)
+      this.cursor += c.length
+      this.redrawLine()
     }
+  }
+
+  /** 実行中stdin行のカーソル移動（増分描画）。 */
+  private moveStdinCursor(delta: 1 | -1): void {
+    const next = stepIndex(this.stdinLine, this.stdinCursor, delta)
+    if (next === this.stdinCursor) return
+    const moved =
+      delta < 0
+        ? this.stdinLine.slice(next, this.stdinCursor)
+        : this.stdinLine.slice(this.stdinCursor, next)
+    const width = displayWidth(moved)
+    if (width > 0) this.write(delta < 0 ? `\x1b[${width}D` : `\x1b[${width}C`)
+    this.stdinCursor = next
+  }
+
+  private moveStdinCursorTo(index: number): void {
+    const target = Math.max(0, Math.min(this.stdinLine.length, index))
+    while (this.stdinCursor < target) this.moveStdinCursor(1)
+    while (this.stdinCursor > target) this.moveStdinCursor(-1)
+  }
+
+  /** カーソル以降を再描画してカーソル位置へ戻す（stdin行用）。 */
+  private redrawStdinSuffix(): void {
+    const suffix = this.stdinLine.slice(this.stdinCursor)
+    this.write(suffix + ' \x1b[K')
+    const back = displayWidth(suffix) + 1
+    this.write(`\x1b[${back}D`)
+  }
+
+  private deleteStdinChar(): void {
+    if (this.stdinCursor >= this.stdinLine.length) return
+    const next = stepIndex(this.stdinLine, this.stdinCursor, 1)
+    this.stdinLine =
+      this.stdinLine.slice(0, this.stdinCursor) + this.stdinLine.slice(next)
+    this.redrawStdinSuffix()
   }
 
   /** 実行中: 入力行をプロセスへ、Ctrl+Cは割り込み、Ctrl+DはEOF。 */
@@ -123,6 +383,7 @@ class ShellSession {
       // Ctrl+C
       this.write('^C\r\n')
       this.stdinLine = ''
+      this.stdinCursor = 0
       if (this.pendingReadLine != null) {
         const pending = this.pendingReadLine
         this.pendingReadLine = null
@@ -147,30 +408,65 @@ class ShellSession {
       return
     }
     if (c === '\r' || c === '\n') {
+      this.moveStdinCursorTo(this.stdinLine.length)
       this.write('\r\n')
       this.deliverStdinLine(true)
       return
     }
     if (c === '\x7f' || c === '\b') {
-      if (this.stdinLine.length > 0) {
-        this.stdinLine = this.stdinLine.slice(0, -1)
-        this.write('\b \b')
+      if (this.stdinCursor > 0) {
+        const prev = stepIndex(this.stdinLine, this.stdinCursor, -1)
+        const width = displayWidth(this.stdinLine.slice(prev, this.stdinCursor))
+        this.stdinLine =
+          this.stdinLine.slice(0, prev) + this.stdinLine.slice(this.stdinCursor)
+        this.stdinCursor = prev
+        if (width > 0) this.write(`\x1b[${width}D`)
+        this.redrawStdinSuffix()
       }
       return
     }
+    if (c === '\x01') return this.moveStdinCursorTo(0)
+    if (c === '\x05') return this.moveStdinCursorTo(this.stdinLine.length)
+    if (c === '\x0b') {
+      // Ctrl+K
+      this.stdinLine = this.stdinLine.slice(0, this.stdinCursor)
+      this.write('\x1b[K')
+      return
+    }
+    if (c === '\x15') {
+      // Ctrl+U
+      this.moveStdinCursorTo(0)
+      this.stdinLine = ''
+      this.stdinCursor = 0
+      this.write('\x1b[K')
+      return
+    }
     if (c === '\x0c') {
-      this.write('\x1b[2J\x1b[H')
+      this.write('\x1b[2J\x1b[H' + this.stdinLine)
+      const back = displayWidth(this.stdinLine.slice(this.stdinCursor))
+      if (back > 0) this.write(`\x1b[${back}D`)
       return
     }
     if (c >= ' ' || c === '\t') {
-      this.stdinLine += c
+      this.stdinLine =
+        this.stdinLine.slice(0, this.stdinCursor) +
+        c +
+        this.stdinLine.slice(this.stdinCursor)
+      this.stdinCursor += c.length
       this.write(c)
+      const suffix = this.stdinLine.slice(this.stdinCursor)
+      if (suffix !== '') {
+        this.write(suffix)
+        const back = displayWidth(suffix)
+        if (back > 0) this.write(`\x1b[${back}D`)
+      }
     }
   }
 
   private deliverStdinLine(withNewline: boolean): void {
     const line = this.stdinLine
     this.stdinLine = ''
+    this.stdinCursor = 0
     if (this.pendingReadLine != null) {
       const pending = this.pendingReadLine
       this.pendingReadLine = null
@@ -184,22 +480,26 @@ class ShellSession {
 
   private recallHistory(delta: number): void {
     if (this.history.length === 0) return
+    if (this.historyIndex === -1 && delta > 0) this.historyStash = this.line
     this.historyIndex = Math.min(
       this.history.length - 1,
       Math.max(-1, this.historyIndex + delta)
     )
-    const next =
+    this.line =
       this.historyIndex === -1
-        ? ''
+        ? this.historyStash
         : this.history[this.history.length - 1 - this.historyIndex]
-    this.write('\r\x1b[K' + this.shell.prompt() + next)
-    this.line = next
+    this.cursor = this.line.length
+    this.redrawLine()
   }
 
   private async runLine(): Promise<void> {
     const line = this.line
     this.line = ''
+    this.cursor = 0
     this.historyIndex = -1
+    this.historyStash = ''
+    this.applyColorSetting()
     if (line.trim() !== '') this.history.push(line)
     this.running = true
     const io: ShellIO = {
@@ -240,10 +540,12 @@ class ShellSession {
         const command = first.replace(/\n$/, '')
         // 入力時にエコー済みなので再表示しない
         this.line = command
+        this.cursor = command.length
         void this.runLine()
       } else if (ahead !== '') {
         this.line = ahead
-        this.write(ahead)
+        this.cursor = ahead.length
+        this.redrawLine()
       }
     }
   }

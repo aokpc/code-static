@@ -51,9 +51,118 @@ export interface ExternalContext {
   env: Record<string, string>
   /** terminal=対話入力（attachProcessで受ける）、bytes=パイプ/リダイレクトの確定入力 */
   stdin: { kind: 'terminal' } | { kind: 'bytes'; data: Uint8Array }
+  /** 標準出力がターミナル直結で色付けしてよいか（パイプ/リダイレクト時はfalse） */
+  color: boolean
   write(text: string): void
   writeErr(text: string): void
   attachProcess(proc: RunningProcess | null): void
+}
+
+/** 色付けモード。auto=ttyのみ、always=ttyならNO_COLORも無視、never=無効。 */
+export type ShellColorMode = 'auto' | 'always' | 'never'
+
+const ANSI = {
+  reset: '\x1b[0m',
+  bold: '\x1b[1m',
+  dim: '\x1b[2m',
+  red: '\x1b[31m',
+  green: '\x1b[32m',
+  yellow: '\x1b[33m',
+  blue: '\x1b[34m',
+  magenta: '\x1b[35m',
+  cyan: '\x1b[36m',
+  boldRed: '\x1b[1;31m',
+  boldGreen: '\x1b[1;32m',
+  boldBlue: '\x1b[1;34m',
+  boldMagenta: '\x1b[1;35m',
+  boldCyan: '\x1b[1;36m'
+} as const
+
+function paint(enabled: boolean, code: string, text: string): string {
+  return enabled ? `${code}${text}${ANSI.reset}` : text
+}
+
+/** lsのファイル名色（LS_COLORS相当の常識的配色）。 */
+function lsColorCode(entry: ShellFileEntry): string | null {
+  if (entry.directory) return ANSI.boldBlue
+  const name = entry.name.toLowerCase()
+  if (/\.(tar|tgz|gz|bz2|xz|zip|7z|rar|zst)$/.test(name)) return ANSI.boldRed
+  if (/\.(png|jpe?g|gif|webp|svg|ico|bmp)$/.test(name)) return ANSI.boldMagenta
+  if (/\.(mp3|wav|ogg|flac|mp4|webm|mov)$/.test(name)) return ANSI.cyan
+  if (/\.(wasm|sh|bash|out|exe|com|bat)$/.test(name) || name === 'a.out') {
+    return ANSI.boldGreen
+  }
+  if (/\.(md|txt|log)$/.test(name)) return null
+  return null
+}
+
+const BUILTIN_COMMANDS = new Set([
+  'help', 'echo', 'printf', 'pwd', 'whoami', 'date', 'true', 'false',
+  'clear', 'env', 'export', 'ls', 'cat', 'grep', 'wc', 'head', 'tail',
+  'cd', 'mkdir', 'touch', 'rm', 'cp', 'mv'
+])
+
+/** 入力行のシンタックスハイライト（ターミナル表示用。元の行は変えない）。 */
+export function highlightShellLine(line: string, knownExternal: (name: string) => boolean): string {
+  let out = ''
+  let i = 0
+  let commandPosition = true
+  while (i < line.length) {
+    const c = line[i]
+    if (c === ' ' || c === '\t') {
+      out += c
+      i++
+      continue
+    }
+    // 演算子
+    const op = ['&&', '||', '>>', '2>>', '2>', '|', '>', '<', ';'].find((o) =>
+      line.startsWith(o, i)
+    )
+    if (op != null) {
+      out += paint(true, ANSI.boldCyan, op)
+      i += op.length
+      commandPosition = op !== '>' && op !== '>>' && op !== '<' && op !== '2>' && op !== '2>>'
+      continue
+    }
+    // クォート文字列
+    if (c === '"' || c === "'") {
+      const end = line.indexOf(c, i + 1)
+      const stop = end === -1 ? line.length : end + 1
+      out += paint(true, ANSI.yellow, line.slice(i, stop))
+      i = stop
+      commandPosition = false
+      continue
+    }
+    // 単語
+    let j = i
+    while (j < line.length && !/[\s|><;&]/.test(line[j])) j++
+    if (j === i) {
+      // 単独の & 等、演算子として未完成の文字はそのまま出す
+      out += paint(true, ANSI.boldCyan, c)
+      i++
+      continue
+    }
+    const word = line.slice(i, j)
+    if (commandPosition) {
+      const known = BUILTIN_COMMANDS.has(word) || knownExternal(word) || word.includes('/')
+      out += paint(true, known ? ANSI.boldGreen : ANSI.boldRed, word)
+    } else if (word.startsWith('-') && word.length > 1) {
+      out += paint(true, ANSI.cyan, word)
+    } else if (word.includes('$')) {
+      out += word.replace(
+        /(\$[A-Za-z_][A-Za-z0-9_]*|\$\?)/g,
+        (m) => paint(true, ANSI.magenta, m)
+      )
+    } else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+      const eq = word.indexOf('=')
+      out += paint(true, ANSI.magenta, word.slice(0, eq + 1)) + word.slice(eq + 1)
+    } else {
+      out += word
+    }
+    i = j
+    commandPosition = false
+  }
+  return out
 }
 
 /** 外部コマンドのハンドラ。担当外ならnull、担当したら終了コードを返す。 */
@@ -116,9 +225,9 @@ function externalHelpLines(): string[] {
     .flatMap((spec) => spec.helpLines ?? [])
 }
 
-function helpText(): string {
+function helpText(color: boolean): string {
   return [
-    '利用可能なコマンド:',
+    paint(color, ANSI.boldCyan, '利用可能なコマンド:'),
     '  help                 このヘルプを表示',
     '  echo [-n] <text>     テキストを表示',
     '  ls [-la] [dir]       ファイル一覧',
@@ -160,14 +269,42 @@ export class Shell {
   cwd = '/workspace'
   lastExit = 0
   env: Record<string, string> = { HOME: '/workspace', PWD: '/workspace', USER: 'user' }
+  /** 設定 browser-ide.shell.color の反映先（ターミナル側が更新する） */
+  colorMode: ShellColorMode = 'auto'
 
   constructor(
     private fs: ShellFileSystem,
     private external?: ExternalCommandHandler
   ) {}
 
+  /** tty直結のとき色付けしてよいか（NO_COLOR / TERM=dumb / 設定を尊重）。 */
+  colorEnabled(): boolean {
+    if (this.colorMode === 'never') return false
+    if (this.colorMode === 'always') return true
+    return this.env.NO_COLOR == null && this.env.TERM !== 'dumb'
+  }
+
   prompt(): string {
+    const plain = `user@browser-ide:${this.cwd}$ `
+    if (!this.colorEnabled()) return plain
+    return (
+      paint(true, ANSI.boldGreen, 'user@browser-ide') +
+      ':' +
+      paint(true, ANSI.boldBlue, this.cwd) +
+      '$ '
+    )
+  }
+
+  /** 色コードなしのプロンプト（表示幅計算用）。 */
+  promptPlain(): string {
     return `user@browser-ide:${this.cwd}$ `
+  }
+
+  /** 入力行ハイライト用: 外部コマンドとして登録済みか。 */
+  isExternalCommand(name: string): boolean {
+    return [...externalCommands].some(
+      (spec) => spec.names?.includes(name) === true || spec.match?.(name) === true
+    )
   }
 
   async exec(line: string, io: ShellIO): Promise<void> {
@@ -209,7 +346,10 @@ export class Shell {
     for (let i = 0; i < stageTokens.length; i++) {
       const stage = this.parseStage(stageTokens[i])
       if (stage == null) {
-        io.writeErr('構文エラー: リダイレクト先を指定してください\n')
+        io.writeErr(
+          paint(this.colorEnabled(), ANSI.red, '構文エラー: リダイレクト先を指定してください') +
+            '\n'
+        )
         return 2
       }
       const isLast = i === stageTokens.length - 1
@@ -243,7 +383,16 @@ export class Shell {
         // `> file` だけなら空ファイル化 / 作成
         code = 0
       } else {
-        code = await this.execCommand(stage.args, stdinBytes, write, writeErr, io)
+        code = await this.execCommand(
+          stage.args,
+          stdinBytes,
+          write,
+          writeErr,
+          io,
+          // パイプ/リダイレクト先へは色コードを混入させない（tty判定相当）
+          !capture && this.colorEnabled(),
+          stage.stderrFile == null && this.colorEnabled()
+        )
       }
       for (const [file, content] of [
         [stage.stdoutFile, captured],
@@ -302,15 +451,21 @@ export class Shell {
     args: string[],
     stdinBytes: Uint8Array | null,
     write: (text: string) => void,
-    writeErr: (text: string) => void,
-    io: ShellIO
+    writeErrRaw: (text: string) => void,
+    io: ShellIO,
+    color: boolean,
+    errColor: boolean
   ): Promise<number> {
     const [cmd, ...rest] = args
     const line = (text: string) => write(text + '\n')
+    // 組み込みコマンドのエラーは赤。外部コマンドへは素のwriteErrを渡す
+    // （clang診断等の自前色付けや書式を壊さないため）
+    const writeErr = (text: string) =>
+      writeErrRaw(errColor ? paint(true, ANSI.red, text.replace(/\n$/, '')) + (text.endsWith('\n') ? '\n' : '') : text)
     try {
       switch (cmd) {
         case 'help':
-          line(helpText())
+          line(helpText(color))
           return 0
         case 'echo': {
           const noNewline = rest[0] === '-n'
@@ -343,7 +498,7 @@ export class Shell {
           io.clear()
           return 0
         case 'env':
-          for (const [k, v] of Object.entries(this.env)) line(`${k}=${v}`)
+          for (const [k, v] of Object.entries(this.env)) line(`${paint(color, ANSI.cyan, k)}=${v}`)
           return 0
         case 'export': {
           for (const arg of rest) {
@@ -361,21 +516,28 @@ export class Shell {
             return 1
           }
           if (!st.directory) {
-            line(operands[0] ?? dir)
+            const name = operands[0] ?? dir
+            const code = lsColorCode({ name: name.split('/').pop() ?? name, directory: false })
+            line(code != null ? paint(color, code, name) : name)
             return 0
           }
           let entries = await this.fs.list(dir)
           if (!flags.has('a')) entries = entries.filter((e) => !e.name.startsWith('.'))
           entries.sort((a, b) => a.name.localeCompare(b.name))
+          const displayName = (entry: ShellFileEntry): string => {
+            const text = entry.directory ? `${entry.name}/` : entry.name
+            const code = lsColorCode(entry)
+            return code != null ? paint(color, code, text) : text
+          }
           if (flags.has('l')) {
             for (const entry of entries) {
               const child = await this.fs.stat(`${dir}/${entry.name}`)
               const kind = entry.directory ? 'd' : '-'
               const size = String(child?.size ?? 0).padStart(8)
-              line(`${kind} ${size} ${entry.name}${entry.directory ? '/' : ''}`)
+              line(`${kind} ${size} ${displayName(entry)}`)
             }
           } else if (entries.length > 0) {
-            line(entries.map((e) => (e.directory ? `${e.name}/` : e.name)).join('  '))
+            line(entries.map(displayName).join('  '))
           }
           return 0
         }
@@ -418,7 +580,11 @@ export class Shell {
           let matched = false
           for (const l of text.split('\n')) {
             if (l.includes(pattern)) {
-              line(l)
+              line(
+                color
+                  ? l.split(pattern).join(paint(true, ANSI.boldRed, pattern))
+                  : l
+              )
               matched = true
             }
           }
@@ -544,8 +710,9 @@ export class Shell {
               env: { ...this.env },
               stdin:
                 stdinBytes != null ? { kind: 'bytes', data: stdinBytes } : { kind: 'terminal' },
+              color,
               write,
-              writeErr,
+              writeErr: writeErrRaw,
               attachProcess: (proc) => io.attachProcess(proc)
             })
             if (code != null) return code

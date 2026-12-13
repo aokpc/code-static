@@ -184,6 +184,23 @@ function toVscodeCompletionItem(item: LspCompletionItem): vscode.CompletionItem 
   return completion
 }
 
+/** VSCode側へ登録するセマンティックトークンlegend（サーバ側legendから変換する）。 */
+export const SEMANTIC_TOKEN_TYPES = [
+  'namespace', 'type', 'class', 'enum', 'interface', 'struct', 'typeParameter',
+  'parameter', 'variable', 'property', 'enumMember', 'event', 'function',
+  'method', 'macro', 'keyword', 'modifier', 'comment', 'string', 'number',
+  'regexp', 'operator', 'decorator', 'module', 'label'
+]
+export const SEMANTIC_TOKEN_MODIFIERS = [
+  'declaration', 'definition', 'readonly', 'static', 'deprecated', 'abstract',
+  'async', 'modification', 'documentation', 'defaultLibrary'
+]
+
+interface SemanticTokensLegend {
+  tokenTypes: string[]
+  tokenModifiers: string[]
+}
+
 export function isSupportedDocument(
   definition: LspServerDefinition,
   document: vscode.TextDocument
@@ -207,6 +224,11 @@ export class LspSession {
   private generation = 0
   private disposed = false
   private diagnostics: vscode.DiagnosticCollection
+  /** サーバがinitializeで申告したsemantic tokens legend（未対応ならnull） */
+  private semanticLegend: SemanticTokensLegend | null = null
+  private semanticRefreshEmitter = new vscode.EventEmitter<void>()
+  /** サーバ起動完了・refresh要求時に発火（プロバイダ再取得用） */
+  readonly onDidChangeSemanticTokens = this.semanticRefreshEmitter.event
   private openDocs = new Map<string, number>() // uri -> version
   private changeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private output: vscode.OutputChannel
@@ -281,9 +303,17 @@ export class LspSession {
       client.onRequest('window/workDoneProgress/create', () => null)
       client.onRequest('workspace/applyEdit', () => ({ applied: false }))
       client.onRequest('window/showMessageRequest', () => null)
+      client.onRequest('workspace/semanticTokens/refresh', () => {
+        this.semanticRefreshEmitter.fire()
+        return null
+      })
 
       const folders = vscode.workspace.workspaceFolders ?? []
-      await client.request(
+      const initializeResult = await client.request<{
+        capabilities?: {
+          semanticTokensProvider?: { legend?: SemanticTokensLegend }
+        }
+      }>(
         'initialize',
         {
           processId: null,
@@ -309,6 +339,17 @@ export class LspSession {
               },
               hover: { contentFormat: ['markdown', 'plaintext'] },
               definition: { linkSupport: true },
+              semanticTokens: {
+                dynamicRegistration: false,
+                requests: { full: true, range: false },
+                tokenTypes: SEMANTIC_TOKEN_TYPES,
+                tokenModifiers: SEMANTIC_TOKEN_MODIFIERS,
+                formats: ['relative'],
+                overlappingTokenSupport: false,
+                multilineTokenSupport: false,
+                serverCancelSupport: false,
+                augmentsSyntaxTokens: true
+              },
               signatureHelp: {
                 signatureInformation: {
                   documentationFormat: ['markdown', 'plaintext'],
@@ -320,6 +361,7 @@ export class LspSession {
             },
             workspace: {
               configuration: true,
+              semanticTokens: { refreshSupport: true },
               workspaceFolders: true,
               didChangeWatchedFiles: { dynamicRegistration: false }
             }
@@ -332,6 +374,8 @@ export class LspSession {
         this.disposeClient()
         return
       }
+      this.semanticLegend =
+        initializeResult?.capabilities?.semanticTokensProvider?.legend ?? null
       client.notify('initialized', {})
       // 起動時点で開いている対象ドキュメントを同期する
       for (const document of vscode.workspace.textDocuments) {
@@ -341,6 +385,7 @@ export class LspSession {
         `${this.definition.displayName} 起動完了 (${Date.now() - startedAt}ms)`
       )
       this.setState('running')
+      this.semanticRefreshEmitter.fire()
     } catch (error) {
       this.lastError = error instanceof Error ? error.message : String(error)
       this.output.appendLine(`起動失敗: ${this.lastError}`)
@@ -359,6 +404,7 @@ export class LspSession {
     for (const timer of this.changeTimers.values()) clearTimeout(timer)
     this.changeTimers.clear()
     this.diagnostics.clear()
+    this.semanticLegend = null
   }
 
   async restart(): Promise<void> {
@@ -387,6 +433,7 @@ export class LspSession {
     this.stop()
     this.diagnostics.dispose()
     this.output.dispose()
+    this.semanticRefreshEmitter.dispose()
     this.onStateChange = null
   }
 
@@ -637,5 +684,58 @@ export class LspSession {
     help.activeSignature = result.activeSignature ?? 0
     help.activeParameter = result.activeParameter ?? 0
     return help
+  }
+
+  /**
+   * セマンティックトークン（変数・引数・関数等の色分け）。
+   * TextMate文法は通常の変数参照にスコープを付けないため、
+   * これが無いとPythonの変数が既定色（白）になる。
+   */
+  async semanticTokens(
+    document: vscode.TextDocument
+  ): Promise<vscode.SemanticTokens | null> {
+    const result = await this.request<{ data: number[] } | null>(
+      document,
+      'textDocument/semanticTokens/full',
+      {}
+    )
+    if (result == null || this.semanticLegend == null) return null
+    const serverTypes = this.semanticLegend.tokenTypes
+    const serverModifiers = this.semanticLegend.tokenModifiers
+    // サーバlegend → 登録legendへ変換しつつ、未知タイプを落として再符号化する
+    const out: number[] = []
+    let line = 0
+    let char = 0
+    let prevLine = 0
+    let prevChar = 0
+    const data = result.data
+    for (let i = 0; i + 4 < data.length; i += 5) {
+      const deltaLine = data[i]
+      const deltaChar = data[i + 1]
+      const length = data[i + 2]
+      const typeIndex = data[i + 3]
+      const modifierBits = data[i + 4]
+      line += deltaLine
+      char = deltaLine === 0 ? char + deltaChar : deltaChar
+      const typeName = serverTypes[typeIndex]
+      const mappedType = SEMANTIC_TOKEN_TYPES.indexOf(typeName)
+      if (mappedType === -1 || length === 0) continue
+      let mappedModifiers = 0
+      for (let bit = 0; bit < serverModifiers.length; bit++) {
+        if ((modifierBits & (1 << bit)) === 0) continue
+        const mapped = SEMANTIC_TOKEN_MODIFIERS.indexOf(serverModifiers[bit])
+        if (mapped !== -1) mappedModifiers |= 1 << mapped
+      }
+      out.push(
+        line - prevLine,
+        line === prevLine ? char - prevChar : char,
+        length,
+        mappedType,
+        mappedModifiers
+      )
+      prevLine = line
+      prevChar = char
+    }
+    return new vscode.SemanticTokens(new Uint32Array(out))
   }
 }

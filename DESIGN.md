@@ -275,6 +275,20 @@ CORP cross-origin（iframe埋め込みとisolationを壊さない）。
   無効化を反映する。
   注意: contributes.terminal.profiles を書くと拡張自体が無効判定される
   （検証済み）ため、ターミナルプロファイルはAPI登録のみ。
+- シェル色付けと行編集: 色はtty直結時のみ（パイプ/リダイレクト先には
+  出さない。NO_COLOR / TERM=dumb / 設定browser-ide.shell.colorで制御）。
+  プロンプト・ls種別・grepマッチ・組み込みエラー・help見出し・入力行
+  ハイライト（highlightShellLine、既知コマンド判定は外部コマンド
+  レジストリ参照）。外部コマンドへはExternalContext.colorで可否を渡し、
+  writeErrは素のまま（clang診断等を壊さない）。
+  行編集はCSI/SS3/Altキーを解釈し、カーソル位置・全角表示幅を管理して
+  プロンプト行を再描画する。実行中stdin行も左右移動・途中編集可
+  （増分描画でプログラム側プロンプトを消さない）。
+- セマンティックトークン: LSP橋渡しにtextDocument/semanticTokens/fullを
+  追加（basedpyright / clangd両対応）。サーバlegendを登録legendへ変換し、
+  未知タイプを落として再符号化する。editor.semanticHighlighting.enabled=true
+  をconfigurationDefaultsで常時有効化（configuredByThemeだとDark Modernで
+  効かず、Pythonの変数が白くなるため）。
 - 検証: ヘッドレスChromeでPhase 8専用19項目PASS
   （日本語UI/en切替、@builtin一覧、git/プレビュー無効化→停止→再有効化、
   VSIX拒否/インストール/動作/リロード後残存/アンインストール、
