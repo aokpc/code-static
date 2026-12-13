@@ -140,7 +140,35 @@ workbench内蔵APIとの二重登録やバージョン整合のリスクを避�
 3. 実行系: clang Worker化 + ./a.out、Pyodide python【完了】
 4. LSP: clangd.wasm、pyright【完了。ユーザーの指示でgitより先に実施】
 5. git: ローカル操作 → clone/push（公共CORSプロキシ経由）【完了】
-6. 仕上げ: PWA/キャッシュ、設定・キーバインド
+6. 仕上げ: PWA/キャッシュ、設定・キーバインド【完了】
+
+## PWA / キャッシュ【Phase 6で実装】
+
+Service Workerは1本（public/coi-serviceworker.js）に統合し、
+cross-origin isolation後付けとキャッシュを兼ねる（同一スコープに
+SWは1本しか置けないため。ファイル名も既存登録との互換で維持）。
+
+- アプリキャッシュ名はビルド成果物ハッシュ入り
+  （viteプラグインがdist走査でバージョンとプリキャッシュ一覧を注入）。
+  activateで旧ビルドのキャッシュを削除。プリキャッシュはコア22ファイル、
+  ハッシュ付き/assets/はcache-first、ナビゲーションはnetwork-first
+  （オフライン時はキャッシュindex.html）、その他同一オリジンは
+  stale-while-revalidate（開発サーバの/src等は除外）
+- CDNツールチェーンは固定バージョンURLの許可リストで別キャッシュに
+  cache-first保持し、アプリ更新では消さない。activate時に
+  許可リスト範囲外（旧バージョン）のエントリを掃除する。
+  固定バージョンを変えたらSWのTOOLCHAIN_PREFIXES更新が必要
+- SW更新時の強制リロードはしない。isolation有効化リロードは
+  sessionStorageフラグでセッション内1回までに制限し、ループを防ぐ
+- 既定設定は初回シード（initUserConfiguration、既存ファイルは上書きしない）
+  + configurationDefaults（低優先度）の2段構え。
+  キーバインドは拡張マニフェストのcontributes.keybindingsで既定値を配る
+- 起動時ターミナル自動作成は、レイアウト復元との競合対策として
+  作成後にフォーカスコマンドでパネル表示を再確認する形に安定化。
+  ついでにSimpleTerminalProcess.refreshProperty未実装による
+  「cwd is not a string」pageerrorを上書きで解消
+- 最終QA: ヘッドレスChrome・ヘッダなし配信・CDNローカル差し替えで
+  回帰21項目PASS（オフライン再訪での起動/シェル/clang再コンパイル含む）
 
 ## 決定事項（2026-12-13）
 

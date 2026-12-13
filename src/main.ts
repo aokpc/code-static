@@ -16,7 +16,8 @@ import './style.css'
 
 const container = document.createElement('div')
 container.id = 'workbench'
-document.body.replaceChildren(container)
+// index.htmlのローディング表示はworkbench初期化が終わるまで残す
+document.body.appendChild(container)
 
 await initialize(services, container, constructOptions, envOptions)
 
@@ -108,6 +109,15 @@ await registerExtension(
           }
         }
       },
+      // 既定キーバインド（ユーザーのkeybindings.jsonで上書き可能）。
+      // ターミナルパネルの表示切替はVSCode既定の Ctrl+` がそのまま使える
+      keybindings: [
+        { command: 'browser-ide.openFolder', key: 'ctrl+k ctrl+o' },
+        { command: 'browser-ide.reopenFolder', key: 'ctrl+k ctrl+shift+o' },
+        { command: 'browser-ide.openShell', key: 'ctrl+alt+t' },
+        { command: 'browser-ide.lsp.restart.clangd', key: 'ctrl+alt+c' },
+        { command: 'browser-ide.lsp.restart.pyright', key: 'ctrl+alt+p' }
+      ],
       terminal: {
         profiles: [{ id: 'browser-ide.shell', title: 'Browser IDE Shell' }]
       }
@@ -145,11 +155,35 @@ registerGitScm()
 installTestHook()
 void promptReopenLastFolder()
 
-// 起動時にターミナルパネルを開く（既存ターミナルがある場合は何もしない）
-if (vscode.window.terminals.length === 0) {
-  const terminal = vscode.window.createTerminal({
-    name: 'shell',
-    pty: new ShellPseudoterminal()
-  })
-  terminal.show()
+// 起動時にターミナルパネルを開く。
+// Phase 1で「作成したのにパネルが開かない」ケースが1回あったため、
+// レイアウト復元と競合しないよう少し待ってから作成し、表示を再確認する。
+async function ensureInitialTerminal(): Promise<void> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (vscode.window.terminals.length === 0) {
+      const terminal = vscode.window.createTerminal({
+        name: 'shell',
+        pty: new ShellPseudoterminal()
+      })
+      terminal.show()
+    } else {
+      vscode.window.terminals[0].show()
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    if (vscode.window.terminals.length > 0) {
+      // パネルが隠れたままならフォーカスコマンドで開く
+      await vscode.commands
+        .executeCommand('workbench.action.terminal.focus')
+        .then(undefined, () => {})
+      return
+    }
+  }
+}
+void ensureInitialTerminal()
+
+// ローディング表示を消す
+const loading = document.getElementById('loading')
+if (loading) {
+  loading.classList.add('done')
+  setTimeout(() => loading.remove(), 400)
 }

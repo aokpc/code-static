@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
-import { defineConfig } from 'vite'
+import * as path from 'node:path'
+import { defineConfig, type Plugin } from 'vite'
 
 const pkg = JSON.parse(
   fs.readFileSync(new URL('./package.json', import.meta.url).pathname).toString()
@@ -7,6 +9,68 @@ const pkg = JSON.parse(
 const codingameDeps = Object.keys(pkg.dependencies).filter((name) =>
   name.startsWith('@codingame/')
 )
+
+/**
+ * Service Worker（public/coi-serviceworker.js）のプレースホルダを
+ * ビルド成果物に合わせて差し替える:
+ * - ビルドバージョン: dist内ファイル一覧+サイズのハッシュ。
+ *   アプリキャッシュ名に使われ、更新時に旧キャッシュが削除される
+ * - プリキャッシュ一覧: index.htmlが参照するアセット + PWAコアファイル
+ */
+function serviceWorkerPlugin(): Plugin {
+  return {
+    name: 'browser-ide-service-worker',
+    apply: 'build',
+    closeBundle() {
+      const distDir = path.resolve('dist')
+      const files: string[] = []
+      const walk = (dir: string) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name)
+          if (entry.isDirectory()) walk(full)
+          else files.push(path.relative(distDir, full))
+        }
+      }
+      walk(distDir)
+      const hash = createHash('sha256')
+      for (const file of files.sort()) {
+        if (file === 'coi-serviceworker.js') continue
+        hash.update(file)
+        hash.update(String(fs.statSync(path.join(distDir, file)).size))
+      }
+      const version = hash.digest('hex').slice(0, 12)
+
+      const indexHtml = fs.readFileSync(path.join(distDir, 'index.html'), 'utf8')
+      const referenced = [...indexHtml.matchAll(/(?:src|href)="\.\/([^"]+)"/g)].map(
+        (m) => `./${m[1]}`
+      )
+      const core = [
+        './',
+        './index.html',
+        './manifest.webmanifest',
+        './icon.svg',
+        './favicon-32.png',
+        './icons/icon-192.png',
+        './icons/icon-512.png',
+        './icons/maskable-512.png',
+        './lsp/clangd.worker.js'
+      ]
+      const precache = [...new Set([...core, ...referenced])].filter(
+        (url) => url === './' || fs.existsSync(path.join(distDir, url.slice(2)))
+      )
+
+      const swPath = path.join(distDir, 'coi-serviceworker.js')
+      const sw = fs
+        .readFileSync(swPath, 'utf8')
+        .replaceAll('__BROWSER_IDE_BUILD_VERSION__', version)
+        .replaceAll('__BROWSER_IDE_PRECACHE__', JSON.stringify(precache))
+      fs.writeFileSync(swPath, sw)
+      console.log(
+        `service worker: version=${version} precache=${precache.length} files`
+      )
+    }
+  }
+}
 
 const coopCoepHeaders = {
   'Cross-Origin-Embedder-Policy': 'credentialless',
@@ -25,6 +89,7 @@ export default defineConfig({
     format: 'es'
   },
   plugins: [
+    serviceWorkerPlugin(),
     {
       // VSCodeのCSSは文字列として読み込む必要がある（monaco-vscode-api demoと同じ処理）
       name: 'load-vscode-css-as-string',

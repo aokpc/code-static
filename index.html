@@ -4,9 +4,52 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>browser-ide</title>
-    <!-- GitHub PagesではCOOP/COEPヘッダを設定できないため、Service Workerで後付けする -->
+    <meta name="description" content="ブラウザ上のみで動くVSCode風IDE（仮想シェル / C / Python / git）" />
+    <meta name="theme-color" content="#1e1e1e" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="./favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <style>
+      html, body { margin: 0; height: 100%; background: #1e1e1e; }
+      #loading {
+        position: fixed; inset: 0; z-index: 10000;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        gap: 16px; background: #1e1e1e; color: #cccccc;
+        font-family: -apple-system, "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif;
+        transition: opacity 0.25s ease;
+      }
+      #loading.done { opacity: 0; pointer-events: none; }
+      #loading .logo { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 40px; }
+      #loading .logo .prompt { color: #4ec9b0; }
+      #loading .logo .cursor { color: #d4d4d4; animation: blink 1s steps(1) infinite; }
+      @keyframes blink { 50% { opacity: 0; } }
+      #loading .msg { font-size: 13px; color: #9d9d9d; max-width: 80vw; text-align: center; }
+      #loading .bar { width: 220px; height: 3px; background: #3c3c3c; overflow: hidden; border-radius: 2px; }
+      #loading .bar i { display: block; height: 100%; width: 40%; background: #007acc; animation: slide 1.2s ease-in-out infinite; }
+      @keyframes slide { 0% { transform: translateX(-100%);} 100% { transform: translateX(320%);} }
+    </style>
+    <!-- GitHub PagesではCOOP/COEPヘッダを設定できないため、Service Workerで後付けする。
+         同じSWがPWAキャッシュも担う（public/coi-serviceworker.js） -->
     <script src="./coi-serviceworker.js"></script>
+    <script>
+      // workbench起動前にモジュール読み込みが失敗したら、真っ白ではなく理由を表示する
+      window.addEventListener('error', function (e) {
+        var el = document.getElementById('loading-msg')
+        var loading = document.getElementById('loading')
+        if (el && loading && !loading.classList.contains('done')) {
+          el.textContent = '読み込みに失敗しました: ' + (e.message || '不明なエラー') +
+            '（再読み込みしても直らない場合は、ネットワーク接続を確認してください）'
+        }
+      }, true)
+    </script>
     <script type="module" src="./src/main.ts"></script>
   </head>
-  <body></body>
+  <body>
+    <div id="loading" role="status" aria-label="読み込み中">
+      <div class="logo"><span class="prompt">&gt;</span> browser-ide<span class="cursor">_</span></div>
+      <div class="bar"><i></i></div>
+      <div class="msg" id="loading-msg">VSCode workbenchを読み込んでいます…</div>
+    </div>
+  </body>
 </html>

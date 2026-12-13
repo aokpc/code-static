@@ -84,17 +84,29 @@ window.MonacoEnvironment = {
 // --- ワークスペース（ZenFS + オーバーレイFSプロバイダ） ---
 await initWorkspace()
 
-// --- ユーザー設定の初期値（テーマのちらつき防止のため初期化前に投入） ---
+// --- ユーザー設定の既定値 ---
+// 投入方式は2段構えで、既存ユーザーの設定は上書きしない:
+// 1. initUserConfiguration: settings.jsonが無い初回だけシードする
+//    （テーマのちらつき防止のため初期化前に投入）
+// 2. constructOptions.configurationDefaults: ユーザー設定より低優先度の
+//    既定値として常時適用されるため、後から追加した既定値も既存ユーザーに効く
+const DEFAULT_SETTINGS: Record<string, unknown> = {
+  'workbench.colorTheme': 'Default Dark Modern',
+  'workbench.iconTheme': 'vs-seti',
+  'workbench.startupEditor': 'none',
+  'editor.fontSize': 14,
+  'editor.tabSize': 4,
+  'editor.insertSpaces': true,
+  'editor.renderWhitespace': 'selection',
+  'editor.wordWrap': 'off',
+  'editor.minimap.enabled': true,
+  'files.autoSave': 'off',
+  'files.eol': '\n',
+  'terminal.integrated.fontSize': 13,
+  'terminal.integrated.cwd': WORKSPACE_DIR
+}
 await Promise.all([
-  initUserConfiguration(
-    JSON.stringify({
-      'workbench.colorTheme': 'Default Dark Modern',
-      'workbench.iconTheme': 'vs-seti',
-      'editor.fontSize': 14,
-      'terminal.integrated.fontSize': 13,
-      'terminal.integrated.cwd': WORKSPACE_DIR
-    })
-  ),
+  initUserConfiguration(JSON.stringify(DEFAULT_SETTINGS, null, 2)),
   initUserKeybindings('[]')
 ])
 
@@ -156,6 +168,7 @@ export const constructOptions: IWorkbenchConstructionOptions = {
     logLevel: LogLevel.Info
   },
   configurationDefaults: {
+    ...DEFAULT_SETTINGS,
     'window.title': 'browser-ide${separator}${dirty}${activeEditorShort}'
   },
   productConfiguration: {

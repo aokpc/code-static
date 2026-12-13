@@ -253,6 +253,9 @@ export class ShellTerminalBackend extends SimpleTerminalBackend {
       override resize(): void {}
       override clearBuffer(): void {}
       override sendSignal(): void {}
+      // SimpleTerminalProcessの既定はundefinedを返し、workbench側の
+      // cwd更新で「cwd is not a string」pageerrorになるため上書きする
+      override refreshProperty = (async () => WORKSPACE_DIR) as never
     }
     return new ShellProcess(1, 1, WORKSPACE_DIR, dataEmitter.event)
   }

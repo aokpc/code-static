@@ -7,7 +7,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 エディタ基盤は @codingame/monaco-vscode-api（本物のVSCode workbench埋め込み）、
 配信はGitHub Pages想定。
 
-## 現状（Phase 5: git）
+## 現状（Phase 6: 仕上げまで完了）
 
 - VSCode workbenchが起動し、エクスプローラ・タブエディタ・ターミナルパネルが表示される
 - 仮想FSはZenFS（@zenfs/core + @zenfs/dom）が中核:
@@ -82,14 +82,57 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     ステージ / アンステージ / すべてステージ、ブランチ表示・切替（ステータスバー）。
     FS変更で自動更新される
 - C / Python / Markdown / JSON のシンタックスハイライト
+- PWA / キャッシュ: manifest + アイコン（自前SVG/PNG）でインストール可能。
+  Service Workerは1本（`public/coi-serviceworker.js`）で
+  cross-origin isolationの後付けとキャッシュを兼ねる:
+  - アプリシェルはビルドごとのキャッシュ名（成果物ハッシュ）で保持し、
+    activate時に旧ビルドのキャッシュを削除。コアファイルはプリキャッシュ、
+    ハッシュ付きアセットはcache-first、ナビゲーションはnetwork-first
+    （オフライン時はキャッシュしたindex.htmlで起動）
+  - CDNツールチェーン（clang / Pyodide / clangd / Pyrightの固定バージョンURL）は
+    別キャッシュにcache-firstで保持し、アプリ更新では消さない。
+    一度使ったツールはオフラインでも再利用できる
+  - SW更新時に強制リロードはしない（作業状態を失わないため。
+    cross-origin isolation有効化のためのリロードはセッション内1回まで）
+- 既定設定: テーマ（Default Dark Modern / vs-seti）、フォント14px、タブ幅4、
+  自動保存off、改行LF、起動時welcomeなし等。投入は2段構え
+  （初回のみsettings.jsonへシード + configurationDefaultsで低優先度の既定値）
+  なので、既存ユーザーの設定は上書きされない
+- キーバインド（ユーザーのkeybindings.jsonで上書き可能）:
+  Ctrl+` ターミナル表示切替（VSCode既定）、Ctrl+Alt+T 新しいシェル、
+  Ctrl+K Ctrl+O フォルダを開く、Ctrl+K Ctrl+Shift+O 前回のフォルダを再度開く、
+  Ctrl+Alt+C clangd再起動、Ctrl+Alt+P Pyright再起動
+- 起動時はローディング表示を出し、workbench初期化完了で消す
+  （読み込み失敗時は理由を表示）。サンプルREADMEに使い方と
+  初回ダウンロード量の注意を記載（既存ワークスペースは上書きしない）
 - GitHub Pages向け: `base: './'`、coi-serviceworkerでcross-origin isolationを後付け
+
+### 初回ダウンロード量の見積もり（gzip換算、実測ベース）
+
+| 対象 | タイミング | サイズ |
+|---|---|---|
+| アプリ本体（プリキャッシュ分） | 初回訪問 | 約3.6MB |
+| アプリ本体（dist全体、遅延チャンク含む） | 必要に応じて | 約6.8MB（生25.1MB） |
+| clang（YoWASP: bundle + llvm.core.wasm + sysroot tar） | 初回clang実行 | 約27MB |
+| Pyodide | 初回python実行 | 約6.4MB |
+| clangd（wasm + sysroot tar ※clangと共有） | 初回C/C++ファイル表示 | 約21.6MB（clang取得済みなら約17.3MB） |
+| Pyright | 初回Pythonファイル表示 | 約3.2MB |
+
+すべて使った場合の合計は約60MB前後。いずれもService Workerに
+キャッシュされ、2回目以降とオフライン再訪では再ダウンロードされない。
+CDNの圧縮方式（brotli等）で実際の転送量は変わる。
 
 永続バックエンドにIndexedDBを選んだ理由: promises APIでトランザクション完了まで
 待てるため書き込みの耐久性が単純で、権限も不要。OPFSの同期アクセスは
 Worker専用でメインスレッドでは結局asyncになるため、実フォルダ用の
 WebAccess経路と役割を分けた。
 
-未実装: 仕上げ（PWA / キャッシュ、設定・キーバインド）。
+検証: ヘッドレスChrome（distをヘッダなし配信、CDN資産は同バージョンの
+ローカル資産に差し替え）で回帰一式21項目PASS
+（workbench起動、エクスプローラ、シェル、clang→実行、python、LSP診断C/Python、
+git init→commit、リロード永続化、オフライン再訪での起動・シェル・
+clang再コンパイル、manifest/SWキャッシュ、既定設定、キーバインド）。
+実CDNからの取得は未検証（下記制約参照）。
 
 ## 開発
 
@@ -97,14 +140,20 @@ WebAccess経路と役割を分けた。
 npm install
 npm run dev        # http://localhost:5173 （COOP/COEPヘッダ付き）
 npm run typecheck
-npm run build      # dist/ に出力（約25MB）
+npm run build      # dist/ に出力（約25MB。SWのバージョン/プリキャッシュ一覧を注入）
+python3 scripts/generate-icons.py  # アイコンPNG再生成（PIL使用）
 npm run preview
 ```
 
 ## デプロイ（GitHub Pages）
 
-mainへpushすると `.github/workflows/pages.yml` がbuildしてPagesへデプロイする。
-リポジトリの Settings → Pages → Source を「GitHub Actions」にしておくこと。
+1. GitHubにリポジトリを作成してpushする（名前・公開範囲は任意。
+   `base: './'` のためプロジェクトサイトのサブパス配信でも動く）
+2. リポジトリの Settings → Pages → Source を「GitHub Actions」にする
+3. mainへpushすると `.github/workflows/pages.yml` がbuildしてPagesへデプロイする
+
+COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付けする。
+初回訪問時はisolation有効化のため一度だけ自動リロードされる。
 
 ## 構成
 
@@ -126,7 +175,10 @@ mainへpushすると `.github/workflows/pages.yml` がbuildしてPagesへデプ�
   clangd / Pyright起動（clangd.ts / pyright.ts）、遅延起動・ステータスバー（index.ts）
 - `public/lsp/clangd.worker.js` … clangd.wasm実行用classic Worker
   （CDNからclangd本体とsysrootヘッダを取得してMEMFSへ展開）
-- `public/coi-serviceworker.js` … COOP/COEP後付け用Service Worker
+- `public/coi-serviceworker.js` … Service Worker（COOP/COEP後付け + PWAキャッシュ。
+  ビルド時にviteプラグインがバージョンとプリキャッシュ一覧を注入）
+- `public/manifest.webmanifest` / `public/icon.svg` / `public/icons/` … PWAマニフェストとアイコン
+- `scripts/generate-icons.py` … アイコンPNG生成
 
 検証用に `window.__browserIde`（mountDirectoryHandle / fs / vscode）を公開している。
 
@@ -139,7 +191,9 @@ mainへpushすると `.github/workflows/pages.yml` がbuildしてPagesへデプ�
 - 外部変更の検知はポーリングのため最大3秒遅れる。.git / node_modules 配下と
   5000件を超える分は対象外。自分の書き込み直後（約6秒以内）の外部変更は
   二重通知抑制に巻き込まれて通知されないことがある。
-- clang / python の初回ロードはCDN依存（オフラインでは使えない）。
+- clang / python / LSP の初回ロードはCDN依存
+  （一度取得すればSWキャッシュでオフラインでも使える）。
+  ブラウザ実機での実CDN取得は未検証（検証は同バージョン資産のローカル差し替え）。
   コンパイル・実行の対象はcwd配下のみ（.git / node_modules / __pycache__ 除外、
   最大2000ファイル・合計64MB）。cwd外のソースは含められないため、
   プロジェクトルートで実行すること。
@@ -148,7 +202,7 @@ mainへpushすると `.github/workflows/pages.yml` がbuildしてPagesへデプ�
 - Pythonのファイル同期は実行前後の差分書き戻し。REPL中の書き込みは
   REPL終了時に反映される。micropipで入れたパッケージはWorker再生成で消える。
 - wasm32のため `sizeof(long)==4`。C/C++のファイルI/Oはcwd配下のみ。
-- LSPの初回ロードはCDN依存（clangd約21MB・Pyright約3MB、以後ブラウザキャッシュ）。
+- LSPの初回ロードはCDN依存（clangd約21MB・Pyright約3MB、以後SWキャッシュ）。
   clangdはpthreadを使うためcross-origin isolation必須
   （coi-serviceworkerが後付け。無効な環境では起動失敗として表示される）。
 - Pyrightの仮想FSは起動時に投入したファイルが基準。起動後に作った
@@ -157,3 +211,7 @@ mainへpushすると `.github/workflows/pages.yml` がbuildしてPagesへデプ�
   後から追加したファイルはfallbackフラグで解析される。
 - LSPで対象にするのは /workspace と /mnt 配下のファイルのみ
   （最大2000ファイル・合計32MB、.git / node_modules / __pycache__ 除外）。
+- 未検証（実機確認待ち）: 実CDNからのツールチェーン取得、
+  実フォルダピッカー（showDirectoryPicker）と権限再付与、
+  公共CORSプロキシ経由のgit clone/push、GitHub Pages実機配信、
+  PWAインストール（beforeinstallprompt）の実機挙動。
