@@ -336,6 +336,23 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   記録はユーザーデータ（IndexedDB）側に残る。動くのはWeb拡張のみ。
   ギャラリーからの実インストールは開発VMのChromeが外部到達不可のため
   未検証（Open VSX API応答の確認と、実在拡張の.vsix手動インストールで代替）。
+  実機で「インストール済み0件」が報告され再調査した結果、記録経路自体
+  （extensions.jsonへのmanifest埋め込み記録、リロード時スキャン）は正常で、
+  インストールは初回発行者ごとの信頼ダイアログ承認待ちで止まることが判明。
+  さらにモバイル幅では標準ダイアログのmin-width:480pxが画面からはみ出し、
+  「発行元を信頼してインストールする」ボタンが右端で切れていた
+  （412px幅で実測）。src/style.cssのメディアクエリで狭幅時は画面内に
+  収めるよう修正。あわせてsrc/debug.tsを追加: 拡張管理イベントと起動時の
+  記録状態を出力パネル「Browser IDE Debug」へログし（設定
+  browser-ide.debug.enabled、既定true）、「Browser IDE: デバッグ情報を表示」
+  コマンドでSW/crossOriginIsolated/ストレージ/拡張記録/Worker・LSP・
+  プレビュー・共同編集の状態を一括表示＋クリップボードコピーできる。
+  gallery記録は自前IndexedDB（browser-ide-gallery-backup）へバックアップし、
+  標準記録から消えていたら起動時にinstallFromLocationで再登録する
+  （VSIX分はvsix.tsの既存移行が担うため対象外）。検証は実Open VSX応答を
+  Node fetchで中継するヘッドレスChrome（モバイル幅）で、信頼ダイアログの
+  画面内表示、インストール→@installed表示→リロード後残存、記録削除後の
+  バックアップ復旧、VSIX表示、アンインストールまで11/11 PASS。
 - .vsix手動インストール: 標準の「Install from VSIX」はWeb専用構成では
   出ない（ローカル/リモートサーバ前提）ため自前実装（src/vsix.ts）。
   zipをDecompressionStreamで展開し、browserエントリあり（または宣言のみ）

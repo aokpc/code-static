@@ -9,3 +9,31 @@ body {
   height: 100vh;
   width: 100vw;
 }
+
+/*
+ * モバイル幅でモーダルダイアログが画面からはみ出す問題への対処。
+ * VSCode標準の .monaco-dialog-box は min-width: 480px のため、
+ * 412px幅等の端末では右端（「発行元を信頼してインストールする」
+ * ボタン）が画面外に出てしまう。狭い画面では幅を画面内に収め、
+ * ボタン行は折り返す。
+ */
+@media (max-width: 560px) {
+  /* workbench側CSSが後から注入されるため!importantで上書きする */
+  .monaco-dialog-box {
+    min-width: 0 !important;
+    width: calc(100vw - 24px) !important;
+    max-width: calc(100vw - 24px) !important;
+    box-sizing: border-box !important;
+  }
+  .monaco-dialog-box:not(.align-vertical)
+    > .dialog-buttons-row
+    > .dialog-buttons {
+    margin-left: 0 !important;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .monaco-dialog-box > .dialog-buttons-row > .dialog-buttons > .monaco-button {
+    white-space: normal;
+    text-align: center;
+  }
+}

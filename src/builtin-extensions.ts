@@ -41,6 +41,13 @@ import {
   registerTerminalClipboardCommands,
   setShellEnabled
 } from './terminal'
+import {
+  debugLog,
+  logExtensionStateOnStartup,
+  showDebugInfoCommand,
+  syncExtensionBackup,
+  watchExtensionManagement
+} from './debug'
 import { setAptMirrorUrl } from './deb'
 import {
   aptCommandHandler,
@@ -103,6 +110,10 @@ const coreExtension: BuiltinExtension = {
         {
           command: 'browser-ide.uninstallVsix',
           title: 'Browser IDE: VSIXで入れた拡張機能をアンインストール'
+        },
+        {
+          command: 'browser-ide.debug.showInfo',
+          title: 'Browser IDE: デバッグ情報を表示'
         }
       ],
       configuration: {
@@ -114,6 +125,12 @@ const coreExtension: BuiltinExtension = {
             default: 'ja',
             description:
               'workbenchの表示言語（ja=日本語、en=英語）。変更はリロード後に反映されます'
+          },
+          'browser-ide.debug.enabled': {
+            type: 'boolean',
+            default: true,
+            description:
+              'デバッグログ（拡張機能のインストール記録等）を出力パネル「Browser IDE Debug」へ出す。実機での切り分け用。「Browser IDE: デバッグ情報を表示」コマンドはこの設定によらず使えます'
           },
           'browser-ide.memory.idleShutdownMinutes': {
             type: 'number',
@@ -136,6 +153,15 @@ const coreExtension: BuiltinExtension = {
       ),
       api.commands.registerCommand('browser-ide.uninstallVsix', () =>
         uninstallVsixCommand(api)
+      ),
+      api.commands.registerCommand('browser-ide.debug.showInfo', () =>
+        showDebugInfoCommand(
+          api,
+          [...states.entries()].map(([id, state]) => ({
+            id,
+            active: state.active
+          }))
+        )
       ),
       // 表示言語の切替: 設定値をlocalStorageへ写し、リロードを案内する
       // （言語パックはworkbench初期化前に読み込む必要があるため）
@@ -173,6 +199,15 @@ const coreExtension: BuiltinExtension = {
     // 新規インストール分は標準の拡張管理に直接登録される
     void syncInstalledVsixExtensions().catch((e) =>
       console.warn('VSIX拡張の移行に失敗:', e)
+    )
+    // デバッグログ: 拡張管理イベントの購読、起動時の記録確認、
+    // gallery記録のバックアップ同期（消えていたら再登録）
+    void watchExtensionManagement()
+      .then((watchers) => disposables.push(...watchers))
+      .catch((e) => debugLog(`拡張機能: 購読開始に失敗: ${String(e)}`))
+    void logExtensionStateOnStartup()
+    void syncExtensionBackup(api).catch((e) =>
+      debugLog(`拡張機能: バックアップ同期に失敗: ${String(e)}`)
     )
     return disposables
   }

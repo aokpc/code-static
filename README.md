@@ -27,7 +27,16 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   標準の拡張管理でユーザー拡張として登録されるため、拡張機能ビューの
   「インストール済み」(@installed)に表示され、有効化/無効化/
   アンインストールも標準UIでできる（内蔵拡張はVSCode仕様どおり
-  @builtin表示で、@installedには出ない）
+  @builtin表示で、@installedには出ない）。
+  Open VSXから入れる場合は、初回発行者ごとに「発行元を信頼して
+  インストールする」ダイアログの承認が必要（承認するまで記録は作られない）
+- デバッグ情報: コマンドパレット「Browser IDE: デバッグ情報を表示」で、
+  SW状態・crossOriginIsolated・拡張機能のインストール記録・各Worker/LSP/
+  プレビュー/共同編集の状態を出力パネルへ表示しクリップボードへコピーする。
+  拡張機能のインストール開始/完了/失敗も出力パネル「Browser IDE Debug」へ
+  ログされる（設定 `browser-ide.debug.enabled`、既定trueで無効化可）。
+  gallery経由の記録は自前IndexedDBへバックアップされ、標準記録から
+  消えていた場合は起動時に再登録される
 - 内蔵機能は機能ごとの内蔵拡張に分割されている
   （browser-ide.core / .terminal / .clang / .python / .clangd / .pyright /
   .git / .preview-server / .preview-ui / .workspace）。拡張機能ビューの@builtinに一覧表示され、

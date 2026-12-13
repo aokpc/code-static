@@ -55,6 +55,12 @@ class ToolWorker {
     return this.generation + (this.worker == null ? 1 : 0)
   }
 
+  /** デバッグ情報用: 起動状態と実行中リクエスト数。 */
+  get state(): string {
+    if (this.worker == null) return 'stopped'
+    return this.pending.size > 0 ? `running(${this.pending.size})` : 'idle'
+  }
+
   private ensure(): Worker {
     if (this.worker == null) {
       this.generation++
@@ -182,6 +188,16 @@ const pythonWorker = new ToolWorker(() => new PythonWorker())
 
 /** アイドル時Worker停止までの時間（ms）。0以下で無効。設定から反映される。 */
 let idleShutdownMs = 10 * 60_000
+
+/** デバッグ情報用: 各実行Workerの状態。 */
+export function getToolWorkerStates(): Record<string, string> {
+  return {
+    clang: clangWorker.state,
+    wasm: wasmWorker.state,
+    elf: elfWorker.state,
+    python: pythonWorker.state
+  }
+}
 
 export function setIdleShutdownMinutes(minutes: number): void {
   idleShutdownMs = minutes > 0 ? minutes * 60_000 : 0

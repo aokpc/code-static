@@ -15,6 +15,20 @@ export { clangdDefinition } from './clangd'
 export { pyrightDefinition } from './pyright'
 export type { LspServerDefinition } from './bridge'
 
+/** デバッグ情報用: 登録済みLSPセッションの状態。 */
+const sessions = new Map<string, LspSession>()
+
+export function getLspStates(): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [id, session] of sessions) {
+    out[id] =
+      session.state === 'error' && session.lastError
+        ? `error: ${session.lastError}`
+        : session.state
+  }
+  return out
+}
+
 function isEnabled(definition: LspServerDefinition): boolean {
   return vscode.workspace
     .getConfiguration('browser-ide.lsp')
@@ -31,6 +45,7 @@ export function registerLspServer(
   api: typeof vscode = vscode
 ): vscode.Disposable {
   const session = new LspSession(definition)
+  sessions.set(definition.id, session)
   const statusBar = api.window.createStatusBarItem(
     api.StatusBarAlignment.Right,
     definition.id === 'clangd' ? 101 : 100
