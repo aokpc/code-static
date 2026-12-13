@@ -36,7 +36,10 @@ const TOOLCHAIN_PREFIXES = [
   'https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/',
   // pip（micropip）が取得するwheel。再取得を避けるためキャッシュする
   // （PyPIのJSON API自体はバージョン解決が古くならないようキャッシュしない）
-  'https://files.pythonhosted.org/'
+  'https://files.pythonhosted.org/',
+  // .deb展開（data.tar.xz / .zst）
+  'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/',
+  'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/'
 ]
 
 if (typeof window === 'undefined') {

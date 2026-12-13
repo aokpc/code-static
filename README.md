@@ -82,6 +82,19 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   Ctrl+CでWorkerを落として止められる。IDE内clangはwasmターゲット
   専用のためx86-64 ELFは生成できず、持ち込みELFの実行が前提
   （コンパイル経路は未対応）
+- dpkg / apt: `dpkg -i <file.deb>` でDebian/Ubuntuの.deb
+  （amd64/all、data.tarのxz/zst/gz対応）を永続rootfs
+  （`~/.local/rootfs`）へ展開し、`/usr/bin`等がPATHから実行できる
+  （例: nano、jq。動的リンクはrootfs内の共有ライブラリ＋同梱glibcで
+  解決）。`dpkg -l` 一覧、`dpkg -r <名前>` 削除。
+  `apt install ./<file.deb>` も同じ。`apt install <名前>` は自動取得を
+  試みるが、公式ミラーはCORSを許可していないため現状は失敗し、
+  packages.debian.orgへのリンクと手動導入案内を表示する
+  （取得先は設定 `browser-ide.apt.mirrorUrl` で差し替え可能。
+  CORS対応プロキシを指定すれば自動取得できる）。
+  maintainer scriptは実行しない。依存不足は警告＋リンク表示。
+  対話型TUI（nanoの編集画面等）のtermios/winsizeは未対応で、
+  `--version`等の非対話実行が中心
 - Python実行: `python main.py` / `python -c '...'` / `python -m module` /
   `python`（REPL）。Pyodide 314.0.8 を専用WorkerでCDNから遅延ロード。
   input()対話、traceback、終了コード、実行前後のcwd配下FS同期に対応。

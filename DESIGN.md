@@ -86,6 +86,22 @@ xterm.js + 自作シェル。プロセスは存在しないので
   ELFのコンパイル経路は未対応（持ち込みELF前提。将来はchibicc等の
   wasm化Cコンパイラ＋blink内GNU as/ldが候補）。
   対話stdinはSAB + Atomics.waitのブロッキングチャネルで実装（Phase 3）
+- dpkg / apt（.deb手動導入）: ar＋tar（pax/GNU longname対応）を自前解析し、
+  data.tar.xzはxz-decompress 0.2.3、.zstはfzstd 0.1.1をCDN遅延ロード、
+  .gzはDecompressionStreamで展開。展開先はZenFS永続rootfs
+  `/home/user/.local/rootfs`、導入記録は同配下
+  `.browser-ide/packages.json`（ファイル/リンク一覧で削除可能）。
+  ELF実行時はrootfs全体をWorkerへ渡し、loadExecutable後に
+  emulator内部のsystemFilesへ配置する（公開APIでなくバージョン固定前提。
+  FSへ直接書いても開始時リセットで消えるため）。シンボリックリンクは
+  実体コピー、multiarchライブラリは/usr/libと/libの両方へ配置、
+  LD_LIBRARY_PATHとPATHを補う。同梱glibcと競合するsoname
+  （ld-linux/libc/libm/libstdc++/libgcc_s）はrootfs側で上書きせず
+  同梱版を優先（組み合わせ破壊防止）。rootfs側ライブラリが依存する
+  libm等は明示取得して補う。`apt install <名前>` はPackages索引→.deb取得を
+  試み、失敗時はpackages.debian.orgリンク＋手動案内（公式ミラーは
+  ACAOなしで現状取得不可。設定browser-ide.apt.mirrorUrlで差し替え可能）。
+  maintainer script不実行、amd64/all以外は拒否、依存不足は警告＋リンク
 - python / python3 … Pyodide Worker。スクリプト実行とREPL。
   Ctrl+Cは割り込みバッファ + 猶予後Worker再生成（Phase 3）
 - git … isomorphic-git（下記）

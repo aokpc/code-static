@@ -1,8 +1,10 @@
 // 外部コマンド（clang / clang++ / ./a.out / python）のメインスレッド側実装。
 // 各ツールは専用Workerで動き、stdinはSABチャネルでターミナルとつながる。
+import { aptCommand, dpkgCommand, findRootfsCommand } from './deb'
 import type { ExternalContext } from './shell'
 import { StdinWriter, stdinChannelSupported } from './stdin-channel'
 import {
+  ROOTFS_DIR,
   SITE_PACKAGES_DIR,
   type FileTree,
   type ToolRequest,
@@ -106,7 +108,7 @@ class ToolWorker {
     // （構造化クローンだとcwd全体が両側に残る）。書き戻し比較は
     // 呼び出し側がハッシュで持つ
     const transfer = new Set<ArrayBuffer>()
-    for (const tree of [request.files, request.sitePackages]) {
+    for (const tree of [request.files, request.sitePackages, request.rootfs]) {
       if (tree == null) continue
       for (const data of Object.values(tree)) {
         if (data.buffer instanceof ArrayBuffer) transfer.add(data.buffer)
@@ -332,6 +334,59 @@ async function writeBackSitePackages(
 let syncedSitePackages: { generation: number; version: number } | null = null
 let sitePackagesVersion = 0
 
+// --- rootfs（dpkg / aptで導入した.deb）の同期 ---
+
+const MAX_ROOTFS_FILES = 20000
+const MAX_ROOTFS_BYTES = 512 * 1024 * 1024
+
+/**
+ * ZenFS上のrootfs全体を集める（無ければundefined）。
+ * 毎回読み直す（dpkg導入直後の実行に反映するため。規模が大きい場合は
+ * 上限でエラーにする）。
+ */
+async function collectRootfs(): Promise<
+  { files: FileTree; links: Record<string, string> } | undefined
+> {
+  const files: FileTree = {}
+  const links: Record<string, string> = {}
+  let total = 0
+  let count = 0
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    let entries
+    try {
+      entries = await zenfsPromises.readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (prefix === '' && entry.name === '.browser-ide') continue
+      const path = `${dir}/${entry.name}`
+      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (entry.isDirectory()) {
+        await walk(path, rel)
+      } else if (entry.isSymbolicLink()) {
+        const target = await zenfsPromises.readlink(path).catch(() => null)
+        if (target != null) links[rel] = target as unknown as string
+      } else if (entry.isFile()) {
+        if (++count > MAX_ROOTFS_FILES) {
+          throw new Error(`rootfsのファイル数が上限（${MAX_ROOTFS_FILES}）を超えています`)
+        }
+        const data = new Uint8Array(await zenfsPromises.readFile(path))
+        total += data.length
+        if (total > MAX_ROOTFS_BYTES) {
+          throw new Error('rootfsの合計サイズが上限を超えています')
+        }
+        files[rel] = data
+      }
+    }
+  }
+  await walk(ROOTFS_DIR, '')
+  if (Object.keys(files).length === 0 && Object.keys(links).length === 0) {
+    return undefined
+  }
+  return { files, links }
+}
+
 // --- 共通の実行ブリッジ ---
 
 interface RunOptions {
@@ -504,11 +559,14 @@ async function runElf(
   ctx: ExternalContext,
   command: string,
   args: string[],
-  explicit: boolean
+  explicit: boolean,
+  resolvedPath?: string
 ): Promise<number | null> {
-  const path = command.startsWith('/')
-    ? command
-    : `${ctx.cwd}/${command.replace(/^\.\//, '')}`
+  const path =
+    resolvedPath ??
+    (command.startsWith('/')
+      ? command
+      : `${ctx.cwd}/${command.replace(/^\.\//, '')}`)
   let elf: Uint8Array
   try {
     elf = new Uint8Array(await zenfsPromises.readFile(path))
@@ -534,15 +592,25 @@ async function runElf(
   const rel = path.startsWith(`${ctx.cwd}/`) ? path.slice(ctx.cwd.length + 1) : null
   if (rel != null) delete files[rel]
   const before = digestTree(files)
+  const rootfs = await collectRootfs()
+  const env = { ...ctx.env }
+  if (rootfs != null) {
+    // rootfsのbinとmultiarchライブラリを検索対象にする
+    env.PATH = `/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin${env.PATH ? `:${env.PATH}` : ''}`
+    env.LD_LIBRARY_PATH = `/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/local/lib${env.LD_LIBRARY_PATH ? `:${env.LD_LIBRARY_PATH}` : ''}`
+    env.TERM ??= 'xterm-256color'
+  }
   const result = await runTool({
     worker: elfWorker,
     ctx,
     request: {
       args: [command, ...args],
       cwd: ctx.cwd,
-      env: ctx.env,
+      env,
       files,
-      wasm: elf
+      wasm: elf,
+      rootfs: rootfs?.files,
+      rootfsLinks: rootfs?.links
     }
   })
   await writeBackTree(ctx.cwd, before, result.files)
@@ -637,6 +705,16 @@ export const elfCommandHandler = (ctx: ExternalContext) => runElfCommand(ctx)
 /** ./prog のようなパス実行。ELFでなければnullでwasm実行へ回す。 */
 export const elfPathHandler = (ctx: ExternalContext) =>
   runElf(ctx, ctx.command, ctx.args, false)
+export const dpkgCommandHandler = (ctx: ExternalContext) => dpkgCommand(ctx)
+export const aptCommandHandler = (ctx: ExternalContext) => aptCommand(ctx)
+/** rootfsのbin（/usr/bin等）にあるコマンドをPATH解決して実行する。 */
+export const rootfsPathHandler = async (
+  ctx: ExternalContext
+): Promise<number | null> => {
+  const path = await findRootfsCommand(ctx.command)
+  if (path == null) return null
+  return runElf(ctx, ctx.command, ctx.args, true, path)
+}
 export const pythonCommandHandler = (ctx: ExternalContext) => runPython(ctx)
 export const pipCommandHandler = (ctx: ExternalContext) => runPip(ctx)
 

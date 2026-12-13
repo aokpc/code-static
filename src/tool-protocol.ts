@@ -8,6 +8,13 @@
 export const SITE_PACKAGES_DIR =
   '/home/user/.local/lib/python3.14/site-packages'
 
+/**
+ * dpkg / aptで導入した.debの展開先（ZenFS上、永続化される）。
+ * ELF実行時はゲストFSの / へマウントされ、usr/bin等がPATHから
+ * 実行できるようになる。
+ */
+export const ROOTFS_DIR = '/home/user/.local/rootfs'
+
 /** cwd配下のファイル群。キーはcwdからの相対パス。 */
 export type FileTree = Record<string, Uint8Array>
 
@@ -35,6 +42,13 @@ export interface ToolRequest {
    * undefinedならWorker内の現状を維持する。
    */
   sitePackages?: FileTree
+  /**
+   * rootfs配下のファイル群（キーはゲスト絶対パスから先頭の/を除いたもの。
+   * 例: usr/bin/nano）。ELF実行時のみ送る。undefinedならrootfs無し。
+   */
+  rootfs?: FileTree
+  /** rootfs内のシンボリックリンク（キー同上、値はリンク先） */
+  rootfsLinks?: Record<string, string>
 }
 
 export type ToolResponse =

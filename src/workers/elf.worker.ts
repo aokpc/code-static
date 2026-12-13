@@ -65,6 +65,12 @@ interface X86Emulator {
         envp: string[]
       ) => boolean
     }
+    /**
+     * 開始時にゲストFSへ配置されるシステムファイル（同梱glibc等）。
+     * 公開APIではないが、rootfs配置のためにここへ追加する
+     * （バージョン固定前提。FSへ直接書いても開始時のリセットで消える）。
+     */
+    systemFiles: Map<string, Uint8Array>
   }
 }
 
@@ -336,6 +342,90 @@ async function loadEmulator(id: number): Promise<X86Emulator> {
   return emulatorPromise
 }
 
+/**
+ * 同梱glibc資産と競合するsoname。rootfs側（libc6パッケージ等）で
+ * 上書きするとld-linuxと組み合わせが壊れるため、同梱版を優先する。
+ */
+const BUNDLED_SONAMES = new Set([
+  'ld-linux-x86-64.so.2',
+  'libc.so.6',
+  'libm.so.6',
+  'libstdc++.so.6',
+  'libgcc_s.so.1'
+])
+
+/**
+ * rootfsをゲストFSへ配置する。loadExecutableがsystemFilesへ同梱
+ * ライブラリを入れた後に呼ぶこと（開始時にsystemFilesがFSへ展開される）。
+ * シンボリックリンクはリンク先実体のコピーとして配置する
+ * （systemFilesはファイル実体のみ持てるため）。
+ * multiarchライブラリは /usr/lib/... と /lib/... の両方に置く
+ * （ld.soの既定検索とLD_LIBRARY_PATHの両方で解決できるように）。
+ */
+async function stageRootfs(
+  emulator: X86Emulator,
+  rootfs: FileTree,
+  links: Record<string, string>
+): Promise<void> {
+  const systemFiles = emulator.runtime.systemFiles
+  const put = (guestPath: string, data: Uint8Array) => {
+    const base = guestPath.slice(guestPath.lastIndexOf('/') + 1)
+    if (BUNDLED_SONAMES.has(base) && guestPath.includes('/lib')) return
+    if (!systemFiles.has(guestPath)) systemFiles.set(guestPath, data)
+  }
+  for (const [rel, data] of Object.entries(rootfs)) {
+    put(`/${rel}`, data)
+    if (rel.startsWith('usr/lib/x86_64-linux-gnu/')) {
+      put(`/lib/x86_64-linux-gnu/${rel.slice('usr/lib/x86_64-linux-gnu/'.length)}`, data)
+    }
+  }
+  for (const [rel, target] of Object.entries(links)) {
+    const dir = rel.slice(0, rel.lastIndexOf('/'))
+    const resolved = target.startsWith('/')
+      ? target.slice(1)
+      : normalizePath(dir === '' ? target : `${dir}/${target}`)
+    const data = resolved != null ? rootfs[resolved] : undefined
+    if (data == null) continue
+    put(`/${rel}`, data)
+    if (rel.startsWith('usr/lib/x86_64-linux-gnu/')) {
+      put(`/lib/x86_64-linux-gnu/${rel.slice('usr/lib/x86_64-linux-gnu/'.length)}`, data)
+    }
+  }
+  // rootfs側ライブラリが依存する同梱ライブラリ（libm等）は、
+  // 主プログラムのneededに無いと取得されないため明示的に補う
+  for (const soname of ['libm.so.6', 'libstdc++.so.6', 'libgcc_s.so.1']) {
+    const guestPath = `/lib/x86_64-linux-gnu/${soname}`
+    if (systemFiles.has(guestPath)) continue
+    try {
+      const response = await fetch(
+        `https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/dist/assets/linux/${soname}`
+      )
+      if (response.ok) {
+        systemFiles.set(
+          guestPath,
+          new Uint8Array(await response.arrayBuffer())
+        )
+      }
+    } catch {
+      // 取得できなければ実行時のライブラリ不足エラーとして現れる
+    }
+  }
+}
+
+function normalizePath(path: string): string | null {
+  const parts: string[] = []
+  for (const part of path.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (parts.length === 0) return null
+      parts.pop()
+      continue
+    }
+    parts.push(part)
+  }
+  return parts.join('/')
+}
+
 self.onmessage = async (event: MessageEvent<ToolRequest>) => {
   const req = event.data
   if (req.type !== 'run') return
@@ -357,9 +447,19 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
         argv0: req.args[0],
         arguments: req.args.slice(1)
       })
-      if (info.missing.length > 0) {
+      if (req.rootfs != null) {
+        await stageRootfs(emulator, req.rootfs, req.rootfsLinks ?? {})
+      }
+      // rootfsで満たされるライブラリは不足として警告しない
+      const rootfsSonames = new Set(
+        Object.keys(req.rootfs ?? {})
+          .concat(Object.keys(req.rootfsLinks ?? {}))
+          .map((path) => path.slice(path.lastIndexOf('/') + 1))
+      )
+      const missing = info.missing.filter((soname) => !rootfsSonames.has(soname))
+      if (missing.length > 0) {
         const data = new TextEncoder().encode(
-          `警告: 共有ライブラリが見つかりません: ${info.missing.join(', ')}\n`
+          `警告: 共有ライブラリが見つかりません: ${missing.join(', ')}\n`
         )
         post({ type: 'stderr', id, data }, [data.buffer as ArrayBuffer])
       }

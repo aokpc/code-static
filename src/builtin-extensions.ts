@@ -41,12 +41,16 @@ import {
   registerTerminalClipboardCommands,
   setShellEnabled
 } from './terminal'
+import { setAptMirrorUrl } from './deb'
 import {
+  aptCommandHandler,
   clangCommandHandler,
+  dpkgCommandHandler,
   elfCommandHandler,
   elfPathHandler,
   pipCommandHandler,
   pythonCommandHandler,
+  rootfsPathHandler,
   setIdleShutdownMinutes,
   terminateClangWorkers,
   terminateElfWorker,
@@ -305,24 +309,70 @@ const elfExtension: BuiltinExtension = {
     name: 'elf',
     displayName: 'Browser IDE Linux ELF (blink)',
     description:
-      'シェルのelf / ./prog.elf（blinkユーザーモードエミュレーション、Worker内）'
+      'シェルのelf / ./prog.elf / dpkg / apt（blinkユーザーモードエミュレーション、Worker内）',
+    contributes: {
+      configuration: {
+        title: 'Browser IDE apt',
+        properties: {
+          'browser-ide.apt.mirrorUrl': {
+            type: 'string',
+            default: 'https://deb.debian.org/debian',
+            description:
+              'apt install <名前> の自動取得先ミラー（Packages索引と.debの取得元）。公式ミラーはCORSを許可していないため現状は取得に失敗し、手動導入案内になる。CORS対応プロキシ等を指定すれば自動取得できる'
+          }
+        }
+      }
+    }
   }),
-  activate: () => [
-    registerExternalCommand({
-      names: ['elf'],
-      helpLines: ['  elf <file> [args]    Linux x86-64 ELFを実行'],
-      handler: elfCommandHandler
-    }),
-    registerExternalCommand({
-      // wasm実行（priority -1）より先にELF判定する。ELFでなければ
-      // nullを返してwasm実行へフォールスルーする
-      match: (command) => command.includes('/'),
-      priority: 0,
-      helpLines: ['  ./prog.elf [args]    Linux x86-64 ELFを実行（wasmも可）'],
-      handler: elfPathHandler
-    }),
-    { dispose: terminateElfWorker }
-  ]
+  activate: (api) => {
+    const applyMirror = (): void => {
+      setAptMirrorUrl(
+        api.workspace
+          .getConfiguration('browser-ide.apt')
+          .get<string>('mirrorUrl', 'https://deb.debian.org/debian')
+      )
+    }
+    applyMirror()
+    return [
+      api.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration('browser-ide.apt')) applyMirror()
+      }),
+      registerExternalCommand({
+        names: ['elf'],
+        helpLines: ['  elf <file> [args]    Linux x86-64 ELFを実行'],
+        handler: elfCommandHandler
+      }),
+      registerExternalCommand({
+        // wasm実行（priority -1）より先にELF判定する。ELFでなければ
+        // nullを返してwasm実行へフォールスルーする
+        match: (command) => command.includes('/'),
+        priority: 0,
+        helpLines: ['  ./prog.elf [args]    Linux x86-64 ELFを実行（wasmも可）'],
+        handler: elfPathHandler
+      }),
+      registerExternalCommand({
+        names: ['dpkg'],
+        helpLines: [
+          '  dpkg -i <file.deb>   .debをrootfsへインストール（-l一覧 / -r削除）'
+        ],
+        handler: dpkgCommandHandler
+      }),
+      registerExternalCommand({
+        names: ['apt', 'apt-get'],
+        helpLines: [
+          '  apt install <名前>   自動取得を試み、失敗時は手動案内（./file.debも可）'
+        ],
+        handler: aptCommandHandler
+      }),
+      registerExternalCommand({
+        // rootfsの/usr/bin等にあるコマンドのPATH解決（他に担当が無い場合のみ）
+        match: (command) => !command.includes('/'),
+        priority: -2,
+        handler: rootfsPathHandler
+      }),
+      { dispose: terminateElfWorker }
+    ]
+  }
 }
 
 const pythonExtension: BuiltinExtension = {
