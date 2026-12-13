@@ -41,6 +41,8 @@ const repos = new Map<string, RepoState>()
 const fileDecorations = new Map<string, vscode.FileDecoration>()
 const decorationEmitter = new vscode.EventEmitter<vscode.Uri | vscode.Uri[] | undefined>()
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
+let scmActive = false
+let scmApi: typeof vscode = vscode
 let refreshing = false
 let refreshQueued = false
 
@@ -118,7 +120,7 @@ async function discoverRoots(): Promise<string[]> {
 }
 
 function createRepoState(root: string): RepoState {
-  const sc = vscode.scm.createSourceControl('git', 'Git', vscode.Uri.file(root))
+  const sc = scmApi.scm.createSourceControl('git', 'Git', vscode.Uri.file(root))
   sc.inputBox.placeholder = 'メッセージ（Ctrl+Enterでコミット）'
   sc.acceptInputCommand = {
     command: 'browser-ide.git.commit',
@@ -227,6 +229,7 @@ async function refreshAll(): Promise<void> {
 }
 
 function scheduleRefresh(): void {
+  if (!scmActive) return
   if (refreshTimer != null) clearTimeout(refreshTimer)
   refreshTimer = setTimeout(() => {
     refreshTimer = null
@@ -256,14 +259,17 @@ async function ensureAuthor(root: string) {
   return author
 }
 
-export function registerGitScm(): void {
-  vscode.window.registerFileDecorationProvider({
+export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
+  scmActive = true
+  scmApi = api
+  const disposables: vscode.Disposable[] = []
+  disposables.push(api.window.registerFileDecorationProvider({
     onDidChangeFileDecorations: decorationEmitter.event,
     provideFileDecoration: (uri) =>
       uri.scheme === 'file' ? fileDecorations.get(uri.path) : undefined
-  })
+  }))
   // HEAD版 / index版の内容プロバイダ（diff表示用）
-  vscode.workspace.registerTextDocumentContentProvider(CONTENT_SCHEME, {
+  disposables.push(api.workspace.registerTextDocumentContentProvider(CONTENT_SCHEME, {
     provideTextDocumentContent: async (uri) => {
       const params = new URLSearchParams(uri.query)
       const root = params.get('root') ?? '/workspace'
@@ -274,9 +280,9 @@ export function registerGitScm(): void {
           : await readHeadContent(root, filepath)
       return bytes == null ? '' : new TextDecoder().decode(bytes)
     }
-  })
+  }))
 
-  vscode.commands.registerCommand(
+  disposables.push(api.commands.registerCommand(
     'browser-ide.git.openDiff',
     async (root: string, filepath: string, group: string, kind: string) => {
       const fileUri = vscode.Uri.file(`${root}/${filepath}`)
@@ -298,9 +304,9 @@ export function registerGitScm(): void {
       const title = `${filepath.split('/').pop()} (${group === 'staged' ? 'HEAD ↔ ステージ済み' : 'ステージ済み ↔ 作業ツリー'})`
       await vscode.commands.executeCommand('vscode.diff', original, modified, title)
     }
-  )
+  ))
 
-  vscode.commands.registerCommand(
+  disposables.push(api.commands.registerCommand(
     'browser-ide.git.stage',
     async (state: ResourceState) => {
       if (state?.root && state.filepath) {
@@ -308,8 +314,8 @@ export function registerGitScm(): void {
         scheduleRefresh()
       }
     }
-  )
-  vscode.commands.registerCommand(
+  ))
+  disposables.push(api.commands.registerCommand(
     'browser-ide.git.unstage',
     async (state: ResourceState) => {
       if (state?.root && state.filepath) {
@@ -317,17 +323,17 @@ export function registerGitScm(): void {
         scheduleRefresh()
       }
     }
-  )
-  vscode.commands.registerCommand('browser-ide.git.stageAll', async () => {
+  ))
+  disposables.push(api.commands.registerCommand('browser-ide.git.stageAll', async () => {
     for (const state of repos.values()) {
       for (const status of await getStatuses(state.root)) {
         if (status.unstaged != null) await stageFile(state.root, status.filepath)
       }
     }
     scheduleRefresh()
-  })
+  }))
 
-  vscode.commands.registerCommand('browser-ide.git.commit', async (rootArg?: string) => {
+  disposables.push(api.commands.registerCommand('browser-ide.git.commit', async (rootArg?: string) => {
     const root = rootArg ?? [...repos.keys()][0]
     const state = root != null ? repos.get(root) : undefined
     if (root == null || state == null) return
@@ -355,9 +361,9 @@ export function registerGitScm(): void {
       )
     }
     scheduleRefresh()
-  })
+  }))
 
-  vscode.commands.registerCommand(
+  disposables.push(api.commands.registerCommand(
     'browser-ide.git.checkoutBranch',
     async (rootArg?: string) => {
       const root = rootArg ?? [...repos.keys()][0]
@@ -401,14 +407,30 @@ export function registerGitScm(): void {
       }
       scheduleRefresh()
     }
+  ))
+
+  disposables.push(api.commands.registerCommand('browser-ide.git.refresh', () => scheduleRefresh()))
+
+  disposables.push(
+    onVfsChange((path) => {
+      if (path.includes('/.git/')) return
+      scheduleRefresh()
+    }),
+    onGitChange(() => scheduleRefresh())
   )
-
-  vscode.commands.registerCommand('browser-ide.git.refresh', () => scheduleRefresh())
-
-  onVfsChange((path) => {
-    if (path.includes('/.git/')) return
-    scheduleRefresh()
-  })
-  onGitChange(() => scheduleRefresh())
   scheduleRefresh()
+
+  return {
+    dispose: () => {
+      scmActive = false
+      if (refreshTimer != null) clearTimeout(refreshTimer)
+      refreshTimer = null
+      refreshQueued = false
+      for (const state of repos.values()) state.sc.dispose()
+      repos.clear()
+      fileDecorations.clear()
+      decorationEmitter.fire(undefined)
+      for (const disposable of disposables.reverse()) disposable.dispose()
+    }
+  }
 }

@@ -227,3 +227,56 @@ tsserverはweb版が拡張ホストWorker内で動く）。
 Cache-Control: no-store、COEP credentialless + COOP same-origin +
 CORP cross-origin（iframe埋め込みとisolationを壊さない）。
 未保存の変更は反映されない（保存時にライブリロード）。
+
+## 日本語化・拡張機能・内蔵機能の拡張化【Phase 8で実装】
+
+- 日本語化: @codingame/monaco-vscode-language-pack-ja 41.0.0。
+  言語パックはVSCode初期化前に読み込む必要があるため、main.tsが
+  localStorage（browser-ide.locale、既定ja）を見て動的importし、
+  その後app.ts（workbench初期化）を読み込む。設定
+  browser-ide.locale の変更はlocalStorageへ写してリロードを案内する。
+  distは49MB→52MB（日本語パック約1.6MB + ギャラリー約0.7MB等）。
+- 拡張機能タブ: @codingame/monaco-vscode-extension-gallery-service-override
+  （webOnly: true）+ productConfiguration.extensionsGallery をOpen VSXに
+  向ける（Microsoft Marketplaceは規約上使わない）。インストール済み拡張の
+  記録はユーザーデータ（IndexedDB）側に残る。動くのはWeb拡張のみ。
+  ギャラリーからの実インストールは開発VMのChromeが外部到達不可のため
+  未検証（Open VSX API応答の確認と、実在拡張の.vsix手動インストールで代替）。
+- .vsix手動インストール: 標準の「Install from VSIX」はWeb専用構成では
+  出ない（ローカル/リモートサーバ前提）ため自前実装（src/vsix.ts）。
+  zipをDecompressionStreamで展開し、browserエントリあり（または宣言のみ）
+  のWeb拡張だけ許可、Node用mainのみは理由を表示して拒否。
+  ファイル群はIndexedDB（browser-ide-extensions）に保存し、
+  registerExtension + registerFileUrlで登録する。ファイル配信は
+  blob URLだと拡張ホストiframeからfetchできないため、SWが
+  vsix-files/<id>/<path> を横取りしてIDEページ（IndexedDB保持）へ
+  問い合わせる方式。内蔵扱い（system: true）で@builtinに載り、
+  アンインストールは専用コマンド、有効化/無効化は拡張機能ビューで可能。
+  登録はworkbench初期化前（setup.ts）に行う。初期化後の追加だと
+  拡張機能ビューのスキャン対象に入らないため。
+- 内蔵機能の拡張化: 1つのカスタム拡張を機能ごとに分割
+  （browser-ide.core / .terminal / .clang / .python / .clangd / .pyright /
+  .git / .preview / .workspace）。各拡張は独立manifest
+  （contributes: コマンド・設定・キーバインド・メニュー、activationEvents）
+  を持ち、初期化前に登録して@builtinに一覧表示、初期化後に
+  isEnabledを見てactivateする。無効化の反映はリロード時
+  （VSCode標準どおり）。activateが返したDisposableで実行中の後始末
+  （Worker terminate、SCM/ステータスバー/プロバイダ解除、
+  プレビュー全セッション停止、PAT消去等）を行う。
+  拡張間APIはシェルの外部コマンドレジストリ
+  （shell.ts registerExternalCommand）で、clang/python/git拡張が
+  コマンドとhelp行を登録する。LSPはregisterLspServer(definition, api)で
+  サーバごとに独立登録。
+  実行方式はlocalExtensionHost（メインスレッド）を維持する。
+  ZenFSやDOMへ直接触る必要があり、Workerサンドボックス化は
+  APIブリッジが大量に必要になるため。基盤（ZenFS FSプロバイダ、
+  Service Worker、workbenchサービス構成、既定ターミナルバックエンド）は
+  拡張の外に残す。既定ターミナルはシェル拡張の有効フラグを見て
+  無効化を反映する。
+  注意: contributes.terminal.profiles を書くと拡張自体が無効判定される
+  （検証済み）ため、ターミナルプロファイルはAPI登録のみ。
+- 検証: ヘッドレスChromeでPhase 8専用18項目PASS
+  （日本語UI/en切替、@builtin一覧、git/プレビュー無効化→停止→再有効化、
+  VSIX拒否/インストール/動作/リロード後残存/アンインストール、
+  Open VSX実在拡張のVSIXインストール）+ 従来回帰21項目PASS
+  （CDN資産はローカル差し替え）。

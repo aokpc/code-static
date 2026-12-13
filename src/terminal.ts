@@ -4,15 +4,38 @@ import {
   type ITerminalChildProcess
 } from '@codingame/monaco-vscode-terminal-service-override'
 import * as vscode from 'vscode'
-import { Shell, type RunningProcess, type ShellIO } from './shell'
-import { runExternalCommand } from './tools'
+import {
+  Shell,
+  dispatchExternalCommand,
+  type RunningProcess,
+  type ShellIO
+} from './shell'
 import { shellFileSystem, WORKSPACE_DIR } from './workspace'
+
+/**
+ * シェル内蔵拡張の有効状態。既定ターミナルバックエンドはworkbench初期化前に
+ * サービスとして登録されるため拡張として外せず、このフラグで無効化を反映する。
+ */
+let shellEnabled = true
+export function setShellEnabled(enabled: boolean): void {
+  shellEnabled = enabled
+}
+export function isShellEnabled(): boolean {
+  return shellEnabled
+}
 
 const BANNER = 'browser-ide shell — help でコマンド一覧（/workspace は永続化されます）\r\n'
 
+/** 生成済みセッション（シェル拡張の無効化時に全て止める） */
+const activeSessions = new Set<{ dispose(): void }>()
+
+export function disposeAllShellSessions(): void {
+  for (const session of [...activeSessions]) session.dispose()
+}
+
 /** 行編集つきのシェルセッション。疑似ターミナルとTerminalBackendで共有する。 */
 class ShellSession {
-  private shell = new Shell(shellFileSystem, runExternalCommand)
+  private shell = new Shell(shellFileSystem, dispatchExternalCommand)
   private line = ''
   private history: string[] = []
   private historyIndex = -1
@@ -31,10 +54,25 @@ class ShellSession {
   /** type-aheadで先行入力された次のコマンド行 */
   private pendingCommands: string[] = []
 
-  constructor(private write: (data: string) => void) {}
+  constructor(private write: (data: string) => void) {
+    activeSessions.add(this)
+  }
 
   start(): void {
     this.write(BANNER + this.shell.prompt())
+  }
+
+  /** 拡張無効化時の後始末: 実行中プロセスを割り込み、入力待ちを解放する。 */
+  dispose(): void {
+    activeSessions.delete(this)
+    this.process?.interrupt()
+    if (this.pendingReadLine != null) {
+      const pending = this.pendingReadLine
+      this.pendingReadLine = null
+      const error = new Error('interrupted')
+      error.name = 'AbortError'
+      pending.reject(error)
+    }
   }
 
   input(data: string): void {
@@ -225,6 +263,7 @@ export class ShellPseudoterminal implements vscode.Pseudoterminal {
   }
 
   close(): void {
+    this.session.dispose()
     this.writeEmitter.dispose()
     this.closeEmitter.dispose()
   }
@@ -243,10 +282,18 @@ export class ShellTerminalBackend extends SimpleTerminalBackend {
     const session = new ShellSession((data) => dataEmitter.fire(data))
     class ShellProcess extends SimpleTerminalProcess {
       async start(): Promise<undefined> {
+        if (!shellEnabled) {
+          dataEmitter.fire(
+            'シェル拡張（browser-ide.terminal）が無効化されています。拡張機能ビューで有効化してください。\r\n'
+          )
+          return undefined
+        }
         session.start()
         return undefined
       }
-      override shutdown(): void {}
+      override shutdown(): void {
+        session.dispose()
+      }
       override input(data: string): void {
         session.input(data)
       }

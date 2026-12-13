@@ -203,6 +203,9 @@ export class LspSession {
   private client: LspClient | null = null
   private started: StartedServer | null = null
   private startPromise: Promise<void> | null = null
+  /** stop/disposeで進める世代。起動await中に止められたら結果を捨てる */
+  private generation = 0
+  private disposed = false
   private diagnostics: vscode.DiagnosticCollection
   private openDocs = new Map<string, number>() // uri -> version
   private changeTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -234,11 +237,17 @@ export class LspSession {
   private async start(): Promise<void> {
     this.setState('starting')
     this.lastError = null
+    const generation = this.generation
     const startedAt = Date.now()
     try {
       const started = await this.definition.start((message) =>
         this.setState('starting', message)
       )
+      if (generation !== this.generation || this.disposed) {
+        // 起動中にstop/disposeされた: Workerを落として復活させない
+        started.dispose()
+        return
+      }
       this.started = started
       const client = new LspClient(started.transport)
       this.client = client
@@ -319,6 +328,10 @@ export class LspSession {
         },
         180000
       )
+      if (generation !== this.generation || this.disposed) {
+        this.disposeClient()
+        return
+      }
       client.notify('initialized', {})
       // 起動時点で開いている対象ドキュメントを同期する
       for (const document of vscode.workspace.textDocuments) {
@@ -363,8 +376,18 @@ export class LspSession {
   }
 
   stop(): void {
+    this.generation++
     this.disposeClient()
     this.setState('stopped')
+  }
+
+  /** 拡張無効化時の完全な後始末（診断・出力チャネルも消す）。 */
+  dispose(): void {
+    this.disposed = true
+    this.stop()
+    this.diagnostics.dispose()
+    this.output.dispose()
+    this.onStateChange = null
   }
 
   // --- ドキュメント同期 ---

@@ -37,8 +37,16 @@ export function loadGit(): Promise<{ git: GitModule; http: HttpModule['default']
 
 // --- git操作の通知（SCMビュー更新用） ---
 const gitChangeListeners = new Set<(root: string) => void>()
-export function onGitChange(listener: (root: string) => void): void {
+export function onGitChange(listener: (root: string) => void): {
+  dispose(): void
+} {
   gitChangeListeners.add(listener)
+  return { dispose: () => gitChangeListeners.delete(listener) }
+}
+
+/** git拡張の無効化時: セッション内PATを消す。 */
+export function clearSessionTokens(): void {
+  sessionTokens.clear()
 }
 export function notifyGitChange(root: string): void {
   for (const listener of gitChangeListeners) listener(root)

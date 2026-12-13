@@ -59,30 +59,87 @@ export interface ExternalContext {
 /** 外部コマンドのハンドラ。担当外ならnull、担当したら終了コードを返す。 */
 export type ExternalCommandHandler = (ctx: ExternalContext) => Promise<number | null>
 
-const HELP = [
-  '利用可能なコマンド:',
-  '  help                 このヘルプを表示',
-  '  echo [-n] <text>     テキストを表示',
-  '  ls [-la] [dir]       ファイル一覧',
-  '  cat <file>...        ファイル内容を表示（引数なしで標準入力）',
-  '  pwd / cd <dir>       現在のディレクトリ / 移動',
-  '  mkdir [-p] <dir>     ディレクトリ作成',
-  '  touch <file>         空ファイル作成 / 更新時刻更新',
-  '  rm [-rf] <path>      削除',
-  '  cp [-r] <from> <to>  コピー',
-  '  mv <from> <to>       移動・改名',
-  '  grep <pat> [file]    行検索 / wc / head [-n N] / tail [-n N]',
-  '  clang <args>         Cをコンパイル（clang++でC++）',
-  '  ./a.out [args]       コンパイル済みwasmを実行',
-  '  python [script.py]   Python実行（引数なしでREPL、python3も可）',
-  '  git <command>        git（git --help で詳細）',
-  '  env / export K=V     環境変数',
-  '  clear / whoami / date / true / false',
-  '',
-  'パイプ | 、リダイレクト > >> < 2> 、&& || ; 、$? が使えます。',
-  '/workspace は永続化されます。開いた実フォルダは /mnt/<名前> にマウントされます。',
-  'clang / python は初回のみCDNからダウンロードされます。'
-].join('\n')
+/**
+ * 外部コマンド登録（拡張間API）。
+ * clang / python / git 等の内蔵拡張が、シェル拡張のexportsとして
+ * これを呼んでコマンドを提供する。無効化時はdisposeで外れる。
+ */
+export interface ExternalCommandSpec {
+  /** 完全一致するコマンド名（'clang'、'python' 等） */
+  names?: string[]
+  /** 名前で判定できない場合のマッチャ（wasm実行の「/を含む」等） */
+  match?: (command: string) => boolean
+  /** 大きいほど優先。既定0。wasmフォールバックは負の値にする */
+  priority?: number
+  /** helpに表示する行 */
+  helpLines?: string[]
+  handler: ExternalCommandHandler
+}
+
+const externalCommands = new Set<ExternalCommandSpec>()
+
+export function registerExternalCommand(spec: ExternalCommandSpec): {
+  dispose(): void
+} {
+  externalCommands.add(spec)
+  return { dispose: () => externalCommands.delete(spec) }
+}
+
+/** 登録済み外部コマンドへディスパッチする。担当が無ければnull。 */
+export async function dispatchExternalCommand(
+  ctx: ExternalContext
+): Promise<number | null> {
+  const specs = [...externalCommands].sort(
+    (a, b) => (b.priority ?? 0) - (a.priority ?? 0)
+  )
+  for (const spec of specs) {
+    const matched =
+      spec.names?.includes(ctx.command) === true ||
+      spec.match?.(ctx.command) === true
+    if (!matched) continue
+    try {
+      const code = await spec.handler(ctx)
+      if (code != null) return code
+    } catch (e) {
+      ctx.writeErr(
+        `${ctx.command}: ${e instanceof Error ? e.message : String(e)}\n`
+      )
+      return 1
+    }
+  }
+  return null
+}
+
+function externalHelpLines(): string[] {
+  return [...externalCommands]
+    .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
+    .flatMap((spec) => spec.helpLines ?? [])
+}
+
+function helpText(): string {
+  return [
+    '利用可能なコマンド:',
+    '  help                 このヘルプを表示',
+    '  echo [-n] <text>     テキストを表示',
+    '  ls [-la] [dir]       ファイル一覧',
+    '  cat <file>...        ファイル内容を表示（引数なしで標準入力）',
+    '  pwd / cd <dir>       現在のディレクトリ / 移動',
+    '  mkdir [-p] <dir>     ディレクトリ作成',
+    '  touch <file>         空ファイル作成 / 更新時刻更新',
+    '  rm [-rf] <path>      削除',
+    '  cp [-r] <from> <to>  コピー',
+    '  mv <from> <to>       移動・改名',
+    '  grep <pat> [file]    行検索 / wc / head [-n N] / tail [-n N]',
+    // clang / python / git 等は各内蔵拡張が登録した行がここに入る
+    ...externalHelpLines(),
+    '  env / export K=V     環境変数',
+    '  clear / whoami / date / true / false',
+    '',
+    'パイプ | 、リダイレクト > >> < 2> 、&& || ; 、$? が使えます。',
+    '/workspace は永続化されます。開いた実フォルダは /mnt/<名前> にマウントされます。',
+    'clang / python は初回のみCDNからダウンロードされます。'
+  ].join('\n')
+}
 
 interface Token {
   text: string
@@ -253,7 +310,7 @@ export class Shell {
     try {
       switch (cmd) {
         case 'help':
-          line(HELP)
+          line(helpText())
           return 0
         case 'echo': {
           const noNewline = rest[0] === '-n'

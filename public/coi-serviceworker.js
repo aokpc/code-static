@@ -276,7 +276,7 @@ if (typeof window === 'undefined') {
 
   // IDEページへファイル内容を問い合わせる。複数タブがあれば順に試す
   // （/mntマウントはタブごとに異なるため root-unavailable なら次へ）。
-  async function askIdePage(root, path) {
+  async function askIdePage(message) {
     const clients = await self.clients.matchAll({
       type: 'window',
       includeUncontrolled: true
@@ -300,7 +300,7 @@ if (typeof window === 'undefined') {
           clearTimeout(timer)
           resolve(event.data)
         }
-        client.postMessage({ type: 'preview-read', root, path }, [channel.port2])
+        client.postMessage(message, [channel.port2])
       })
       if (result == null) continue
       lastResult = result
@@ -345,7 +345,7 @@ if (typeof window === 'undefined') {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return previewErrorPage(405, 'Method Not Allowed', 'プレビュー配信はGET/HEADのみ対応です。', request)
     }
-    const result = await askIdePage(root, relPath)
+    const result = await askIdePage({ type: 'preview-read', root, path: relPath })
     if (result == null || result.status === 503) {
       return previewErrorPage(
         503,
@@ -406,6 +406,25 @@ if (typeof window === 'undefined') {
     })
   }
 
+  // VSIX手動インストールした拡張のファイル配信（vsix-files/<id>/<path>）。
+  // blob URLは拡張ホストiframeからfetchできないため、同一オリジンURLで
+  // IDEページ（IndexedDB保持）へ問い合わせて返す。
+  async function serveVsixFile(request, id, relPath) {
+    const result = await askIdePage({ type: 'vsix-read', id, path: relPath })
+    if (result == null || result.status !== 200) {
+      return new Response('not found', { status: 404 })
+    }
+    return new Response(request.method === 'HEAD' ? null : result.data, {
+      status: 200,
+      headers: {
+        'Content-Type': result.mime || 'application/octet-stream',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
+        'Cross-Origin-Embedder-Policy': 'credentialless',
+        'Cache-Control': 'no-store'
+      }
+    })
+  }
+
   self.addEventListener('fetch', (event) => {
     const request = event.request
     const url = new URL(request.url)
@@ -431,6 +450,16 @@ if (typeof window === 'undefined') {
           event.respondWith(servePreview(request, id, relPath))
         }
         return
+      }
+      if (url.pathname.startsWith(scopePath + 'vsix-files/')) {
+        const rest = url.pathname.slice(scopePath.length + 'vsix-files/'.length)
+        const slash = rest.indexOf('/')
+        if (slash !== -1) {
+          const id = decodeURIComponent(rest.slice(0, slash))
+          const relPath = decodeURIComponent(rest.slice(slash + 1))
+          event.respondWith(serveVsixFile(request, id, relPath))
+          return
+        }
       }
     }
     if (request.method !== 'GET') return

@@ -1,0 +1,592 @@
+// 内蔵機能の拡張化（Phase 8）。
+//
+// これまで1つのカスタム拡張に集まっていた機能を、機能ごとの内蔵拡張
+// （browser-ide.terminal / .clang / .python / .clangd / .pyright / .git /
+// .preview / .workspace / .core）に分割する。各拡張は独立したmanifestを
+// 持ち、拡張機能タブに一覧表示され、個別に有効化/無効化できる
+// （無効化の反映はVSCode標準どおりリロード時。実行中の後始末は
+// activateが返したDisposableで行う）。
+//
+// 実行方式は従来どおりlocalExtensionHost（メインスレッド）。
+// ZenFSやDOMへ直接触る必要があり、Workerサンドボックス化すると
+// APIブリッジが大量に必要になるため。基盤（ZenFS FSプロバイダ、
+// Service Worker、workbenchサービス構成）は拡張の外に残す。
+//
+// 拡張間連携はシェルの外部コマンドレジストリ（shell.tsの
+// registerExternalCommand）が中心で、clang / python / git 拡張が
+// シェル拡張のexports相当としてコマンドを登録する。
+import {
+  registerExtension,
+  type RegisterLocalProcessExtensionResult
+} from '@codingame/monaco-vscode-api/extensions'
+import { ExtensionHostKind } from '@codingame/monaco-vscode-extensions-service-override'
+import * as vscode from 'vscode'
+import {
+  installTestHook,
+  openFolderCommand,
+  promptReopenLastFolder,
+  reopenFolderCommand
+} from './folder'
+import { clearSessionTokens, runGitCommand } from './git'
+import { clangdDefinition, pyrightDefinition, registerLspServer } from './lsp'
+import { registerPreview } from './preview'
+import { registerGitScm } from './scm'
+import { registerExternalCommand } from './shell'
+import {
+  ShellPseudoterminal,
+  disposeAllShellSessions,
+  isShellEnabled,
+  setShellEnabled
+} from './terminal'
+import {
+  clangCommandHandler,
+  pythonCommandHandler,
+  terminateClangWorkers,
+  terminatePythonWorker,
+  wasmCommandHandler
+} from './tools'
+import {
+  installVsixBytes,
+  installVsixCommand,
+  installVsixFromUrlCommand,
+  uninstallVsixById,
+  uninstallVsixCommand
+} from './vsix'
+
+type Manifest = Parameters<typeof registerExtension>[0]
+
+interface BuiltinExtension {
+  manifest: Manifest
+  activate: (api: typeof vscode) => vscode.Disposable[]
+}
+
+const base = {
+  publisher: 'browser-ide',
+  categories: ['Other'],
+  version: '0.1.0',
+  engines: { vscode: '*' },
+  activationEvents: ['onStartupFinished']
+} as const
+
+function manifest(partial: Record<string, unknown>): Manifest {
+  return { ...base, ...partial } as unknown as Manifest
+}
+
+const coreExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'core',
+    displayName: 'Browser IDE Core',
+    description: '表示言語の切替とVSIX手動インストール',
+    contributes: {
+      commands: [
+        {
+          command: 'browser-ide.installVsix',
+          title: 'Browser IDE: VSIXから拡張機能をインストール'
+        },
+        {
+          command: 'browser-ide.installVsixFromUrl',
+          title: 'Browser IDE: URLからVSIX拡張機能をインストール'
+        },
+        {
+          command: 'browser-ide.uninstallVsix',
+          title: 'Browser IDE: VSIXで入れた拡張機能をアンインストール'
+        }
+      ],
+      configuration: {
+        title: 'Browser IDE',
+        properties: {
+          'browser-ide.locale': {
+            type: 'string',
+            enum: ['ja', 'en'],
+            default: 'ja',
+            description:
+              'workbenchの表示言語（ja=日本語、en=英語）。変更はリロード後に反映されます'
+          }
+        }
+      }
+    }
+  }),
+  activate: (api) => {
+    const disposables: vscode.Disposable[] = [
+      api.commands.registerCommand('browser-ide.installVsix', () =>
+        installVsixCommand(api)
+      ),
+      api.commands.registerCommand('browser-ide.installVsixFromUrl', () =>
+        installVsixFromUrlCommand(api)
+      ),
+      api.commands.registerCommand('browser-ide.uninstallVsix', () =>
+        uninstallVsixCommand(api)
+      ),
+      // 表示言語の切替: 設定値をlocalStorageへ写し、リロードを案内する
+      // （言語パックはworkbench初期化前に読み込む必要があるため）
+      api.workspace.onDidChangeConfiguration(async (event) => {
+        if (!event.affectsConfiguration('browser-ide.locale')) return
+        const locale = api.workspace
+          .getConfiguration('browser-ide')
+          .get<string>('locale', 'ja')
+        if (localStorage.getItem(LOCALE_STORAGE_KEY) === locale) return
+        localStorage.setItem(LOCALE_STORAGE_KEY, locale)
+        const action = await api.window.showInformationMessage(
+          '表示言語の変更はリロード後に反映されます。',
+          '今すぐリロード'
+        )
+        if (action === '今すぐリロード') window.location.reload()
+      })
+    ]
+    // VSIXで入れた拡張の復元はsetup.ts（初期化前）で行う
+    return disposables
+  }
+}
+
+export const LOCALE_STORAGE_KEY = 'browser-ide.locale'
+
+const shellExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'terminal',
+    displayName: 'Browser IDE Shell',
+    description: '仮想シェル（疑似ターミナル）。外部コマンドは各拡張が登録する',
+    contributes: {
+      commands: [
+        { command: 'browser-ide.openShell', title: 'Browser IDE: シェルを開く' }
+      ],
+      keybindings: [{ command: 'browser-ide.openShell', key: 'ctrl+alt+t' }]
+      // 注: contributes.terminal.profiles を書くと拡張自体が無効判定される
+      // （検証済み）。プロファイルはAPI登録のみで提供する
+    }
+  }),
+  activate: (api) => {
+    setShellEnabled(true)
+    const disposables: vscode.Disposable[] = [
+      api.window.registerTerminalProfileProvider('browser-ide.shell', {
+        provideTerminalProfile: () => ({
+          options: { name: 'shell', pty: new ShellPseudoterminal() }
+        })
+      }),
+      api.commands.registerCommand('browser-ide.openShell', () => {
+        const terminal = api.window.createTerminal({
+          name: 'shell',
+          pty: new ShellPseudoterminal()
+        })
+        terminal.show()
+      }),
+      {
+        dispose: () => {
+          setShellEnabled(false)
+          disposeAllShellSessions()
+        }
+      }
+    ]
+    void ensureInitialTerminal(api)
+    return disposables
+  }
+}
+
+/** 起動時にターミナルパネルを開く（レイアウト復元との競合対策つき）。 */
+async function ensureInitialTerminal(api: typeof vscode): Promise<void> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (!isShellEnabled()) return
+    if (api.window.terminals.length === 0) {
+      const terminal = api.window.createTerminal({
+        name: 'shell',
+        pty: new ShellPseudoterminal()
+      })
+      terminal.show()
+    } else {
+      api.window.terminals[0].show()
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    if (api.window.terminals.length > 0) {
+      await api.commands
+        .executeCommand('workbench.action.terminal.focus')
+        .then(undefined, () => {})
+      return
+    }
+  }
+}
+
+const clangExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'clang',
+    displayName: 'Browser IDE C/C++ (clang)',
+    description:
+      'シェルのclang / clang++ / ./a.out（YoWASP clang + WASI実行、Worker内）'
+  }),
+  activate: () => [
+    registerExternalCommand({
+      names: ['clang', 'clang++'],
+      helpLines: ['  clang <args>         Cをコンパイル（clang++でC++）'],
+      handler: clangCommandHandler
+    }),
+    registerExternalCommand({
+      match: (command) => command.includes('/'),
+      priority: -1,
+      helpLines: ['  ./a.out [args]       コンパイル済みwasmを実行'],
+      handler: wasmCommandHandler
+    }),
+    { dispose: terminateClangWorkers }
+  ]
+}
+
+const pythonExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'python',
+    displayName: 'Browser IDE Python (Pyodide)',
+    description: 'シェルのpython / python3（Pyodide、Worker内）'
+  }),
+  activate: () => [
+    registerExternalCommand({
+      names: ['python', 'python3'],
+      helpLines: [
+        '  python [script.py]   Python実行（引数なしでREPL、python3も可）'
+      ],
+      handler: pythonCommandHandler
+    }),
+    { dispose: terminatePythonWorker }
+  ]
+}
+
+const clangdExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'clangd',
+    displayName: 'Browser IDE clangd',
+    description: 'C/C++言語サーバ（clangd.wasm、Worker内）',
+    activationEvents: [
+      'onStartupFinished',
+      'onLanguage:c',
+      'onLanguage:cpp'
+    ],
+    contributes: {
+      commands: [
+        {
+          command: 'browser-ide.lsp.restart.clangd',
+          title: 'Browser IDE: clangdを再起動'
+        }
+      ],
+      keybindings: [
+        { command: 'browser-ide.lsp.restart.clangd', key: 'ctrl+alt+c' }
+      ],
+      configuration: {
+        title: 'Browser IDE clangd',
+        properties: {
+          'browser-ide.lsp.clangd.enabled': {
+            type: 'boolean',
+            default: true,
+            description:
+              'C/C++ファイルでclangd（診断・補完・hover・定義・シグネチャ）を有効にする'
+          }
+        }
+      }
+    }
+  }),
+  activate: (api) => [registerLspServer(clangdDefinition, api)]
+}
+
+const pyrightExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'pyright',
+    displayName: 'Browser IDE Pyright',
+    description: 'Python言語サーバ（basedpyright、Worker内）',
+    activationEvents: ['onStartupFinished', 'onLanguage:python'],
+    contributes: {
+      commands: [
+        {
+          command: 'browser-ide.lsp.restart.pyright',
+          title: 'Browser IDE: Pyrightを再起動'
+        }
+      ],
+      keybindings: [
+        { command: 'browser-ide.lsp.restart.pyright', key: 'ctrl+alt+p' }
+      ],
+      configuration: {
+        title: 'Browser IDE Pyright',
+        properties: {
+          'browser-ide.lsp.pyright.enabled': {
+            type: 'boolean',
+            default: true,
+            description:
+              'PythonファイルでPyright（診断・補完・hover・定義）を有効にする'
+          },
+          'browser-ide.lsp.pyright.typeCheckingMode': {
+            type: 'string',
+            enum: ['off', 'basic', 'standard', 'strict'],
+            default: 'standard',
+            description: 'Pyrightの型チェックモード（変更後はPyright再起動で反映）'
+          }
+        }
+      }
+    }
+  }),
+  activate: (api) => [registerLspServer(pyrightDefinition, api)]
+}
+
+const gitExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'git',
+    displayName: 'Browser IDE Git',
+    description: 'シェルのgitコマンドとSCMビュー（isomorphic-git）',
+    contributes: {
+      commands: [
+        { command: 'browser-ide.git.commit', title: 'Git: コミット' },
+        {
+          command: 'browser-ide.git.stage',
+          title: 'Git: 変更をステージ',
+          icon: '$(add)'
+        },
+        {
+          command: 'browser-ide.git.unstage',
+          title: 'Git: ステージを解除',
+          icon: '$(remove)'
+        },
+        { command: 'browser-ide.git.stageAll', title: 'Git: すべての変更をステージ' },
+        { command: 'browser-ide.git.refresh', title: 'Git: 更新' },
+        {
+          command: 'browser-ide.git.checkoutBranch',
+          title: 'Git: ブランチを切り替える'
+        },
+        { command: 'browser-ide.git.openDiff', title: 'Git: 差分を開く' }
+      ],
+      menus: {
+        'scm/resourceState/context': [
+          {
+            command: 'browser-ide.git.stage',
+            when: 'scmProvider == git && scmResourceGroup != index',
+            group: 'inline'
+          },
+          {
+            command: 'browser-ide.git.unstage',
+            when: 'scmProvider == git && scmResourceGroup == index',
+            group: 'inline'
+          }
+        ],
+        'scm/title': [
+          {
+            command: 'browser-ide.git.stageAll',
+            when: 'scmProvider == git',
+            group: 'navigation'
+          },
+          {
+            command: 'browser-ide.git.refresh',
+            when: 'scmProvider == git',
+            group: 'navigation'
+          }
+        ]
+      }
+    }
+  }),
+  activate: (api) => [
+    registerGitScm(api),
+    registerExternalCommand({
+      names: ['git'],
+      helpLines: ['  git <command>        git（git --help で詳細）'],
+      handler: (ctx) => runGitCommand(ctx)
+    }),
+    { dispose: clearSessionTokens }
+  ]
+}
+
+const previewExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'preview',
+    displayName: 'Browser IDE Preview',
+    description: 'フォルダをSW疑似HTTPサーバーでプレビュー配信',
+    contributes: {
+      commands: [
+        {
+          command: 'browser-ide.preview.serve',
+          title: 'Browser IDE: フォルダをプレビュー配信'
+        },
+        {
+          command: 'browser-ide.preview.serveExternal',
+          title: 'Browser IDE: フォルダをプレビュー配信して新規タブで開く'
+        },
+        {
+          command: 'browser-ide.preview.stop',
+          title: 'Browser IDE: プレビュー配信を停止'
+        },
+        {
+          command: 'browser-ide.preview.refresh',
+          title: 'Browser IDE: プレビューを再読み込み'
+        }
+      ],
+      menus: {
+        'explorer/context': [
+          {
+            command: 'browser-ide.preview.serve',
+            when: 'explorerResourceIsFolder',
+            group: 'navigation'
+          },
+          {
+            command: 'browser-ide.preview.serveExternal',
+            when: 'explorerResourceIsFolder',
+            group: 'navigation'
+          }
+        ]
+      },
+      keybindings: [{ command: 'browser-ide.preview.serve', key: 'ctrl+alt+v' }],
+      configuration: {
+        title: 'Browser IDE Preview',
+        properties: {
+          'browser-ide.preview.hostUrl': {
+            type: 'string',
+            default: 'https://sw-preview.f5.si/',
+            description:
+              '別オリジンプレビューホストのURL。設定するとプレビュー配信を別オリジンで行い、配信コンテンツをIDEから隔離する。空にすると同一オリジン版を使う。接続できない場合は同一オリジン版へのフォールバックを確認する（preview-host/README.md参照）'
+          }
+        }
+      }
+    }
+  }),
+  activate: (api) => [registerPreview(api)]
+}
+
+const workspaceExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'workspace',
+    displayName: 'Browser IDE Workspace',
+    description: 'Chromeのフォルダを開く（File System Access、/mntへマウント）',
+    contributes: {
+      commands: [
+        { command: 'browser-ide.openFolder', title: 'Browser IDE: フォルダを開く' },
+        {
+          command: 'browser-ide.reopenFolder',
+          title: 'Browser IDE: 前回のフォルダを再度開く'
+        }
+      ],
+      keybindings: [
+        { command: 'browser-ide.openFolder', key: 'ctrl+k ctrl+o' },
+        { command: 'browser-ide.reopenFolder', key: 'ctrl+k ctrl+shift+o' }
+      ]
+    }
+  }),
+  activate: (api) => {
+    const disposables: vscode.Disposable[] = [
+      api.commands.registerCommand('browser-ide.openFolder', () =>
+        openFolderCommand()
+      ),
+      api.commands.registerCommand('browser-ide.reopenFolder', () =>
+        reopenFolderCommand()
+      )
+    ]
+    void promptReopenLastFolder()
+    return disposables
+  }
+}
+
+const builtinExtensions: BuiltinExtension[] = [
+  coreExtension,
+  shellExtension,
+  clangExtension,
+  pythonExtension,
+  clangdExtension,
+  pyrightExtension,
+  gitExtension,
+  previewExtension,
+  workspaceExtension
+]
+
+interface ExtensionState {
+  definition: BuiltinExtension
+  result: RegisterLocalProcessExtensionResult | null
+  disposables: vscode.Disposable[]
+  active: boolean
+}
+
+const states = new Map<string, ExtensionState>()
+
+function extensionId(definition: BuiltinExtension): string {
+  const m = definition.manifest as { publisher: string; name: string }
+  return `${m.publisher}.${m.name}`
+}
+
+function registerState(state: ExtensionState): void {
+  if (state.result != null) return
+  state.result = registerExtension(
+    state.definition.manifest,
+    ExtensionHostKind.LocalProcess,
+    // system扱いにしないと拡張機能ビューの@builtinにも@installedにも出ない
+    { system: true }
+  )
+}
+
+/**
+ * workbench初期化前に全内蔵拡張を登録する（setup.tsから呼ぶ）。
+ * 初期化後のdeltaExtensions追加だと拡張機能ビュー（@builtin）の
+ * スキャン対象に入らないため、登録だけ先に行いactivateは後で行う。
+ */
+export function registerBuiltinExtensions(): void {
+  for (const definition of builtinExtensions) {
+    const id = extensionId(definition)
+    if (!states.has(id)) {
+      states.set(id, { definition, result: null, disposables: [], active: false })
+    }
+    registerState(states.get(id) as ExtensionState)
+  }
+}
+
+async function activateExtension(state: ExtensionState): Promise<void> {
+  registerState(state)
+  const result = state.result as RegisterLocalProcessExtensionResult
+  if (extensionId(state.definition) === 'browser-ide.core') {
+    // モジュールがimportする既定APIはcore拡張のものにする
+    await result.setAsDefaultApi()
+  }
+  const enabled = await result.isEnabled().catch(() => true)
+  if (!enabled) {
+    console.warn(`内蔵拡張が無効化されています: ${extensionId(state.definition)}`)
+    // 拡張機能タブで無効化されている: 登録だけしてactivateしない。
+    // シェルは既定ターミナルバックエンド側にも反映する
+    if (extensionId(state.definition) === 'browser-ide.terminal') {
+      setShellEnabled(false)
+    }
+    state.active = false
+    return
+  }
+  const api = await result.getApi()
+  state.disposables = state.definition.activate(api)
+  state.active = true
+}
+
+async function deactivateExtension(state: ExtensionState): Promise<void> {
+  for (const disposable of state.disposables.reverse()) {
+    try {
+      disposable.dispose()
+    } catch (e) {
+      console.warn(`拡張の後始末に失敗 (${extensionId(state.definition)}):`, e)
+    }
+  }
+  state.disposables = []
+  state.active = false
+  await state.result?.dispose().catch(() => {})
+  state.result = null
+}
+
+/** 全内蔵拡張を登録し、有効なものをactivateする。 */
+export async function activateBuiltinExtensions(): Promise<void> {
+  registerBuiltinExtensions()
+  for (const definition of builtinExtensions) {
+    const state = states.get(extensionId(definition)) as ExtensionState
+    await activateExtension(state)
+  }
+  installTestHook()
+  // 検証・デバッグ用: 実行中の有効化/無効化（後始末の確認に使う）
+  const hook = (window as unknown as { __browserIde: Record<string, unknown> })
+    .__browserIde
+  hook.extensions = {
+    list: () =>
+      [...states.entries()].map(([id, state]) => ({ id, active: state.active })),
+    disable: async (id: string) => {
+      const state = states.get(id)
+      if (state) await deactivateExtension(state)
+    },
+    enable: async (id: string) => {
+      const state = states.get(id)
+      if (state && !state.active) await activateExtension(state)
+    },
+    installVsixBytes: async (bytes: number[]) => {
+      await installVsixBytes(vscode, new Uint8Array(bytes))
+    },
+    uninstallVsix: async (id: string) => {
+      await uninstallVsixById(id)
+    }
+  }
+}

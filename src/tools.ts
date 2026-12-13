@@ -344,19 +344,19 @@ async function runPython(ctx: ExternalContext): Promise<number> {
   return result.code
 }
 
-/** シェルへ注入する外部コマンドハンドラ。 */
-export async function runExternalCommand(ctx: ExternalContext): Promise<number | null> {
-  try {
-    if (ctx.command === 'clang' || ctx.command === 'clang++') return await runClang(ctx)
-    if (ctx.command === 'python' || ctx.command === 'python3') return await runPython(ctx)
-    if (ctx.command === 'git') {
-      const { runGitCommand } = await import('./git')
-      return await runGitCommand(ctx)
-    }
-    if (ctx.command.includes('/')) return await runWasm(ctx)
-    return null
-  } catch (e) {
-    ctx.writeErr(`${ctx.command}: ${e instanceof Error ? e.message : String(e)}\n`)
-    return 1
-  }
+/**
+ * 内蔵拡張がシェルの外部コマンドレジストリへ登録するハンドラ群。
+ * 無効化時は対応するWorkerをterminateする（次回有効化・実行で再生成）。
+ */
+export const clangCommandHandler = (ctx: ExternalContext) => runClang(ctx)
+export const wasmCommandHandler = (ctx: ExternalContext) => runWasm(ctx)
+export const pythonCommandHandler = (ctx: ExternalContext) => runPython(ctx)
+
+export function terminateClangWorkers(): void {
+  clangWorker.terminate()
+  wasmWorker.terminate()
+}
+
+export function terminatePythonWorker(): void {
+  pythonWorker.terminate()
 }

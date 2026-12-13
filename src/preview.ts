@@ -152,9 +152,7 @@ function notifySameOriginChanged(session: PreviewSession): void {
 }
 
 // SWからのファイル問い合わせに応答する
-function installSwReadHandler(): void {
-  if (!('serviceWorker' in navigator)) return
-  navigator.serviceWorker.addEventListener('message', (event) => {
+function swReadHandler(event: MessageEvent): void {
     const data = event.data as
       | { type?: string; root?: string; path?: string }
       | undefined
@@ -169,7 +167,14 @@ function installSwReadHandler(): void {
       .catch((e: unknown) =>
         port.postMessage({ status: 503, reason: e instanceof Error ? e.message : String(e) })
       )
-  })
+}
+function installSwReadHandler(): void {
+  if (!('serviceWorker' in navigator)) return
+  navigator.serviceWorker.addEventListener('message', swReadHandler)
+}
+function uninstallSwReadHandler(): void {
+  if (!('serviceWorker' in navigator)) return
+  navigator.serviceWorker.removeEventListener('message', swReadHandler)
 }
 
 // --- 別オリジン版: プレビューホストのコントローラiframeとの連携 ---
@@ -178,6 +183,7 @@ interface HostChannel {
   target: Window
   origin: string
   ready: Promise<void>
+  iframe?: HTMLIFrameElement
 }
 
 const hostChannels = new Map<string, HostChannel>()
@@ -215,7 +221,7 @@ async function connectHost(hostUrl: string): Promise<HostChannel> {
   iframe.src = `${hostUrl}index.html`
   document.body.appendChild(iframe)
   if (await waitControllerReady(origin, 5000)) {
-    return { target: iframe.contentWindow as Window, origin, ready: Promise.resolve() }
+    return { target: iframe.contentWindow as Window, origin, ready: Promise.resolve(), iframe }
   }
   iframe.remove()
   throw new Error(`プレビューホストに接続できません: ${hostUrl}`)
@@ -232,6 +238,7 @@ function hostChannel(hostUrl: string): HostChannel {
   }
   channel.ready = connectHost(hostUrl).then((connected) => {
     channel.target = connected.target
+    channel.iframe = connected.iframe
   })
   hostChannels.set(hostUrl, channel)
   return channel
@@ -421,6 +428,7 @@ function reloadPanel(): void {
 }
 
 function closePanel(): void {
+  window.removeEventListener('resize', layoutPanel)
   panelResizeObserver?.disconnect()
   panelResizeObserver = undefined
   panelEl?.remove()
@@ -611,15 +619,42 @@ async function stopCommand(): Promise<void> {
   if (panelSession?.root === session.root) closePanel()
 }
 
-export function registerPreview(): void {
+export function registerPreview(api: typeof vscode = vscode): vscode.Disposable {
   installSwReadHandler()
-  onVfsChange((path) => onFileChanged(path))
-  vscode.commands.registerCommand('browser-ide.preview.serve', (arg?: unknown) =>
-    serveCommand(arg)
-  )
-  vscode.commands.registerCommand('browser-ide.preview.serveExternal', (arg?: unknown) =>
-    serveCommand(arg, true)
-  )
-  vscode.commands.registerCommand('browser-ide.preview.stop', () => stopCommand())
-  vscode.commands.registerCommand('browser-ide.preview.refresh', () => reloadPanel())
+  const disposables: vscode.Disposable[] = [
+    onVfsChange((path) => onFileChanged(path)),
+    api.commands.registerCommand('browser-ide.preview.serve', (arg?: unknown) =>
+      serveCommand(arg)
+    ),
+    api.commands.registerCommand('browser-ide.preview.serveExternal', (arg?: unknown) =>
+      serveCommand(arg, true)
+    ),
+    api.commands.registerCommand('browser-ide.preview.stop', () => stopCommand()),
+    api.commands.registerCommand('browser-ide.preview.refresh', () => reloadPanel())
+  ]
+  return {
+    dispose: () => {
+      for (const disposable of disposables.reverse()) disposable.dispose()
+      uninstallSwReadHandler()
+      closePanel()
+      for (const timer of changeTimers.values()) clearTimeout(timer)
+      changeTimers.clear()
+      pendingChanges.clear()
+      // 全セッションを停止する（同一オリジン: SW登録解除、別オリジン: ホストへ通知）
+      for (const session of sessions.values()) {
+        if (session.mode === 'same') {
+          void swController().then((controller) =>
+            controller?.postMessage({ type: 'preview-unregister', id: session.id })
+          )
+        } else {
+          void hostSend(session, { type: 'preview-stop', id: session.id }).catch(
+            () => {}
+          )
+        }
+      }
+      sessions.clear()
+      for (const channel of hostChannels.values()) channel.iframe?.remove()
+      hostChannels.clear()
+    }
+  }
 }

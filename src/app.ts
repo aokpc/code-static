@@ -1,0 +1,24 @@
+// workbench初期化と内蔵拡張の有効化。
+// 表示言語（日本語パック）はmain.tsがこのモジュールより先に読み込む。
+import { initialize } from '@codingame/monaco-vscode-api'
+import { activateBuiltinExtensions } from './builtin-extensions'
+import { constructOptions, envOptions, services } from './setup'
+import './style.css'
+
+const container = document.createElement('div')
+container.id = 'workbench'
+// index.htmlのローディング表示はworkbench初期化が終わるまで残す
+document.body.appendChild(container)
+
+await initialize(services, container, constructOptions, envOptions)
+
+// 機能ごとの内蔵拡張（shell / clang / python / clangd / pyright /
+// git / preview / workspace / core）を登録・有効化する
+await activateBuiltinExtensions()
+
+// ローディング表示を消す
+const loading = document.getElementById('loading')
+if (loading) {
+  loading.classList.add('done')
+  setTimeout(() => loading.remove(), 400)
+}

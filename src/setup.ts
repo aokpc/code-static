@@ -11,6 +11,7 @@ import getConfigurationServiceOverride from '@codingame/monaco-vscode-configurat
 import getDialogsServiceOverride from '@codingame/monaco-vscode-dialogs-service-override'
 import getEnvironmentServiceOverride from '@codingame/monaco-vscode-environment-service-override'
 import getExplorerServiceOverride from '@codingame/monaco-vscode-explorer-service-override'
+import getExtensionGalleryServiceOverride from '@codingame/monaco-vscode-extension-gallery-service-override'
 import getExtensionServiceOverride from '@codingame/monaco-vscode-extensions-service-override'
 import getKeybindingsServiceOverride, {
   initUserKeybindings
@@ -58,7 +59,9 @@ import '@codingame/monaco-vscode-typescript-language-features-default-extension'
 import '@codingame/monaco-vscode-theme-defaults-default-extension'
 import '@codingame/monaco-vscode-theme-seti-default-extension'
 
+import { registerBuiltinExtensions } from './builtin-extensions'
 import { ShellTerminalBackend } from './terminal'
+import { loadInstalledVsixExtensions } from './vsix'
 import { WORKSPACE_DIR, WORKSPACE_FILE, initWorkspace } from './workspace'
 
 // --- Workers ---
@@ -90,6 +93,13 @@ window.MonacoEnvironment = {
 
 // --- ワークスペース（ZenFS + オーバーレイFSプロバイダ） ---
 await initWorkspace()
+
+// 内蔵拡張とVSIX手動インストール分は、拡張機能ビュー（@builtin）の
+// スキャン対象に入るようworkbench初期化前に登録する（activateは初期化後）
+registerBuiltinExtensions()
+await loadInstalledVsixExtensions().catch((e) =>
+  console.warn('VSIX拡張の復元に失敗:', e)
+)
 
 // --- ユーザー設定の既定値 ---
 // 投入方式は2段構えで、既存ユーザーの設定は上書きしない:
@@ -132,6 +142,9 @@ export const services: IEditorOverrideServices = {
     enableWorkerExtensionHost: true,
     iframeAlternateDomain: alternateDomainPattern
   }),
+  // 拡張機能ビュー + ギャラリー（Open VSX）。webOnlyでWeb拡張のみ許可する。
+  // インストール済み拡張の記録はユーザーデータ（IndexedDB）側に残る
+  ...getExtensionGalleryServiceOverride({ webOnly: true }),
   ...getConfigurationServiceOverride(),
   ...getKeybindingsServiceOverride(),
   ...getModelServiceOverride(),
@@ -180,8 +193,20 @@ export const constructOptions: IWorkbenchConstructionOptions = {
   },
   productConfiguration: {
     nameShort: 'browser-ide',
-    nameLong: 'browser-ide'
-  },
+    nameLong: 'browser-ide',
+    // ギャラリーはOpen VSX（Microsoft Marketplaceは規約上使えない）
+    extensionsGallery: {
+      serviceUrl: 'https://open-vsx.org/vscode/gallery',
+      itemUrl: 'https://open-vsx.org/vscode/item',
+      resourceUrlTemplate:
+        'https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}',
+      extensionUrlTemplate:
+        'https://open-vsx.org/vscode/gallery/{publisher}/{name}/{version}',
+      controlUrl: '',
+      recommendationsUrl: '',
+      nlsBaseUrl: ''
+    }
+  } as unknown as IWorkbenchConstructionOptions['productConfiguration'],
   workspaceProvider: {
     trusted: true,
     async open() {

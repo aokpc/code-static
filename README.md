@@ -7,9 +7,34 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 エディタ基盤は @codingame/monaco-vscode-api（本物のVSCode workbench埋め込み）、
 配信はGitHub Pages想定。
 
-## 現状（Phase 7: JS/HTML/CSS言語サポート + プレビュー配信まで完了）
+## 現状（Phase 8: 日本語化 + 拡張機能タブ + 内蔵機能の拡張化まで完了）
 
 - VSCode workbenchが起動し、エクスプローラ・タブエディタ・ターミナルパネルが表示される
+- 日本語UI（@codingame/monaco-vscode-language-pack-ja 41.0.0）。
+  設定 `browser-ide.locale`（ja/en、既定ja）で切替でき、変更はリロード後に反映される
+- 拡張機能タブ: 標準の拡張機能ビューでOpen VSX（open-vsx.org）から
+  検索・インストール・有効化/無効化・アンインストールができる
+  （Microsoft Marketplaceは規約上使わない）。
+  **動くのはWeb拡張（browserエントリを持つもの、または宣言のみ）のみ**で、
+  公式clangd/Python拡張のようなネイティブ・Node依存の拡張は入らない。
+  **セキュリティ注意: インストールした拡張のJSは拡張ホストWorkerで動き、
+  VSCode API経由でワークスペースへアクセスできる。信頼できるものだけ入れること**
+- .vsix手動インストール: コマンドパレット
+  「Browser IDE: VSIXから拡張機能をインストール」（ファイル選択）/
+  「URLからVSIX拡張機能をインストール」。
+  Web拡張でないもの（Node用mainのみ）は理由を表示して拒否する。
+  ファイル群はIndexedDBに保存され（/workspaceは汚さない）、
+  リロード後も復元される。アンインストールは
+  「Browser IDE: VSIXで入れた拡張機能をアンインストール」
+  （内蔵扱いのため拡張機能ビューのアンインストールは使えない。
+  有効化/無効化は拡張機能ビューで可能）
+- 内蔵機能は機能ごとの内蔵拡張に分割されている
+  （browser-ide.core / .terminal / .clang / .python / .clangd / .pyright /
+  .git / .preview / .workspace）。拡張機能ビューの@builtinに一覧表示され、
+  個別に無効化できる（反映はリロード時。無効化した機能のコマンドや
+  シェルコマンドは消え、Worker・SCM・ステータスバー等も後始末される）。
+  実行方式は従来どおりメインスレッド（localExtensionHost）で、
+  サンドボックス化はしていない
 - 仮想FSはZenFS（@zenfs/core + @zenfs/dom）が中核:
   - `/workspace` … IndexedDBバックエンドで永続化（リロードしても残る）。
     サンプル（README.md / main.c / main.py）は空のときだけ初期投入
@@ -146,7 +171,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 | 対象 | タイミング | サイズ |
 |---|---|---|
 | アプリ本体（プリキャッシュ分） | 初回訪問 | 約3.6MB |
-| アプリ本体（dist全体、遅延チャンク含む） | 必要に応じて | 約13MB（生49MB） |
+| アプリ本体（dist全体、遅延チャンク含む） | 必要に応じて | 約13.5MB（生52MB。日本語パック+ギャラリーで約3MB増） |
 | HTML/CSS/JS/TS言語サーバ資産（dist内、対象ファイルを開いたとき） | 初回HTML/CSS/JS/TS表示 | 約5MB（生約20MB。sourcemap等は除外済み） |
 | clang（YoWASP: bundle + llvm.core.wasm + sysroot tar） | 初回clang実行 | 約27MB |
 | Pyodide | 初回python実行 | 約6.4MB |
@@ -163,7 +188,10 @@ Worker専用でメインスレッドでは結局asyncになるため、実フォ
 WebAccess経路と役割を分けた。
 
 検証: ヘッドレスChrome（distをヘッダなし配信、CDN資産は同バージョンの
-ローカル資産に差し替え）で回帰一式21項目PASS
+ローカル資産に差し替え）で回帰一式21項目PASS。
+Phase 8は別途18項目PASS（日本語UI・en切替、拡張機能タブの@builtin一覧、
+git/プレビュー無効化→停止→再有効化、VSIX拒否/インストール/動作/
+リロード後残存/アンインストール、Open VSX実在拡張のVSIXインストール）
 （workbench起動、エクスプローラ、シェル、clang→実行、python、LSP診断C/Python、
 git init→commit、リロード永続化、オフライン再訪での起動・シェル・
 clang再コンパイル、manifest/SWキャッシュ、既定設定、キーバインド）。
@@ -175,7 +203,7 @@ clang再コンパイル、manifest/SWキャッシュ、既定設定、キーバ�
 npm install
 npm run dev        # http://localhost:5173 （COOP/COEPヘッダ付き）
 npm run typecheck
-npm run build      # dist/ に出力（約49MB。SWのバージョン/プリキャッシュ一覧を注入）
+npm run build      # dist/ に出力（約52MB。SWのバージョン/プリキャッシュ一覧を注入）
 python3 scripts/generate-icons.py  # アイコンPNG再生成（PIL使用）
 npm run preview
 ```
@@ -203,7 +231,13 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 - `src/stdin-channel.ts` … SABブロッキングstdinチャネル
 - `src/tool-protocol.ts` … メイン⇄Workerの共通プロトコル
 - `src/terminal.ts` … 疑似ターミナルと既定ターミナル用バックエンド
-- `src/main.ts` … 初期化とカスタム拡張（ターミナルプロファイル・コマンド）登録
+- `src/main.ts` … 表示言語を決めて本体を読み込むブートストラップ
+- `src/app.ts` … workbench初期化と内蔵拡張の有効化
+- `src/builtin-extensions.ts` … 内蔵拡張の定義（manifest・activate・後始末）と
+  登録/有効化マネージャ。拡張間連携はシェルの外部コマンドレジストリ
+  （`src/shell.ts` の registerExternalCommand）が中心
+- `src/vsix.ts` … .vsix手動インストール（zip展開・Web拡張検証・
+  IndexedDB保存・SW経由ファイル配信で登録）
 - `src/git.ts` … シェルgitコマンド本体（isomorphic-git遅延ロード、diff生成、認証）
 - `src/scm.ts` … SCMビュー統合（SourceControl、diff内容プロバイダ、ブランチ切替）
 - `src/lsp/` … LSPクライアント（client.ts）、VSCode API橋渡し（bridge.ts）、
@@ -225,7 +259,14 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 ## 既知の制約
 
 - extension host iframeは同一オリジン（GitHub Pagesは単一ドメインのため）。
-  外部Web拡張を入れる場合はサンドボックス警告が出る。現状はギャラリー無効。
+  外部Web拡張を入れる場合はサンドボックス警告が出る。
+- 拡張機能はWeb拡張のみ。ギャラリー（Open VSX）からの実インストールは
+  ブラウザ実機未検証（開発VMのChromeが外部到達不可のため。
+  Open VSXのAPI応答と、実在拡張の.vsix手動インストールで代替検証）。
+  .vsixで入れた拡張は内蔵扱い（@builtin表示）で、アンインストールは専用コマンド。
+  内蔵拡張の無効化反映はリロード時（実行中の即時停止は後始末のみ実装）。
+  ターミナルプロファイルはcontributesに書くと拡張自体が無効判定されるため
+  API登録のみ（プロファイル一覧に出ない場合がある）。
 - フォルダを開く機能はFile System Access API対応ブラウザ（Chrome / Edge）のみ。
   非対応ブラウザではコマンド実行時にその旨を表示する。
 - 外部変更の検知はポーリングのため最大3秒遅れる。.git / node_modules 配下と

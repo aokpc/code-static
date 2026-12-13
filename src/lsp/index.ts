@@ -1,18 +1,13 @@
 // LSP有効化: 対象ファイルを開いたときの遅延起動、プロバイダ登録、
 // ステータスバー表示、再起動コマンド、設定による無効化。
+// clangd / Pyright はそれぞれ独立した内蔵拡張から registerLspServer で登録する。
 import * as vscode from 'vscode'
 import { onVfsChange } from '../vfs'
 import { LspSession, isSupportedDocument, type LspServerDefinition } from './bridge'
-import { clangdDefinition } from './clangd'
-import { pyrightDefinition } from './pyright'
 
-interface ServerEntry {
-  definition: LspServerDefinition
-  session: LspSession
-  statusBar: vscode.StatusBarItem
-}
-
-const entries: ServerEntry[] = []
+export { clangdDefinition } from './clangd'
+export { pyrightDefinition } from './pyright'
+export type { LspServerDefinition } from './bridge'
 
 function isEnabled(definition: LspServerDefinition): boolean {
   return vscode.workspace
@@ -20,58 +15,58 @@ function isEnabled(definition: LspServerDefinition): boolean {
     .get<boolean>(`${definition.id}.enabled`, true)
 }
 
-function updateStatusBar(entry: ServerEntry, detail?: string): void {
-  const { definition, session, statusBar } = entry
-  if (!isEnabled(definition)) {
-    statusBar.text = `$(circle-slash) ${definition.displayName}`
-    statusBar.tooltip = `${definition.displayName} は設定で無効化されています`
-  } else if (session.state === 'starting') {
-    statusBar.text = `$(loading~spin) ${detail ?? `${definition.displayName} 起動中…`}`
-    statusBar.tooltip = detail ?? `${definition.displayName} を起動しています`
-  } else if (session.state === 'running') {
-    statusBar.text = `$(check) ${definition.displayName}`
-    statusBar.tooltip = `${definition.displayName} 実行中（クリックで再起動）`
-  } else if (session.state === 'error') {
-    statusBar.text = `$(error) ${definition.displayName}`
-    statusBar.tooltip = `${definition.displayName} 起動失敗: ${session.lastError ?? ''}（クリックで再試行）`
-  } else {
-    statusBar.text = `$(circle-outline) ${definition.displayName}`
-    statusBar.tooltip = `${definition.displayName} 未起動（対象ファイルを開くと起動、クリックで今すぐ起動）`
-  }
-  statusBar.show()
-}
-
-function entryForDocument(document: vscode.TextDocument): ServerEntry | null {
-  return (
-    entries.find((entry) => isSupportedDocument(entry.definition, document)) ?? null
+/**
+ * LSPサーバ1つ分を登録する。戻り値のdisposeで
+ * プロバイダ・ステータスバー・リスナーを外し、Workerを止める
+ * （内蔵拡張の無効化時の後始末）。
+ */
+export function registerLspServer(
+  definition: LspServerDefinition,
+  api: typeof vscode = vscode
+): vscode.Disposable {
+  const session = new LspSession(definition)
+  const statusBar = api.window.createStatusBarItem(
+    api.StatusBarAlignment.Right,
+    definition.id === 'clangd' ? 101 : 100
   )
-}
+  statusBar.command = `browser-ide.lsp.restart.${definition.id}`
+  const disposables: vscode.Disposable[] = [statusBar]
 
-function maybeStart(entry: ServerEntry): void {
-  if (!isEnabled(entry.definition)) return
-  if (entry.session.state === 'running' || entry.session.state === 'starting') return
-  // 起動失敗時は自動で繰り返さない（再起動コマンド/ステータスバークリックで再試行）
-  if (entry.session.state === 'error') return
-  entry.session.ensureStarted().catch(() => {})
-}
+  const updateStatusBar = (detail?: string): void => {
+    if (!isEnabled(definition)) {
+      statusBar.text = `$(circle-slash) ${definition.displayName}`
+      statusBar.tooltip = `${definition.displayName} は設定で無効化されています`
+    } else if (session.state === 'starting') {
+      statusBar.text = `$(loading~spin) ${detail ?? `${definition.displayName} 起動中…`}`
+      statusBar.tooltip = detail ?? `${definition.displayName} を起動しています`
+    } else if (session.state === 'running') {
+      statusBar.text = `$(check) ${definition.displayName}`
+      statusBar.tooltip = `${definition.displayName} 実行中（クリックで再起動）`
+    } else if (session.state === 'error') {
+      statusBar.text = `$(error) ${definition.displayName}`
+      statusBar.tooltip = `${definition.displayName} 起動失敗: ${session.lastError ?? ''}（クリックで再試行）`
+    } else {
+      statusBar.text = `$(circle-outline) ${definition.displayName}`
+      statusBar.tooltip = `${definition.displayName} 未起動（対象ファイルを開くと起動、クリックで今すぐ起動）`
+    }
+    statusBar.show()
+  }
+  session.onStateChange = (_state, detail) => updateStatusBar(detail)
+  updateStatusBar()
 
-export function initLsp(): void {
-  for (const definition of [clangdDefinition, pyrightDefinition]) {
-    const session = new LspSession(definition)
-    const statusBar = vscode.window.createStatusBarItem(
-      vscode.StatusBarAlignment.Right,
-      definition.id === 'clangd' ? 101 : 100
-    )
-    statusBar.command = `browser-ide.lsp.restart.${definition.id}`
-    const entry: ServerEntry = { definition, session, statusBar }
-    session.onStateChange = (_state, detail) => updateStatusBar(entry, detail)
-    entries.push(entry)
-    updateStatusBar(entry)
+  const maybeStart = (): void => {
+    if (!isEnabled(definition)) return
+    if (session.state === 'running' || session.state === 'starting') return
+    // 起動失敗時は自動で繰り返さない（再起動コマンド/ステータスバークリックで再試行）
+    if (session.state === 'error') return
+    session.ensureStarted().catch(() => {})
+  }
 
-    const selector: vscode.DocumentSelector = definition.languageIds.map(
-      (language) => ({ scheme: 'file', language })
-    )
-    vscode.languages.registerCompletionItemProvider(
+  const selector: vscode.DocumentSelector = definition.languageIds.map(
+    (language) => ({ scheme: 'file', language })
+  )
+  disposables.push(
+    api.languages.registerCompletionItemProvider(
       selector,
       {
         provideCompletionItems: (document, position, _token, context) => {
@@ -88,16 +83,16 @@ export function initLsp(): void {
       '"',
       '/',
       '<'
-    )
-    vscode.languages.registerHoverProvider(selector, {
+    ),
+    api.languages.registerHoverProvider(selector, {
       provideHover: (document, position) => {
         if (!isEnabled(definition) || !isSupportedDocument(definition, document)) {
           return null
         }
         return session.hover(document, position)
       }
-    })
-    vscode.languages.registerDefinitionProvider(selector, {
+    }),
+    api.languages.registerDefinitionProvider(selector, {
       provideDefinition: (document, position) => {
         if (!isEnabled(definition) || !isSupportedDocument(definition, document)) {
           return null
@@ -105,8 +100,10 @@ export function initLsp(): void {
         return session.definitionAt(document, position)
       }
     })
-    if (definition.id === 'clangd') {
-      vscode.languages.registerSignatureHelpProvider(
+  )
+  if (definition.id === 'clangd') {
+    disposables.push(
+      api.languages.registerSignatureHelpProvider(
         selector,
         {
           provideSignatureHelp: (document, position, _token, context) => {
@@ -119,89 +116,105 @@ export function initLsp(): void {
         '(',
         ','
       )
-    }
+    )
   }
 
+  disposables.push(
+    api.commands.registerCommand(
+      `browser-ide.lsp.restart.${definition.id}`,
+      async () => {
+        if (!isEnabled(definition)) {
+          await api.window.showInformationMessage(
+            `${definition.displayName} は設定 browser-ide.lsp.${definition.id}.enabled で無効化されています`
+          )
+          return
+        }
+        try {
+          await session.restart()
+        } catch (error) {
+          await api.window.showErrorMessage(
+            `${definition.displayName} の起動に失敗: ${
+              error instanceof Error ? error.message : String(error)
+            }`
+          )
+        }
+      }
+    )
+  )
+
   // ドキュメント同期と遅延起動
-  vscode.workspace.onDidOpenTextDocument((document) => {
-    const entry = entryForDocument(document)
-    if (entry == null) return
-    if (entry.session.running) entry.session.didOpen(document)
-    else maybeStart(entry)
-  })
-  vscode.workspace.onDidChangeTextDocument((event) => {
-    const entry = entryForDocument(event.document)
-    if (entry != null && entry.session.running) entry.session.didChange(event.document)
-  })
-  vscode.workspace.onDidCloseTextDocument((document) => {
-    const entry = entryForDocument(document)
-    if (entry != null) entry.session.didClose(document)
-  })
-  vscode.workspace.onDidSaveTextDocument((document) => {
-    const entry = entryForDocument(document)
-    if (entry != null && entry.session.running) entry.session.didSave(document)
-  })
+  disposables.push(
+    api.workspace.onDidOpenTextDocument((document) => {
+      if (!isSupportedDocument(definition, document)) return
+      if (session.running) session.didOpen(document)
+      else maybeStart()
+    }),
+    api.workspace.onDidChangeTextDocument((event) => {
+      if (session.running && isSupportedDocument(definition, event.document)) {
+        session.didChange(event.document)
+      }
+    }),
+    api.workspace.onDidCloseTextDocument((document) => {
+      if (isSupportedDocument(definition, document)) session.didClose(document)
+    }),
+    api.workspace.onDidSaveTextDocument((document) => {
+      if (session.running && isSupportedDocument(definition, document)) {
+        session.didSave(document)
+      }
+    })
+  )
 
   // 開いていないファイルの作成/変更/削除（シェル操作・外部変更ポーリング含む）
   const pendingFileChanges = new Map<string, ReturnType<typeof setTimeout>>()
-  onVfsChange((path, type) => {
-    for (const entry of entries) {
-      if (!entry.session.running) continue
+  disposables.push(
+    onVfsChange((path, type) => {
+      if (!session.running) return
       const lower = path.toLowerCase()
-      if (!entry.definition.fileExtensions.some((ext) => lower.endsWith(ext))) continue
-      const key = `${entry.definition.id}:${path}`
-      const existing = pendingFileChanges.get(key)
+      if (!definition.fileExtensions.some((ext) => lower.endsWith(ext))) return
+      const existing = pendingFileChanges.get(path)
       if (existing != null) clearTimeout(existing)
       pendingFileChanges.set(
-        key,
+        path,
         setTimeout(() => {
-          pendingFileChanges.delete(key)
-          void entry.session.fileChanged(path, type)
+          pendingFileChanges.delete(path)
+          void session.fileChanged(path, type)
         }, 400)
       )
-    }
-  })
+    })
+  )
 
   // 設定変更: 無効化されたら止める。有効化されたら開いている対象ファイルで起動
-  vscode.workspace.onDidChangeConfiguration((event) => {
-    if (!event.affectsConfiguration('browser-ide.lsp')) return
-    for (const entry of entries) {
-      if (!isEnabled(entry.definition)) {
-        entry.session.stop()
+  disposables.push(
+    api.workspace.onDidChangeConfiguration((event) => {
+      if (!event.affectsConfiguration('browser-ide.lsp')) return
+      if (!isEnabled(definition)) {
+        session.stop()
       } else if (
-        vscode.workspace.textDocuments.some((document) =>
-          isSupportedDocument(entry.definition, document)
+        api.workspace.textDocuments.some((document) =>
+          isSupportedDocument(definition, document)
         )
       ) {
-        maybeStart(entry)
+        maybeStart()
       }
-      updateStatusBar(entry)
-    }
-  })
+      updateStatusBar()
+    })
+  )
 
   // 起動時点で開いている対象ファイル（既定レイアウトのmain.c等）で遅延起動
-  for (const document of vscode.workspace.textDocuments) {
-    const entry = entryForDocument(document)
-    if (entry != null) maybeStart(entry)
+  if (
+    api.workspace.textDocuments.some((document) =>
+      isSupportedDocument(definition, document)
+    )
+  ) {
+    maybeStart()
   }
-}
 
-export async function restartLspServer(id: string): Promise<void> {
-  const entry = entries.find((candidate) => candidate.definition.id === id)
-  if (entry == null) return
-  if (!isEnabled(entry.definition)) {
-    await vscode.window.showInformationMessage(
-      `${entry.definition.displayName} は設定 browser-ide.lsp.${id}.enabled で無効化されています`
-    )
-    return
-  }
-  try {
-    await entry.session.restart()
-  } catch (error) {
-    await vscode.window.showErrorMessage(
-      `${entry.definition.displayName} の起動に失敗: ${
-        error instanceof Error ? error.message : String(error)
-      }`
-    )
+  return {
+    dispose: () => {
+      for (const timer of pendingFileChanges.values()) clearTimeout(timer)
+      pendingFileChanges.clear()
+      for (const disposable of disposables.reverse()) disposable.dispose()
+      session.dispose()
+    }
   }
 }
