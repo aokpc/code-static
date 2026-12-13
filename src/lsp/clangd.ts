@@ -30,12 +30,14 @@ const SOURCE_EXTENSIONS = ['.c', '.cpp', '.cc', '.cxx']
 
 /** wasm32-wasi前提の既定コンパイルフラグ（Phase 3のclang実行と揃える）。 */
 function defaultFlags(file: string): string[] {
-  const isCpp = /\.(cpp|cc|cxx)$/i.test(file)
+  const isCpp = /\.(cpp|cc|cxx|hpp|hh|hxx)$/i.test(file)
   return [
     '--target=wasm32-wasip1',
     '-nostdinc',
-    // libc++のヘッダはCライブラリより前に置く（<cctype>等の#include_next前提）
-    '-I/sysroot/include/c++/v1',
+    // libc++のヘッダはC++のときだけCライブラリより前に置く
+    // （<cctype>等の#include_next前提。Cに入れると<stdio.h>等が
+    // libc++ラッパーに解決されてしまう）
+    ...(isCpp ? ['-I/sysroot/include/c++/v1'] : []),
     '-I/sysroot/include/wasm32-wasip1',
     '-I/sysroot/include',
     isCpp ? '-std=gnu++17' : '-std=c17'

@@ -46,7 +46,8 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     clangd.wasm 61.6MB（gzip約17MB）はunpkgから、sysrootヘッダ
     （YoWASP clangのllvm-resources.tar、gzip約4.3MB）はjsDelivrから遅延ロードし、
     distには同梱しない。既定フラグはwasm32-wasip1前提
-    （-nostdinc + /sysroot/include/c++/v1 + wasm32-wasip1 + include）。
+    （-nostdinc + wasm32-wasip1 + include、C++のときだけ先頭に
+    /sysroot/include/c++/v1）。
     compile_commands.jsonが無いルートには既定フラグで生成してclangd内FSにだけ置き、
     既存のcompile_commands.json / .clangd は尊重する
   - Python: basedpyright 1.40.2（browser-basedpyright、MIT、typeshed同梱）。
