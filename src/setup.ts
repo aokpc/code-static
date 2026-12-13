@@ -1,0 +1,192 @@
+import {
+  LogLevel,
+  type IEditorOverrideServices,
+  type IWorkbenchConstructionOptions
+} from '@codingame/monaco-vscode-api'
+import type { EnvironmentOverride } from '@codingame/monaco-vscode-api/workbench'
+import getAccessibilityServiceOverride from '@codingame/monaco-vscode-accessibility-service-override'
+import getAuthenticationServiceOverride from '@codingame/monaco-vscode-authentication-service-override'
+import { initUserConfiguration } from '@codingame/monaco-vscode-configuration-service-override/common'
+import getConfigurationServiceOverride from '@codingame/monaco-vscode-configuration-service-override'
+import getDialogsServiceOverride from '@codingame/monaco-vscode-dialogs-service-override'
+import getEnvironmentServiceOverride from '@codingame/monaco-vscode-environment-service-override'
+import getExplorerServiceOverride from '@codingame/monaco-vscode-explorer-service-override'
+import getExtensionServiceOverride from '@codingame/monaco-vscode-extensions-service-override'
+import getKeybindingsServiceOverride, {
+  initUserKeybindings
+} from '@codingame/monaco-vscode-keybindings-service-override'
+import getLanguagesServiceOverride from '@codingame/monaco-vscode-languages-service-override'
+import getLifecycleServiceOverride from '@codingame/monaco-vscode-lifecycle-service-override'
+import getLogServiceOverride from '@codingame/monaco-vscode-log-service-override'
+import getMarkersServiceOverride from '@codingame/monaco-vscode-markers-service-override'
+import getModelServiceOverride from '@codingame/monaco-vscode-model-service-override'
+import getNotificationServiceOverride from '@codingame/monaco-vscode-notifications-service-override'
+import getOutlineServiceOverride from '@codingame/monaco-vscode-outline-service-override'
+import getOutputServiceOverride from '@codingame/monaco-vscode-output-service-override'
+import getPreferencesServiceOverride from '@codingame/monaco-vscode-preferences-service-override'
+import getQuickAccessServiceOverride from '@codingame/monaco-vscode-quickaccess-service-override'
+import getScmServiceOverride from '@codingame/monaco-vscode-scm-service-override'
+import getSearchServiceOverride from '@codingame/monaco-vscode-search-service-override'
+import getSecretStorageServiceOverride from '@codingame/monaco-vscode-secret-storage-service-override'
+import getSnippetServiceOverride from '@codingame/monaco-vscode-snippets-service-override'
+import getStorageServiceOverride from '@codingame/monaco-vscode-storage-service-override'
+import getTerminalServiceOverride from '@codingame/monaco-vscode-terminal-service-override'
+import getTextmateServiceOverride from '@codingame/monaco-vscode-textmate-service-override'
+import getThemeServiceOverride from '@codingame/monaco-vscode-theme-service-override'
+import getUserDataProfileServiceOverride from '@codingame/monaco-vscode-user-data-profile-service-override'
+import getStatusBarServiceOverride from '@codingame/monaco-vscode-view-status-bar-service-override'
+import getTitleBarServiceOverride from '@codingame/monaco-vscode-view-title-bar-service-override'
+import getWelcomeServiceOverride from '@codingame/monaco-vscode-welcome-service-override'
+import getWorkbenchServiceOverride from '@codingame/monaco-vscode-workbench-service-override'
+import getWorkingCopyServiceOverride from '@codingame/monaco-vscode-working-copy-service-override'
+import getWorkspaceTrustOverride from '@codingame/monaco-vscode-workspace-trust-service-override'
+import 'vscode/localExtensionHost'
+import * as vscode from 'vscode'
+
+import '@codingame/monaco-vscode-configuration-editing-default-extension'
+import '@codingame/monaco-vscode-cpp-default-extension'
+import '@codingame/monaco-vscode-json-default-extension'
+import '@codingame/monaco-vscode-markdown-basics-default-extension'
+import '@codingame/monaco-vscode-python-default-extension'
+import '@codingame/monaco-vscode-theme-defaults-default-extension'
+import '@codingame/monaco-vscode-theme-seti-default-extension'
+
+import { ShellTerminalBackend } from './terminal'
+import { WORKSPACE_DIR, WORKSPACE_FILE, registerSampleWorkspace } from './workspace'
+
+// --- Workers ---
+// ?worker importでViteにバンドルさせる（new URL方式だと小さい再exportファイルが
+// data: URL化されてbare specifierが解決できなくなる）
+import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker'
+import ExtensionHostWorker from '@codingame/monaco-vscode-api/workers/extensionHost.worker?worker'
+import extensionHostWorkerUrl from '@codingame/monaco-vscode-api/workers/extensionHost.worker?worker&url'
+import TextMateWorker from '@codingame/monaco-vscode-textmate-service-override/worker?worker'
+import OutputLinkDetectionWorker from '@codingame/monaco-vscode-output-service-override/worker?worker'
+import LocalFileSearchWorker from '@codingame/monaco-vscode-search-service-override/worker?worker'
+
+const workerConstructors: Record<string, new () => Worker> = {
+  editorWorkerService: EditorWorker,
+  extensionHostWorkerMain: ExtensionHostWorker,
+  TextMateWorker,
+  OutputLinkDetectionWorker,
+  LocalFileSearchWorker
+}
+
+window.MonacoEnvironment = {
+  getWorker: (_moduleId: string, label: string) =>
+    new (workerConstructors[label] ?? EditorWorker)(),
+  // extension hostはiframe内でWorkerを生成するためURLも必要
+  getWorkerUrl: (_moduleId: string, label: string) =>
+    label === 'extensionHostWorkerMain' ? extensionHostWorkerUrl : '',
+  getWorkerOptions: () => ({ type: 'module' }) as WorkerOptions
+}
+
+// --- ワークスペース（オーバーレイFS） ---
+registerSampleWorkspace()
+
+// --- ユーザー設定の初期値（テーマのちらつき防止のため初期化前に投入） ---
+await Promise.all([
+  initUserConfiguration(
+    JSON.stringify({
+      'workbench.colorTheme': 'Default Dark Modern',
+      'workbench.iconTheme': 'vs-seti',
+      'editor.fontSize': 14,
+      'terminal.integrated.fontSize': 13
+    })
+  ),
+  initUserKeybindings('[]')
+])
+
+// extension host iframe の代替ドメイン。GitHub Pagesは単一ドメインなので同一オリジン。
+const alternateDomainPattern = new URL('.', window.location.href).href
+
+export const services: IEditorOverrideServices = {
+  ...getWorkbenchServiceOverride(undefined, {
+    webviewIframeAlternateDomains: alternateDomainPattern
+  }),
+  ...getQuickAccessServiceOverride({
+    isKeybindingConfigurationVisible: () => true,
+    shouldUseGlobalPicker: () => true
+  }),
+  ...getExtensionServiceOverride({
+    enableWorkerExtensionHost: true,
+    iframeAlternateDomain: alternateDomainPattern
+  }),
+  ...getConfigurationServiceOverride(),
+  ...getKeybindingsServiceOverride(),
+  ...getModelServiceOverride(),
+  ...getNotificationServiceOverride(),
+  ...getTextmateServiceOverride(),
+  ...getThemeServiceOverride(),
+  ...getLanguagesServiceOverride(),
+  ...getPreferencesServiceOverride(),
+  ...getStatusBarServiceOverride(),
+  ...getTitleBarServiceOverride(),
+  ...getOutputServiceOverride(),
+  ...getTerminalServiceOverride(new ShellTerminalBackend()),
+  ...getAccessibilityServiceOverride(),
+  ...getStorageServiceOverride(),
+  ...getLifecycleServiceOverride(),
+  ...getEnvironmentServiceOverride(),
+  ...getWorkspaceTrustOverride(),
+  ...getWorkingCopyServiceOverride(),
+  ...getScmServiceOverride(),
+  ...getUserDataProfileServiceOverride(),
+  ...getExplorerServiceOverride(),
+  ...getSecretStorageServiceOverride(),
+  ...getAuthenticationServiceOverride(),
+  ...getLogServiceOverride(),
+  ...getOutlineServiceOverride(),
+  ...getSnippetServiceOverride(),
+  ...getSearchServiceOverride(),
+  ...getWelcomeServiceOverride(),
+  ...getDialogsServiceOverride(),
+  ...getMarkersServiceOverride()
+}
+
+export const constructOptions: IWorkbenchConstructionOptions = {
+  enableWorkspaceTrust: false,
+  windowIndicator: {
+    label: 'browser-ide',
+    tooltip: '',
+    command: ''
+  },
+  developmentOptions: {
+    logLevel: LogLevel.Info
+  },
+  configurationDefaults: {
+    'window.title': 'browser-ide${separator}${dirty}${activeEditorShort}'
+  },
+  productConfiguration: {
+    nameShort: 'browser-ide',
+    nameLong: 'browser-ide'
+  },
+  workspaceProvider: {
+    trusted: true,
+    async open() {
+      window.location.reload()
+      return true
+    },
+    workspace: {
+      workspaceUri: WORKSPACE_FILE
+    }
+  },
+  defaultLayout: {
+    editors: [
+      { uri: vscode.Uri.file(`${WORKSPACE_DIR}/main.c`), viewColumn: 1 },
+      { uri: vscode.Uri.file(`${WORKSPACE_DIR}/README.md`), viewColumn: 2 }
+    ],
+    layout: {
+      editors: {
+        orientation: 0,
+        groups: [{ size: 1 }, { size: 1 }]
+      }
+    },
+    views: [{ id: 'workbench.view.explorer' }],
+    force: false
+  }
+}
+
+export const envOptions: EnvironmentOverride = {
+  userHome: vscode.Uri.file('/')
+}
