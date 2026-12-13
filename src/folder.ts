@@ -2,6 +2,7 @@
 // 選んだフォルダは /mnt/<名前> にZenFSマウントして直接編集する（edit-in-place）。
 // ハンドルはIndexedDBに保存し、再訪時に権限再付与して復元できる。
 import * as vscode from 'vscode'
+import { uploadFolderFiles } from './upload'
 import { mountDirectoryHandle, mountedFolders, zenfsPromises } from './vfs'
 
 interface DirectoryPickerOptions {
@@ -174,6 +175,19 @@ export function installTestHook(): void {
     mountDirectoryHandle: mountAndAddFolder,
     mountedFolders,
     fs: zenfsPromises,
-    vscode
+    vscode,
+    uploadFolderFiles: (
+      destDir: string,
+      files: { relativePath: string; data: number[] }[],
+      overwrite: boolean
+    ) =>
+      uploadFolderFiles(
+        destDir,
+        files.map((file) => ({
+          relativePath: file.relativePath,
+          data: new Uint8Array(file.data)
+        })),
+        { overwrite }
+      )
   }
 }

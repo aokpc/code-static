@@ -372,3 +372,47 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   DOMキーイベントで直接拾ってコマンドを実行する。ペーストはnavigator.clipboard.readText
   （ブラウザのクリップボード権限が必要。拒否時はVSCodeの
   env.clipboardへフォールバック）。
+
+## builtinファイル供給・Python import解決【2026-12-14】
+
+- builtinファイル供給（src/builtin-files.ts）: clangdの定義ジャンプ先
+  /sysroot/include/... とbasedpyrightの /typeshed-fallback/... は
+  Worker内FSにしか無くエディタで開けなかった。VSCode FSプロバイダ
+  （vfs.ts）で両パスを読み取り専用（FilePermission.Readonly、
+  書き込み系はNoPermissions）で供給する。sysrootはclangdと共有する
+  llvm-resources.tarを遅延取得し、include/配下をtar内オフセットで
+  索引化（展開して保持しない）。typeshedはbasedpyright npmパッケージ
+  （worker同梱スタブと同一バージョン）のdist/typeshed-fallback/を
+  jsDelivrからファイル単位で遅延取得し、一覧はdata APIで1回だけ取る。
+  どちらもSWのツールチェーンキャッシュ対象で、ワークスペースには書かない。
+  builtinファイル内でも担当サーバの言語機能を有効にし、include_next先等への
+  さらなる定義ジャンプを辿れるようにした。builtinの診断は表示しない。
+- Python同一dir import不解決の根本原因: basedpyrightの仮想FSは
+  initializationOptions.filesの初期投入のみで、起動後に作った
+  開いていない.pyがFSに載らずimport解決しなかった（起動前からある
+  ファイルは解決していた）。対策として、開いていないファイルの
+  変更を疑似didOpen/didChangeで同期する（syncUnopenedFiles、
+  閉じたファイルもdidCloseせず疑似オープンに戻す。疑似オープンの
+  診断は表示しない）。ただし疑似didOpenだけではimport解決の
+  ファイル存在判定に載らないことを実測したため、.pyの作成/削除時は
+  デバウンスしてPyrightを再起動し初期投入し直す
+  （restartOnFileCreateDelete。起動中の作成/削除も拾って完了後に
+  再起動する）。併せて、実体パス/home/user/workspace配下で
+  開いたドキュメントのURIを/workspace配下へ正規化してサーバへ渡し
+  （サーバ側FS・ルートは/workspace前提のため）、extraPathsに
+  ワークスペースルートを設定した。
+  既知の制約: 大きなPythonファイル（typeshedスタブ含む、数千行級）を開くと
+  TextMateトークナイズが "Cannot set null/undefined state" のpageerrorを
+  出す。これはワークスペース内の大きな.pyiでも再現する既存の上流
+  （monaco-vscode-api/textmate）側の問題で、表示とセマンティック
+  ハイライト自体は機能する。
+- フォルダのアップロード（src/upload.ts）: エクスプローラ右クリック
+  「フォルダをアップロード」から <input type="file" webkitdirectory> で
+  選択したフォルダを、右クリックしたフォルダ配下へ選択フォルダ名の
+  サブフォルダとしてコピーする。File System Access非対応ブラウザでも
+  動く互換方式で、実フォルダの直接編集ではなくコピー。構造保持・
+  バイナリ対応、進捗通知（キャンセル可）、2000ファイル/256MB超は確認、
+  既存ファイル衝突時は上書き/既存スキップ/キャンセルを確認する。
+  .git等も含めてすべてコピーし、空ディレクトリはwebkitdirectoryの
+  仕様で取得できないため作られない。書き込みはwriteBytes経由で
+  /workspace・/home・/mnt配下のいずれでも動き、変更イベントも発火する。

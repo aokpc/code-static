@@ -1,0 +1,275 @@
+// builtinファイル（sysrootヘッダ / typeshedスタブ）の読み取り専用供給。
+//
+// clangdの定義ジャンプ先 /sysroot/include/... と、basedpyrightの
+// 定義ジャンプ先 /typeshed-fallback/... は、それぞれのWorker内FSにしか
+// 無くエディタでは開けなかった。ここでは同じ資産を遅延取得して
+// VSCode FSプロバイダ（vfs.ts）から読み取り専用で供給する。
+// - sysroot: YoWASP clangのllvm-resources.tar（clangdと共有、SWキャッシュ対象）
+//   を取得し、include/ 配下をtar内のオフセットで索引化する（展開して保持しない）
+// - typeshed: basedpyright npmパッケージの dist/typeshed-fallback/ を
+//   jsDelivrからファイル単位で取得する（worker同梱スタブと同一バージョン）。
+//   一覧はjsDelivrのdata APIで1回だけ取得する
+// どちらもワークスペースには書かず、メモリキャッシュのみ。
+
+export const SYSROOT_TAR_URL =
+  'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/gen/llvm-resources.tar'
+export const TYPESHD_BASE_URL =
+  'https://cdn.jsdelivr.net/npm/basedpyright@1.40.2/dist/typeshed-fallback/'
+const TYPESHD_LISTING_URL =
+  'https://data.jsdelivr.com/v1/packages/npm/basedpyright@1.40.2?structure=flat'
+
+export function isBuiltinPath(path: string): boolean {
+  return /^\/(sysroot|typeshed-fallback)(\/|$)/.test(path)
+}
+
+export interface BuiltinStat {
+  directory: boolean
+  size: number
+}
+
+function notFound(path: string): Error & { code: string } {
+  const error = new Error(`ENOENT: no such file or directory, '${path}'`) as Error & {
+    code: string
+  }
+  error.code = 'ENOENT'
+  return error
+}
+
+// --- sysroot（llvm-resources.tar の include/） ---
+
+interface TarEntry {
+  offset: number
+  size: number
+}
+
+interface SysrootIndex {
+  data: Uint8Array
+  files: Map<string, TarEntry> // 'include/...' -> entry
+  dirs: Set<string> // 'include/...'（末尾スラッシュなし）
+}
+
+let sysrootPromise: Promise<SysrootIndex> | null = null
+
+function parseTar(data: Uint8Array): SysrootIndex {
+  const files = new Map<string, TarEntry>()
+  const dirs = new Set<string>(['include'])
+  const decoder = new TextDecoder()
+  const readString = (offset: number, length: number): string => {
+    const slice = data.subarray(offset, offset + length)
+    const end = slice.indexOf(0)
+    return decoder.decode(end === -1 ? slice : slice.subarray(0, end))
+  }
+  const readOctal = (offset: number, length: number): number => {
+    const text = readString(offset, length).trim()
+    return text === '' ? 0 : parseInt(text, 8)
+  }
+
+  let offset = 0
+  let longName: string | null = null
+  let paxPath: string | null = null
+  while (offset + 512 <= data.length) {
+    const header = data.subarray(offset, offset + 512)
+    if (header.every((byte) => byte === 0)) break
+    let name = readString(offset, 100)
+    const prefix = readString(offset + 345, 155)
+    if (prefix !== '') name = `${prefix}/${name}`
+    const size = readOctal(offset + 124, 12)
+    const typeFlag = String.fromCharCode(data[offset + 156] || 48)
+    const contentOffset = offset + 512
+
+    if (typeFlag === 'L') {
+      // GNU longname
+      longName = decoder.decode(data.subarray(contentOffset, contentOffset + size))
+        .replace(/\0.*$/s, '')
+    } else if (typeFlag === 'x' || typeFlag === 'g') {
+      // pax拡張ヘッダ: "NN key=value\n" の並びから path を拾う
+      const text = decoder.decode(data.subarray(contentOffset, contentOffset + size))
+      const match = /(?:^|\n)\d+ path=([^\n]*)/.exec(text)
+      if (match && typeFlag === 'x') paxPath = match[1]
+    } else {
+      const fullName = (paxPath ?? longName ?? name).replace(/^\.\//, '')
+      longName = null
+      paxPath = null
+      if (fullName.startsWith('include/')) {
+        if (typeFlag === '5' || fullName.endsWith('/')) {
+          dirs.add(fullName.replace(/\/$/, ''))
+        } else if (typeFlag === '0' || typeFlag === '\0' || typeFlag === '') {
+          files.set(fullName, { offset: contentOffset, size })
+          // 親ディレクトリも索引に入れる（tarに明示エントリが無い場合）
+          let dir = fullName.slice(0, fullName.lastIndexOf('/'))
+          while (dir.startsWith('include/') || dir === 'include') {
+            dirs.add(dir)
+            if (dir === 'include') break
+            dir = dir.slice(0, dir.lastIndexOf('/'))
+          }
+        }
+      }
+    }
+    offset = contentOffset + Math.ceil(size / 512) * 512
+  }
+  return { data, files, dirs }
+}
+
+async function loadSysroot(): Promise<SysrootIndex> {
+  sysrootPromise ??= (async () => {
+    const response = await fetch(SYSROOT_TAR_URL)
+    if (!response.ok) {
+      throw new Error(`sysrootヘッダの取得に失敗: ${response.status}`)
+    }
+    return parseTar(new Uint8Array(await response.arrayBuffer()))
+  })().catch((error) => {
+    // 失敗時は次回アクセスで再試行できるようにする
+    sysrootPromise = null
+    throw error
+  })
+  return sysrootPromise
+}
+
+/** /sysroot/... -> tar内パス（include/...）。対象外はnull。 */
+function sysrootTarPath(path: string): string | null {
+  if (path === '/sysroot') return ''
+  if (path.startsWith('/sysroot/')) return path.slice('/sysroot/'.length)
+  return null
+}
+
+// --- typeshed（basedpyright dist/typeshed-fallback/） ---
+
+interface TypeshedIndex {
+  files: Map<string, number> // 'stdlib/...' -> size
+  dirs: Set<string>
+}
+
+let typeshedPromise: Promise<TypeshedIndex> | null = null
+const typeshedContentCache = new Map<string, Uint8Array>()
+
+async function loadTypeshedIndex(): Promise<TypeshedIndex> {
+  typeshedPromise ??= (async () => {
+    const response = await fetch(TYPESHD_LISTING_URL)
+    if (!response.ok) {
+      throw new Error(`typeshed一覧の取得に失敗: ${response.status}`)
+    }
+    const listing = (await response.json()) as {
+      files?: { name: string; size?: number }[]
+    }
+    const files = new Map<string, number>()
+    const dirs = new Set<string>([''])
+    const prefix = '/dist/typeshed-fallback/'
+    for (const entry of listing.files ?? []) {
+      if (!entry.name.startsWith(prefix)) continue
+      const rel = entry.name.slice(prefix.length)
+      files.set(rel, entry.size ?? 0)
+      let dir = rel.slice(0, rel.lastIndexOf('/'))
+      while (dir !== '') {
+        dirs.add(dir)
+        dir = dir.slice(0, dir.lastIndexOf('/'))
+      }
+    }
+    if (files.size === 0) throw new Error('typeshed一覧が空でした')
+    return { files, dirs }
+  })().catch((error) => {
+    typeshedPromise = null
+    throw error
+  })
+  return typeshedPromise
+}
+
+/** /typeshed-fallback/... -> 相対パス。対象外はnull。 */
+function typeshedRelPath(path: string): string | null {
+  if (path === '/typeshed-fallback') return ''
+  if (path.startsWith('/typeshed-fallback/')) {
+    return path.slice('/typeshed-fallback/'.length)
+  }
+  return null
+}
+
+// --- FSプロバイダ向けAPI ---
+
+export async function statBuiltin(path: string): Promise<BuiltinStat> {
+  const tarPath = sysrootTarPath(path)
+  if (tarPath != null) {
+    if (tarPath === '') return { directory: true, size: 0 }
+    const index = await loadSysroot()
+    const file = index.files.get(tarPath)
+    if (file != null) return { directory: false, size: file.size }
+    if (index.dirs.has(tarPath)) return { directory: true, size: 0 }
+    throw notFound(path)
+  }
+  const rel = typeshedRelPath(path)
+  if (rel != null) {
+    if (rel === '') return { directory: true, size: 0 }
+    const index = await loadTypeshedIndex()
+    const size = index.files.get(rel)
+    if (size != null) return { directory: false, size }
+    if (index.dirs.has(rel)) return { directory: true, size: 0 }
+    throw notFound(path)
+  }
+  throw notFound(path)
+}
+
+export async function readdirBuiltin(
+  path: string
+): Promise<[string, boolean][]> {
+  const tarPath = sysrootTarPath(path)
+  if (tarPath != null) {
+    const index = await loadSysroot()
+    const prefix = tarPath === '' ? '' : `${tarPath}/`
+    const entries = new Map<string, boolean>()
+    const collect = (full: string, directory: boolean): void => {
+      if (!full.startsWith(prefix) || full === tarPath) return
+      const rest = full.slice(prefix.length)
+      const slash = rest.indexOf('/')
+      if (slash === -1) {
+        entries.set(rest, directory)
+      } else {
+        entries.set(rest.slice(0, slash), true)
+      }
+    }
+    for (const dir of index.dirs) collect(dir, true)
+    for (const file of index.files.keys()) collect(file, false)
+    if (tarPath !== '' && entries.size === 0 && !index.dirs.has(tarPath)) {
+      throw notFound(path)
+    }
+    return [...entries.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+  }
+  const rel = typeshedRelPath(path)
+  if (rel != null) {
+    const index = await loadTypeshedIndex()
+    const prefix = rel === '' ? '' : `${rel}/`
+    const entries = new Map<string, boolean>()
+    const collect = (full: string, directory: boolean): void => {
+      if (full === '' || !full.startsWith(prefix) || full === rel) return
+      const rest = full.slice(prefix.length)
+      const slash = rest.indexOf('/')
+      if (slash === -1) entries.set(rest, directory)
+      else entries.set(rest.slice(0, slash), true)
+    }
+    for (const dir of index.dirs) collect(dir, true)
+    for (const file of index.files.keys()) collect(file, false)
+    if (rel !== '' && entries.size === 0 && !index.dirs.has(rel)) {
+      throw notFound(path)
+    }
+    return [...entries.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+  }
+  throw notFound(path)
+}
+
+export async function readBuiltinFile(path: string): Promise<Uint8Array> {
+  const tarPath = sysrootTarPath(path)
+  if (tarPath != null) {
+    const index = await loadSysroot()
+    const file = index.files.get(tarPath)
+    if (file == null) throw notFound(path)
+    return index.data.slice(file.offset, file.offset + file.size)
+  }
+  const rel = typeshedRelPath(path)
+  if (rel != null) {
+    const cached = typeshedContentCache.get(rel)
+    if (cached != null) return cached
+    const response = await fetch(TYPESHD_BASE_URL + rel)
+    if (!response.ok) throw notFound(path)
+    const data = new Uint8Array(await response.arrayBuffer())
+    typeshedContentCache.set(rel, data)
+    return data
+  }
+  throw notFound(path)
+}

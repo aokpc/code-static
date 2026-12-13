@@ -76,6 +76,13 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   Ctrl+Cは割り込みバッファ（効かなければWorker再生成）
 - stdin対話はSharedArrayBuffer + Atomics.waitのブロッキングチャネル
   （cross-origin isolation前提。無効時はEOFにフォールバック）
+- フォルダのアップロード: エクスプローラでフォルダを右クリック→
+  「Browser IDE: フォルダをアップロード」で、選択したフォルダの中身を
+  そのフォルダ配下へコピーする（webkitdirectory方式のためFile System
+  Access非対応ブラウザでも動く。構造保持・バイナリ対応、進捗表示と
+  キャンセル付き。既存ファイルと衝突する場合は上書き/スキップを確認。
+  .git等も含めてすべてコピーし、空ディレクトリは作られない。
+  アップロード先は/workspace・/home・/mnt配下）
 - フォルダを開く: コマンドパレット「Browser IDE: フォルダを開く」で
   showDirectoryPicker → `/mnt/<名前>` にマウントしてワークスペースフォルダに追加。
   ハンドルはIndexedDBに保存され、再訪時は通知または
@@ -100,7 +107,17 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     （vscode-languageclient / monaco-languageclient は使わない）。
     didOpen/didChange（全文・250msデバウンス）/didSave/didCloseと、
     開いていないファイルの作成・変更・削除を同期。/workspace と
-    /mnt/<名前> の両方で使える
+    /mnt/<名前> の両方で使える。Pyrightは起動後に作った同一
+    ディレクトリの.pyもimport解決できるよう、開いていないファイルの
+    変更を疑似didOpenで同期し、.pyの作成・削除時はPyrightを再起動して
+    仮想FSへ投入し直す（後から追加する手段が無く、疑似didOpenだけでは
+    import解決の存在判定に載らないため。連続作成はデバウンスで1回にまとめる）
+  - builtinファイル供給: 定義ジャンプ先の /sysroot/include/...（C/C++）と
+    /typeshed-fallback/...（Pythonスタブ）を読み取り専用でエディタに供給する。
+    sysrootはllvm-resources.tar（clangdと共有）を遅延取得して索引化し、
+    typeshedはbasedpyright npmパッケージの同梱スタブをjsDelivrから
+    ファイル単位で遅延取得する。ワークスペースには書かず、書き込みは
+    拒否される。builtinファイル内からのさらなる定義ジャンプも辿れる
   - ステータスバーに起動状態（未起動/起動中/実行中/失敗）を表示し、
     クリックまたはコマンド「Browser IDE: clangdを再起動」
     「Browser IDE: Pyrightを再起動」で再起動できる。

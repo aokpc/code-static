@@ -8,7 +8,7 @@
 // - ワークスペースの.pyは initializationOptions.files で仮想FSへ供給する
 import * as vscode from 'vscode'
 import type { LspServerDefinition, StartedServer } from './bridge'
-import { collectWorkspaceFiles } from './files'
+import { collectWorkspaceFiles, workspaceRoots } from './files'
 
 const PYRIGHT_WORKER_URL =
   'https://cdn.jsdelivr.net/npm/browser-basedpyright@1.40.2/dist/pyright.worker.js'
@@ -118,14 +118,18 @@ async function startPyright(
       }
     },
     initializationOptions: { files },
-    configuration: () => ({
-      analysis: {
+    configuration: () => {
+      const analysis = {
         typeCheckingMode,
         pythonVersion: '3.14',
         autoImportCompletions: true,
-        diagnosticMode: 'openFilesOnly'
+        diagnosticMode: 'openFilesOnly',
+        // ワークスペースルート直下のモジュールもimportできるようにする
+        extraPaths: workspaceRoots()
       }
-    }),
+      // sectionが 'python' でも 'python.analysis' でも読める形で返す
+      return { analysis, ...analysis }
+    },
     dispose: () => {
       for (const worker of workers) worker.terminate()
       URL.revokeObjectURL(blobUrl)
@@ -138,5 +142,11 @@ export const pyrightDefinition: LspServerDefinition = {
   displayName: 'Pyright',
   languageIds: ['python'],
   fileExtensions: PYRIGHT_EXTENSIONS,
+  // 仮想FSは初期投入のみで後から追加できないため、
+  // 開いていないファイルの作成/変更を疑似didOpenで同期する
+  syncUnopenedFiles: true,
+  // 疑似didOpenだけではimport解決の存在判定に載らないため、
+  // .pyの作成/削除では再起動して初期投入し直す（デバウンスで1回にまとめる）
+  restartOnFileCreateDelete: true,
   start: startPyright
 }

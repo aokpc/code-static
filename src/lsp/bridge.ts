@@ -1,7 +1,10 @@
 // LSPサーバ1つ分のセッション管理と、LSP⇄VSCode APIの変換。
 // 診断・補完・hover・定義ジャンプ・シグネチャヘルプを橋渡しする。
 import * as vscode from 'vscode'
+import { isBuiltinPath } from '../builtin-files'
+import { REAL_WORKSPACE_DIR, WORKSPACE_DIR } from '../vfs'
 import { LspClient, type LspTransport } from './client'
+import { readWorkspaceFile } from './files'
 
 export type LspServerState = 'stopped' | 'starting' | 'running' | 'error'
 
@@ -23,6 +26,18 @@ export interface LspServerDefinition {
   languageIds: string[]
   /** ファイル変更通知の対象拡張子 */
   fileExtensions: string[]
+  /**
+   * 開いていないファイルの作成/変更をdidOpen/didChangeとしてサーバへ送る。
+   * サーバ側FSへ後からファイルを追加する手段が無いPyright用
+   * （これが無いと起動後に作った同一dirの.pyがimport解決しない）。
+   */
+  syncUnopenedFiles?: boolean
+  /**
+   * 対象ファイルの作成/削除でサーバを再起動する。サーバ側FSが初期投入のみで
+   * 後からファイルを追加できないPyright用（疑似didOpenだけでは
+   * import解決のファイル存在判定に載らないため）。
+   */
+  restartOnFileCreateDelete?: boolean
   start(onProgress: (message: string) => void): Promise<StartedServer>
 }
 
@@ -205,11 +220,38 @@ export function isSupportedDocument(
   definition: LspServerDefinition,
   document: vscode.TextDocument
 ): boolean {
-  return (
-    document.uri.scheme === 'file' &&
-    definition.languageIds.includes(document.languageId) &&
-    /^\/(workspace|home|mnt)(\/|$)/.test(document.uri.path)
-  )
+  if (document.uri.scheme !== 'file') return false
+  if (!definition.languageIds.includes(document.languageId)) return false
+  const path = document.uri.path
+  if (/^\/(workspace|home|mnt)(\/|$)/.test(path)) return true
+  // builtinファイル内でも言語機能を使えるようにする
+  // （stdio.h内からのさらなる定義ジャンプ等）。担当サーバのみ。
+  if (definition.id === 'clangd' && /^\/sysroot(\/|$)/.test(path)) return true
+  if (definition.id === 'pyright' && /^\/typeshed-fallback(\/|$)/.test(path)) {
+    return true
+  }
+  return false
+}
+
+/**
+ * サーバへ渡すURIの正規化。ワークスペース実体 /home/user/workspace 配下は
+ * /workspace 配下に寄せる（サーバ側FS・compile_commands・プロジェクトルートは
+ * /workspace 前提で構築しているため、実体パスで開くとimport解決等が崩れる）。
+ */
+export function toServerUri(uri: vscode.Uri): string {
+  const path = uri.path
+  if (path === REAL_WORKSPACE_DIR || path.startsWith(`${REAL_WORKSPACE_DIR}/`)) {
+    return vscode.Uri.file(WORKSPACE_DIR + path.slice(REAL_WORKSPACE_DIR.length))
+      .toString()
+  }
+  return uri.toString()
+}
+
+function toServerPath(path: string): string {
+  if (path === REAL_WORKSPACE_DIR || path.startsWith(`${REAL_WORKSPACE_DIR}/`)) {
+    return WORKSPACE_DIR + path.slice(REAL_WORKSPACE_DIR.length)
+  }
+  return path
 }
 
 export class LspSession {
@@ -229,7 +271,11 @@ export class LspSession {
   private semanticRefreshEmitter = new vscode.EventEmitter<void>()
   /** サーバ起動完了・refresh要求時に発火（プロバイダ再取得用） */
   readonly onDidChangeSemanticTokens = this.semanticRefreshEmitter.event
-  private openDocs = new Map<string, number>() // uri -> version
+  private openDocs = new Map<string, number>() // server uri -> version
+  /** syncUnopenedFilesで疑似didOpenしたURI（エディタでは開いていない） */
+  private syntheticDocs = new Set<string>()
+  private restartTimer: ReturnType<typeof setTimeout> | null = null
+  private restartPendingAgain = false
   private changeTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private output: vscode.OutputChannel
 
@@ -277,8 +323,17 @@ export class LspSession {
       client.onNotification<{ uri: string; diagnostics: LspDiagnostic[] }>(
         'textDocument/publishDiagnostics',
         (params) => {
+          const uri = vscode.Uri.parse(params.uri)
+          // builtinファイルと、疑似didOpenした未オープンファイルの診断は出さない
+          if (isBuiltinPath(uri.path)) return
+          if (this.syntheticDocs.has(params.uri)) {
+            const reallyOpen = vscode.workspace.textDocuments.some(
+              (document) => toServerUri(document.uri) === params.uri
+            )
+            if (!reallyOpen) return
+          }
           this.diagnostics.set(
-            vscode.Uri.parse(params.uri),
+            uri,
             params.diagnostics.map(toVscodeDiagnostic)
           )
         }
@@ -401,6 +456,11 @@ export class LspSession {
     this.started?.dispose()
     this.started = null
     this.openDocs.clear()
+    this.syntheticDocs.clear()
+    if (this.restartTimer != null) {
+      clearTimeout(this.restartTimer)
+      this.restartTimer = null
+    }
     for (const timer of this.changeTimers.values()) clearTimeout(timer)
     this.changeTimers.clear()
     this.diagnostics.clear()
@@ -441,10 +501,20 @@ export class LspSession {
 
   didOpen(document: vscode.TextDocument): void {
     if (this.client == null) return
-    const uri = document.uri.toString()
-    if (this.openDocs.has(uri)) return
+    const uri = toServerUri(document.uri)
+    if (this.openDocs.has(uri)) {
+      // 疑似didOpen済みのファイルを実際に開いた場合は内容を同期し直す
+      if (this.syntheticDocs.delete(uri)) {
+        this.openDocs.set(uri, document.version)
+        this.client.notify('textDocument/didChange', {
+          textDocument: { uri, version: document.version },
+          contentChanges: [{ text: document.getText() }]
+        })
+      }
+      return
+    }
     this.openDocs.set(uri, document.version)
-    this.started?.onDocumentOpen?.(document.uri.path, document.getText())
+    this.started?.onDocumentOpen?.(toServerPath(document.uri.path), document.getText())
     this.client.notify('textDocument/didOpen', {
       textDocument: {
         uri,
@@ -457,7 +527,7 @@ export class LspSession {
 
   didChange(document: vscode.TextDocument): void {
     if (this.client == null) return
-    const uri = document.uri.toString()
+    const uri = toServerUri(document.uri)
     if (!this.openDocs.has(uri)) {
       this.didOpen(document)
       return
@@ -472,7 +542,7 @@ export class LspSession {
 
   /** 補完等のリクエスト前に未送信の変更を送る。 */
   flushChange(document: vscode.TextDocument): void {
-    const uri = document.uri.toString()
+    const uri = toServerUri(document.uri)
     const timer = this.changeTimers.get(uri)
     if (timer != null) {
       clearTimeout(timer)
@@ -488,13 +558,22 @@ export class LspSession {
   }
 
   didClose(document: vscode.TextDocument): void {
-    const uri = document.uri.toString()
+    const uri = toServerUri(document.uri)
     const timer = this.changeTimers.get(uri)
     if (timer != null) {
       clearTimeout(timer)
       this.changeTimers.delete(uri)
     }
-    if (this.client == null || !this.openDocs.delete(uri)) return
+    if (this.client == null || !this.openDocs.has(uri)) return
+    if (this.definition.syncUnopenedFiles && !isBuiltinPath(document.uri.path)) {
+      // サーバ側FSに残すためdidCloseせず疑似オープン扱いに戻す
+      // （閉じた後もimport解決の対象であり続ける必要がある）
+      this.syntheticDocs.add(uri)
+      this.diagnostics.delete(document.uri)
+      return
+    }
+    this.openDocs.delete(uri)
+    this.syntheticDocs.delete(uri)
     this.client.notify('textDocument/didClose', { textDocument: { uri } })
     this.diagnostics.delete(document.uri)
   }
@@ -503,20 +582,62 @@ export class LspSession {
     if (this.client == null) return
     this.flushChange(document)
     this.client.notify('textDocument/didSave', {
-      textDocument: { uri: document.uri.toString() },
+      textDocument: { uri: toServerUri(document.uri) },
       text: document.getText()
     })
   }
 
   /** 開いていないファイルの作成/変更/削除をサーバへ伝える。 */
   async fileChanged(
-    path: string,
+    rawPath: string,
     type: 'created' | 'changed' | 'deleted'
   ): Promise<void> {
-    if (this.client == null) return
+    if (this.client == null) {
+      if (
+        this.state === 'starting' &&
+        this.definition.restartOnFileCreateDelete &&
+        (type === 'created' || type === 'deleted')
+      ) {
+        this.restartPendingAgain = true
+      }
+      return
+    }
+    const path = toServerPath(rawPath)
     const uri = vscode.Uri.file(path).toString()
-    if (this.openDocs.has(uri)) return
+    const reallyOpen = vscode.workspace.textDocuments.some(
+      (document) => toServerUri(document.uri) === uri
+    )
+    if (reallyOpen) return
     await this.started?.onFileChanged?.(path, type).catch(() => {})
+    if (this.definition.syncUnopenedFiles) {
+      // サーバ側FSへファイルを追加する手段が無いため、疑似didOpenで内容を渡す。
+      // これが無いと起動後に作った同一dirの.pyがimport解決しない。
+      if (type === 'deleted') {
+        if (this.syntheticDocs.delete(uri)) {
+          this.openDocs.delete(uri)
+          this.client.notify('textDocument/didClose', { textDocument: { uri } })
+        }
+      } else {
+        const text = await readWorkspaceFile(rawPath)
+        if (text != null) {
+          const languageId = this.definition.languageIds[0]
+          if (this.openDocs.has(uri)) {
+            const version = (this.openDocs.get(uri) ?? 1) + 1
+            this.openDocs.set(uri, version)
+            this.client.notify('textDocument/didChange', {
+              textDocument: { uri, version },
+              contentChanges: [{ text }]
+            })
+          } else {
+            this.openDocs.set(uri, 1)
+            this.syntheticDocs.add(uri)
+            this.client.notify('textDocument/didOpen', {
+              textDocument: { uri, languageId, version: 1, text }
+            })
+          }
+        }
+      }
+    }
     this.client.notify('workspace/didChangeWatchedFiles', {
       changes: [
         {
@@ -525,6 +646,35 @@ export class LspSession {
         }
       ]
     })
+    if (
+      this.definition.restartOnFileCreateDelete &&
+      (type === 'created' || type === 'deleted')
+    ) {
+      this.scheduleRestart()
+    }
+  }
+
+  /** ファイル作成/削除の連続（git clone等）をまとめて1回の再起動にする。 */
+  private scheduleRestart(): void {
+    if (this.state === 'starting') {
+      // 起動中の作成/削除は収集に間に合わない可能性があるため、完了後に再起動する
+      this.restartPendingAgain = true
+      return
+    }
+    if (this.restartTimer != null) clearTimeout(this.restartTimer)
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null
+      if (this.disposed || this.state !== 'running') return
+      this.output.appendLine('ファイル作成/削除のため再起動します')
+      void this.restart()
+        .then(() => {
+          if (this.restartPendingAgain) {
+            this.restartPendingAgain = false
+            this.scheduleRestart()
+          }
+        })
+        .catch(() => {})
+    }, 800)
   }
 
   // --- 言語機能リクエスト ---
@@ -540,13 +690,13 @@ export class LspSession {
       return null
     }
     if (this.client == null) return null
-    if (!this.openDocs.has(document.uri.toString())) this.didOpen(document)
+    if (!this.openDocs.has(toServerUri(document.uri))) this.didOpen(document)
     this.flushChange(document)
     try {
       return await this.client.request<T>(
         method,
         {
-          textDocument: { uri: document.uri.toString() },
+          textDocument: { uri: toServerUri(document.uri) },
           ...params
         },
         120000

@@ -9,6 +9,9 @@
 //                /home/user/workspace.code-workspace へのシンボリックリンク
 //   /tmp         InMemory
 //   /mnt/<name>  File System Access で開いた実フォルダ（WebAccess、直接編集）
+//   /sysroot, /typeshed-fallback
+//                builtinファイル（sysrootヘッダ/typeshedスタブ）の
+//                読み取り専用供給（builtin-files.ts、遅延取得）
 //
 // VSCode側はオーバーレイFSプロバイダ（優先度1）として登録し、
 // シェルも同じZenFSを共有する。どちらで変更しても onDidChangeFile を発火する。
@@ -16,6 +19,7 @@ import { InMemory, configure, fs, resolveMountConfig } from '@zenfs/core'
 import { IndexedDB, WebAccess } from '@zenfs/dom'
 import {
   FileChangeType,
+  FilePermission,
   FileSystemProviderCapabilities,
   FileSystemProviderError,
   FileSystemProviderErrorCode,
@@ -24,6 +28,12 @@ import {
   type IFileChange
 } from '@codingame/monaco-vscode-files-service-override'
 import * as vscode from 'vscode'
+import {
+  isBuiltinPath,
+  readBuiltinFile,
+  readdirBuiltin,
+  statBuiltin
+} from './builtin-files'
 import type { ShellFileSystem } from './shell'
 
 export const WORKSPACE_DIR = '/workspace'
@@ -124,7 +134,16 @@ function isHandled(path: string): boolean {
   return (
     path === '/' ||
     path === '/workspace.code-workspace' ||
-    /^\/(workspace|home|tmp|mnt)(\/|$)/.test(path)
+    /^\/(workspace|home|tmp|mnt)(\/|$)/.test(path) ||
+    isBuiltinPath(path)
+  )
+}
+
+/** builtin（/sysroot・/typeshed-fallback）は読み取り専用。 */
+function readonlyError(path: string): FileSystemProviderError {
+  return FileSystemProviderError.create(
+    `${path} はbuiltinファイルのため読み取り専用です`,
+    FileSystemProviderErrorCode.NoPermissions
   )
 }
 
@@ -186,6 +205,20 @@ class ZenFSProvider {
   async stat(resource: ResourceLike) {
     const path = resourcePath(resource)
     if (!isHandled(path)) throw notHandled(path)
+    if (isBuiltinPath(path)) {
+      try {
+        const st = await statBuiltin(path)
+        return {
+          type: st.directory ? FileType.Directory : FileType.File,
+          ctime: 0,
+          mtime: 0,
+          size: st.size,
+          permissions: FilePermission.Readonly
+        }
+      } catch (e) {
+        throw toProviderError(e)
+      }
+    }
     try {
       const st = await pfs.stat(path)
       const lst = await pfs.lstat(path).catch(() => null)
@@ -205,6 +238,31 @@ class ZenFSProvider {
   async readdir(resource: ResourceLike): Promise<[string, FileType][]> {
     const path = resourcePath(resource)
     if (!isHandled(path)) throw notHandled(path)
+    if (isBuiltinPath(path)) {
+      try {
+        const entries = await readdirBuiltin(path)
+        return entries.map(([name, directory]) => [
+          name,
+          directory ? FileType.Directory : FileType.File
+        ])
+      } catch (e) {
+        throw toProviderError(e)
+      }
+    }
+    if (path === '/') {
+      // ルート一覧にbuiltinも見せる（エクスプローラのルートは/workspaceだが、
+      // パス直打ちやファイルピッカー経由で辿れるように）
+      const entries = await this.readdirZenfs(path)
+      const names = new Set(entries.map(([name]) => name))
+      for (const name of ['sysroot', 'typeshed-fallback']) {
+        if (!names.has(name)) entries.push([name, FileType.Directory])
+      }
+      return entries
+    }
+    return this.readdirZenfs(path)
+  }
+
+  private async readdirZenfs(path: string): Promise<[string, FileType][]> {
     try {
       const entries = await pfs.readdir(path, { withFileTypes: true })
       return Promise.all(
@@ -231,6 +289,13 @@ class ZenFSProvider {
   async readFile(resource: ResourceLike): Promise<Uint8Array> {
     const path = resourcePath(resource)
     if (!isHandled(path)) throw notHandled(path)
+    if (isBuiltinPath(path)) {
+      try {
+        return await readBuiltinFile(path)
+      } catch (e) {
+        throw toProviderError(e)
+      }
+    }
     try {
       return new Uint8Array(await pfs.readFile(path))
     } catch (e) {
@@ -245,6 +310,7 @@ class ZenFSProvider {
   ): Promise<void> {
     const path = resourcePath(resource)
     if (!isHandled(path)) throw notHandled(path)
+    if (isBuiltinPath(path)) throw readonlyError(path)
     try {
       const exists = await pathExists(path)
       if (!exists && !opts.create) {
@@ -263,6 +329,7 @@ class ZenFSProvider {
   async mkdir(resource: ResourceLike): Promise<void> {
     const path = resourcePath(resource)
     if (!isHandled(path)) throw notHandled(path)
+    if (isBuiltinPath(path)) throw readonlyError(path)
     try {
       const st = await pfs.stat(path).catch(() => null)
       if (st != null) {
@@ -279,6 +346,7 @@ class ZenFSProvider {
   async delete(resource: ResourceLike, opts: { recursive: boolean }): Promise<void> {
     const path = resourcePath(resource)
     if (!isHandled(path)) throw notHandled(path)
+    if (isBuiltinPath(path)) throw readonlyError(path)
     try {
       await pfs.rm(path, { recursive: opts.recursive, force: false })
       notifyChange(path, FileChangeType.DELETED)
@@ -295,6 +363,9 @@ class ZenFSProvider {
     const fromPath = resourcePath(from)
     const toPath = resourcePath(to)
     if (!isHandled(fromPath) || !isHandled(toPath)) throw notHandled(fromPath)
+    if (isBuiltinPath(fromPath) || isBuiltinPath(toPath)) {
+      throw readonlyError(isBuiltinPath(fromPath) ? fromPath : toPath)
+    }
     try {
       if (!opts.overwrite && (await pathExists(toPath))) {
         throw FileSystemProviderError.create(toPath, FileSystemProviderErrorCode.FileExists)

@@ -187,7 +187,8 @@ export function registerLspServer(
   const pendingFileChanges = new Map<string, ReturnType<typeof setTimeout>>()
   disposables.push(
     onVfsChange((path, type) => {
-      if (!session.running) return
+      // 起動中の作成/削除も拾う（Pyrightの再起動要否判定のため）
+      if (!session.running && session.state !== 'starting') return
       const lower = path.toLowerCase()
       if (!definition.fileExtensions.some((ext) => lower.endsWith(ext))) return
       const existing = pendingFileChanges.get(path)

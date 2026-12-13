@@ -7,13 +7,12 @@
 // - sysrootヘッダは同梱されていないため、Phase 3で使うYoWASP clangの
 //   llvm-resources.tar（jsDelivr、gzip約4.3MB）から include/ を展開して供給する
 // - 実行は public/lsp/clangd.worker.js（classic Worker）。distには同梱しない
+import { SYSROOT_TAR_URL } from '../builtin-files'
 import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, readWorkspaceFile } from './files'
 
 const CLANGD_BASE_URL =
   'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/dist'
-const SYSROOT_URL =
-  'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/gen/llvm-resources.tar'
 
 export const CLANGD_EXTENSIONS = [
   '.c',
@@ -110,7 +109,7 @@ async function startClangd(
   worker.postMessage({
     type: 'init',
     baseURL: CLANGD_BASE_URL,
-    sysrootURL: SYSROOT_URL,
+    sysrootURL: SYSROOT_TAR_URL,
     args: [
       '--background-index=false',
       '--header-insertion=never',

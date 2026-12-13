@@ -33,6 +33,7 @@ import { registerPreviewServer } from './preview-server'
 import { registerPreviewUi } from './preview-ui'
 import { registerGitScm } from './scm'
 import { registerExternalCommand } from './shell'
+import { uploadFolderCommand } from './upload'
 import {
   ShellPseudoterminal,
   disposeAllShellSessions,
@@ -504,15 +505,29 @@ const workspaceExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'workspace',
     displayName: 'Browser IDE Workspace',
-    description: 'Chromeのフォルダを開く（File System Access、/mntへマウント）',
+    description:
+      'Chromeのフォルダを開く（File System Access、/mntへマウント）とフォルダのアップロード',
     contributes: {
       commands: [
         { command: 'browser-ide.openFolder', title: 'Browser IDE: フォルダを開く' },
         {
           command: 'browser-ide.reopenFolder',
           title: 'Browser IDE: 前回のフォルダを再度開く'
+        },
+        {
+          command: 'browser-ide.uploadFolder',
+          title: 'Browser IDE: フォルダをアップロード'
         }
       ],
+      menus: {
+        'explorer/context': [
+          {
+            command: 'browser-ide.uploadFolder',
+            when: 'explorerResourceIsFolder',
+            group: 'navigation'
+          }
+        ]
+      },
       keybindings: [
         { command: 'browser-ide.openFolder', key: 'ctrl+k ctrl+o' },
         { command: 'browser-ide.reopenFolder', key: 'ctrl+k ctrl+shift+o' }
@@ -526,6 +541,10 @@ const workspaceExtension: BuiltinExtension = {
       ),
       api.commands.registerCommand('browser-ide.reopenFolder', () =>
         reopenFolderCommand()
+      ),
+      api.commands.registerCommand(
+        'browser-ide.uploadFolder',
+        (uri?: vscode.Uri) => uploadFolderCommand(uri)
       )
     ]
     void promptReopenLastFolder()

@@ -28,6 +28,9 @@ const TOOLCHAIN_PREFIXES = [
   'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/',
   'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/',
   'https://cdn.jsdelivr.net/npm/browser-basedpyright@1.40.2/',
+  // typeshedスタブのエディタ供給（builtin-files.ts）用
+  'https://cdn.jsdelivr.net/npm/basedpyright@1.40.2/',
+  'https://data.jsdelivr.com/v1/packages/npm/basedpyright@1.40.2',
   'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/'
 ]
 
