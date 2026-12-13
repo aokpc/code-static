@@ -195,9 +195,18 @@ tsserverはweb版が拡張ホストWorker内で動く）。
 
 ## プレビュー配信（SW疑似HTTPサーバー）【Phase 7で実装】
 
-コマンド「Browser IDE: フォルダをプレビュー配信」で /workspace・/mnt 配下の
-フォルダを指定し、エディタ横パネル（iframeオーバーレイ。VSCode Webviewは
-内側iframeがCOOPでブロックされるため不使用）と新規タブの両方で開ける。
+コマンド「Browser IDE: フォルダをプレビュー配信」で /workspace・/home/user・
+/mnt 配下のフォルダを指定し、エディタエリアのタブ（WebviewPanel）と
+新規タブの両方で開ける。当初はWebview内側iframeがCOOPでブロックされた
+ためiframeオーバーレイだった。真因はVSCode Webview用SW
+（assets/service-worker-*.js、スコープ/assets/）が同一オリジンfetchに
+respondWithせず、内側iframe（fake.html）がCOEPヘッダなしで
+ネットワークへ行くこと。ビルド時にそのSWへhtmlナビゲーションへ
+COEP require-corp + CORPを付けるfetchリスナーを前置し、メインSWも
+iframe宛てはCOEP require-corp（COOPなし）にすることでWebviewタブ表示が
+可能になった。タブ内には再読み込みと
+新規タブで開くボタンだけを置き、停止は配信中通知とステータスバーから
+行う。タブを閉じても配信セッションは継続する。
 ファイル保存でライブリロード。ファイル供給層は2方式で、
 設定 browser-ide.preview.hostUrl で切り替える。
 
@@ -234,8 +243,8 @@ CORP cross-origin（iframe埋め込みとisolationを壊さない）。
 - browser-ide.preview-server（src/preview-server.ts）: セッション管理、
   ファイル供給（同一オリジンSW問い合わせ応答・別オリジンホスト同期）、
   停止コマンド、hostUrl設定、ファイル変更検知
-- browser-ide.preview-ui（src/preview-ui.ts）: iframeタブ（再読み込み /
-  新規タブ / 配信を停止 / 閉じるボタン、フォルダとURL表示）、
+- browser-ide.preview-ui（src/preview-ui.ts）: Webviewタブ（再読み込み /
+  新規タブボタン、フォルダとURL表示。停止ボタンは置かない）、
   フォルダ選択、配信中通知、ステータスバー
 両者はPreviewServerApi（start/stop/list/prepareExternal/
 onDidChangeSessions/onDidUpdateSession）で連携する。
@@ -278,14 +287,17 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   出ない（ローカル/リモートサーバ前提）ため自前実装（src/vsix.ts）。
   zipをDecompressionStreamで展開し、browserエントリあり（または宣言のみ）
   のWeb拡張だけ許可、Node用mainのみは理由を表示して拒否。
-  ファイル群はIndexedDB（browser-ide-extensions）に保存し、
-  registerExtension + registerFileUrlで登録する。ファイル配信は
+  ファイル群はIndexedDB（browser-ide-extensions）に保存する。ファイル配信は
   blob URLだと拡張ホストiframeからfetchできないため、SWが
   vsix-files/<id>/<path> を横取りしてIDEページ（IndexedDB保持）へ
-  問い合わせる方式。内蔵扱い（system: true）で@builtinに載り、
-  アンインストールは専用コマンド、有効化/無効化は拡張機能ビューで可能。
-  登録はworkbench初期化前（setup.ts）に行う。初期化後の追加だと
-  拡張機能ビューのスキャン対象に入らないため。
+  問い合わせる方式。
+  当初はregisterExtensionの内蔵扱いで@builtinにしか載らず、
+  「インストール済み」(@installed)は内蔵拡張を除外するVSCode仕様
+  （filterInstalledExtensions）のため0件に見えていた。現在はSW配信URLを
+  locationとして標準の拡張管理サービス（installFromLocation）で
+  ユーザー拡張として登録し、@installedに表示され、有効化/無効化/
+  アンインストールも標準UIでできる。旧方式で保存済みの分は起動後に
+  移行する（syncedフラグ）。内蔵拡張自体は@builtin表示が正しい姿。
 - 内蔵機能の拡張化: 1つのカスタム拡張を機能ごとに分割
   （browser-ide.core / .terminal / .clang / .python / .clangd / .pyright /
   .git / .preview-server / .preview-ui / .workspace）。各拡張は独立manifest
@@ -326,3 +338,37 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   VSIX拒否/インストール/動作/リロード後残存/アンインストール、
   Open VSX実在拡張のVSIXインストール）+ 従来回帰21項目PASS
   （CDN資産はローカル差し替え）。
+
+## /home構造・シェル拡張・コピペ【2026-12-14】
+
+- ディレクトリ構造: /home をIndexedDB（browser-ide-home）で永続化し、
+  実体を /home/user/workspace に置く。/workspace と
+  /workspace.code-workspace はルート（InMemory）に張るシンボリックリンク
+  （ZenFSはマウント跨ぎのリンク解決に対応。readdir/readFile/writeFileとも
+  リンク先へ届くことを確認済み）。ワークスペースファイルの実体は
+  /home/user/workspace.code-workspace で、foldersは/workspaceを指す
+  （エクスプローラのルートと既存の/workspace前提経路を維持するため）。
+  旧/workspace（browser-ide-workspaceストア）からの移動処理は行わない
+  （ユーザー明示）。変更イベントはaliasPathsで両経路に発火し、
+  どちらのパスで開いていてもエクスプローラ/LSP/プレビューが追従する。
+  SCMのリポジトリルートはcanonicalRepoRootで/workspace側へ正規化し
+  二重登録を防ぐ。ツリー走査（clang/python収集、プレビュー、LSP）は
+  ディレクトリへのシンボリックリンクを辿らない（循環防止）。
+- ~/.bashrc / ~/.bash_history: 無いときだけ初期投入（.bashrc初期値に
+  alias gcc='clang'、g++='clang++'、ll='ls -la'）。シェル起動時に
+  .bashrcを実行（alias/export/変数代入/source対応）し、履歴は
+  .bash_historyへ追記して再訪時に↑で呼び出せる。HOME=/home/user、
+  プロンプトは~/workspace形式、~展開・cd - 対応。
+- シェルコマンド追加: ln [-sf]（シンボリック/ハードリンク。マウント跨ぎ
+  ハードリンクはEXDEVでエラー表示）、tree [-L深さ] [-a]（色付け、
+  隠しファイルとnode_modulesは-a時のみ、リンクは辿らない）、
+  alias/unalias（自己参照aliasは1回だけ展開、連鎖上限10回）。
+- ターミナルCmd+C/V: monaco-vscode-apiのterminal contribは
+  copySelection/pasteコマンドとキーバインドの登録が削られているため
+  効かなかった。内部サービスITerminalGroupService経由で
+  workbench.action.terminal.copySelection / paste を自前登録し、
+  シェル拡張manifestにキーバインドを宣言しつつ、実際には発火しないため
+  ターミナルフォーカス時のCmd+C/V（Mac）とCtrl+Shift+C/Vを
+  DOMキーイベントで直接拾ってコマンドを実行する。ペーストはnavigator.clipboard.readText
+  （ブラウザのクリップボード権限が必要。拒否時はVSCodeの
+  env.clipboardへフォールバック）。

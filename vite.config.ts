@@ -23,6 +23,39 @@ function serviceWorkerPlugin(): Plugin {
     apply: 'build',
     closeBundle() {
       const distDir = path.resolve('dist')
+      // VSCode Webview用SW（assets/service-worker-*.js、スコープ/assets/）は
+      // 同一オリジンへのfetchにrespondWithしないため、その配下の
+      // fake.html（Webview内側iframe）ナビゲーションはCOEPヘッダなしで
+      // ネットワークへ行き、COEP下の親からERR_BLOCKED_BY_RESPONSEになる。
+      // htmlナビゲーションだけ横取りしてCOEP require-corp + CORPを付ける
+      // （COOPはsandbox化iframeでブロックされるため付けない）。
+      const assetsDir = path.join(distDir, 'assets')
+      for (const name of fs.readdirSync(assetsDir)) {
+        if (!/^service-worker-.*\.js$/.test(name)) continue
+        const file = path.join(assetsDir, name)
+        const patch = [
+          '// browser-ide: Webview内側iframe（fake.html）へCOEP/CORPを後付けする',
+          "self.addEventListener('fetch', (event) => {",
+          '  const request = event.request',
+          "  if (request.mode !== 'navigate') return",
+          '  const url = new URL(request.url)',
+          "  if (url.origin !== self.location.origin || !url.pathname.endsWith('.html')) return",
+          '  event.respondWith((async () => {',
+          '    const response = await fetch(request)',
+          '    const headers = new Headers(response.headers)',
+          "    headers.set('Cross-Origin-Embedder-Policy', 'require-corp')",
+          "    headers.set('Cross-Origin-Resource-Policy', 'cross-origin')",
+          "    headers.delete('Cross-Origin-Opener-Policy')",
+          '    return new Response(response.body, {',
+          '      status: response.status, statusText: response.statusText, headers',
+          '    })',
+          '  })())',
+          '})',
+          ''
+        ].join('\n')
+        fs.writeFileSync(file, patch + fs.readFileSync(file, 'utf8'))
+        console.log(`webview service worker patched: ${name}`)
+      }
       const files: string[] = []
       const walk = (dir: string) => {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {

@@ -52,7 +52,7 @@ function stepIndex(text: string, index: number, delta: 1 | -1): number {
   // サロゲートペアの下位なら2つ戻る
   return prev >= 0xdc00 && prev <= 0xdfff && index >= 2 ? index - 2 : index - 1
 }
-import { shellFileSystem, WORKSPACE_DIR } from './workspace'
+import { BASHRC_PATH, BASH_HISTORY_PATH, REAL_WORKSPACE_DIR, shellFileSystem } from './vfs'
 
 /**
  * シェル内蔵拡張の有効状態。既定ターミナルバックエンドはworkbench初期化前に
@@ -66,7 +66,7 @@ export function isShellEnabled(): boolean {
   return shellEnabled
 }
 
-const BANNER = 'browser-ide shell — help でコマンド一覧（/workspace は永続化されます）\r\n'
+const BANNER = 'browser-ide shell — help でコマンド一覧（~ は永続化されます）\r\n'
 
 /** 生成済みセッション（シェル拡張の無効化時に全て止める） */
 const activeSessions = new Set<{ dispose(): void }>()
@@ -107,7 +107,32 @@ class ShellSession {
 
   start(): void {
     this.applyColorSetting()
+    void this.init()
+  }
+
+  /** ~/.bash_history を読み込み、~/.bashrc を実行してからプロンプトを出す。 */
+  private async init(): Promise<void> {
+    try {
+      const historyText = await shellFileSystem.read(BASH_HISTORY_PATH)
+      this.history = historyText.split('\n').filter((l) => l.trim() !== '')
+    } catch {
+      // 履歴が無ければ空で開始
+    }
+    const io: ShellIO = {
+      write: (text) => this.write(text.replace(/\r?\n/g, '\r\n')),
+      writeErr: (text) => this.write(text.replace(/\r?\n/g, '\r\n')),
+      clear: () => this.write('\x1b[2J\x1b[H'),
+      attachProcess: () => {},
+      readLine: async () => null
+    }
+    try {
+      const rc = await shellFileSystem.read(BASHRC_PATH)
+      await this.shell.execScript(rc, io)
+    } catch {
+      // .bashrc が無ければ何もしない
+    }
     this.write(BANNER + this.shell.prompt())
+    if (this.line !== '') this.redrawLine()
   }
 
   /** 設定 browser-ide.shell.color をシェルへ反映する。 */
@@ -500,7 +525,11 @@ class ShellSession {
     this.historyIndex = -1
     this.historyStash = ''
     this.applyColorSetting()
-    if (line.trim() !== '') this.history.push(line)
+    if (line.trim() !== '') {
+      this.history.push(line)
+      // ~/.bash_history へ追記して永続化する（失敗してもシェルは止めない）
+      void shellFileSystem.write(BASH_HISTORY_PATH, line + '\n', true).catch(() => {})
+    }
     this.running = true
     const io: ShellIO = {
       write: (text) => this.write(text.replace(/\r?\n/g, '\r\n')),
@@ -604,8 +633,82 @@ export class ShellTerminalBackend extends SimpleTerminalBackend {
       override sendSignal(): void {}
       // SimpleTerminalProcessの既定はundefinedを返し、workbench側の
       // cwd更新で「cwd is not a string」pageerrorになるため上書きする
-      override refreshProperty = (async () => WORKSPACE_DIR) as never
+      override refreshProperty = (async () => REAL_WORKSPACE_DIR) as never
     }
-    return new ShellProcess(1, 1, WORKSPACE_DIR, dataEmitter.event)
+    return new ShellProcess(1, 1, REAL_WORKSPACE_DIR, dataEmitter.event)
   }
+}
+
+/**
+ * ターミナルのコピー/ペーストコマンド。
+ * monaco-vscode-apiのterminal contribはコマンド登録が削られており、
+ * Cmd+C / Cmd+V（Mac）やCtrl+Shift+C/Vのキーバインドも無いため、
+ * 内部サービス（ITerminalGroupService）経由で自前登録する。
+ * キーバインドはシェル拡張のmanifest側で宣言する。
+ */
+export function registerTerminalClipboardCommands(
+  api: typeof vscode
+): vscode.Disposable[] {
+  const activeInstance = async () => {
+    const { getService, ITerminalGroupService } = await import(
+      '@codingame/monaco-vscode-api/services'
+    )
+    const groupService = await getService(ITerminalGroupService)
+    return groupService.activeInstance
+  }
+  return [
+    api.commands.registerCommand(
+      'workbench.action.terminal.copySelection',
+      async () => {
+        const instance = await activeInstance().catch(() => undefined)
+        instance?.xterm?.copySelection()
+      }
+    ),
+    api.commands.registerCommand('workbench.action.terminal.paste', async () => {
+      const instance = await activeInstance().catch(() => undefined)
+      if (!instance) return
+      let text = ''
+      try {
+        text = await navigator.clipboard.readText()
+      } catch {
+        text = await Promise.resolve(api.env.clipboard.readText()).catch(() => '')
+      }
+      if (text !== '') {
+        await instance.sendText(text.replace(/\r\n/g, '\n'), false, false)
+      }
+    }),
+    // 拡張manifestのkeybindingsはこの構成では発火しないため、
+    // ターミナルフォーカス時のCmd+C/V（Mac）とCtrl+Shift+C/Vを
+    // DOMキーイベントで直接拾う。選択が無いCmd+Cは素通しする
+    (() => {
+      const onKeyDown = (event: KeyboardEvent) => {
+        const target = event.target as HTMLElement | null
+        if (!target?.closest?.('.xterm')) return
+        const copyPaste =
+          (event.metaKey && !event.ctrlKey && !event.altKey) ||
+          (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey)
+        if (!copyPaste) return
+        if (event.code === 'KeyV') {
+          event.preventDefault()
+          event.stopPropagation()
+          void api.commands.executeCommand('workbench.action.terminal.paste')
+        } else if (event.code === 'KeyC') {
+          const selection = window.getSelection()?.toString() ?? ''
+          // xtermの選択はDOM Selectionに出ないことがあるため、
+          // コピーコマンド側で選択有無を判定させる（無ければ何もしない）
+          event.preventDefault()
+          event.stopPropagation()
+          void selection
+          void api.commands.executeCommand(
+            'workbench.action.terminal.copySelection'
+          )
+        }
+      }
+      document.addEventListener('keydown', onKeyDown, true)
+      return {
+        dispose: () =>
+          document.removeEventListener('keydown', onKeyDown, true)
+      }
+    })()
+  ]
 }

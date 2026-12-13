@@ -1,8 +1,12 @@
 // ZenFS を中核にした仮想FS。
 //
 // マウント構成:
-//   /            InMemory（ルート。workspace.code-workspace 等）
-//   /workspace   IndexedDB（永続化される既定ワークスペース）
+//   /            InMemory（ルート。/workspace 等のシンボリックリンク置き場）
+//   /home        IndexedDB（永続化。実体は /home/user/workspace、
+//                /home/user/.bashrc・.bash_history もここ）
+//   /workspace   /home/user/workspace へのシンボリックリンク
+//   /workspace.code-workspace
+//                /home/user/workspace.code-workspace へのシンボリックリンク
 //   /tmp         InMemory
 //   /mnt/<name>  File System Access で開いた実フォルダ（WebAccess、直接編集）
 //
@@ -24,6 +28,37 @@ import type { ShellFileSystem } from './shell'
 
 export const WORKSPACE_DIR = '/workspace'
 export const WORKSPACE_FILE = vscode.Uri.file('/workspace.code-workspace')
+export const HOME_DIR = '/home/user'
+/** ワークスペースの実体。/workspace はここへのシンボリックリンク。 */
+export const REAL_WORKSPACE_DIR = '/home/user/workspace'
+export const BASHRC_PATH = '/home/user/.bashrc'
+export const BASH_HISTORY_PATH = '/home/user/.bash_history'
+
+/** 初期投入する .bashrc（無いときだけ書く。既存ユーザーのものは上書きしない）。 */
+const DEFAULT_BASHRC = `# browser-ide shell の初期設定。シェル起動時に読み込まれます。
+# alias や export を書くと新しいターミナルから効きます。
+alias gcc='clang'
+alias g++='clang++'
+alias ll='ls -la'
+`
+
+/**
+ * 同一実体を指す別名パス（/workspace ⇔ /home/user/workspace 等）。
+ * 変更イベントは両方のパスで発火し、どちらの経路で開いていても
+ * エクスプローラ・LSP・プレビューが更新に追従できるようにする。
+ */
+export function aliasPaths(path: string): string[] {
+  const pairs: [string, string][] = [
+    [WORKSPACE_DIR, REAL_WORKSPACE_DIR],
+    ['/workspace.code-workspace', '/home/user/workspace.code-workspace']
+  ]
+  const result = [path]
+  for (const [a, b] of pairs) {
+    if (path === a || path.startsWith(`${a}/`)) result.push(b + path.slice(a.length))
+    if (path === b || path.startsWith(`${b}/`)) result.push(a + path.slice(b.length))
+  }
+  return result
+}
 
 const pfs = fs.promises
 
@@ -69,10 +104,16 @@ export function onVfsChange(
 
 /** 変更を通知する。親ディレクトリの更新も併せて通知してエクスプローラを再描画させる。 */
 export function notifyChange(path: string, type: FileChangeType): void {
-  markOwnWrite(path)
-  const changes: IFileChange[] = [{ type, resource: vscode.Uri.file(path) }]
-  if (path !== '/') {
-    changes.push({ type: FileChangeType.UPDATED, resource: vscode.Uri.file(parentOf(path)) })
+  const changes: IFileChange[] = []
+  for (const alias of aliasPaths(path)) {
+    markOwnWrite(alias)
+    changes.push({ type, resource: vscode.Uri.file(alias) })
+    if (alias !== '/') {
+      changes.push({
+        type: FileChangeType.UPDATED,
+        resource: vscode.Uri.file(parentOf(alias))
+      })
+    }
   }
   fireChanges(changes)
 }
@@ -83,7 +124,7 @@ function isHandled(path: string): boolean {
   return (
     path === '/' ||
     path === '/workspace.code-workspace' ||
-    /^\/(workspace|tmp|mnt)(\/|$)/.test(path)
+    /^\/(workspace|home|tmp|mnt)(\/|$)/.test(path)
   )
 }
 
@@ -147,8 +188,11 @@ class ZenFSProvider {
     if (!isHandled(path)) throw notHandled(path)
     try {
       const st = await pfs.stat(path)
+      const lst = await pfs.lstat(path).catch(() => null)
+      let type = st.isDirectory() ? FileType.Directory : FileType.File
+      if (lst?.isSymbolicLink()) type |= FileType.SymbolicLink
       return {
-        type: st.isDirectory() ? FileType.Directory : FileType.File,
+        type,
         ctime: st.ctimeMs,
         mtime: st.mtimeMs,
         size: st.size
@@ -163,10 +207,22 @@ class ZenFSProvider {
     if (!isHandled(path)) throw notHandled(path)
     try {
       const entries = await pfs.readdir(path, { withFileTypes: true })
-      return entries.map((entry) => [
-        entry.name,
-        entry.isDirectory() ? FileType.Directory : FileType.File
-      ])
+      return Promise.all(
+        entries.map(async (entry): Promise<[string, FileType]> => {
+          if (entry.isSymbolicLink()) {
+            // リンク先の種別も併せて返す（エクスプローラの展開可否判定用）
+            const target = await pfs
+              .stat(`${path}/${entry.name}`.replace('//', '/'))
+              .catch(() => null)
+            const base = target?.isDirectory() ? FileType.Directory : FileType.File
+            return [entry.name, base | FileType.SymbolicLink]
+          }
+          return [
+            entry.name,
+            entry.isDirectory() ? FileType.Directory : FileType.File
+          ]
+        })
+      )
     } catch (e) {
       throw toProviderError(e)
     }
@@ -291,24 +347,45 @@ export async function initVfs(sampleFiles: Record<string, string>): Promise<void
   initialized = true
   await configure({
     mounts: {
-      [WORKSPACE_DIR]: { backend: IndexedDB, storeName: 'browser-ide-workspace' },
+      '/home': { backend: IndexedDB, storeName: 'browser-ide-home' },
       '/tmp': InMemory,
       '/mnt': InMemory
     }
   })
-  // サンプルは /workspace が空のときだけ投入（編集内容をリロードで上書きしない）
-  const existing = await pfs.readdir(WORKSPACE_DIR)
+  await pfs.mkdir(REAL_WORKSPACE_DIR, { recursive: true })
+  // サンプルはワークスペース実体が空のときだけ投入（編集内容を上書きしない）
+  const existing = await pfs.readdir(REAL_WORKSPACE_DIR)
   if (existing.length === 0) {
     for (const [name, content] of Object.entries(sampleFiles)) {
-      const path = `${WORKSPACE_DIR}/${name}`
+      const path = `${REAL_WORKSPACE_DIR}/${name}`
       await pfs.mkdir(parentOf(path), { recursive: true })
       await pfs.writeFile(path, content)
     }
   }
+  // .bashrc / .bash_history は無いときだけ初期投入（既存は上書きしない）
+  if (!(await pathExists(BASHRC_PATH))) {
+    await pfs.writeFile(BASHRC_PATH, DEFAULT_BASHRC)
+  }
+  if (!(await pathExists(BASH_HISTORY_PATH))) {
+    await pfs.writeFile(BASH_HISTORY_PATH, '')
+  }
+  // ワークスペースファイルの実体は /home/user 側に置く。
+  // folders は /workspace（リンク経由）にして、エクスプローラの
+  // ルート表示と既存の /workspace 前提の経路をそのまま使う
   await pfs.writeFile(
-    '/workspace.code-workspace',
+    '/home/user/workspace.code-workspace',
     JSON.stringify({ folders: [{ path: WORKSPACE_DIR }] }, null, 2)
   )
+  // ルート（InMemory）にシンボリックリンクを張る。ZenFSはマウント跨ぎの
+  // リンク解決に対応している（readdir/readFile/writeFileともリンク先へ届く）
+  for (const [target, link] of [
+    [REAL_WORKSPACE_DIR, WORKSPACE_DIR],
+    ['/home/user/workspace.code-workspace', '/workspace.code-workspace']
+  ] as const) {
+    await pfs.symlink(target, link).catch((e: { code?: string }) => {
+      if (e?.code !== 'EEXIST') throw e
+    })
+  }
   registerFileSystemOverlay(
     1,
     new ZenFSProvider() as Parameters<typeof registerFileSystemOverlay>[1]
@@ -319,7 +396,24 @@ export async function initVfs(sampleFiles: Record<string, string>): Promise<void
 export const shellFileSystem: ShellFileSystem = {
   async list(dir) {
     const entries = await pfs.readdir(dir, { withFileTypes: true })
-    return entries.map((entry) => ({ name: entry.name, directory: entry.isDirectory() }))
+    return Promise.all(
+      entries.map(async (entry) => {
+        if (!entry.isSymbolicLink()) {
+          return { name: entry.name, directory: entry.isDirectory() }
+        }
+        const child = `${dir}/${entry.name}`.replace('//', '/')
+        const [target, linkTarget] = await Promise.all([
+          pfs.stat(child).catch(() => null),
+          pfs.readlink(child).catch(() => undefined)
+        ])
+        return {
+          name: entry.name,
+          directory: target?.isDirectory() ?? false,
+          symlink: true,
+          linkTarget
+        }
+      })
+    )
   },
   async read(path) {
     return new TextDecoder().decode(await pfs.readFile(path))
@@ -350,10 +444,42 @@ export const shellFileSystem: ShellFileSystem = {
   async stat(path) {
     try {
       const st = await pfs.stat(path)
-      return { directory: st.isDirectory(), size: st.size, mtime: st.mtimeMs }
+      const lst = await pfs.lstat(path).catch(() => null)
+      const symlink = lst?.isSymbolicLink() ?? false
+      return {
+        directory: st.isDirectory(),
+        size: st.size,
+        mtime: st.mtimeMs,
+        symlink,
+        linkTarget: symlink
+          ? await pfs.readlink(path).catch(() => undefined)
+          : undefined
+      }
     } catch {
+      // リンク切れでも lstat が取れればリンクとして返す（ls / rm 用）
+      const lst = await pfs.lstat(path).catch(() => null)
+      if (lst?.isSymbolicLink()) {
+        return {
+          directory: false,
+          size: lst.size,
+          mtime: lst.mtimeMs,
+          symlink: true,
+          linkTarget: await pfs.readlink(path).catch(() => undefined)
+        }
+      }
       return null
     }
+  },
+  async symlink(target, path) {
+    await pfs.symlink(target, path)
+    notifyChange(path, FileChangeType.ADDED)
+  },
+  async hardlink(target, path) {
+    await pfs.link(target, path)
+    notifyChange(path, FileChangeType.ADDED)
+  },
+  async readlink(path) {
+    return pfs.readlink(path)
   },
   async touch(path) {
     if (await pathExists(path)) {

@@ -117,6 +117,12 @@ async function collectTree(cwd: string): Promise<FileTree> {
       const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       if (entry.isDirectory()) {
         await walk(path, rel)
+      } else if (
+        entry.isSymbolicLink() &&
+        (await zenfsPromises.stat(path).catch(() => null))?.isDirectory()
+      ) {
+        // ディレクトリへのシンボリックリンクは辿らない（循環防止）
+        continue
       } else {
         if (++count > MAX_FILES) {
           throw new Error(`ファイル数が上限（${MAX_FILES}）を超えています`)

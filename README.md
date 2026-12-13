@@ -23,11 +23,11 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   「Browser IDE: VSIXから拡張機能をインストール」（ファイル選択）/
   「URLからVSIX拡張機能をインストール」。
   Web拡張でないもの（Node用mainのみ）は理由を表示して拒否する。
-  ファイル群はIndexedDBに保存され（/workspaceは汚さない）、
-  リロード後も復元される。アンインストールは
-  「Browser IDE: VSIXで入れた拡張機能をアンインストール」
-  （内蔵扱いのため拡張機能ビューのアンインストールは使えない。
-  有効化/無効化は拡張機能ビューで可能）
+  ファイル群はIndexedDBに保存され（ワークスペースは汚さない）。
+  標準の拡張管理でユーザー拡張として登録されるため、拡張機能ビューの
+  「インストール済み」(@installed)に表示され、有効化/無効化/
+  アンインストールも標準UIでできる（内蔵拡張はVSCode仕様どおり
+  @builtin表示で、@installedには出ない）
 - 内蔵機能は機能ごとの内蔵拡張に分割されている
   （browser-ide.core / .terminal / .clang / .python / .clangd / .pyright /
   .git / .preview-server / .preview-ui / .workspace）。拡張機能ビューの@builtinに一覧表示され、
@@ -36,8 +36,14 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   実行方式は従来どおりメインスレッド（localExtensionHost）で、
   サンドボックス化はしていない
 - 仮想FSはZenFS（@zenfs/core + @zenfs/dom）が中核:
-  - `/workspace` … IndexedDBバックエンドで永続化（リロードしても残る）。
-    サンプル（README.md / main.c / main.py）は空のときだけ初期投入
+  - `/home` … IndexedDBバックエンドで永続化。実体は `/home/user/workspace`
+    （`~/workspace`）。サンプル（README.md / main.c / main.py / site/）は
+    空のときだけ初期投入。`~/.bashrc`（alias・export定義。初期値で
+    gcc→clang、g++→clang++、ll→ls -la）と `~/.bash_history`
+    （履歴の永続化）もここに置かれる
+  - `/workspace` … `/home/user/workspace` へのシンボリックリンク。
+    `/workspace.code-workspace` も
+    `/home/user/workspace.code-workspace` へのリンク
   - `/tmp` … InMemory
   - `/mnt/<名前>` … 開いた実フォルダ（WebAccessバックエンド、直接編集）
 - VSCode側はZenFSを裏に持つオーバーレイFSプロバイダで接続。
@@ -45,7 +51,11 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   エクスプローラに即反映される
 - シェル（疑似ターミナル「Browser IDE Shell」）:
   help / echo / printf / ls [-la] / cat / pwd / cd / mkdir [-p] / touch / rm [-rf] /
-  cp [-r] / mv / grep / wc / head / tail / env / export / clear / whoami / date、
+  cp [-r] / mv / ln [-sf] / tree [-L 深さ] [-a] / alias / unalias / source /
+  grep / wc / head / tail / env / export / clear / whoami / date、
+  HOME=/home/user、プロンプトは `~/workspace` 形式、`~` 展開と `cd -` 対応。
+  起動時に `~/.bashrc` を読み込み、履歴は `~/.bash_history` に永続化される。
+  ターミナルのコピー/ペーストは Cmd+C / Cmd+V（Mac）、Ctrl+Shift+C/V
   パイプ `|`、リダイレクト `>` `>>` `<` `2>`、`&&` `||` `;`、`$?`。
   行編集は←→/Home/End/Delete、Ctrl+A/E/K/U/W、Alt+B/F/D、↑↓履歴
   （打ちかけ行の復帰つき）、日本語等の全角文字対応。
@@ -130,9 +140,10 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   （パネルと通知が消えるだけ）、実体拡張を無効化すると全セッションが止まる。
   コマンドパレット「Browser IDE: フォルダをプレビュー配信」
   （Ctrl+Alt+V、エクスプローラのフォルダ右クリックでも可）で
-  `/workspace`・`/mnt` 配下のフォルダを指定すると、
-  エディタ横のiframeタブ（再読み込み / 新規タブで開く / 配信を停止 /
-  閉じるボタン、配信元フォルダとURL表示）と新規タブで開けるURL
+  `/workspace`・`/home/user`・`/mnt` 配下のフォルダを指定すると、
+  エディタエリアの本物のタブ（WebviewPanel。再読み込み / 新規タブで開く
+  ボタン、配信元フォルダとURL表示。タブの移動・分割・閉じるは標準どおりで、
+  タブを閉じても配信は継続する）と新規タブで開けるURL
   （`preview/<セッションID>/`）でHTTP配信する。
   配信中はセッションごとに停止ボタン（キャンセル）付き通知と
   ステータスバー表示が出る。index.html既定、相対パスのCSS/JS/画像解決、
@@ -266,7 +277,7 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   ビルド時にviteプラグインがバージョンとプリキャッシュ一覧を注入）
 - `src/preview-server.ts` … プレビュー配信の実体（セッション管理、
   同一オリジン版のSW連携、別オリジンホストへの差分同期、ファイル変更検知）
-- `src/preview-ui.ts` … プレビュー配信のUI（iframeタブ、再読み込み/停止ボタン、
+- `src/preview-ui.ts` … プレビュー配信のUI（Webviewタブ、再読み込みボタン、
   配信中通知、ステータスバー、フォルダ選択）
 - `preview-host/` … 別オリジンプレビューホスト（SW + コントローラページ。
   別リポジトリ aokpc/code-static-prev-host へそのままデプロイする。

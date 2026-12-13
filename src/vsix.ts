@@ -5,16 +5,15 @@
 // 1. vsix（zip）を展開し、extension/package.jsonを検証する
 //    - browserエントリがある、または宣言のみ（mainなし）= Web拡張として許可
 //    - mainのみ（Node用）= 理由を表示して拒否
-// 2. ファイル群をIndexedDBへ保存し（/workspaceは汚さない）、
-//    registerExtension + registerFileUrl（blob URL）で内蔵拡張として登録する
-// 3. リロード時はIndexedDBから復元して再登録する
-// アンインストールは専用コマンド（内蔵扱いのため拡張機能ビューの
-// アンインストールは使えない）。有効化/無効化は拡張機能ビューで可能。
-import {
-  registerExtension,
-  type RegisterLocalExtensionResult
-} from '@codingame/monaco-vscode-api/extensions'
-import { ExtensionHostKind } from '@codingame/monaco-vscode-extensions-service-override'
+// 2. ファイル群をIndexedDBへ保存し（ワークスペースは汚さない）、
+//    SW配信URL（vsix-files/<id>）をlocationとして、標準の拡張管理
+//    サービス（installFromLocation）でユーザー拡張として登録する。
+//    これにより拡張機能ビューの「インストール済み」(@installed)に表示され、
+//    有効化/無効化/アンインストールも標準UIでできる
+//    （以前はregisterExtensionの内蔵扱いで@builtinにしか出ず、
+//    @installedは内蔵を除外するVSCode仕様のため0件に見えていた）
+// 3. リロード時はextensions.json（ユーザーデータ）の記録から
+//    スキャナが自動で読み込む。旧方式で保存済みの分は起動後に移行する
 import * as vscode from 'vscode'
 
 const DB_NAME = 'browser-ide-extensions'
@@ -32,10 +31,17 @@ interface StoredExtension {
   manifest: Record<string, unknown>
   files: StoredFile[]
   installedAt: number
+  /** 標準の拡張管理（extensions.json）へ登録済みか。旧方式からの移行判定用。 */
+  synced?: boolean
 }
 
-const registered = new Map<string, RegisterLocalExtensionResult>()
 let swHandlerInstalled = false
+
+/** SW配信する拡張ファイルのベースURL（locationとして登録する）。 */
+function extensionLocationUrl(id: string): string {
+  return new URL(`vsix-files/${encodeURIComponent(id)}`, window.location.href)
+    .href
+}
 
 /**
  * SWからのファイル問い合わせに応答する。
@@ -213,36 +219,37 @@ function validateManifest(manifest: Record<string, unknown>): string {
   return `${publisher}.${name}`
 }
 
-function registerStored(stored: StoredExtension): void {
+/**
+ * 標準の拡張管理サービスへユーザー拡張として登録する。
+ * locationはSW配信URLで、manifest取得も拡張ホストの読み込みも
+ * vsix-files/<id>/<path> 経由になる。
+ */
+async function registerAsUserExtension(id: string): Promise<void> {
   installSwReadHandler()
-  const previous = registered.get(stored.id)
-  if (previous) void previous.dispose().catch(() => {})
-
-  const result = registerExtension(
-    stored.manifest as Parameters<typeof registerExtension>[0],
-    ExtensionHostKind.LocalWebWorker,
-    {
-      // system扱いで拡張機能ビューの@builtinに載せる（アンインストールは専用コマンド）
-      system: true,
-      readmePath:
-        typeof stored.manifest.readme === 'string'
-          ? (stored.manifest.readme as string)
-          : undefined
-    }
+  const { getService, IWorkbenchExtensionManagementService } = await import(
+    '@codingame/monaco-vscode-api/services'
   )
-  const base = new URL('vsix-files/', window.location.href)
-  for (const file of stored.files) {
-    const url =
-      base.href +
-      encodeURIComponent(stored.id) +
-      '/' +
-      file.path.split('/').map(encodeURIComponent).join('/')
-    result.registerFileUrl(file.path, url, {
-      mimeType: mimeTypeFor(file.path),
-      size: file.data.byteLength
-    })
+  const management = await getService(IWorkbenchExtensionManagementService)
+  await management.installFromLocation(
+    vscode.Uri.parse(extensionLocationUrl(id))
+  )
+}
+
+/** 旧方式（内蔵扱い）で保存済みのVSIXをユーザー拡張へ移行する。起動後に呼ぶ。 */
+export async function syncInstalledVsixExtensions(): Promise<void> {
+  installSwReadHandler()
+  const all =
+    (await idb<StoredExtension[]>('readonly', (store) => store.getAll())) ?? []
+  for (const stored of all) {
+    if (stored.synced) continue
+    try {
+      await registerAsUserExtension(stored.id)
+      stored.synced = true
+      await idb('readwrite', (store) => store.put(stored))
+    } catch (e) {
+      console.warn(`VSIX拡張の移行に失敗 (${stored.id}):`, e)
+    }
   }
-  registered.set(stored.id, result)
 }
 
 async function installFromBytes(
@@ -280,16 +287,19 @@ async function installFromBytes(
     id,
     manifest,
     files,
-    installedAt: Date.now()
+    installedAt: Date.now(),
+    synced: false
   }
   await idb('readwrite', (store) => store.put(stored))
-  registerStored(stored)
+  await registerAsUserExtension(id)
+  stored.synced = true
+  await idb('readwrite', (store) => store.put(stored))
   const displayName =
     typeof manifest.displayName === 'string' ? manifest.displayName : id
   void api.window
     .showInformationMessage(
       `拡張機能「${displayName}」(${id}@${String(manifest.version)}) をインストールしました（${sourceName}）。` +
-        '有効化にはリロードが必要な場合があります。',
+        '拡張機能ビューの「インストール済み」に表示されます。',
       '今すぐリロード'
     )
     .then((action) => {
@@ -305,16 +315,13 @@ export async function installVsixBytes(
   await installFromBytes(api, bytes, 'test')
 }
 
-/** 起動時: IndexedDBに保存済みのVSIX拡張を再登録する。 */
+/**
+ * 起動時（workbench初期化前）: SWのファイル問い合わせハンドラだけ用意する。
+ * 拡張自体はextensions.jsonの記録からスキャナが読み込むため、
+ * ここでの登録は不要（旧方式分の移行は初期化後のsyncで行う）。
+ */
 export async function loadInstalledVsixExtensions(): Promise<void> {
-  const all = await idb<StoredExtension[]>('readonly', (store) => store.getAll())
-  for (const stored of all ?? []) {
-    try {
-      registerStored(stored)
-    } catch (e) {
-      console.warn(`VSIX拡張の登録に失敗 (${stored.id}):`, e)
-    }
-  }
+  installSwReadHandler()
 }
 
 // --- コマンド ---
@@ -359,9 +366,26 @@ export async function installVsixFromUrlCommand(api: typeof vscode): Promise<voi
 /** 検証用・内部用: ID指定でアンインストールする。 */
 export async function uninstallVsixById(id: string): Promise<void> {
   await idb('readwrite', (store) => store.delete(id))
-  const result = registered.get(id)
-  registered.delete(id)
-  await result?.dispose().catch(() => {})
+  // 標準の拡張管理側の記録（extensions.json）も消す
+  try {
+    const {
+      getService,
+      IWebExtensionsScannerService,
+      IUserDataProfileService
+    } = await import('@codingame/monaco-vscode-api/services')
+    const [scanner, profile] = await Promise.all([
+      getService(IWebExtensionsScannerService),
+      getService(IUserDataProfileService)
+    ])
+    const profileLocation = profile.currentProfile.extensionsResource
+    const installed = await scanner.scanUserExtensions(profileLocation)
+    const target = installed.find(
+      (e) => e.identifier.id.toLowerCase() === id.toLowerCase()
+    )
+    if (target) await scanner.removeExtension(target, profileLocation)
+  } catch (e) {
+    console.warn(`VSIX拡張の登録解除に失敗 (${id}):`, e)
+  }
 }
 
 export async function uninstallVsixCommand(api: typeof vscode): Promise<void> {

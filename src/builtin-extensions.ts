@@ -37,6 +37,7 @@ import {
   ShellPseudoterminal,
   disposeAllShellSessions,
   isShellEnabled,
+  registerTerminalClipboardCommands,
   setShellEnabled
 } from './terminal'
 import {
@@ -50,6 +51,7 @@ import {
   installVsixBytes,
   installVsixCommand,
   installVsixFromUrlCommand,
+  syncInstalledVsixExtensions,
   uninstallVsixById,
   uninstallVsixCommand
 } from './vsix'
@@ -134,7 +136,11 @@ const coreExtension: BuiltinExtension = {
         if (action === '今すぐリロード') window.location.reload()
       })
     ]
-    // VSIXで入れた拡張の復元はsetup.ts（初期化前）で行う
+    // 旧方式（内蔵扱い）で保存済みのVSIXをユーザー拡張へ移行する。
+    // 新規インストール分は標準の拡張管理に直接登録される
+    void syncInstalledVsixExtensions().catch((e) =>
+      console.warn('VSIX拡張の移行に失敗:', e)
+    )
     return disposables
   }
 }
@@ -148,9 +154,33 @@ const shellExtension: BuiltinExtension = {
     description: '仮想シェル（疑似ターミナル）。外部コマンドは各拡張が登録する',
     contributes: {
       commands: [
-        { command: 'browser-ide.openShell', title: 'Browser IDE: シェルを開く' }
+        { command: 'browser-ide.openShell', title: 'Browser IDE: シェルを開く' },
+        {
+          command: 'workbench.action.terminal.copySelection',
+          title: 'ターミナル: 選択範囲をコピー'
+        },
+        {
+          command: 'workbench.action.terminal.paste',
+          title: 'ターミナル: 貼り付け'
+        }
       ],
-      keybindings: [{ command: 'browser-ide.openShell', key: 'ctrl+alt+t' }],
+      keybindings: [
+        { command: 'browser-ide.openShell', key: 'ctrl+alt+t' },
+        // monaco-vscode-apiのterminal contribにはコピー/ペーストの
+        // コマンド・キーバインドが含まれていないため自前で宣言する
+        {
+          command: 'workbench.action.terminal.copySelection',
+          key: 'ctrl+shift+c',
+          mac: 'cmd+c',
+          when: 'terminalFocus'
+        },
+        {
+          command: 'workbench.action.terminal.paste',
+          key: 'ctrl+shift+v',
+          mac: 'cmd+v',
+          when: 'terminalFocus'
+        }
+      ],
       configuration: {
         title: 'Browser IDE Shell',
         properties: {
@@ -175,6 +205,7 @@ const shellExtension: BuiltinExtension = {
           options: { name: 'shell', pty: new ShellPseudoterminal() }
         })
       }),
+      ...registerTerminalClipboardCommands(api),
       api.commands.registerCommand('browser-ide.openShell', () => {
         const terminal = api.window.createTerminal({
           name: 'shell',

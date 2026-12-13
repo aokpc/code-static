@@ -218,7 +218,8 @@ async function walkStats(root: string): Promise<Map<string, FileStat>> {
           throw new Error(`ファイル数が上限（${MAX_FILES}）を超えています`)
         }
         const stat = await pfs.stat(childPath).catch(() => null)
-        if (!stat) continue
+        // ディレクトリへのシンボリックリンクは配信対象に含めない（循環防止）
+        if (!stat || stat.isDirectory()) continue
         total += stat.size
         if (total > MAX_TOTAL_BYTES) {
           throw new Error('合計サイズが上限（64MB）を超えています')

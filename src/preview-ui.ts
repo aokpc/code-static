@@ -1,7 +1,8 @@
 // プレビュー配信のUI（内蔵拡張 browser-ide.preview-ui）。
 //
-// iframeタブ（パネル）の表示、reload / 新規タブ / 停止ボタン、
+// プレビュータブ（WebviewPanel）の表示、reload / 新規タブボタン、
 // 配信中通知（停止ボタン付き）とステータスバー、フォルダ選択を担当する。
+// 停止はタブ内には置かず、配信中通知とステータスバーから行う。
 // 配信実体は preview-server.ts（browser-ide.preview-server）で、
 // PreviewServerApi 経由でのみ連携する。この拡張を無効化しても
 // 配信セッションは止まらない（パネルと通知が消えるだけ）。
@@ -20,7 +21,7 @@ const EXCLUDE_DIRS = new Set(['.git', 'node_modules'])
 // --- フォルダ選択 ---
 
 async function enumerateFolders(): Promise<string[]> {
-  const roots = ['/workspace', ...mountedFolders()]
+  const roots = ['/workspace', '/home/user', ...mountedFolders()]
   const folders: string[] = []
   async function walk(dir: string, depth: number): Promise<void> {
     if (folders.length >= 300) return
@@ -50,7 +51,7 @@ async function pickFolder(api: typeof vscode): Promise<string | undefined> {
   if (!picked) return undefined
   if (picked.label.startsWith('$(edit)')) {
     const input = await api.window.showInputBox({
-      prompt: '配信するフォルダのパス（/workspace/... または /mnt/...）',
+      prompt: '配信するフォルダのパス（/workspace/...、/home/user/... または /mnt/...）',
       value: '/workspace'
     })
     return input?.replace(/\/+$/, '') || undefined
@@ -58,49 +59,78 @@ async function pickFolder(api: typeof vscode): Promise<string | undefined> {
   return picked.label
 }
 
-// --- プレビューパネル（iframeタブ） ---
-// VSCode Webviewは内側iframeがCOOPでブロックされ使えないため、
-// エディタ領域の右半分に重ねるiframeオーバーレイで表示する。
+// --- プレビュータブ（WebviewPanel） ---
+// エディタエリアの本物のタブとして表示する（移動・分割・閉じるは
+// VSCode標準どおり）。以前はWebview内側iframeがCOOPでブロックされたため
+// オーバーレイ表示だったが、SW側でCOOPをトップレベル時のみに限定した
+// 現在はWebview経由でも表示できる。
+// タブを閉じても配信セッションは継続する（停止は通知/ステータスバーから）。
 
-let panelEl: HTMLDivElement | undefined
-let panelIframe: HTMLIFrameElement | undefined
-let panelSession: PreviewSessionInfo | undefined
-let panelStatusEl: HTMLSpanElement | undefined
-let panelResizeObserver: ResizeObserver | undefined
+interface PreviewTab {
+  panel: vscode.WebviewPanel
+  session: PreviewSessionInfo
+}
 
-function layoutPanel(): void {
-  if (!panelEl) return
-  const editor = document.querySelector('.part.editor')
-  const rect = editor?.getBoundingClientRect()
-  if (rect && rect.width > 200) {
-    panelEl.style.left = `${rect.left + rect.width / 2}px`
-    panelEl.style.top = `${rect.top}px`
-    panelEl.style.width = `${rect.width / 2}px`
-    panelEl.style.height = `${rect.height}px`
-  } else {
-    panelEl.style.left = '50%'
-    panelEl.style.top = '0'
-    panelEl.style.width = '50%'
-    panelEl.style.height = '100%'
-  }
+const previewTabs = new Map<string, PreviewTab>()
+
+function previewTabHtml(session: PreviewSessionInfo): string {
+  const modeLabel = session.mode === 'same' ? '同一オリジン' : '別オリジン'
+  // 別オリジンホストはcredentialless属性で埋め込む（IDEのCOEP下で
+  // クロスオリジンiframeを表示する正規の方法）
+  const credentialless = session.mode === 'host' ? ' credentialless' : ''
+  return `<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src http: https:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+  html, body { margin: 0; height: 100%; display: flex; flex-direction: column;
+    background: #1e1e1e; color: #ccc; font: 12px system-ui, sans-serif; }
+  header { display: flex; gap: .5rem; align-items: center; padding: .35rem .6rem; }
+  code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #status { color: #89d185; white-space: nowrap; }
+  button { cursor: pointer; }
+  iframe { flex: 1; border: 0; background: #fff; width: 100%; }
+</style>
+</head>
+<body>
+<header>
+  <code id="browser-ide-preview-label" title="${session.root} → ${session.url}（${modeLabel}）">${session.root} → ${session.url}</code>
+  <span id="status">配信中</span>
+  <button type="button" id="browser-ide-preview-reload">再読み込み</button>
+  <button type="button" id="browser-ide-preview-external">新規タブで開く</button>
+</header>
+<iframe id="browser-ide-preview-iframe"${credentialless} src="${session.url}"></iframe>
+<script>
+  const vscode = acquireVsCodeApi()
+  const iframe = document.getElementById('browser-ide-preview-iframe')
+  const status = document.getElementById('status')
+  document.getElementById('browser-ide-preview-reload').addEventListener('click', () => {
+    const url = new URL(iframe.src)
+    url.searchParams.set('__lr', String(Date.now()))
+    iframe.src = url.href
+  })
+  document.getElementById('browser-ide-preview-external').addEventListener('click', () => {
+    vscode.postMessage({ type: 'openExternal' })
+  })
+  window.addEventListener('message', (event) => {
+    const data = event.data
+    if (data && data.type === 'status') status.textContent = data.text
+    if (data && data.type === 'reload') {
+      const url = new URL(iframe.src)
+      url.searchParams.set('__lr', String(Date.now()))
+      iframe.src = url.href
+    }
+  })
+</script>
+</body>
+</html>`
 }
 
 function reloadPanel(): void {
-  if (!panelIframe || !panelSession) return
-  const url = new URL(panelSession.url)
-  url.searchParams.set('__lr', String(Date.now()))
-  panelIframe.src = url.href
-}
-
-function closePanel(): void {
-  window.removeEventListener('resize', layoutPanel)
-  panelResizeObserver?.disconnect()
-  panelResizeObserver = undefined
-  panelEl?.remove()
-  panelEl = undefined
-  panelIframe = undefined
-  panelSession = undefined
-  panelStatusEl = undefined
+  for (const tab of previewTabs.values()) {
+    void tab.panel.webview.postMessage({ type: 'reload' })
+  }
 }
 
 async function openExternal(
@@ -114,66 +144,40 @@ async function openExternal(
 }
 
 function showPanel(api: typeof vscode, session: PreviewSessionInfo): void {
-  closePanel()
-  panelSession = session
-  const el = document.createElement('div')
-  el.id = 'browser-ide-preview-panel'
-  el.style.cssText =
-    'position:fixed;z-index:100;display:flex;flex-direction:column;' +
-    'background:#1e1e1e;border-left:1px solid #454545;box-sizing:border-box'
-  const header = document.createElement('div')
-  header.style.cssText =
-    'display:flex;gap:.5rem;align-items:center;padding:.35rem .6rem;' +
-    'color:#ccc;font-size:12px;font-family:system-ui,sans-serif'
-  const label = document.createElement('code')
-  label.id = 'browser-ide-preview-label'
-  label.textContent = `${session.root} → ${session.url}`
-  label.title = `${session.root} → ${session.url}` +
-    (session.mode === 'same' ? '（同一オリジン）' : '（別オリジン）')
-  label.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'
-  const status = document.createElement('span')
-  status.id = 'browser-ide-preview-status'
-  status.textContent = '配信中'
-  status.style.cssText = 'color:#89d185;white-space:nowrap'
-  panelStatusEl = status
-  const makeButton = (id: string, text: string, onClick: () => void) => {
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.id = id
-    button.textContent = text
-    button.style.cursor = 'pointer'
-    button.addEventListener('click', onClick)
-    return button
+  const existing = previewTabs.get(session.root)
+  if (existing) {
+    existing.session = session
+    existing.panel.webview.html = previewTabHtml(session)
+    existing.panel.reveal(api.ViewColumn.Beside)
+    return
   }
-  header.append(
-    label,
-    status,
-    makeButton('browser-ide-preview-reload', '再読み込み', reloadPanel),
-    makeButton('browser-ide-preview-external', '新規タブで開く', () => {
-      const server = getPreviewServerApi()
-      if (server) void openExternal(api, server, session)
-    }),
-    makeButton('browser-ide-preview-stop', '配信を停止', () => {
-      void getPreviewServerApi()?.stop(session.root)
-    }),
-    makeButton('browser-ide-preview-close', '閉じる', closePanel)
+  const panel = api.window.createWebviewPanel(
+    'browser-ide.preview',
+    `プレビュー: ${session.root.split('/').pop() || session.root}`,
+    api.ViewColumn.Beside,
+    {
+      enableScripts: true,
+      retainContextWhenHidden: true
+    }
   )
-  const iframe = document.createElement('iframe')
-  iframe.id = 'browser-ide-preview-iframe'
-  if (session.mode === 'host') iframe.setAttribute('credentialless', '')
-  iframe.src = session.url
-  iframe.style.cssText = 'flex:1;border:0;background:#fff;width:100%'
-  el.append(header, iframe)
-  document.body.appendChild(el)
-  panelEl = el
-  panelIframe = iframe
-  layoutPanel()
-  const editor = document.querySelector('.part.editor')
-  if (editor) {
-    panelResizeObserver = new ResizeObserver(layoutPanel)
-    panelResizeObserver.observe(editor)
-  }
-  window.addEventListener('resize', layoutPanel)
+  panel.webview.html = previewTabHtml(session)
+  const tab: PreviewTab = { panel, session }
+  previewTabs.set(session.root, tab)
+  panel.webview.onDidReceiveMessage((message: { type?: string }) => {
+    if (message?.type === 'openExternal') {
+      const server = getPreviewServerApi()
+      if (server) void openExternal(api, server, tab.session)
+    }
+  })
+  panel.onDidDispose(() => {
+    // タブを閉じても配信は継続する（停止は通知/ステータスバーから）
+    if (previewTabs.get(session.root) === tab) previewTabs.delete(session.root)
+  })
+}
+
+function closeAllPanels(): void {
+  for (const tab of [...previewTabs.values()]) tab.panel.dispose()
+  previewTabs.clear()
 }
 
 // --- コマンド ---
@@ -291,7 +295,10 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
         resolveDone()
       }
     }
-    if (panelSession && !roots.has(panelSession.root)) closePanel()
+    // 配信が止まったセッションのタブは閉じる
+    for (const [root, tab] of [...previewTabs]) {
+      if (!roots.has(root)) tab.panel.dispose()
+    }
     if (sessions.length === 0) {
       statusBar.hide()
     } else {
@@ -318,12 +325,16 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
     disposables.push(
       server.onDidChangeSessions(syncUiState),
       server.onDidUpdateSession((session) => {
-        if (panelSession?.root === session.root && panelStatusEl) {
+        const tab = previewTabs.get(session.root)
+        if (tab) {
           const now = new Date()
           const hh = String(now.getHours()).padStart(2, '0')
           const mm = String(now.getMinutes()).padStart(2, '0')
           const ss = String(now.getSeconds()).padStart(2, '0')
-          panelStatusEl.textContent = `配信中（${hh}:${mm}:${ss} 更新）`
+          void tab.panel.webview.postMessage({
+            type: 'status',
+            text: `配信中（${hh}:${mm}:${ss} 更新）`
+          })
         }
       })
     )
@@ -337,7 +348,7 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
       // 通知を消すだけ。配信セッション自体は止めない
       for (const resolveDone of notifications.values()) resolveDone()
       notifications.clear()
-      closePanel()
+      closeAllPanels()
     }
   }
 }

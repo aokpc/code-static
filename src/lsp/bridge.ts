@@ -208,7 +208,7 @@ export function isSupportedDocument(
   return (
     document.uri.scheme === 'file' &&
     definition.languageIds.includes(document.languageId) &&
-    /^\/(workspace|mnt)(\/|$)/.test(document.uri.path)
+    /^\/(workspace|home|mnt)(\/|$)/.test(document.uri.path)
   )
 }
 

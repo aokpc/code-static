@@ -63,7 +63,13 @@ import '@codingame/monaco-vscode-theme-seti-default-extension'
 import { registerBuiltinExtensions } from './builtin-extensions'
 import { ShellTerminalBackend } from './terminal'
 import { loadInstalledVsixExtensions } from './vsix'
-import { WORKSPACE_DIR, WORKSPACE_FILE, initWorkspace } from './workspace'
+import {
+  HOME_DIR,
+  REAL_WORKSPACE_DIR,
+  WORKSPACE_DIR,
+  WORKSPACE_FILE,
+  initWorkspace
+} from './workspace'
 
 // --- Workers ---
 // ?worker importでViteにバンドルさせる（new URL方式だと小さい再exportファイルが
@@ -121,7 +127,7 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   'files.autoSave': 'off',
   'files.eol': '\n',
   'terminal.integrated.fontSize': 13,
-  'terminal.integrated.cwd': WORKSPACE_DIR,
+  'terminal.integrated.cwd': REAL_WORKSPACE_DIR,
   // セマンティックハイライト（LSPの変数・関数等の色分け）を常時有効化。
   // 既定のconfiguredByThemeだとDark Modernで効かず、Pythonの変数が白くなる
   'editor.semanticHighlighting.enabled': true
@@ -242,5 +248,5 @@ export const constructOptions: IWorkbenchConstructionOptions = {
 }
 
 export const envOptions: EnvironmentOverride = {
-  userHome: vscode.Uri.file('/')
+  userHome: vscode.Uri.file(HOME_DIR)
 }

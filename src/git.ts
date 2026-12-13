@@ -9,7 +9,7 @@
 // PATはセッション内メモリのみに保持し、永続保存しない。
 import * as vscode from 'vscode'
 import type { ExternalContext } from './shell'
-import { notifyChange, zenfsFs, zenfsPromises } from './vfs'
+import { REAL_WORKSPACE_DIR, WORKSPACE_DIR, notifyChange, zenfsFs, zenfsPromises } from './vfs'
 import { FileChangeType } from '@codingame/monaco-vscode-files-service-override'
 
 type GitModule = typeof import('isomorphic-git')
@@ -49,7 +49,19 @@ export function clearSessionTokens(): void {
   sessionTokens.clear()
 }
 export function notifyGitChange(root: string): void {
-  for (const listener of gitChangeListeners) listener(root)
+  for (const listener of gitChangeListeners) listener(canonicalRepoRoot(root))
+}
+
+/**
+ * リポジトリルートの正規化。~/workspace 実体と /workspace リンク経由で
+ * 同じリポジトリがSCMビューに二重登録されないよう /workspace 側へ寄せる。
+ */
+export function canonicalRepoRoot(root: string): string {
+  if (root === REAL_WORKSPACE_DIR) return WORKSPACE_DIR
+  if (root.startsWith(`${REAL_WORKSPACE_DIR}/`)) {
+    return WORKSPACE_DIR + root.slice(REAL_WORKSPACE_DIR.length)
+  }
+  return root
 }
 
 /** シェル操作で見つけたリポジトリルート（SCMの発見対象に加える）。 */
@@ -503,7 +515,7 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
         dir,
         defaultBranch: options.get('b')?.[0] ?? options.get('initial-branch')?.[0] ?? 'main'
       })
-      knownRepoRoots.add(dir)
+      knownRepoRoots.add(canonicalRepoRoot(dir))
       notifyChange(dir, FileChangeType.UPDATED)
       notifyGitChange(dir)
       line(
@@ -539,7 +551,7 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
         ...makeAuth(ctx.env)
       })
       write('\n')
-      knownRepoRoots.add(dir)
+      knownRepoRoots.add(canonicalRepoRoot(dir))
       await notifyTreeDiff(ctx.cwd, before)
       notifyGitChange(dir)
       return 0
@@ -552,7 +564,7 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
           'git init でリポジトリを作成できます'
       )
     }
-    knownRepoRoots.add(root)
+    knownRepoRoots.add(canonicalRepoRoot(root))
     const rel = (path: string): string => {
       const r = repoRelative(root, resolvePath(ctx.cwd, path))
       if (r == null) throw new GitError(`fatal: ${path}: リポジトリの外です`)

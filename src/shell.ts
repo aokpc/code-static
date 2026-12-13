@@ -5,12 +5,16 @@
 export interface ShellFileEntry {
   name: string
   directory: boolean
+  symlink?: boolean
+  linkTarget?: string
 }
 
 export interface ShellFileStat {
   directory: boolean
   size: number
   mtime: number
+  symlink?: boolean
+  linkTarget?: string
 }
 
 /** シェルが使うファイルシステムの抽象。実体は呼び出し側が注入する。 */
@@ -24,6 +28,9 @@ export interface ShellFileSystem {
   move(from: string, to: string): Promise<void>
   stat(path: string): Promise<ShellFileStat | null>
   touch(path: string): Promise<void>
+  symlink(target: string, path: string): Promise<void>
+  hardlink(target: string, path: string): Promise<void>
+  readlink(path: string): Promise<string>
 }
 
 /** 実行中プロセスへの入力・割り込み口。ターミナルがCtrl+C/Dや入力行を届ける。 */
@@ -84,6 +91,7 @@ function paint(enabled: boolean, code: string, text: string): string {
 
 /** lsのファイル名色（LS_COLORS相当の常識的配色）。 */
 function lsColorCode(entry: ShellFileEntry): string | null {
+  if (entry.symlink) return ANSI.boldCyan
   if (entry.directory) return ANSI.boldBlue
   const name = entry.name.toLowerCase()
   if (/\.(tar|tgz|gz|bz2|xz|zip|7z|rar|zst)$/.test(name)) return ANSI.boldRed
@@ -99,7 +107,8 @@ function lsColorCode(entry: ShellFileEntry): string | null {
 const BUILTIN_COMMANDS = new Set([
   'help', 'echo', 'printf', 'pwd', 'whoami', 'date', 'true', 'false',
   'clear', 'env', 'export', 'ls', 'cat', 'grep', 'wc', 'head', 'tail',
-  'cd', 'mkdir', 'touch', 'rm', 'cp', 'mv'
+  'cd', 'mkdir', 'touch', 'rm', 'cp', 'mv', 'ln', 'tree', 'alias', 'unalias',
+  'source', '.'
 ])
 
 /** 入力行のシンタックスハイライト（ターミナル表示用。元の行は変えない）。 */
@@ -238,6 +247,9 @@ function helpText(color: boolean): string {
     '  rm [-rf] <path>      削除',
     '  cp [-r] <from> <to>  コピー',
     '  mv <from> <to>       移動・改名',
+    '  ln [-sf] <target> <link>  リンク作成（-sでシンボリック）',
+    '  tree [-L 深さ] [-a] [dir]  ディレクトリツリー表示',
+    '  alias [名前[=値]] / unalias 名前  エイリアス（~/.bashrcで定義可）',
     '  grep <pat> [file]    行検索 / wc / head [-n N] / tail [-n N]',
     // clang / python / git 等は各内蔵拡張が登録した行がここに入る
     ...externalHelpLines(),
@@ -245,7 +257,8 @@ function helpText(color: boolean): string {
     '  clear / whoami / date / true / false',
     '',
     'パイプ | 、リダイレクト > >> < 2> 、&& || ; 、$? が使えます。',
-    '/workspace は永続化されます。開いた実フォルダは /mnt/<名前> にマウントされます。',
+    '/home（~/workspace が実体、/workspace はリンク）は永続化されます。',
+    '開いた実フォルダは /mnt/<名前> にマウントされます。~/.bashrc と ~/.bash_history も使えます。',
     'clang / python は初回のみCDNからダウンロードされます。'
   ].join('\n')
 }
@@ -266,9 +279,16 @@ interface Stage {
 }
 
 export class Shell {
-  cwd = '/workspace'
+  cwd = '/home/user/workspace'
   lastExit = 0
-  env: Record<string, string> = { HOME: '/workspace', PWD: '/workspace', USER: 'user' }
+  env: Record<string, string> = {
+    HOME: '/home/user',
+    PWD: '/home/user/workspace',
+    USER: 'user'
+  }
+  /** alias定義（~/.bashrcやaliasコマンドで設定）。 */
+  aliases = new Map<string, string>()
+  private oldPwd: string | null = null
   /** 設定 browser-ide.shell.color の反映先（ターミナル側が更新する） */
   colorMode: ShellColorMode = 'auto'
 
@@ -284,24 +304,35 @@ export class Shell {
     return this.env.NO_COLOR == null && this.env.TERM !== 'dumb'
   }
 
+  /** プロンプト表示用パス（HOME配下は ~ に畳む）。 */
+  private displayCwd(): string {
+    const home = this.env.HOME
+    if (home && this.cwd === home) return '~'
+    if (home && this.cwd.startsWith(`${home}/`)) {
+      return `~${this.cwd.slice(home.length)}`
+    }
+    return this.cwd
+  }
+
   prompt(): string {
-    const plain = `user@browser-ide:${this.cwd}$ `
+    const plain = this.promptPlain()
     if (!this.colorEnabled()) return plain
     return (
       paint(true, ANSI.boldGreen, 'user@browser-ide') +
       ':' +
-      paint(true, ANSI.boldBlue, this.cwd) +
+      paint(true, ANSI.boldBlue, this.displayCwd()) +
       '$ '
     )
   }
 
   /** 色コードなしのプロンプト（表示幅計算用）。 */
   promptPlain(): string {
-    return `user@browser-ide:${this.cwd}$ `
+    return `user@browser-ide:${this.displayCwd()}$ `
   }
 
   /** 入力行ハイライト用: 外部コマンドとして登録済みか。 */
   isExternalCommand(name: string): boolean {
+    if (this.aliases.has(name)) return true
     return [...externalCommands].some(
       (spec) => spec.names?.includes(name) === true || spec.match?.(name) === true
     )
@@ -333,6 +364,33 @@ export class Shell {
     }
   }
 
+  /**
+   * 先頭単語のalias展開。alias ls='ls -la' のような自己参照は
+   * 1回だけ展開して止める（bash互換）。連鎖展開は上限10回。
+   */
+  private expandAlias(tokens: Token[]): Token[] {
+    let result = tokens
+    const expanded = new Set<string>()
+    for (let depth = 0; depth < 10; depth++) {
+      const first = result.find((t) => t.op == null)
+      if (first == null || result[0] !== first) break
+      const value = this.aliases.get(first.text)
+      if (value == null || expanded.has(first.text)) break
+      expanded.add(first.text)
+      result = [...parseTokens(value), ...result.slice(1)]
+    }
+    return result
+  }
+
+  /** スクリプト（.bashrc等）を1行ずつ実行する。コメントと空行は飛ばす。 */
+  async execScript(text: string, io: ShellIO): Promise<void> {
+    for (const rawLine of text.split('\n')) {
+      const line = rawLine.trim()
+      if (line === '' || line.startsWith('#')) continue
+      await this.exec(line, io)
+    }
+  }
+
   private async execPipeline(tokens: Token[], io: ShellIO): Promise<number> {
     // | でステージ分割
     const stageTokens: Token[][] = [[]]
@@ -344,7 +402,7 @@ export class Shell {
     let stdinBytes: Uint8Array | null = null
     let code = 0
     for (let i = 0; i < stageTokens.length; i++) {
-      const stage = this.parseStage(stageTokens[i])
+      const stage = this.parseStage(this.expandAlias(stageTokens[i]))
       if (stage == null) {
         io.writeErr(
           paint(this.colorEnabled(), ANSI.red, '構文エラー: リダイレクト先を指定してください') +
@@ -356,9 +414,12 @@ export class Shell {
       // 入力リダイレクト
       if (stage.stdinFile != null) {
         try {
-          stdinBytes = new TextEncoder().encode(
-            await this.fs.read(this.resolve(stage.stdinFile))
-          )
+          stdinBytes =
+            this.resolve(stage.stdinFile) === '/dev/null'
+              ? new Uint8Array()
+              : new TextEncoder().encode(
+                  await this.fs.read(this.resolve(stage.stdinFile))
+                )
         } catch (e) {
           io.writeErr(`${stage.stdinFile}: ${errorMessage(e)}\n`)
           return 1
@@ -399,6 +460,7 @@ export class Shell {
         [stage.stderrFile, capturedErr]
       ] as const) {
         if (file == null) continue
+        if (this.resolve(file.path) === '/dev/null') continue
         try {
           await this.fs.write(this.resolve(file.path), content, file.append)
         } catch (e) {
@@ -442,7 +504,11 @@ export class Shell {
 
   private expand(token: Token): string {
     if (!token.expand) return token.text
-    return token.text.replace(/\$(\?|[A-Za-z_][A-Za-z0-9_]*)/g, (_m, name: string) =>
+    let text = token.text
+    if (text === '~' || text.startsWith('~/')) {
+      text = (this.env.HOME ?? '/home/user') + text.slice(1)
+    }
+    return text.replace(/\$(\?|[A-Za-z_][A-Za-z0-9_]*)/g, (_m, name: string) =>
       name === '?' ? String(this.lastExit) : (this.env[name] ?? '')
     )
   }
@@ -463,7 +529,167 @@ export class Shell {
     const writeErr = (text: string) =>
       writeErrRaw(errColor ? paint(true, ANSI.red, text.replace(/\n$/, '')) + (text.endsWith('\n') ? '\n' : '') : text)
     try {
+      // 単独の変数代入（.bashrc等）。FOO=bar の形だけを対象にする
+      if (rest.length === 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(cmd)) {
+        const eq = cmd.indexOf('=')
+        this.env[cmd.slice(0, eq)] = cmd.slice(eq + 1)
+        return 0
+      }
       switch (cmd) {
+        case 'alias': {
+          if (rest.length === 0) {
+            for (const [name, value] of [...this.aliases].sort()) {
+              line(`alias ${name}='${value}'`)
+            }
+            return 0
+          }
+          let code = 0
+          for (const arg of rest) {
+            const eq = arg.indexOf('=')
+            if (eq > 0) {
+              this.aliases.set(arg.slice(0, eq), arg.slice(eq + 1))
+            } else if (this.aliases.has(arg)) {
+              line(`alias ${arg}='${this.aliases.get(arg)}'`)
+            } else {
+              writeErr(`alias: ${arg}: 見つかりません\n`)
+              code = 1
+            }
+          }
+          return code
+        }
+        case 'unalias': {
+          if (rest.includes('-a')) {
+            this.aliases.clear()
+            return 0
+          }
+          let code = 0
+          for (const name of rest) {
+            if (!this.aliases.delete(name)) {
+              writeErr(`unalias: ${name}: 見つかりません\n`)
+              code = 1
+            }
+          }
+          return code
+        }
+        case 'source':
+        case '.': {
+          if (rest.length === 0) {
+            writeErr(`${cmd}: ファイルを指定してください\n`)
+            return 1
+          }
+          try {
+            const text = await this.fs.read(this.resolve(rest[0]))
+            await this.execScript(text, io)
+            return this.lastExit
+          } catch (e) {
+            writeErr(`${cmd}: ${rest[0]}: ${errorMessage(e)}\n`)
+            return 1
+          }
+        }
+        case 'ln': {
+          const { flags, operands } = splitFlags(rest)
+          if (operands.length === 0 || operands.length > 2) {
+            writeErr('使い方: ln [-sf] <target> [link]\n')
+            return 1
+          }
+          const target = operands[0]
+          let link = operands[1] ?? target.replace(/\/+$/, '').split('/').pop() ?? ''
+          if (link === '') {
+            writeErr('ln: リンク名を決められません\n')
+            return 1
+          }
+          let linkPath = this.resolve(link)
+          const linkStat = await this.fs.stat(linkPath)
+          if (linkStat?.directory && !linkStat.symlink) {
+            linkPath = `${linkPath}/${target.replace(/\/+$/, '').split('/').pop()}`
+          }
+          const existing = await this.fs.stat(linkPath)
+          if (existing != null) {
+            if (!flags.has('f')) {
+              writeErr(`ln: ${link}: 既に存在します（-fで上書き）\n`)
+              return 1
+            }
+            await this.fs.remove(linkPath, existing.directory && !existing.symlink)
+          }
+          try {
+            if (flags.has('s')) {
+              // シンボリックリンクのターゲットは書かれたまま保持する（相対可）
+              await this.fs.symlink(target, linkPath)
+            } else {
+              await this.fs.hardlink(this.resolve(target), linkPath)
+            }
+          } catch (e) {
+            const code = (e as { code?: string })?.code
+            if (!flags.has('s') && (code === 'EXDEV' || code === 'ENOTSUP' || code === 'EPERM')) {
+              writeErr(
+                `ln: ハードリンクはこのファイルシステムでは使えません（${code}）。ln -s を使ってください\n`
+              )
+            } else {
+              writeErr(`ln: ${errorMessage(e)}\n`)
+            }
+            return 1
+          }
+          return 0
+        }
+        case 'tree': {
+          let maxDepth = Number.POSITIVE_INFINITY
+          let showAll = false
+          const operands: string[] = []
+          for (let i = 0; i < rest.length; i++) {
+            if (rest[i] === '-L' && rest[i + 1] != null) {
+              maxDepth = Number.parseInt(rest[++i], 10) || 0
+            } else if (rest[i] === '-a') showAll = true
+            else operands.push(rest[i])
+          }
+          const root = this.resolve(operands[0] ?? '.')
+          const rootStat = await this.fs.stat(root)
+          if (rootStat == null) {
+            writeErr(`tree: ${operands[0] ?? '.'}: 存在しません\n`)
+            return 1
+          }
+          const counts = { dirs: 0, files: 0 }
+          const label = (entry: ShellFileEntry): string => {
+            const text = entry.symlink
+              ? `${entry.name} -> ${entry.linkTarget ?? '?'}`
+              : entry.directory
+                ? `${entry.name}/`
+                : entry.name
+            const code = lsColorCode(entry)
+            return code != null ? paint(color, code, text) : text
+          }
+          line(paint(color, ANSI.boldBlue, operands[0] ?? '.'))
+          const walk = async (dir: string, prefix: string, depth: number): Promise<void> => {
+            if (depth > maxDepth) return
+            let entries = await this.fs.list(dir).catch(() => [])
+            if (!showAll) {
+              entries = entries.filter(
+                (e) =>
+                  !e.name.startsWith('.') &&
+                  e.name !== 'node_modules'
+              )
+            }
+            entries.sort((a, b) => a.name.localeCompare(b.name))
+            for (let i = 0; i < entries.length; i++) {
+              const entry = entries[i]
+              const last = i === entries.length - 1
+              line(`${prefix}${last ? '└── ' : '├── '}${label(entry)}`)
+              if (entry.directory && !entry.symlink) {
+                counts.dirs++
+                await walk(
+                  `${dir}/${entry.name}`.replace('//', '/'),
+                  prefix + (last ? '    ' : '│   '),
+                  depth + 1
+                )
+              } else {
+                counts.files++
+              }
+            }
+          }
+          if (rootStat.directory) await walk(root, '', 1)
+          line('')
+          line(`${counts.dirs} directories, ${counts.files} files`)
+          return 0
+        }
         case 'help':
           line(helpText(color))
           return 0
@@ -525,14 +751,18 @@ export class Shell {
           if (!flags.has('a')) entries = entries.filter((e) => !e.name.startsWith('.'))
           entries.sort((a, b) => a.name.localeCompare(b.name))
           const displayName = (entry: ShellFileEntry): string => {
-            const text = entry.directory ? `${entry.name}/` : entry.name
+            const base = entry.directory && !entry.symlink ? `${entry.name}/` : entry.name
+            const text =
+              flags.has('l') && entry.symlink
+                ? `${base} -> ${entry.linkTarget ?? '?'}`
+                : base
             const code = lsColorCode(entry)
             return code != null ? paint(color, code, text) : text
           }
           if (flags.has('l')) {
             for (const entry of entries) {
               const child = await this.fs.stat(`${dir}/${entry.name}`)
-              const kind = entry.directory ? 'd' : '-'
+              const kind = entry.symlink ? 'l' : entry.directory ? 'd' : '-'
               const size = String(child?.size ?? 0).padStart(8)
               line(`${kind} ${size} ${displayName(entry)}`)
             }
@@ -620,7 +850,9 @@ export class Shell {
           return 0
         }
         case 'cd': {
-          const dir = this.resolve(rest[0] ?? '/workspace')
+          const dest =
+            rest[0] === '-' ? (this.oldPwd ?? this.cwd) : (rest[0] ?? this.env.HOME ?? '/home/user')
+          const dir = this.resolve(dest)
           const st = await this.fs.stat(dir)
           if (st == null) {
             writeErr(`cd: ${rest[0]}: 存在しません\n`)
@@ -630,8 +862,11 @@ export class Shell {
             writeErr(`cd: ${rest[0]}: ディレクトリではありません\n`)
             return 1
           }
+          this.oldPwd = this.cwd
+          this.env.OLDPWD = this.cwd
           this.cwd = dir
           this.env.PWD = dir
+          if (rest[0] === '-') line(dir)
           return 0
         }
         case 'mkdir': {
@@ -668,7 +903,7 @@ export class Shell {
               }
               continue
             }
-            if (st.directory && !flags.has('r')) {
+            if (st.directory && !st.symlink && !flags.has('r')) {
               writeErr(`rm: ${target}: ディレクトリです（-r が必要）\n`)
               code = 1
               continue
@@ -853,6 +1088,8 @@ function parseTokens(line: string): Token[] {
     } else if (c === '&' && line[i + 1] === '&') {
       pushOp('&&')
       i++
+    } else if (c === '#' && current === '' && !started) {
+      break // コメント（行末まで）
     } else if (/\s/.test(c)) {
       flush()
     } else {

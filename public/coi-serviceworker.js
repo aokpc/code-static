@@ -86,9 +86,19 @@ if (typeof window === 'undefined') {
       return response
     }
     const headers = new Headers(response.headers)
-    headers.set('Cross-Origin-Embedder-Policy', 'credentialless')
+    // iframe埋め込み時はCOEP require-corpにする。credentiallessのままだと
+    // COEP下の親（VSCode Webview等）から互換性なしと判定され
+    // ERR_BLOCKED_BY_RESPONSEになる（credentialless属性付きiframeは除く）
+    headers.set(
+      'Cross-Origin-Embedder-Policy',
+      request && request.destination === 'iframe'
+        ? 'require-corp'
+        : 'credentialless'
+    )
     if (!request || request.destination === 'document') {
       headers.set('Cross-Origin-Opener-Policy', 'same-origin')
+    } else {
+      headers.delete('Cross-Origin-Opener-Policy')
     }
     headers.set('Cross-Origin-Resource-Policy', 'cross-origin')
     return new Response(response.body, {
@@ -249,7 +259,10 @@ if (typeof window === 'undefined') {
     const headers = {
       'Content-Type': contentType,
       'Cache-Control': 'no-store',
-      'Cross-Origin-Embedder-Policy': 'credentialless',
+      'Cross-Origin-Embedder-Policy':
+        request && request.destination === 'iframe'
+          ? 'require-corp'
+          : 'credentialless',
       'Cross-Origin-Resource-Policy': 'cross-origin',
       'X-Content-Type-Options': 'nosniff'
     }

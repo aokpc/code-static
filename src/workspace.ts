@@ -1,6 +1,14 @@
 import { initVfs } from './vfs'
 
-export { WORKSPACE_DIR, WORKSPACE_FILE, shellFileSystem } from './vfs'
+export {
+  BASHRC_PATH,
+  BASH_HISTORY_PATH,
+  HOME_DIR,
+  REAL_WORKSPACE_DIR,
+  WORKSPACE_DIR,
+  WORKSPACE_FILE,
+  shellFileSystem
+} from './vfs'
 
 const SAMPLE_FILES: Record<string, string> = {
   'README.md': `# サンプルワークスペース
@@ -24,7 +32,10 @@ const SAMPLE_FILES: Record<string, string> = {
 - フォルダを開く: Ctrl+K Ctrl+O（またはコマンドパレット
   「Browser IDE: フォルダを開く」）でChromeの実フォルダを
   \`/mnt/<名前>\` にマウントして直接編集できます。再訪時は通知から復元できます
-- \`/workspace\` はIndexedDBに永続化されます（リロードしても残ります）
+- \`/home/user/workspace\`（\`~/workspace\`、\`/workspace\` はそこへのリンク）は
+  IndexedDBに永続化されます（リロードしても残ります）。
+  \`~/.bashrc\`（alias・export定義、gcc/g++はclangへのalias）と
+  \`~/.bash_history\` も使えます
 
 ## 初回ダウンロードについて
 
