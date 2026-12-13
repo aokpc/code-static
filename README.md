@@ -30,7 +30,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   有効化/無効化は拡張機能ビューで可能）
 - 内蔵機能は機能ごとの内蔵拡張に分割されている
   （browser-ide.core / .terminal / .clang / .python / .clangd / .pyright /
-  .git / .preview / .workspace）。拡張機能ビューの@builtinに一覧表示され、
+  .git / .preview-server / .preview-ui / .workspace）。拡張機能ビューの@builtinに一覧表示され、
   個別に無効化できる（反映はリロード時。無効化した機能のコマンドや
   シェルコマンドは消え、Worker・SCM・ステータスバー等も後始末される）。
   実行方式は従来どおりメインスレッド（localExtensionHost）で、
@@ -125,13 +125,21 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   対象ファイルを開くまで取得されない遅延ロードで、取得後はSWキャッシュに残る。
   サンプルは `site/index.html` / `site/style.css` / `site/app.js`
 - プレビュー配信（SW疑似HTTPサーバー）:
+  配信実体（browser-ide.preview-server）とUI（browser-ide.preview-ui）の
+  2拡張に分割されている。UI拡張を無効化しても配信は止まらず
+  （パネルと通知が消えるだけ）、実体拡張を無効化すると全セッションが止まる。
   コマンドパレット「Browser IDE: フォルダをプレビュー配信」
   （Ctrl+Alt+V、エクスプローラのフォルダ右クリックでも可）で
   `/workspace`・`/mnt` 配下のフォルダを指定すると、
-  エディタ横のパネル（iframeオーバーレイ）と新規タブで開けるURL
+  エディタ横のiframeタブ（再読み込み / 新規タブで開く / 配信を停止 /
+  閉じるボタン、配信元フォルダとURL表示）と新規タブで開けるURL
   （`preview/<セッションID>/`）でHTTP配信する。
-  index.html既定、相対パスのCSS/JS/画像解決、404表示、
-  保存時のライブリロードに対応。「プレビュー配信を停止」で終了
+  配信中はセッションごとに停止ボタン（キャンセル）付き通知と
+  ステータスバー表示が出る。index.html既定、相対パスのCSS/JS/画像解決、
+  404表示に対応。ファイル変更は自動検知して更新する
+  （エディタ保存・シェル書き込み・git操作・/mnt実フォルダの外部変更。
+  新規作成・削除も反映し、配信対象フォルダ外の変更ではリロードしない）。
+  「プレビュー配信を停止」で終了
   - 既定は別オリジン版: 設定 `browser-ide.preview.hostUrl`
     （既定 `https://sw-preview.f5.si/`）のプレビューホストへ
     ファイル群をpostMessageで同期し、そちらのSWが配信する。
@@ -147,7 +155,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     別オリジン版の新規タブ表示はファイル群をURLフラグメントで転送するため
     合計700KBまで（超える場合は同一オリジン版を新規タブで開く）。
     新規タブは開いた時点のスナップショットで、ライブリロードはパネルのみ。
-    未保存のエディタ変更は反映されない（保存時にライブリロード）
+    未保存のエディタ変更は反映されない（保存時に自動更新）
 - PWA / キャッシュ: manifest + アイコン（自前SVG/PNG）でインストール可能。
   Service Workerは1本（`public/coi-serviceworker.js`）で
   cross-origin isolationの後付けとキャッシュを兼ねる:
@@ -197,7 +205,9 @@ WebAccess経路と役割を分けた。
 
 検証: ヘッドレスChrome（distをヘッダなし配信、CDN資産は同バージョンの
 ローカル資産に差し替え）で回帰一式21項目PASS。
-Phase 8は別途19項目PASS（日本語UI・en切替、拡張機能タブの@builtin一覧、
+Phase 8は別途19項目PASS。プレビュー分割は別途24項目PASS
+（両拡張の有効/無効分離、通知・パネルの停止ボタン、エディタ保存と
+シェル書き込みの自動更新、新規作成・削除の反映、同一/別オリジン両方式）（日本語UI・en切替、拡張機能タブの@builtin一覧、
 git/プレビュー無効化→停止→再有効化、VSIX拒否/インストール/動作/
 リロード後残存/アンインストール、Open VSX実在拡張のVSIXインストール）
 （workbench起動、エクスプローラ、シェル、clang→実行、python、LSP診断C/Python、
@@ -254,8 +264,10 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   （CDNからclangd本体とsysrootヘッダを取得してMEMFSへ展開）
 - `public/coi-serviceworker.js` … Service Worker（COOP/COEP後付け + PWAキャッシュ。
   ビルド時にviteプラグインがバージョンとプリキャッシュ一覧を注入）
-- `src/preview.ts` … プレビュー配信（同一オリジン版のSW連携と
-  別オリジンホストへの同期、フォルダ選択、Webviewパネル、ライブリロード）
+- `src/preview-server.ts` … プレビュー配信の実体（セッション管理、
+  同一オリジン版のSW連携、別オリジンホストへの差分同期、ファイル変更検知）
+- `src/preview-ui.ts` … プレビュー配信のUI（iframeタブ、再読み込み/停止ボタン、
+  配信中通知、ステータスバー、フォルダ選択）
 - `preview-host/` … 別オリジンプレビューホスト（SW + コントローラページ。
   別リポジトリ aokpc/code-static-prev-host へそのままデプロイする。
   CNAME=sw-preview.f5.si 同梱、手順は preview-host/README.md）

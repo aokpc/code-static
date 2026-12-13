@@ -226,7 +226,39 @@ tsserverはweb版が拡張ホストWorker内で動く）。
 スラッシュへ301、404は説明ページ、トラバーサル防止、Range/HEAD対応、
 Cache-Control: no-store、COEP credentialless + COOP same-origin +
 CORP cross-origin（iframe埋め込みとisolationを壊さない）。
-未保存の変更は反映されない（保存時にライブリロード）。
+未保存の変更は反映されない（保存時に自動更新）。
+
+### プレビューの拡張分割と変更検知【2026-12-14】
+
+配信実体とUIを2つの内蔵拡張に分割した:
+- browser-ide.preview-server（src/preview-server.ts）: セッション管理、
+  ファイル供給（同一オリジンSW問い合わせ応答・別オリジンホスト同期）、
+  停止コマンド、hostUrl設定、ファイル変更検知
+- browser-ide.preview-ui（src/preview-ui.ts）: iframeタブ（再読み込み /
+  新規タブ / 配信を停止 / 閉じるボタン、フォルダとURL表示）、
+  フォルダ選択、配信中通知、ステータスバー
+両者はPreviewServerApi（start/stop/list/prepareExternal/
+onDidChangeSessions/onDidUpdateSession）で連携する。
+UI拡張の無効化ではパネル・通知・ステータスバーが消えるだけで配信は
+継続し、実体拡張の無効化で全セッションが停止してUI側も後始末される。
+既存コマンドID（browser-ide.preview.serve 等）と設定キー
+（browser-ide.preview.hostUrl）は維持。旧browser-ide.preview拡張の
+無効化状態は引き継がれない（両拡張とも既定で有効）。
+
+ファイル変更検知はonVfsChange購読（エディタ保存・シェル書き込み・
+git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）。
+配信対象フォルダ配下かつ.git/node_modules外の変更だけを300ms
+デバウンスして反映する。別オリジン版はスナップショット
+（相対パス -> size/mtime）との差分だけを再同期し、新規作成・削除・
+リネーム・git checkout等の複数ファイル変更も一覧比較で拾う
+（変更通知があったファイルはsize/mtimeが同じでも再送）。
+同一オリジン版は都度ZenFS直結のためライブリロード通知のみ。
+配信対象フォルダ自体が消えたらセッションを自動停止する。
+
+配信中通知はセッションごとの進捗通知（cancellable）で、
+キャンセルボタンが停止ボタンになる。通知はセッション停止まで残り、
+複数セッションは個別に停止できる。ステータスバーにも配信中件数を出し、
+クリックで停止対象を選べる。
 
 ## 日本語化・拡張機能・内蔵機能の拡張化【Phase 8で実装】
 
@@ -256,7 +288,7 @@ CORP cross-origin（iframe埋め込みとisolationを壊さない）。
   拡張機能ビューのスキャン対象に入らないため。
 - 内蔵機能の拡張化: 1つのカスタム拡張を機能ごとに分割
   （browser-ide.core / .terminal / .clang / .python / .clangd / .pyright /
-  .git / .preview / .workspace）。各拡張は独立manifest
+  .git / .preview-server / .preview-ui / .workspace）。各拡張は独立manifest
   （contributes: コマンド・設定・キーバインド・メニュー、activationEvents）
   を持ち、初期化前に登録して@builtinに一覧表示、初期化後に
   isEnabledを見てactivateする。無効化の反映はリロード時

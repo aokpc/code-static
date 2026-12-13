@@ -2,7 +2,7 @@
 //
 // これまで1つのカスタム拡張に集まっていた機能を、機能ごとの内蔵拡張
 // （browser-ide.terminal / .clang / .python / .clangd / .pyright / .git /
-// .preview / .workspace / .core）に分割する。各拡張は独立したmanifestを
+// .preview-server / .preview-ui / .workspace / .core）に分割する。各拡張は独立したmanifestを
 // 持ち、拡張機能タブに一覧表示され、個別に有効化/無効化できる
 // （無効化の反映はVSCode標準どおりリロード時。実行中の後始末は
 // activateが返したDisposableで行う）。
@@ -29,7 +29,8 @@ import {
 } from './folder'
 import { clearSessionTokens, runGitCommand } from './git'
 import { clangdDefinition, pyrightDefinition, registerLspServer } from './lsp'
-import { registerPreview } from './preview'
+import { registerPreviewServer } from './preview-server'
+import { registerPreviewUi } from './preview-ui'
 import { registerGitScm } from './scm'
 import { registerExternalCommand } from './shell'
 import {
@@ -396,11 +397,41 @@ const gitExtension: BuiltinExtension = {
   ]
 }
 
-const previewExtension: BuiltinExtension = {
+const previewServerExtension: BuiltinExtension = {
   manifest: manifest({
-    name: 'preview',
-    displayName: 'Browser IDE Preview',
-    description: 'フォルダをSW疑似HTTPサーバーでプレビュー配信',
+    name: 'preview-server',
+    displayName: 'Browser IDE Preview Server',
+    description:
+      'プレビュー配信の実体（SW疑似HTTPサーバーのセッション管理とファイル供給）',
+    contributes: {
+      commands: [
+        {
+          command: 'browser-ide.preview.stop',
+          title: 'Browser IDE: プレビュー配信を停止'
+        }
+      ],
+      configuration: {
+        title: 'Browser IDE Preview',
+        properties: {
+          'browser-ide.preview.hostUrl': {
+            type: 'string',
+            default: 'https://sw-preview.f5.si/',
+            description:
+              '別オリジンプレビューホストのURL。設定するとプレビュー配信を別オリジンで行い、配信コンテンツをIDEから隔離する。空にすると同一オリジン版を使う。接続できない場合は同一オリジン版へのフォールバックを確認する（preview-host/README.md参照）'
+          }
+        }
+      }
+    }
+  }),
+  activate: (api) => [registerPreviewServer(api)]
+}
+
+const previewUiExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'preview-ui',
+    displayName: 'Browser IDE Preview UI',
+    description:
+      'プレビューのiframeタブ・再読み込み/停止ボタン・配信中通知（配信実体はpreview-server拡張）',
     contributes: {
       commands: [
         {
@@ -410,10 +441,6 @@ const previewExtension: BuiltinExtension = {
         {
           command: 'browser-ide.preview.serveExternal',
           title: 'Browser IDE: フォルダをプレビュー配信して新規タブで開く'
-        },
-        {
-          command: 'browser-ide.preview.stop',
-          title: 'Browser IDE: プレビュー配信を停止'
         },
         {
           command: 'browser-ide.preview.refresh',
@@ -434,21 +461,12 @@ const previewExtension: BuiltinExtension = {
           }
         ]
       },
-      keybindings: [{ command: 'browser-ide.preview.serve', key: 'ctrl+alt+v' }],
-      configuration: {
-        title: 'Browser IDE Preview',
-        properties: {
-          'browser-ide.preview.hostUrl': {
-            type: 'string',
-            default: 'https://sw-preview.f5.si/',
-            description:
-              '別オリジンプレビューホストのURL。設定するとプレビュー配信を別オリジンで行い、配信コンテンツをIDEから隔離する。空にすると同一オリジン版を使う。接続できない場合は同一オリジン版へのフォールバックを確認する（preview-host/README.md参照）'
-          }
-        }
-      }
+      keybindings: [{ command: 'browser-ide.preview.serve', key: 'ctrl+alt+v' }]
     }
   }),
-  activate: (api) => [registerPreview(api)]
+  // preview-server拡張より後にactivateされる（builtinExtensionsの順序）。
+  // サーバが無効でもコマンドは登録し、実行時にその旨を表示する
+  activate: (api) => [registerPreviewUi(api)]
 }
 
 const workspaceExtension: BuiltinExtension = {
@@ -492,7 +510,8 @@ const builtinExtensions: BuiltinExtension[] = [
   clangdExtension,
   pyrightExtension,
   gitExtension,
-  previewExtension,
+  previewServerExtension,
+  previewUiExtension,
   workspaceExtension
 ]
 
