@@ -62,8 +62,9 @@ ZenFS（Node fs互換API）を中核にし、複数バックエンドをマウ�
   進捗は--versionプリフェッチで取得）
 - Pyodide … FSが別（MEMFS）。実行前にcwd配下を投入し、実行後に
   差分を書き戻す方式で実装（Phase 3。mountNativeFSは未使用）
-- clangd.wasm … 自前のVFSにワークスペースとsysrootヘッダを供給し、
-  compile_commands.json（シェルのコンパイル履歴から生成）か .clangd で設定
+- clangd.wasm … MEMFSにワークスペースとsysrootヘッダを供給し、
+  compile_commands.json（無ければ既定フラグで生成してclangd内FSにだけ置く）
+  か .clangd で設定（Phase 4で実装）
 
 ## 仮想シェル
 
@@ -80,14 +81,34 @@ xterm.js + 自作シェル。プロセスは存在しないので
 - git … isomorphic-git（下記）
 - Ctrl+C / タイムアウトでWorkerをterminateして再生成
 
-## 言語機能（拡張相当）
+## 言語機能（拡張相当）【Phase 4で実装】
 
-- C/C++: clangd.wasm（guyutongxue/clangd-in-browser 系、wandbox、
-  cppsocialのホスト済みアセット等の既存ビルドを利用）。
-  補完・診断・hover・定義ジャンプ。sysrootヘッダ同梱が必須。
-- Python: pyright-browser（@typefox）または browser-basedpyright を
-  Workerで実行 + typeshedスタブ。補完・診断・hover・定義ジャンプ。
-  整形は ruff-wasm 等を任意追加。
+接続方式: vscode-languageclient / monaco-languageclient は使わず、
+自前の最小LSP JSON-RPCクライアント + VSCode APIプロバイダ橋渡し
+（診断コレクション・補完・hover・定義・シグネチャヘルプを直接登録）。
+workbench内蔵APIとの二重登録やバージョン整合のリスクを避け、
+必要な機能だけに絞るため。対象ファイルを開いたときに遅延起動し、
+ステータスバー表示・再起動コマンド・設定での無効化を用意。
+サーバ障害時はエラー表示のみでエディタ本体に影響させない。
+
+- C/C++: @decompme/clangd-wasm-core-small 23.1.5（LLVM 23.1.5、
+  size最適化版、LLVMライセンス同梱。ラッパー@decompme/clangd-wasmはMITだが
+  メインスレッド前提のため使わず、コアだけをclassic Workerで直接駆動）。
+  比較した他候補: @cppsocial/codeblocks-hosted（ホスト済みアセットが
+  バージョン固定できず、Monaco一体型で重い）、wandboxビルド
+  （自前ビルド・配信が必要）。clangd.wasmは61.6MB（gzip約17MB）で
+  jsDelivrの20MB上限を超えるためunpkgから取得する。
+  sysrootヘッダは同梱されていないため、Phase 3のYoWASP clang
+  llvm-resources.tar（gzip約4.3MB）から include/ をMEMFSの
+  /sysroot/include へ展開する。既定フラグはwasm32-wasip1前提。
+  pthread使用のためcross-origin isolation必須。
+- Python: browser-basedpyright 1.40.2（MIT、typeshed同梱、
+  worker 18.0MB/gzip約3.2MBをjsDelivrから取得）。
+  @typefox/pyright-browser（1.9MB）はtypeshedをクライアント側で
+  供給する必要があり見送り。ワークスペースの.pyは
+  initializationOptions.files で仮想FSへ供給し、開いたファイルは
+  didOpen/didChangeで同期する。
+- 整形（ruff-wasm等）は任意追加として未実装。
 
 ## git
 
@@ -104,8 +125,8 @@ xterm.js + 自作シェル。プロセスは存在しないので
    GitHub Pages配信（coi-serviceworkerでcross-origin isolation後付け）
 2. 仮想FS: ZenFS(IndexedDB)への置換、フォルダを開く（File System Access）【完了】
 3. 実行系: clang Worker化 + ./a.out、Pyodide python【完了】
-4. git: ローカル操作 → clone/push（公共CORSプロキシ経由）
-5. LSP: clangd.wasm、pyright
+4. LSP: clangd.wasm、pyright【完了。ユーザーの指示でgitより先に実施】
+5. git: ローカル操作 → clone/push（公共CORSプロキシ経由）
 6. 仕上げ: PWA/キャッシュ、設定・キーバインド
 
 ## 決定事項（2026-12-13）

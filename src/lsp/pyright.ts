@@ -1,0 +1,142 @@
+// Pyright（basedpyrightブラウザ版）の起動。
+//
+// 採用: browser-basedpyright 1.40.2（MIT）。
+// - pyright.worker.js は18.0MB（gzip約3.2MB）。typeshedスタブ同梱のため
+//   別途スタブ入手が不要（@typefox/pyright-browser は1.9MBと小さいが
+//   typeshedをクライアント側で供給する必要があり見送り）
+// - jsDelivrから遅延ロードし、blob URL化してWorkerを起動する。distには同梱しない
+// - ワークスペースの.pyは initializationOptions.files で仮想FSへ供給する
+import * as vscode from 'vscode'
+import type { LspServerDefinition, StartedServer } from './bridge'
+import { collectWorkspaceFiles } from './files'
+
+const PYRIGHT_WORKER_URL =
+  'https://cdn.jsdelivr.net/npm/browser-basedpyright@1.40.2/dist/pyright.worker.js'
+
+export const PYRIGHT_EXTENSIONS = ['.py', '.pyi']
+
+async function fetchWorkerText(
+  onProgress: (message: string) => void
+): Promise<string> {
+  const response = await fetch(PYRIGHT_WORKER_URL)
+  if (!response.ok) {
+    throw new Error(`Pyrightの取得に失敗: ${response.status} ${PYRIGHT_WORKER_URL}`)
+  }
+  const total = Number(response.headers.get('content-length')) || 0
+  if (response.body == null || total === 0) return response.text()
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let loaded = 0
+  let lastPercent = -1
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(value)
+    loaded += value.length
+    const percent = Math.floor((loaded / total) * 100)
+    if (percent !== lastPercent) {
+      lastPercent = percent
+      onProgress(`Pyright: ダウンロード中 ${percent}%`)
+    }
+  }
+  const out = new Uint8Array(loaded)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return new TextDecoder().decode(out)
+}
+
+async function startPyright(
+  onProgress: (message: string) => void
+): Promise<StartedServer> {
+  onProgress('Pyright: ワークスペースを収集中…')
+  const { files } = await collectWorkspaceFiles(PYRIGHT_EXTENSIONS, [
+    'pyrightconfig.json',
+    'pyproject.toml'
+  ])
+
+  onProgress('Pyright: ダウンロード中…（初回のみ約3MB）')
+  const workerText = await fetchWorkerText(onProgress)
+  const blobUrl = URL.createObjectURL(
+    new Blob([workerText], { type: 'text/javascript' })
+  )
+
+  const workers: Worker[] = []
+  const createWorker = (): Worker => {
+    const worker = new Worker(blobUrl)
+    workers.push(worker)
+    return worker
+  }
+  const foreground = createWorker()
+  let messageHandler: ((message: Record<string, unknown>) => void) | null = null
+  const queued: Record<string, unknown>[] = []
+
+  foreground.onmessage = (event: MessageEvent) => {
+    const msg = event.data as {
+      type?: string
+      initialData?: unknown
+      port?: MessagePort
+    }
+    if (msg != null && msg.type === 'browser/newWorker' && msg.port != null) {
+      // basedpyrightが解析用バックグラウンドWorkerを要求してくる
+      const background = createWorker()
+      background.postMessage(
+        {
+          type: 'browser/boot',
+          mode: 'background',
+          initialData: msg.initialData,
+          port: msg.port
+        },
+        [msg.port]
+      )
+      return
+    }
+    const message = event.data as Record<string, unknown>
+    if (messageHandler != null) messageHandler(message)
+    else queued.push(message)
+  }
+  foreground.onerror = (event) => {
+    console.error('[pyright]', event.message)
+  }
+  foreground.postMessage({ type: 'browser/boot', mode: 'foreground' })
+
+  const config = vscode.workspace.getConfiguration('browser-ide.lsp.pyright')
+  const typeCheckingMode = config.get<string>('typeCheckingMode', 'standard')
+
+  return {
+    transport: {
+      send: (message) => foreground.postMessage(message),
+      onMessage: (handler) => {
+        messageHandler = handler
+        for (const message of queued.splice(0)) handler(message)
+      },
+      dispose: () => {
+        for (const worker of workers) worker.terminate()
+        URL.revokeObjectURL(blobUrl)
+      }
+    },
+    initializationOptions: { files },
+    configuration: () => ({
+      analysis: {
+        typeCheckingMode,
+        pythonVersion: '3.14',
+        autoImportCompletions: true,
+        diagnosticMode: 'openFilesOnly'
+      }
+    }),
+    dispose: () => {
+      for (const worker of workers) worker.terminate()
+      URL.revokeObjectURL(blobUrl)
+    }
+  }
+}
+
+export const pyrightDefinition: LspServerDefinition = {
+  id: 'pyright',
+  displayName: 'Pyright',
+  languageIds: ['python'],
+  fileExtensions: PYRIGHT_EXTENSIONS,
+  start: startPyright
+}

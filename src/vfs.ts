@@ -46,6 +46,27 @@ function parentOf(path: string): string {
   return i <= 0 ? '/' : path.slice(0, i)
 }
 
+export type VfsChangeType = 'created' | 'changed' | 'deleted'
+
+/** LSP等の購読者向け変更イベント（親ディレクトリ更新は含まない生の変更）。 */
+export function onVfsChange(
+  listener: (path: string, type: VfsChangeType) => void
+): { dispose(): void } {
+  const wrapped: ChangeListener = (changes) => {
+    for (const change of changes) {
+      const type: VfsChangeType =
+        change.type === FileChangeType.ADDED
+          ? 'created'
+          : change.type === FileChangeType.DELETED
+            ? 'deleted'
+            : 'changed'
+      listener(change.resource.path, type)
+    }
+  }
+  changeListeners.add(wrapped)
+  return { dispose: () => changeListeners.delete(wrapped) }
+}
+
 /** 変更を通知する。親ディレクトリの更新も併せて通知してエクスプローラを再描画させる。 */
 export function notifyChange(path: string, type: FileChangeType): void {
   markOwnWrite(path)

@@ -8,6 +8,7 @@ import {
   promptReopenLastFolder,
   reopenFolderCommand
 } from './folder'
+import { initLsp, restartLspServer } from './lsp'
 import { constructOptions, envOptions, services } from './setup'
 import { ShellPseudoterminal } from './terminal'
 import './style.css'
@@ -19,7 +20,7 @@ document.body.replaceChildren(container)
 await initialize(services, container, constructOptions, envOptions)
 
 // カスタム拡張として疑似ターミナルプロファイルとコマンドを登録する。
-// clang / python / git のコマンドやLSP接続も将来ここに足す。
+// LSP（clangd / Pyright）は src/lsp/ から接続する。gitコマンドは将来ここに足す。
 await registerExtension(
   {
     name: 'browser-ide',
@@ -34,8 +35,37 @@ await registerExtension(
         {
           command: 'browser-ide.reopenFolder',
           title: 'Browser IDE: 前回のフォルダを再度開く'
+        },
+        {
+          command: 'browser-ide.lsp.restart.clangd',
+          title: 'Browser IDE: clangdを再起動'
+        },
+        {
+          command: 'browser-ide.lsp.restart.pyright',
+          title: 'Browser IDE: Pyrightを再起動'
         }
       ],
+      configuration: {
+        title: 'Browser IDE LSP',
+        properties: {
+          'browser-ide.lsp.clangd.enabled': {
+            type: 'boolean',
+            default: true,
+            description: 'C/C++ファイルでclangd（診断・補完・hover・定義・シグネチャ）を有効にする'
+          },
+          'browser-ide.lsp.pyright.enabled': {
+            type: 'boolean',
+            default: true,
+            description: 'PythonファイルでPyright（診断・補完・hover・定義）を有効にする'
+          },
+          'browser-ide.lsp.pyright.typeCheckingMode': {
+            type: 'string',
+            enum: ['off', 'basic', 'standard', 'strict'],
+            default: 'standard',
+            description: 'Pyrightの型チェックモード（変更後はPyright再起動で反映）'
+          }
+        }
+      },
       terminal: {
         profiles: [{ id: 'browser-ide.shell', title: 'Browser IDE Shell' }]
       }
@@ -60,6 +90,14 @@ vscode.commands.registerCommand('browser-ide.openShell', () => {
 
 vscode.commands.registerCommand('browser-ide.openFolder', () => openFolderCommand())
 vscode.commands.registerCommand('browser-ide.reopenFolder', () => reopenFolderCommand())
+vscode.commands.registerCommand('browser-ide.lsp.restart.clangd', () =>
+  restartLspServer('clangd')
+)
+vscode.commands.registerCommand('browser-ide.lsp.restart.pyright', () =>
+  restartLspServer('pyright')
+)
+
+initLsp()
 
 installTestHook()
 void promptReopenLastFolder()

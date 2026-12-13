@@ -7,7 +7,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 エディタ基盤は @codingame/monaco-vscode-api（本物のVSCode workbench埋め込み）、
 配信はGitHub Pages想定。
 
-## 現状（Phase 3: clang / python実行）
+## 現状（Phase 4: LSP（clangd / Pyright））
 
 - VSCode workbenchが起動し、エクスプローラ・タブエディタ・ターミナルパネルが表示される
 - 仮想FSはZenFS（@zenfs/core + @zenfs/dom）が中核:
@@ -40,6 +40,29 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   ハンドルはIndexedDBに保存され、再訪時は通知または
   「Browser IDE: 前回のフォルダを再度開く」から権限再付与して復元できる。
   外部変更は3秒間隔ポーリング（.git / node_modules 除外、最大5000件）で検知
+- LSP（言語サーバもWorker内のみ、対象ファイルを開いたときに遅延起動）:
+  - C/C++: clangd 23.1.5（@decompme/clangd-wasm-core-small、LLVMライセンス）。
+    診断・補完・hover・定義ジャンプ・シグネチャヘルプ。
+    clangd.wasm 61.6MB（gzip約17MB）はunpkgから、sysrootヘッダ
+    （YoWASP clangのllvm-resources.tar、gzip約4.3MB）はjsDelivrから遅延ロードし、
+    distには同梱しない。既定フラグはwasm32-wasip1前提
+    （-nostdinc + /sysroot/include/c++/v1 + wasm32-wasip1 + include）。
+    compile_commands.jsonが無いルートには既定フラグで生成してclangd内FSにだけ置き、
+    既存のcompile_commands.json / .clangd は尊重する
+  - Python: basedpyright 1.40.2（browser-basedpyright、MIT、typeshed同梱）。
+    診断・補完・hover・定義ジャンプ。worker 18.0MB（gzip約3.2MB）を
+    jsDelivrから遅延ロード。型チェックはstandard、Python 3.14想定
+  - 接続は自前の最小LSPクライアント + VSCode APIプロバイダ橋渡し
+    （vscode-languageclient / monaco-languageclient は使わない）。
+    didOpen/didChange（全文・250msデバウンス）/didSave/didCloseと、
+    開いていないファイルの作成・変更・削除を同期。/workspace と
+    /mnt/<名前> の両方で使える
+  - ステータスバーに起動状態（未起動/起動中/実行中/失敗）を表示し、
+    クリックまたはコマンド「Browser IDE: clangdを再起動」
+    「Browser IDE: Pyrightを再起動」で再起動できる。
+    設定 browser-ide.lsp.clangd.enabled / browser-ide.lsp.pyright.enabled で無効化、
+    browser-ide.lsp.pyright.typeCheckingMode で型チェックモード変更（再起動で反映）。
+    サーバが落ちてもエディタ本体は壊れない（自動再起動ループはしない）
 - C / Python / Markdown / JSON のシンタックスハイライト
 - GitHub Pages向け: `base: './'`、coi-serviceworkerでcross-origin isolationを後付け
 
@@ -48,7 +71,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 Worker専用でメインスレッドでは結局asyncになるため、実フォルダ用の
 WebAccess経路と役割を分けた。
 
-未実装: git、clangd / pyright（LSP）。
+未実装: git。
 
 ## 開発
 
@@ -79,6 +102,10 @@ mainへpushすると `.github/workflows/pages.yml` がbuildしてPagesへデプ�
 - `src/tool-protocol.ts` … メイン⇄Workerの共通プロトコル
 - `src/terminal.ts` … 疑似ターミナルと既定ターミナル用バックエンド
 - `src/main.ts` … 初期化とカスタム拡張（ターミナルプロファイル・コマンド）登録
+- `src/lsp/` … LSPクライアント（client.ts）、VSCode API橋渡し（bridge.ts）、
+  clangd / Pyright起動（clangd.ts / pyright.ts）、遅延起動・ステータスバー（index.ts）
+- `public/lsp/clangd.worker.js` … clangd.wasm実行用classic Worker
+  （CDNからclangd本体とsysrootヘッダを取得してMEMFSへ展開）
 - `public/coi-serviceworker.js` … COOP/COEP後付け用Service Worker
 
 検証用に `window.__browserIde`（mountDirectoryHandle / fs / vscode）を公開している。
@@ -101,3 +128,12 @@ mainへpushすると `.github/workflows/pages.yml` がbuildしてPagesへデプ�
 - Pythonのファイル同期は実行前後の差分書き戻し。REPL中の書き込みは
   REPL終了時に反映される。micropipで入れたパッケージはWorker再生成で消える。
 - wasm32のため `sizeof(long)==4`。C/C++のファイルI/Oはcwd配下のみ。
+- LSPの初回ロードはCDN依存（clangd約21MB・Pyright約3MB、以後ブラウザキャッシュ）。
+  clangdはpthreadを使うためcross-origin isolation必須
+  （coi-serviceworkerが後付け。無効な環境では起動失敗として表示される）。
+- Pyrightの仮想FSは起動時に投入したファイルが基準。起動後に作った
+  開いていない.pyは、開くかPyrightを再起動するまでimport解決に載らないことがある。
+- clangdのcompile_commands.json自動生成は起動時点のソース一覧が基準。
+  後から追加したファイルはfallbackフラグで解析される。
+- LSPで対象にするのは /workspace と /mnt 配下のファイルのみ
+  （最大2000ファイル・合計32MB、.git / node_modules / __pycache__ 除外）。
