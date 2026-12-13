@@ -170,6 +170,15 @@ SWは1本しか置けないため。ファイル名も既存登録との互換�
   固定バージョンを変えたらSWのTOOLCHAIN_PREFIXES更新が必要
 - SW更新時の強制リロードはしない。isolation有効化リロードは
   sessionStorageフラグでセッション内1回までに制限し、ループを防ぐ
+- クロスオリジン取得の横取りはツールチェーン許可リスト（corsモード）
+  のみに限定する。それ以外（Open VSXアイコン等のno-cors画像、VSIX取得、
+  gitプロキシ、クロスオリジンiframeナビゲーション、Range）をSWが
+  fetch(request)して返すと、opaqueレスポンス（CORP無し）をCOEP
+  credentialless下のクライアントへ渡す際に「Cross-Origin-Resource-Policy
+  prevented from serving the response」で弾かれる（実機報告・再現済み）。
+  素通しすればブラウザがcredentiallessとして正しく処理する。
+  合成レスポンスにはACAO:*を明示し、Content-Encoding/Content-Lengthは
+  落とす（デコード済みbodyとの不一致回避、モジュールWorkerのCORS判定対策）
 - 既定設定は初回シード（initUserConfiguration、既存ファイルは上書きしない）
   + configurationDefaults（低優先度）の2段構え。
   キーバインドは拡張マニフェストのcontributes.keybindingsで既定値を配る

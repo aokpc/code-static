@@ -214,6 +214,10 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     一度使ったツールはオフラインでも再利用できる
   - SW更新時に強制リロードはしない（作業状態を失わないため。
     cross-origin isolation有効化のためのリロードはセッション内1回まで）
+  - クロスオリジン取得はツールチェーン許可リスト以外横取りしない。
+    SWがfetchして返すとno-cors画像（Open VSXのアイコン等）がopaque
+    レスポンスになり、COEP下でCORP判定に弾かれて表示できないため。
+    素通しすればブラウザがcredentiallessとして処理する
 - 既定設定: テーマ（Default Dark Modern / vs-seti）、フォント14px、タブ幅4、
   自動保存off、改行LF、起動時welcomeなし等。投入は2段構え
   （初回のみsettings.jsonへシード + configurationDefaultsで低優先度の既定値）

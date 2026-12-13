@@ -109,6 +109,15 @@ if (typeof window === 'undefined') {
       headers.delete('Cross-Origin-Opener-Policy')
     }
     headers.set('Cross-Origin-Resource-Policy', 'cross-origin')
+    // 合成レスポンスはURLを持たないため、モジュールWorker等のCORS判定で
+    // ACAO不足とみなされるブラウザがある。常に明示する
+    if (!headers.has('Access-Control-Allow-Origin')) {
+      headers.set('Access-Control-Allow-Origin', '*')
+    }
+    // bodyはデコード済みストリームなので、圧縮時のヘッダを残すと
+    // 二重デコードや長さ不一致で弾かれる場合がある
+    headers.delete('Content-Encoding')
+    headers.delete('Content-Length')
     return new Response(response.body, {
       status: response.status,
       statusText: response.statusText,
@@ -486,13 +495,20 @@ if (typeof window === 'undefined') {
     if (request.method !== 'GET') return
     if (request.cache === 'only-if-cached' && request.mode !== 'same-origin') return
     if (!url.protocol.startsWith('http')) return
-    // Rangeリクエストはキャッシュできないので素通し
+    // Rangeリクエストはキャッシュできない。同一オリジンだけCOIヘッダを付け、
+    // クロスオリジンは素通しする（下記の理由）
     if (request.headers.has('range')) {
-      event.respondWith(networkOnly(request))
+      if (url.origin === self.location.origin) {
+        event.respondWith(networkOnly(request))
+      }
       return
     }
     if (request.mode === 'navigate') {
-      event.respondWith(navigate(request))
+      // クロスオリジンiframe（プレビューホスト等）はcredentialless属性で
+      // 埋め込む前提なので横取りしない。SWがfetchして返すとCORP判定で弾かれる
+      if (url.origin === self.location.origin) {
+        event.respondWith(navigate(request))
+      }
       return
     }
     if (url.origin === self.location.origin) {
@@ -512,12 +528,19 @@ if (typeof window === 'undefined') {
       }
       return
     }
-    if (TOOLCHAIN_PREFIXES.some((prefix) => request.url.startsWith(prefix))) {
+    if (
+      request.mode !== 'no-cors' &&
+      TOOLCHAIN_PREFIXES.some((prefix) => request.url.startsWith(prefix))
+    ) {
       event.respondWith(cacheFirst(request, TOOLCHAIN_CACHE))
       return
     }
-    // その他のクロスオリジン（gitプロキシ等）はキャッシュせず素通し
-    event.respondWith(networkOnly(request))
+    // その他のクロスオリジン（Open VSXのアイコン・VSIX取得、gitプロキシ等）は
+    // 横取りしない。SWがfetch(request)して返すと、no-cors画像等はopaque
+    // レスポンス（CORPヘッダ無し）になり、COEP credentialless下のクライアントへ
+    // 渡す際に「Cross-Origin-Resource-Policy prevented from serving the
+    // response」で弾かれる。素通しすればブラウザがcredentiallessとして
+    // 正しく処理する
   })
 } else {
   // ---- ページ側: 登録し、cross-origin isolationが効くまで一度だけリロード ----
