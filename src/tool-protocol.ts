@@ -1,0 +1,31 @@
+// メインスレッド（tools.ts）と各Worker（clang / wasm / python）の共通プロトコル。
+
+/** cwd配下のファイル群。キーはcwdからの相対パス。 */
+export type FileTree = Record<string, Uint8Array>
+
+export interface ToolRequest {
+  type: 'run'
+  id: number
+  /** clang / clang++ / wasm / python の引数（コマンド名は含まない。wasmはargv全体） */
+  args: string[]
+  /** cwd（ZenFS上の絶対パス） */
+  cwd: string
+  env: Record<string, string>
+  /** cwd配下のファイル（clang: ソース、wasm: preopen、python: 同期投入） */
+  files: FileTree
+  /** wasm実行時のバイナリ */
+  wasm?: Uint8Array
+  /** 対話stdinチャネル（SAB）。bytes入力の場合はメイン側が書き込んでEOFにする */
+  stdinSab?: SharedArrayBuffer
+  /** stdinがターミナル対話かどうか（isatty判定用） */
+  stdinIsTty: boolean
+  /** Python割り込みバッファ（Ctrl+CでSIGINT=2を書く） */
+  interruptSab?: SharedArrayBuffer
+}
+
+export type ToolResponse =
+  | { type: 'stdout'; id: number; data: Uint8Array }
+  | { type: 'stderr'; id: number; data: Uint8Array }
+  | { type: 'progress'; id: number; message: string }
+  | { type: 'done'; id: number; code: number; files?: FileTree }
+  | { type: 'error'; id: number; message: string }

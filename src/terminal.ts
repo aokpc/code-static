@@ -4,18 +4,32 @@ import {
   type ITerminalChildProcess
 } from '@codingame/monaco-vscode-terminal-service-override'
 import * as vscode from 'vscode'
-import { Shell } from './shell'
+import { Shell, type RunningProcess, type ShellIO } from './shell'
+import { runExternalCommand } from './tools'
 import { shellFileSystem, WORKSPACE_DIR } from './workspace'
 
 const BANNER = 'browser-ide shell — help でコマンド一覧（/workspace は永続化されます）\r\n'
 
 /** 行編集つきのシェルセッション。疑似ターミナルとTerminalBackendで共有する。 */
 class ShellSession {
-  private shell = new Shell(shellFileSystem)
+  private shell = new Shell(shellFileSystem, runExternalCommand)
   private line = ''
   private history: string[] = []
   private historyIndex = -1
   private running = false
+  /** 実行中プロセス（clang/python/wasm等）。入力行とCtrl+C/Dを届ける。 */
+  private process: RunningProcess | null = null
+  /** 実行中プロセスへの入力行バッファ（cooked mode相当） */
+  private stdinLine = ''
+  /** 組み込みコマンドのreadLine待ち */
+  private pendingReadLine: {
+    resolve: (line: string | null) => void
+    reject: (e: Error) => void
+  } | null = null
+  /** プロセス登録前に打たれた入力行（起動待ちの間に失わないよう保持する） */
+  private queuedStdin: string[] = []
+  /** type-aheadで先行入力された次のコマンド行 */
+  private pendingCommands: string[] = []
 
   constructor(private write: (data: string) => void) {}
 
@@ -24,38 +38,109 @@ class ShellSession {
   }
 
   input(data: string): void {
-    if (this.running) return
     let i = 0
     while (i < data.length) {
       const c = data[i]
       if (c === '\x1b') {
-        // エスケープシーケンス（上下キーで履歴）
+        // エスケープシーケンス（上下キーで履歴。実行中は無視）
         const seq = data.slice(i, i + 3)
-        if (seq === '\x1b[A') this.recallHistory(1)
-        else if (seq === '\x1b[B') this.recallHistory(-1)
+        if (!this.running) {
+          if (seq === '\x1b[A') this.recallHistory(1)
+          else if (seq === '\x1b[B') this.recallHistory(-1)
+        }
         i += seq.length
         continue
       }
       i++
-      if (c === '\r' || c === '\n') {
-        this.write('\r\n')
-        void this.runLine()
-      } else if (c === '\x7f' || c === '\b') {
-        if (this.line.length > 0) {
-          this.line = this.line.slice(0, -1)
-          this.write('\b \b')
-        }
-      } else if (c === '\x03') {
-        // Ctrl+C
-        this.line = ''
-        this.write('^C\r\n' + this.shell.prompt())
-      } else if (c === '\x0c') {
-        // Ctrl+L
-        this.write('\x1b[2J\x1b[H' + this.shell.prompt() + this.line)
-      } else if (c >= ' ') {
-        this.line += c
-        this.write(c)
+      if (this.running) this.inputWhileRunning(c)
+      else this.inputWhileIdle(c)
+    }
+  }
+
+  private inputWhileIdle(c: string): void {
+    if (c === '\r' || c === '\n') {
+      this.write('\r\n')
+      void this.runLine()
+    } else if (c === '\x7f' || c === '\b') {
+      if (this.line.length > 0) {
+        this.line = this.line.slice(0, -1)
+        this.write('\b \b')
       }
+    } else if (c === '\x03') {
+      // Ctrl+C
+      this.line = ''
+      this.write('^C\r\n' + this.shell.prompt())
+    } else if (c === '\x0c') {
+      // Ctrl+L
+      this.write('\x1b[2J\x1b[H' + this.shell.prompt() + this.line)
+    } else if (c >= ' ') {
+      this.line += c
+      this.write(c)
+    }
+  }
+
+  /** 実行中: 入力行をプロセスへ、Ctrl+Cは割り込み、Ctrl+DはEOF。 */
+  private inputWhileRunning(c: string): void {
+    if (c === '\x03') {
+      // Ctrl+C
+      this.write('^C\r\n')
+      this.stdinLine = ''
+      if (this.pendingReadLine != null) {
+        const pending = this.pendingReadLine
+        this.pendingReadLine = null
+        const error = new Error('interrupted')
+        error.name = 'AbortError'
+        pending.reject(error)
+      }
+      this.process?.interrupt()
+      return
+    }
+    if (c === '\x04') {
+      // Ctrl+D: EOF（入力途中の行があれば先に送る）
+      if (this.stdinLine !== '') {
+        this.deliverStdinLine(false)
+      } else if (this.pendingReadLine != null) {
+        const pending = this.pendingReadLine
+        this.pendingReadLine = null
+        pending.resolve(null)
+      } else {
+        this.process?.closeStdin()
+      }
+      return
+    }
+    if (c === '\r' || c === '\n') {
+      this.write('\r\n')
+      this.deliverStdinLine(true)
+      return
+    }
+    if (c === '\x7f' || c === '\b') {
+      if (this.stdinLine.length > 0) {
+        this.stdinLine = this.stdinLine.slice(0, -1)
+        this.write('\b \b')
+      }
+      return
+    }
+    if (c === '\x0c') {
+      this.write('\x1b[2J\x1b[H')
+      return
+    }
+    if (c >= ' ' || c === '\t') {
+      this.stdinLine += c
+      this.write(c)
+    }
+  }
+
+  private deliverStdinLine(withNewline: boolean): void {
+    const line = this.stdinLine
+    this.stdinLine = ''
+    if (this.pendingReadLine != null) {
+      const pending = this.pendingReadLine
+      this.pendingReadLine = null
+      pending.resolve(line)
+    } else if (this.process != null) {
+      this.process.writeStdin(withNewline ? line + '\n' : line)
+    } else {
+      this.queuedStdin.push(withNewline ? line + '\n' : line)
     }
   }
 
@@ -79,15 +164,49 @@ class ShellSession {
     this.historyIndex = -1
     if (line.trim() !== '') this.history.push(line)
     this.running = true
+    const io: ShellIO = {
+      write: (text) => this.write(text.replace(/\r?\n/g, '\r\n')),
+      writeErr: (text) => this.write(text.replace(/\r?\n/g, '\r\n')),
+      clear: () => this.write('\x1b[2J\x1b[H'),
+      attachProcess: (proc) => {
+        this.process = proc
+        if (proc != null) {
+          for (const queued of this.queuedStdin) proc.writeStdin(queued)
+          this.queuedStdin = []
+        }
+      },
+      readLine: () =>
+        new Promise<string | null>((resolve, reject) => {
+          this.pendingReadLine = { resolve, reject }
+        })
+    }
     try {
-      const result = await this.shell.exec(line)
-      if (result.clear) this.write('\x1b[2J\x1b[H')
-      if (result.output !== '') {
-        this.write(result.output.replace(/\n/g, '\r\n') + '\r\n')
-      }
+      await this.shell.exec(line, io)
+    } catch (e) {
+      this.write(`${e instanceof Error ? e.message : String(e)}\r\n`)
     } finally {
       this.running = false
+      this.process = null
+      this.pendingReadLine = null
+      // 実行中に先行入力された行は次のコマンドとして実行し、
+      // 打ちかけの行はコマンドラインへ引き継ぐ（type-ahead）
+      const queued = [...this.pendingCommands, ...this.queuedStdin]
+      this.pendingCommands = []
+      this.queuedStdin = []
+      const ahead = this.stdinLine
+      this.stdinLine = ''
       this.write(this.shell.prompt())
+      if (queued.length > 0) {
+        const [first, ...rest] = queued
+        this.pendingCommands = rest
+        const command = first.replace(/\n$/, '')
+        // 入力時にエコー済みなので再表示しない
+        this.line = command
+        void this.runLine()
+      } else if (ahead !== '') {
+        this.line = ahead
+        this.write(ahead)
+      }
     }
   }
 }

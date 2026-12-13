@@ -57,10 +57,11 @@ ZenFS（Node fs互換API）を中核にし、複数バックエンドをマウ�
 
 各ツールとの接続:
 - エディタ / シェル / git(isomorphic-git) / pyright … ZenFSを直接共有
-- clang(YoWASP) … 仮想FSツリーを渡して受け取る方式なので、
-  ワークスペース⇄ツリー変換のブリッジを書く（ヘッダ含む複数ファイル対応）
-- Pyodide … FSが別（MEMFS）。mountNativeFSで同じディレクトリハンドル
-  （実フォルダ or OPFS）をマウントし、syncfsで同期する
+- clang(YoWASP) … 仮想FSツリーを渡して受け取る方式。
+  cwd配下⇄ツリー変換のブリッジを実装（Phase 3。CDN遅延ロード、
+  進捗は--versionプリフェッチで取得）
+- Pyodide … FSが別（MEMFS）。実行前にcwd配下を投入し、実行後に
+  差分を書き戻す方式で実装（Phase 3。mountNativeFSは未使用）
 - clangd.wasm … 自前のVFSにワークスペースとsysrootヘッダを供給し、
   compile_commands.json（シェルのコンパイル履歴から生成）か .clangd で設定
 
@@ -73,9 +74,9 @@ xterm.js + 自作シェル。プロセスは存在しないので
 - coreutils相当（JS実装）: ls cat echo mkdir rm cp mv pwd cd touch head tail grep wc find clear
 - clang / clang++ … YoWASP clang をWorkerで実行（既存 clang-wasm-min の移植）
 - ./a.out … wasmバイナリを検出してWASIシムで実行。
-  対話stdinはJSPI対応Chromeなら可能、無ければ事前入力方式
+  対話stdinはSAB + Atomics.waitのブロッキングチャネルで実装（Phase 3）
 - python / python3 … Pyodide Worker。スクリプト実行とREPL。
-  Ctrl+CはSAB割り込み or Worker再起動
+  Ctrl+Cは割り込みバッファ + 猶予後Worker再生成（Phase 3）
 - git … isomorphic-git（下記）
 - Ctrl+C / タイムアウトでWorkerをterminateして再生成
 
@@ -102,7 +103,7 @@ xterm.js + 自作シェル。プロセスは存在しないので
    サンプルワークスペース表示・編集、疑似ターミナル + 最小シェル、
    GitHub Pages配信（coi-serviceworkerでcross-origin isolation後付け）
 2. 仮想FS: ZenFS(IndexedDB)への置換、フォルダを開く（File System Access）【完了】
-3. 実行系: clang Worker化 + ./a.out、Pyodide python
+3. 実行系: clang Worker化 + ./a.out、Pyodide python【完了】
 4. git: ローカル操作 → clone/push（公共CORSプロキシ経由）
 5. LSP: clangd.wasm、pyright
 6. 仕上げ: PWA/キャッシュ、設定・キーバインド

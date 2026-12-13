@@ -9,6 +9,8 @@ const SAMPLE_FILES: Record<string, string> = {
 
 - 左のエクスプローラから \`main.c\` / \`main.py\` を編集できます
 - 下のターミナルで \`help\` と打つとシェルのコマンド一覧が出ます
+- C: \`clang main.c -o a.out && ./a.out\`（初回のみclangをダウンロード）
+- Python: \`python main.py\` / \`python\` でREPL（初回のみPyodideをダウンロード）
 - \`/workspace\` はIndexedDBに永続化されます（リロードしても残ります）
 - コマンドパレットの「Browser IDE: フォルダを開く」でChromeの実フォルダを
   \`/mnt/<名前>\` にマウントして直接編集できます

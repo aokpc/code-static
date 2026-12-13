@@ -464,5 +464,13 @@ async function pollOnce(): Promise<void> {
   }
 }
 
+/** バイナリ書き込み（clang出力・python書き戻し用）。親ディレクトリも作る。 */
+export async function writeBytes(path: string, data: Uint8Array): Promise<void> {
+  const exists = await pathExists(path)
+  await pfs.mkdir(parentOf(path), { recursive: true })
+  await pfs.writeFile(path, data)
+  notifyChange(path, exists ? FileChangeType.UPDATED : FileChangeType.ADDED)
+}
+
 /** テスト・デバッグ用にZenFSのpromises APIを公開する。 */
 export const zenfsPromises = pfs

@@ -1,0 +1,152 @@
+// clang / clang++（YoWASP）をCDNから遅延ロードして実行するWorker。
+// distに約100MBを同梱しないため、jsDelivrから動的importする（初回約23MB、以後キャッシュ）。
+import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
+
+const CLANG_CDN =
+  'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/gen/bundle.js'
+
+type Tree = { [name: string]: Tree | Uint8Array }
+type Command = (
+  args: string[],
+  files: Tree,
+  options: {
+    stdout?: (bytes: Uint8Array | null) => void
+    stderr?: (bytes: Uint8Array | null) => void
+    decodeASCII?: boolean
+    fetchProgress?: (event: { totalLength: number; doneLength: number }) => void
+  }
+) => Promise<Tree>
+
+let commands: Record<string, Command> | null = null
+let loading: Promise<Record<string, Command>> | null = null
+let prefetched = false
+
+function post(message: ToolResponse, transfer?: Transferable[]): void {
+  ;(self as unknown as Worker).postMessage(message, transfer ?? [])
+}
+
+async function loadClang(id: number): Promise<Record<string, Command>> {
+  if (commands != null) return commands
+  if (loading == null) {
+    const started = performance.now()
+    let lastPercent = -1
+    loading = (async () => {
+      const mod = (await import(/* @vite-ignore */ CLANG_CDN)) as {
+        commands: Record<string, Command>
+      }
+      // 初回コンパイル時にアセット取得が走るため、ここではimportのみ。
+      // 進捗はコンパイル時のfetchProgressで報告する。
+      void started
+      void lastPercent
+      commands = mod.commands
+      return commands
+    })()
+  }
+  void id
+  return loading
+}
+
+/** フラットな相対パス群をYoWASPのネストしたツリーへ変換する。 */
+function toTree(files: FileTree): Tree {
+  const root: Tree = {}
+  for (const [path, data] of Object.entries(files)) {
+    const parts = path.split('/')
+    let node = root
+    for (let i = 0; i < parts.length - 1; i++) {
+      const next = node[parts[i]]
+      if (next == null || next instanceof Uint8Array) node[parts[i]] = {}
+      node = node[parts[i]] as Tree
+    }
+    node[parts[parts.length - 1]] = data
+  }
+  return root
+}
+
+/** YoWASPの出力ツリーをフラット化する。 */
+function flattenTree(tree: Tree, prefix: string, out: FileTree): void {
+  for (const [name, value] of Object.entries(tree)) {
+    const path = prefix === '' ? name : `${prefix}/${name}`
+    if (value instanceof Uint8Array) out[path] = value
+    else if (typeof value === 'string') out[path] = new TextEncoder().encode(value)
+    else flattenTree(value, path, out)
+  }
+}
+
+self.onmessage = async (event: MessageEvent<ToolRequest>) => {
+  const req = event.data
+  if (req.type !== 'run') return
+  const { id } = req
+  const commandName = req.args[0]
+  const args = req.args.slice(1)
+  try {
+    const loadStarted = performance.now()
+    const cmds = await loadClang(id)
+    const command = cmds[commandName]
+    if (command == null) throw new Error(`unknown command: ${commandName}`)
+    let lastPercent = -1
+    let fetched = false
+    const onFetchProgress = (e: { totalLength: number; doneLength: number }) => {
+      fetched = true
+      const percent =
+        e.totalLength > 0 ? Math.floor((e.doneLength / e.totalLength) * 100) : 0
+      if (percent !== lastPercent) {
+        lastPercent = percent
+        post({
+          type: 'progress',
+          id,
+          message: `clangをダウンロード中… ${percent}%（初回のみ約23MB）`
+        })
+      }
+    }
+    if (!prefetched) {
+      // runClangのサブ実行にはfetchProgressが伝播しないため、
+      // --version実行でアセットを先に取得して進捗を出す
+      prefetched = true
+      await command(['--version'], {}, {
+        stdout: () => {},
+        stderr: () => {},
+        decodeASCII: false,
+        fetchProgress: onFetchProgress
+      }).catch(() => {})
+    }
+    const compileStarted = performance.now()
+    let output: Tree
+    let code = 0
+    try {
+      output = await command(args, toTree(req.files), {
+        stdout: (bytes) => {
+          if (bytes != null && bytes.length > 0) {
+            const copy = new Uint8Array(bytes)
+            post({ type: 'stdout', id, data: copy }, [copy.buffer])
+          }
+        },
+        stderr: (bytes) => {
+          if (bytes != null && bytes.length > 0) {
+            const copy = new Uint8Array(bytes)
+            post({ type: 'stderr', id, data: copy }, [copy.buffer])
+          }
+        },
+        decodeASCII: false,
+        fetchProgress: onFetchProgress
+      })
+    } catch (e) {
+      // コンパイルエラー時はExit例外（codeとfiles付き）が投げられる
+      const exit = e as { code?: number; files?: Tree }
+      if (typeof exit.code !== 'number') throw e
+      code = exit.code
+      output = exit.files ?? {}
+    }
+    const files: FileTree = {}
+    flattenTree(output, '', files)
+    console.info(
+      `[browser-ide] ${commandName} load=${Math.round(compileStarted - loadStarted)}ms ` +
+        `compile=${Math.round(performance.now() - compileStarted)}ms fetched=${fetched}`
+    )
+    post(
+      { type: 'done', id, code, files },
+      Object.values(files).map((data) => data.buffer as ArrayBuffer)
+    )
+  } catch (e) {
+    post({ type: 'error', id, message: e instanceof Error ? e.message : String(e) })
+  }
+}
