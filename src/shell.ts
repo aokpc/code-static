@@ -108,7 +108,7 @@ const BUILTIN_COMMANDS = new Set([
   'help', 'echo', 'printf', 'pwd', 'whoami', 'date', 'true', 'false',
   'clear', 'env', 'export', 'ls', 'cat', 'grep', 'wc', 'head', 'tail',
   'cd', 'mkdir', 'touch', 'rm', 'cp', 'mv', 'ln', 'tree', 'alias', 'unalias',
-  'source', '.'
+  'source', '.', 'bash', 'sh', 'exit'
 ])
 
 /** 入力行のシンタックスハイライト（ターミナル表示用。元の行は変えない）。 */
@@ -124,13 +124,13 @@ export function highlightShellLine(line: string, knownExternal: (name: string) =
       continue
     }
     // 演算子
-    const op = ['&&', '||', '>>', '2>>', '2>', '|', '>', '<', ';'].find((o) =>
+    const op = ['2>&1', '1>&2', '&>>', '&&', '||', '>>', '2>>', '2>', '&>', '|', '>', '<', ';'].find((o) =>
       line.startsWith(o, i)
     )
     if (op != null) {
       out += paint(true, ANSI.boldCyan, op)
       i += op.length
-      commandPosition = op !== '>' && op !== '>>' && op !== '<' && op !== '2>' && op !== '2>>'
+      commandPosition = !['>', '>>', '<', '2>', '2>>', '2>&1', '1>&2', '&>', '&>>'].includes(op)
       continue
     }
     // クォート文字列
@@ -159,7 +159,7 @@ export function highlightShellLine(line: string, knownExternal: (name: string) =
       out += paint(true, ANSI.cyan, word)
     } else if (word.includes('$')) {
       out += word.replace(
-        /(\$[A-Za-z_][A-Za-z0-9_]*|\$\?)/g,
+        /(\$[A-Za-z_][A-Za-z0-9_]*|\$[?#@*$0-9])/g,
         (m) => paint(true, ANSI.magenta, m)
       )
     } else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
@@ -250,6 +250,8 @@ function helpText(color: boolean): string {
     '  ln [-sf] <target> <link>  リンク作成（-sでシンボリック）',
     '  tree [-L 深さ] [-a] [dir]  ディレクトリツリー表示',
     '  alias [名前[=値]] / unalias 名前  エイリアス（~/.bashrcで定義可）',
+    '  bash|sh [script.sh] [args]  スクリプト実行（-c コマンド、stdin入力も可）',
+    '  source <file>        現在のシェルでスクリプト実行（. も可）',
     '  grep <pat> [file]    行検索 / wc / head [-n N] / tail [-n N]',
     // clang / python / git 等は各内蔵拡張が登録した行がここに入る
     ...externalHelpLines(),
@@ -276,11 +278,29 @@ interface Stage {
   stdinFile: string | null
   stdoutFile: { path: string; append: boolean } | null
   stderrFile: { path: string; append: boolean } | null
+  /** 2>&1（stdoutがファイルでない場合にstdoutへ合流） */
+  stderrToStdout: boolean
+  /** 1>&2（stderrがファイルでない場合にstderrへ合流） */
+  stdoutToStderr: boolean
+}
+
+/** exit 組み込みコマンドによるスクリプト終了（bash/sh/source の内側で捕捉する）。 */
+class ShellExit extends Error {
+  constructor(public code: number) {
+    super(`exit ${code}`)
+    this.name = 'ShellExit'
+  }
 }
 
 export class Shell {
   cwd = '/home/user/workspace'
   lastExit = 0
+  /** 位置パラメータ（$0 が先頭、$1.. が引数）。 */
+  positional: string[] = ['bash']
+  /** スクリプト実行の深さ（exit の捕捉範囲判定用）。 */
+  private scriptDepth = 0
+  /** bash/sh へパイプされたstdin（スクリプト内コマンドが読む分）。 */
+  private stdinOverride: Uint8Array | null = null
   env: Record<string, string> = {
     HOME: '/home/user',
     PWD: '/home/user/workspace',
@@ -360,7 +380,16 @@ export class Shell {
       if (part.tokens.length === 0) continue
       if (part.op === '&&' && this.lastExit !== 0) continue
       if (part.op === '||' && this.lastExit === 0) continue
-      this.lastExit = await this.execPipeline(part.tokens, io)
+      try {
+        this.lastExit = await this.execPipeline(part.tokens, io)
+      } catch (e) {
+        if (e instanceof ShellExit && this.scriptDepth === 0) {
+          // 対話シェルでの exit はターミナルを閉じず、終了コードだけ残す
+          this.lastExit = e.code
+          return
+        }
+        throw e
+      }
     }
   }
 
@@ -382,12 +411,27 @@ export class Shell {
     return result
   }
 
-  /** スクリプト（.bashrc等）を1行ずつ実行する。コメントと空行は飛ばす。 */
-  async execScript(text: string, io: ShellIO): Promise<void> {
-    for (const rawLine of text.split('\n')) {
-      const line = rawLine.trim()
-      if (line === '' || line.startsWith('#')) continue
-      await this.exec(line, io)
+  /**
+   * スクリプト（.bashrc等）を1行ずつ実行する。コメントと空行は飛ばす。
+   * 行末バックスラッシュの継続行に対応。exit は ShellExit として伝播する。
+   * errexit=true（bash -e）のときは失敗した行で打ち切る。
+   */
+  async execScript(
+    text: string,
+    io: ShellIO,
+    options: { errexit?: boolean } = {}
+  ): Promise<void> {
+    this.scriptDepth++
+    try {
+      const lines = text.replace(/\\\r?\n/g, '').split('\n')
+      for (const rawLine of lines) {
+        const line = rawLine.trim()
+        if (line === '' || line.startsWith('#')) continue
+        await this.exec(line, io)
+        if (options.errexit && this.lastExit !== 0) break
+      }
+    } finally {
+      this.scriptDepth--
     }
   }
 
@@ -402,6 +446,11 @@ export class Shell {
     let stdinBytes: Uint8Array | null = null
     let code = 0
     for (let i = 0; i < stageTokens.length; i++) {
+      // bash/sh へパイプされたstdinは、スクリプト内の最初の読み取りコマンドへ渡す
+      if (i === 0 && stdinBytes == null && this.stdinOverride != null) {
+        // 実際にstdinを読むコマンドが消費するまで保持する（echo等では消えない）
+        stdinBytes = this.stdinOverride
+      }
       const stage = this.parseStage(this.expandAlias(stageTokens[i]))
       if (stage == null) {
         io.writeErr(
@@ -429,17 +478,19 @@ export class Shell {
       const capture = !isLast || stage.stdoutFile != null
       let captured = ''
       let capturedErr = ''
-      const write = capture
+      const writeBase = capture
         ? (text: string) => {
             captured += text
           }
         : (text: string) => io.write(text)
-      const writeErr =
+      const writeErrBase =
         stage.stderrFile != null
           ? (text: string) => {
               capturedErr += text
             }
           : (text: string) => io.writeErr(text)
+      const write = stage.stdoutToStderr ? writeErrBase : writeBase
+      const writeErr = stage.stderrToStdout ? writeBase : writeErrBase
       if (stage.args.length === 0) {
         // `> file` だけなら空ファイル化 / 作成
         code = 0
@@ -452,7 +503,7 @@ export class Shell {
           io,
           // パイプ/リダイレクト先へは色コードを混入させない（tty判定相当）
           !capture && this.colorEnabled(),
-          stage.stderrFile == null && this.colorEnabled()
+          stage.stderrFile == null && !stage.stderrToStdout && this.colorEnabled()
         )
       }
       for (const [file, content] of [
@@ -478,14 +529,27 @@ export class Shell {
     let stdinFile: string | null = null
     let stdoutFile: Stage['stdoutFile'] = null
     let stderrFile: Stage['stderrFile'] = null
+    let stderrToStdout = false
+    let stdoutToStderr = false
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i]
-      if (
+      if (token.op === '2>&1') {
+        // その時点のstdoutの行き先へstderrを合わせる（bash互換）
+        const currentStdout = stdoutFile as Stage['stdoutFile']
+        if (currentStdout != null) stderrFile = { path: currentStdout.path, append: currentStdout.append }
+        else stderrToStdout = true
+      } else if (token.op === '1>&2') {
+        const currentStderr = stderrFile as Stage['stderrFile']
+        if (currentStderr != null) stdoutFile = { path: currentStderr.path, append: currentStderr.append }
+        else stdoutToStderr = true
+      } else if (
         token.op === '>' ||
         token.op === '>>' ||
         token.op === '<' ||
         token.op === '2>' ||
-        token.op === '2>>'
+        token.op === '2>>' ||
+        token.op === '&>' ||
+        token.op === '&>>'
       ) {
         const target = tokens[i + 1]
         if (target == null || target.op != null) return null
@@ -493,13 +557,16 @@ export class Shell {
         if (token.op === '<') stdinFile = path
         else if (token.op === '2>' || token.op === '2>>') {
           stderrFile = { path, append: token.op === '2>>' }
+        } else if (token.op === '&>' || token.op === '&>>') {
+          stdoutFile = { path, append: token.op === '&>>' }
+          stderrFile = { path: stdoutFile.path, append: stdoutFile.append }
         } else stdoutFile = { path, append: token.op === '>>' }
         i++
       } else {
         args.push(this.expand(token))
       }
     }
-    return { args, stdinFile, stdoutFile, stderrFile }
+    return { args, stdinFile, stdoutFile, stderrFile, stderrToStdout, stdoutToStderr }
   }
 
   private expand(token: Token): string {
@@ -508,9 +575,26 @@ export class Shell {
     if (text === '~' || text.startsWith('~/')) {
       text = (this.env.HOME ?? '/home/user') + text.slice(1)
     }
-    return text.replace(/\$(\?|[A-Za-z_][A-Za-z0-9_]*)/g, (_m, name: string) =>
-      name === '?' ? String(this.lastExit) : (this.env[name] ?? '')
-    )
+    const expandName = (name: string): string => {
+      if (name === '?') return String(this.lastExit)
+      if (name === '#') return String(Math.max(0, this.positional.length - 1))
+      if (name === '@' || name === '*') return this.positional.slice(1).join(' ')
+      if (name === '$') return '1'
+      if (/^[0-9]$/.test(name)) return this.positional[Number(name)] ?? ''
+      return this.env[name] ?? ''
+    }
+    return text
+      .replace(
+        /\$\{(\?|#|@|\*|\$|[0-9]+|[A-Za-z_][A-Za-z0-9_]*)\}/g,
+        (_m, name: string) =>
+          /^[0-9]+$/.test(name)
+            ? (this.positional[Number(name)] ?? '')
+            : expandName(name)
+      )
+      .replace(
+        /\$(\?|#|@|\*|\$|[0-9]|[A-Za-z_][A-Za-z0-9_]*)/g,
+        (_m, name: string) => expandName(name)
+      )
   }
 
   private async execCommand(
@@ -579,12 +663,37 @@ export class Shell {
           }
           try {
             const text = await this.fs.read(this.resolve(rest[0]))
-            await this.execScript(text, io)
+            // source file args... の間だけ位置パラメータを差し替える（bash互換）
+            const saved = this.positional
+            if (rest.length > 1) this.positional = [rest[0], ...rest.slice(1)]
+            try {
+              await this.execScript(text, io)
+            } finally {
+              this.positional = saved
+            }
             return this.lastExit
           } catch (e) {
+            if (e instanceof ShellExit) throw e
             writeErr(`${cmd}: ${rest[0]}: ${errorMessage(e)}\n`)
             return 1
           }
+        }
+        case 'exit': {
+          const code =
+            rest.length === 0 ? this.lastExit : Number.parseInt(rest[0], 10)
+          throw new ShellExit(Number.isNaN(code) ? 255 : code & 0xff)
+        }
+        case 'bash':
+        case 'sh': {
+          return await this.execBash(
+            cmd,
+            rest,
+            stdinBytes,
+            write,
+            writeErrRaw,
+            io,
+            color
+          )
         }
         case 'ln': {
           const { flags, operands } = splitFlags(rest)
@@ -938,6 +1047,9 @@ export class Shell {
         }
         default: {
           if (this.external != null) {
+            if (stdinBytes != null && stdinBytes === this.stdinOverride) {
+              this.stdinOverride = null
+            }
             const code = await this.external({
               command: cmd,
               args: rest,
@@ -957,17 +1069,179 @@ export class Shell {
         }
       }
     } catch (e) {
+      if (e instanceof ShellExit) throw e
       if ((e as Error)?.name === 'AbortError') return 130
       writeErr(`${cmd}: ${errorMessage(e)}\n`)
       return 1
     }
   }
 
+  /**
+   * bash / sh: 既存シェルエンジンをサブシェルとして実行する。
+   * cd・export・alias・位置パラメータはサブシェル内に閉じ、
+   * 呼び出し元シェルへは影響しない（source との違い）。
+   * 対応: `bash script.sh [args]` / `bash -c 'cmd' [name [args]]` /
+   * stdinからスクリプト（パイプ入力）/ `-e`（失敗で打ち切り）。
+   */
+  private async execBash(
+    cmd: string,
+    rest: string[],
+    stdinBytes: Uint8Array | null,
+    write: (text: string) => void,
+    writeErrRaw: (text: string) => void,
+    io: ShellIO,
+    color: boolean
+  ): Promise<number> {
+    const writeErr = (text: string) => writeErrRaw(text)
+    let errexit = false
+    let stdinScript = false
+    let i = 0
+    // オプション解析（-c / -e / -s / -- のみ対応）
+    let commandString: string | null = null
+    while (i < rest.length) {
+      const arg = rest[i]
+      if (arg === '--') {
+        i++
+        break
+      }
+      if (arg === '-c') {
+        if (rest[i + 1] == null) {
+          writeErr(`${cmd}: -c: コマンド文字列が必要です\n`)
+          return 2
+        }
+        commandString = rest[i + 1]
+        i += 2
+        break
+      }
+      if (arg === '-e') {
+        errexit = true
+        i++
+        continue
+      }
+      if (arg === '-s') {
+        stdinScript = true
+        i++
+        if (rest[i] === '--') i++
+        break
+      }
+      if (arg.startsWith('-') && arg.length > 1) {
+        // -ec のような複合も拾う
+        if (/^-[es]+$/.test(arg)) {
+          errexit = errexit || arg.includes('e')
+          if (arg.includes('s')) {
+            stdinScript = true
+            i++
+            if (rest[i] === '--') i++
+            break
+          }
+          i++
+          continue
+        }
+        if (/^-[es]*c$/.test(arg)) {
+          errexit = errexit || arg.includes('e')
+          if (rest[i + 1] == null) {
+            writeErr(`${cmd}: -c: コマンド文字列が必要です\n`)
+            return 2
+          }
+          commandString = rest[i + 1]
+          i += 2
+          break
+        }
+        writeErr(`${cmd}: ${arg}: 未対応のオプションです\n`)
+        return 2
+      }
+      break
+    }
+    const operands = rest.slice(i)
+
+    // サブシェル生成（状態はコピー、終了後は破棄）
+    const sub = new Shell(this.fs, this.external)
+    sub.cwd = this.cwd
+    sub.env = { ...this.env }
+    sub.aliases = new Map(this.aliases)
+    sub.colorMode = color ? this.colorMode : 'never'
+    sub.lastExit = this.lastExit
+    const subIo: ShellIO = {
+      write,
+      writeErr: writeErrRaw,
+      clear: () => io.clear(),
+      attachProcess: (proc) => io.attachProcess(proc),
+      readLine: () => io.readLine()
+    }
+
+    let script: string
+    if (commandString != null) {
+      script = commandString
+      sub.positional = [operands[0] ?? cmd, ...operands.slice(1)]
+      // -c 実行中、パイプ入力はスクリプト内コマンドのstdinになる
+      sub.stdinOverride = stdinBytes
+    } else if (!stdinScript && operands.length > 0) {
+      const file = operands[0]
+      const path = this.resolve(file)
+      const st = await this.fs.stat(path)
+      if (st == null) {
+        writeErr(`${cmd}: ${file}: そのようなファイルやディレクトリはありません\n`)
+        return 127
+      }
+      if (st.directory) {
+        writeErr(`${cmd}: ${file}: ディレクトリです\n`)
+        return 126
+      }
+      try {
+        script = await this.fs.read(path)
+      } catch (e) {
+        writeErr(`${cmd}: ${file}: ${errorMessage(e)}\n`)
+        return 126
+      }
+      sub.positional = [file, ...operands.slice(1)]
+      sub.stdinOverride = stdinBytes
+    } else if (stdinBytes != null) {
+      // パイプ入力: stdin全体をスクリプトとして実行する
+      script = new TextDecoder().decode(stdinBytes)
+      sub.positional = [cmd, ...operands]
+    } else {
+      // 対話入力: EOF（Ctrl+D）まで1行ずつ実行する（プロンプトなし）
+      sub.positional = [cmd]
+      try {
+        for (;;) {
+          const l = await io.readLine()
+          if (l == null) break
+          const line = l.trim()
+          if (line === '' || line.startsWith('#')) continue
+          sub.scriptDepth++
+          try {
+            await sub.exec(line, subIo)
+          } finally {
+            sub.scriptDepth--
+          }
+          if (errexit && sub.lastExit !== 0) break
+        }
+      } catch (e) {
+        if (e instanceof ShellExit) return e.code
+        if ((e as Error)?.name === 'AbortError') return 130
+        throw e
+      }
+      return sub.lastExit
+    }
+
+    try {
+      await sub.execScript(script, subIo, { errexit })
+    } catch (e) {
+      if (e instanceof ShellExit) return e.code
+      if ((e as Error)?.name === 'AbortError') return 130
+      throw e
+    }
+    return sub.lastExit
+  }
+
   private async readStdinText(
     stdinBytes: Uint8Array | null,
     io: ShellIO
   ): Promise<string> {
-    if (stdinBytes != null) return new TextDecoder().decode(stdinBytes)
+    if (stdinBytes != null) {
+      if (stdinBytes === this.stdinOverride) this.stdinOverride = null
+      return new TextDecoder().decode(stdinBytes)
+    }
     const lines: string[] = []
     for (;;) {
       const l = await io.readLine()
@@ -1072,7 +1346,11 @@ function parseTokens(line: string): Token[] {
         current = ''
         started = false
       }
-      if (c === '>' && line[i + 1] === '>') {
+      if (c === '>' && line[i + 1] === '&' && (line[i + 2] === '1' || line[i + 2] === '2')) {
+        // 2>&1 / 1>&2 / >&2（fd複製）
+        pushOp(`${fd ?? '1'}>&${line[i + 2]}`)
+        i += 2
+      } else if (c === '>' && line[i + 1] === '>') {
         pushOp(fd === '2' ? '2>>' : '>>')
         i++
       } else {
@@ -1088,6 +1366,15 @@ function parseTokens(line: string): Token[] {
     } else if (c === '&' && line[i + 1] === '&') {
       pushOp('&&')
       i++
+    } else if (c === '&' && line[i + 1] === '>' && current === '' && !started) {
+      // &> / &>>（stdout+stderr両方をファイルへ）
+      if (line[i + 2] === '>') {
+        pushOp('&>>')
+        i += 2
+      } else {
+        pushOp('&>')
+        i++
+      }
     } else if (c === '#' && current === '' && !started) {
       break // コメント（行末まで）
     } else if (/\s/.test(c)) {

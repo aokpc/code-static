@@ -43,6 +43,7 @@ import {
 } from './terminal'
 import {
   clangCommandHandler,
+  pipCommandHandler,
   pythonCommandHandler,
   terminateClangWorkers,
   terminatePythonWorker,
@@ -276,7 +277,7 @@ const pythonExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'python',
     displayName: 'Browser IDE Python (Pyodide)',
-    description: 'シェルのpython / python3（Pyodide、Worker内）'
+    description: 'シェルのpython / python3 / pip（Pyodide、Worker内）'
   }),
   activate: () => [
     registerExternalCommand({
@@ -285,6 +286,13 @@ const pythonExtension: BuiltinExtension = {
         '  python [script.py]   Python実行（引数なしでREPL、python3も可）'
       ],
       handler: pythonCommandHandler
+    }),
+    registerExternalCommand({
+      names: ['pip', 'pip3'],
+      helpLines: [
+        '  pip install <pkg>    パッケージ導入（永続化、list/uninstall等も可）'
+      ],
+      handler: pipCommandHandler
     }),
     { dispose: terminatePythonWorker }
   ]

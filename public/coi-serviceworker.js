@@ -31,7 +31,10 @@ const TOOLCHAIN_PREFIXES = [
   // typeshedスタブのエディタ供給（builtin-files.ts）用
   'https://cdn.jsdelivr.net/npm/basedpyright@1.40.2/',
   'https://data.jsdelivr.com/v1/packages/npm/basedpyright@1.40.2',
-  'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/'
+  'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/',
+  // pip（micropip）が取得するwheel。再取得を避けるためキャッシュする
+  // （PyPIのJSON API自体はバージョン解決が古くならないようキャッシュしない）
+  'https://files.pythonhosted.org/'
 ]
 
 if (typeof window === 'undefined') {

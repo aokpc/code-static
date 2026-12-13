@@ -52,6 +52,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 - シェル（疑似ターミナル「Browser IDE Shell」）:
   help / echo / printf / ls [-la] / cat / pwd / cd / mkdir [-p] / touch / rm [-rf] /
   cp [-r] / mv / ln [-sf] / tree [-L 深さ] [-a] / alias / unalias / source /
+  bash / sh（スクリプト・-c・パイプ入力、サブシェル分離、$0/$@/$#対応）/ exit /
   grep / wc / head / tail / env / export / clear / whoami / date、
   HOME=/home/user、プロンプトは `~/workspace` 形式、`~` 展開と `cd -` 対応。
   起動時に `~/.bashrc` を読み込み、履歴は `~/.bash_history` に永続化される。
@@ -70,10 +71,15 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   scanf等の対話入力、argv、cwd配下ファイルの読み書き（preopen）に対応。
   Ctrl+CでWorkerを落として止められる
 - Python実行: `python main.py` / `python -c '...'` / `python -m module` /
-  `python`（REPL）/ `python -m pip install <pkg>`（micropip）。
-  Pyodide 314.0.8 を専用WorkerでCDNから遅延ロード。
+  `python`（REPL）。Pyodide 314.0.8 を専用WorkerでCDNから遅延ロード。
   input()対話、traceback、終了コード、実行前後のcwd配下FS同期に対応。
   Ctrl+Cは割り込みバッファ（効かなければWorker再生成）
+- pip: `pip install [-r requirements.txt] <pkg>` / `uninstall` / `list` /
+  `freeze` / `show`（`python -m pip` も可、micropip経由）。
+  インストール先は `~/.local/lib/python3.14/site-packages` で永続化され、
+  再訪・Worker再生成後もimportできる。basedpyrightにも同じ場所を見せるため
+  import解決・補完が効く。wheelはSWキャッシュで再取得を避ける。
+  入るのはpure Python wheelとPyodide公式パッケージのみ
 - stdin対話はSharedArrayBuffer + Atomics.waitのブロッキングチャネル
   （cross-origin isolation前提。無効時はEOFにフォールバック）
 - フォルダのアップロード: エクスプローラでフォルダを右クリック→
@@ -329,7 +335,8 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 - stdinは行単位（cooked mode相当）。1文字単位の入力（getchar即時反応等）は
   Enterまで届かない。パイプのデータはテキストとして扱う。
 - Pythonのファイル同期は実行前後の差分書き戻し。REPL中の書き込みは
-  REPL終了時に反映される。micropipで入れたパッケージはWorker再生成で消える。
+  REPL終了時に反映される。pipで入れたパッケージはsite-packagesに永続化されるが、
+  manylinux wheelしかないパッケージは入らない（理由を表示して失敗する）。
 - wasm32のため `sizeof(long)==4`。C/C++のファイルI/Oはcwd配下のみ。
 - LSPの初回ロードはCDN依存（clangd約21MB・Pyright約3MB、以後SWキャッシュ）。
   clangdはpthreadを使うためcross-origin isolation必須

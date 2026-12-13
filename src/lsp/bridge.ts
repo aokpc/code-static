@@ -3,6 +3,7 @@
 import * as vscode from 'vscode'
 import { isBuiltinPath } from '../builtin-files'
 import { REAL_WORKSPACE_DIR, WORKSPACE_DIR } from '../vfs'
+import { SITE_PACKAGES_DIR } from '../tool-protocol'
 import { LspClient, type LspTransport } from './client'
 import { readWorkspaceFile } from './files'
 
@@ -599,6 +600,20 @@ export class LspSession {
         (type === 'created' || type === 'deleted')
       ) {
         this.restartPendingAgain = true
+      }
+      return
+    }
+    // pipのsite-packages配下は件数が多いため疑似didOpenせず、
+    // 作成/削除時に再起動して初期投入し直すだけにする
+    if (
+      rawPath === SITE_PACKAGES_DIR ||
+      rawPath.startsWith(`${SITE_PACKAGES_DIR}/`)
+    ) {
+      if (
+        this.definition.restartOnFileCreateDelete &&
+        (type === 'created' || type === 'deleted')
+      ) {
+        this.scheduleRestart()
       }
       return
     }

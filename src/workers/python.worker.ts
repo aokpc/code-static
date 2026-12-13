@@ -2,7 +2,12 @@
 // スクリプト / -c / -m / REPL に対応。stdinはSABチャネルで対話入力（input()）。
 // cwd配下は実行前にPyodide FSへ投入し、実行後に変更分を返す。
 import { StdinInterrupted, StdinReader } from '../stdin-channel'
-import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
+import {
+  SITE_PACKAGES_DIR,
+  type FileTree,
+  type ToolRequest,
+  type ToolResponse
+} from '../tool-protocol'
 
 const PYODIDE_VERSION = '314.0.8'
 const PYODIDE_CDN = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`
@@ -14,6 +19,7 @@ let pyodide: Pyodide = null
 let loading: Promise<Pyodide> | null = null
 let currentId = 0
 let stdinReader: StdinReader | null = null
+let stdoutIsTty = false
 
 function post(message: ToolResponse, transfer?: Transferable[]): void {
   ;(self as unknown as Worker).postMessage(message, transfer ?? [])
@@ -54,6 +60,50 @@ function syncIn(py: Pyodide, cwd: string, files: FileTree): void {
   }
 }
 
+/** ディレクトリを再帰削除する（無ければ何もしない）。 */
+function rmTree(py: Pyodide, dir: string): void {
+  let names: string[]
+  try {
+    names = py.FS.readdir(dir)
+  } catch {
+    return
+  }
+  for (const name of names) {
+    if (name === '.' || name === '..') continue
+    const path = `${dir}/${name}`
+    const st = py.FS.stat(path)
+    if (py.FS.isDir(st.mode)) rmTree(py, path)
+    else py.FS.unlink(path)
+  }
+  py.FS.rmdir(dir)
+}
+
+/**
+ * 永続化されたsite-packagesをPyodide FSへ反映する（全体置き換え）。
+ * treeがundefinedのときはWorker内の現状を維持する。
+ */
+function syncSitePackagesIn(py: Pyodide, tree: FileTree | undefined): void {
+  if (tree != null) {
+    rmTree(py, SITE_PACKAGES_DIR)
+    py.FS.mkdirTree(SITE_PACKAGES_DIR)
+    for (const [rel, data] of Object.entries(tree)) {
+      const path = `${SITE_PACKAGES_DIR}/${rel}`
+      py.FS.mkdirTree(path.slice(0, path.lastIndexOf('/')))
+      py.FS.writeFile(path, data)
+    }
+  } else {
+    py.FS.mkdirTree(SITE_PACKAGES_DIR)
+  }
+  py.runPython(
+    `import sys\nif ${JSON.stringify(SITE_PACKAGES_DIR)} not in sys.path:\n    sys.path.insert(1, ${JSON.stringify(SITE_PACKAGES_DIR)})`
+  )
+}
+
+/** site-packages全体を読み戻す（pip install/uninstall後の永続化用）。 */
+function readSitePackages(py: Pyodide): FileTree {
+  return syncOut(py, SITE_PACKAGES_DIR)
+}
+
 /** Pyodide FSのcwd配下を読み戻す（__pycache__は除く）。 */
 function syncOut(py: Pyodide, cwd: string): FileTree {
   const out: FileTree = {}
@@ -90,6 +140,9 @@ def __browser_ide_main():
     sys.argv = argv
     if cwd not in sys.path:
         sys.path.insert(0, cwd)
+    __site = '/home/user/.local/lib/python3.14/site-packages'
+    if __site not in sys.path:
+        sys.path.insert(1, __site)
     try:
         if mode == 'script':
             import runpy
@@ -189,6 +242,374 @@ __browser_ide_console = __code.InteractiveConsole({'__name__': '__main__'})
   }
 }
 
+// --- pip（micropip + 永続site-packages） ---
+
+const PIP_PY = `
+import csv, io, os, re, shutil, sys
+
+SITE = '/home/user/.local/lib/python3.14/site-packages'
+
+def __pip_norm(name):
+    return re.sub(r'[-_.]+', '-', name).lower()
+
+def __pip_dists():
+    out = []
+    if os.path.isdir(SITE):
+        for name in sorted(os.listdir(SITE)):
+            if not name.endswith('.dist-info'):
+                continue
+            meta = {}
+            try:
+                with open(os.path.join(SITE, name, 'METADATA'), encoding='utf-8', errors='replace') as f:
+                    text = f.read()
+            except OSError:
+                continue
+            for line in text.splitlines():
+                if not line.strip():
+                    break
+                if ':' in line:
+                    k, v = line.split(':', 1)
+                    meta.setdefault(k.strip().lower(), []).append(v.strip())
+            out.append((name, meta))
+    return out
+
+def __pip_purge(top_levels):
+    for mod_name in list(sys.modules):
+        top = mod_name.split('.')[0]
+        mod = sys.modules.get(mod_name)
+        path = getattr(mod, '__file__', None) or ''
+        if top in top_levels or path.startswith(SITE + '/'):
+            del sys.modules[mod_name]
+
+def __pip_list():
+    dists = __pip_dists()
+    if not dists:
+        return 0
+    rows = [(m.get('name', ['?'])[0], m.get('version', ['?'])[0]) for _, m in dists]
+    width = max(len('Package'), max(len(r[0]) for r in rows))
+    print('Package'.ljust(width), 'Version')
+    print('-' * width, '-------')
+    for name, version in rows:
+        print(name.ljust(width), version)
+    return 0
+
+def __pip_freeze():
+    for _, meta in __pip_dists():
+        print(f"{meta.get('name', ['?'])[0]}=={meta.get('version', ['?'])[0]}")
+    return 0
+
+def __pip_show(names):
+    dists = __pip_dists()
+    code = 0
+    for name in names:
+        found = [m for _, m in dists if __pip_norm(m.get('name', [''])[0]) == __pip_norm(name)]
+        if not found:
+            print(f'WARNING: Package(s) not found: {name}', file=sys.stderr)
+            code = 1
+            continue
+        meta = found[0]
+        requires = []
+        for req in meta.get('requires-dist', []):
+            m = re.match(r'[A-Za-z0-9_.-]+', req)
+            if m:
+                requires.append(m.group(0))
+        print('Name:', meta.get('name', ['?'])[0])
+        print('Version:', meta.get('version', ['?'])[0])
+        print('Summary:', meta.get('summary', [''])[0])
+        print('Location:', SITE)
+        print('Requires:', ', '.join(requires))
+        print('---')
+    return code
+
+def __pip_uninstall(names, default_site):
+    code = 0
+    for name in names:
+        dists = __pip_dists()
+        match = [(d, m) for d, m in dists if __pip_norm(m.get('name', [''])[0]) == __pip_norm(name)]
+        if not match:
+            print(f'WARNING: Skipping {name} as it is not installed.', file=sys.stderr)
+            continue
+        dist_dir, meta = match[0]
+        version = meta.get('version', ['?'])[0]
+        top_levels = set()
+        try:
+            with open(os.path.join(SITE, dist_dir, 'top_level.txt'), encoding='utf-8') as f:
+                top_levels = {l.strip() for l in f if l.strip()}
+        except OSError:
+            pass
+        record_path = os.path.join(SITE, dist_dir, 'RECORD')
+        files = []
+        try:
+            with open(record_path, encoding='utf-8', newline='') as f:
+                for row in csv.reader(f):
+                    if row:
+                        files.append(row[0])
+        except OSError:
+            files = [dist_dir + '/METADATA']
+        for base in (SITE, default_site):
+            if not base:
+                continue
+            for rel in files:
+                path = os.path.normpath(os.path.join(base, rel))
+                if not path.startswith(base + '/'):
+                    continue
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            shutil.rmtree(os.path.join(base, dist_dir), ignore_errors=True)
+            # 空になったディレクトリを掃除する
+            for root, dirs, _files in os.walk(base, topdown=False):
+                for d in dirs:
+                    try:
+                        os.rmdir(os.path.join(root, d))
+                    except OSError:
+                        pass
+        __pip_purge(top_levels)
+        print(f'Successfully uninstalled {meta.get("name", [name])[0]}-{version}')
+    return code
+
+def __pip_main():
+    mode = __pip_mode
+    args = list(__pip_args)
+    if mode == 'list':
+        return __pip_list()
+    if mode == 'freeze':
+        return __pip_freeze()
+    if mode == 'show':
+        return __pip_show(args)
+    if mode == 'uninstall':
+        return __pip_uninstall(args, __pip_default_site)
+    return 2
+
+__pip_main()
+`
+
+/** ディレクトリ配下の相対パス -> サイズ のスナップショット。 */
+function snapshotSizes(py: Pyodide, dir: string): Map<string, number> {
+  const out = new Map<string, number>()
+  const walk = (d: string, prefix: string): void => {
+    let names: string[]
+    try {
+      names = py.FS.readdir(d)
+    } catch {
+      return
+    }
+    for (const name of names) {
+      if (name === '.' || name === '..' || name === '__pycache__') continue
+      const path = `${d}/${name}`
+      const rel = prefix === '' ? name : `${prefix}/${name}`
+      const st = py.FS.stat(path)
+      if (py.FS.isDir(st.mode)) walk(path, rel)
+      else if (py.FS.isFile(st.mode)) out.set(rel, st.size)
+    }
+  }
+  walk(dir, '')
+  return out
+}
+
+function defaultSitePackages(py: Pyodide): string {
+  return String(
+    py.runPython("import sysconfig; sysconfig.get_path('purelib')")
+  )
+}
+
+/** requirements.txt を読んでspec一覧にする（-r の入れ子対応）。 */
+function readRequirements(
+  py: Pyodide,
+  cwd: string,
+  file: string,
+  seen: Set<string>
+): string[] {
+  const path = file.startsWith('/') ? file : `${cwd}/${file}`
+  if (seen.has(path)) return []
+  seen.add(path)
+  let text: string
+  try {
+    text = new TextDecoder().decode(py.FS.readFile(path))
+  } catch {
+    throw new Error(`requirementsファイルが開けません: ${file}`)
+  }
+  const specs: string[] = []
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.replace(/\s+#.*$/, '').trim()
+    if (line === '' || line.startsWith('#')) continue
+    if (line.startsWith('-r ') || line.startsWith('--requirement ')) {
+      const nested = line.replace(/^(-r|--requirement)\s+/, '')
+      specs.push(...readRequirements(py, cwd, nested, seen))
+    } else if (line.startsWith('-')) {
+      throw new Error(`requirementsの未対応オプション: ${line}`)
+    } else {
+      specs.push(line.replace(/\s+\\$/, ''))
+    }
+  }
+  return specs
+}
+
+const PIP_HELP = [
+  '使い方: pip <command> [args]',
+  '  install [-r requirements.txt] [--no-deps] [-U] <package>...',
+  '  uninstall [-y] <package>...',
+  '  list / freeze / show <package>',
+  'インストール先は ~/.local/lib/python3.14/site-packages（永続化）。',
+  'pure Python wheelとPyodide公式パッケージのみ入ります。'
+].join('\n')
+
+async function runPip(
+  py: Pyodide,
+  argv: string[],
+  cwd: string
+): Promise<{ code: number; sitePackages?: FileTree }> {
+  const err = (text: string) =>
+    emit('stderr', new TextEncoder().encode(text + '\n'))
+  const out = (text: string) =>
+    emit('stdout', new TextEncoder().encode(text + '\n'))
+  const [sub, ...rest] = argv
+  if (sub == null || sub === '--help' || sub === '-h' || sub === 'help') {
+    out(PIP_HELP)
+    return { code: 0 }
+  }
+  if (sub === '--version' || sub === '-V') {
+    const version = py.runPython('import sys; sys.version.split()[0]')
+    out(`pip (micropip) from ${SITE_PACKAGES_DIR} (python ${version})`)
+    return { code: 0 }
+  }
+
+  if (sub === 'install') {
+    const specs: string[] = []
+    let deps = true
+    let reinstall = false
+    try {
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i]
+        if (arg === '-r' || arg === '--requirement') {
+          if (rest[i + 1] == null) throw new Error('-r にはファイルが必要です')
+          specs.push(...readRequirements(py, cwd, rest[++i], new Set()))
+        } else if (arg.startsWith('-r') && arg.length > 2) {
+          specs.push(...readRequirements(py, cwd, arg.slice(2), new Set()))
+        } else if (arg === '--no-deps') deps = false
+        else if (arg === '-U' || arg === '--upgrade') reinstall = true
+        else if (arg === '-q' || arg === '--quiet') continue
+        else if (arg.startsWith('-')) throw new Error(`未対応のオプション: ${arg}`)
+        else specs.push(arg)
+      }
+    } catch (e) {
+      err(`ERROR: ${e instanceof Error ? e.message : String(e)}`)
+      return { code: 1 }
+    }
+    if (specs.length === 0) {
+      err('ERROR: インストールするパッケージを指定してください')
+      return { code: 1 }
+    }
+    for (const spec of specs) out(`Collecting ${spec}`)
+    await py.loadPackage('micropip', {
+      messageCallback: (msg: string) => err(msg)
+    })
+    const defaultSite = defaultSitePackages(py)
+    const before = snapshotSizes(py, defaultSite)
+    try {
+      py.globals.set('__pip_specs', py.toPy(specs))
+      py.globals.set('__pip_deps', deps)
+      py.globals.set('__pip_reinstall', reinstall)
+      await py.runPythonAsync(
+        'import micropip\nawait micropip.install(__pip_specs, deps=__pip_deps, reinstall=__pip_reinstall)'
+      )
+    } catch (e) {
+      // 失敗時は既定site-packagesへ増えた分を掃除する（永続側は未変更）
+      const after = snapshotSizes(py, defaultSite)
+      for (const rel of after.keys()) {
+        if (!before.has(rel)) {
+          try {
+            py.FS.unlink(`${defaultSite}/${rel}`)
+          } catch {
+            // 無視
+          }
+        }
+      }
+      const message = e instanceof Error ? e.message : String(e)
+      err(`ERROR: ${message}`)
+      if (/pure Python|compatible wheel|No matching distribution/i.test(message)) {
+        err(
+          'このパッケージはpure Python wheelもPyodide向けwheelも無いため入りません'
+        )
+      }
+      return { code: 1 }
+    }
+    // 既定site-packagesへ増えた分を永続site-packagesへコピーする
+    const after = snapshotSizes(py, defaultSite)
+    const installed: string[] = []
+    const replacedNames = new Set<string>()
+    for (const [rel, size] of after) {
+      if (before.get(rel) === size) continue
+      const distInfo = rel.match(/^([^/]+)\.dist-info\/METADATA$/)
+      if (distInfo != null) {
+        const meta = new TextDecoder().decode(
+          py.FS.readFile(`${defaultSite}/${rel}`)
+        )
+        const name = meta.match(/^Name:\s*(.+)$/m)?.[1]?.trim()
+        const version = meta.match(/^Version:\s*(.+)$/m)?.[1]?.trim()
+        if (name != null) {
+          installed.push(version != null ? `${name}-${version}` : name)
+          replacedNames.add(name.toLowerCase().replace(/[-_.]+/g, '-'))
+        }
+      }
+    }
+    // 同名の旧バージョンが永続側にあれば先に消す（アップグレード時の残骸防止）
+    if (replacedNames.size > 0) {
+      py.globals.set('__pip_mode', 'uninstall')
+      py.globals.set('__pip_args', py.toPy([...replacedNames]))
+      py.globals.set('__pip_default_site', '')
+      // 旧版削除の表示は出さない
+      py.setStdout({ write: () => 0 })
+      try {
+        py.runPython(PIP_PY)
+      } finally {
+        py.setStdout({
+          isatty: stdoutIsTty,
+          write: (buffer: Uint8Array) => {
+            emit('stdout', buffer)
+            return buffer.length
+          }
+        })
+      }
+    }
+    for (const [rel, size] of after) {
+      if (before.get(rel) === size) continue
+      const dest = `${SITE_PACKAGES_DIR}/${rel}`
+      py.FS.mkdirTree(dest.slice(0, dest.lastIndexOf('/')))
+      py.FS.writeFile(dest, py.FS.readFile(`${defaultSite}/${rel}`))
+    }
+    // 旧バージョンをimport済みの場合に備えてキャッシュを捨てる
+    py.runPython(
+      `import sys\nfor _n in list(sys.modules):\n    _p = getattr(sys.modules[_n], '__file__', None) or ''\n    if _p.startswith(${JSON.stringify(SITE_PACKAGES_DIR + '/')}):\n        del sys.modules[_n]`
+    )
+    if (installed.length > 0) {
+      out(`Successfully installed ${installed.join(' ')}`)
+    } else {
+      out('Requirement already satisfied')
+    }
+    return { code: 0, sitePackages: readSitePackages(py) }
+  }
+
+  if (sub === 'uninstall' || sub === 'list' || sub === 'freeze' || sub === 'show') {
+    const names = rest.filter((arg) => arg !== '-y' && arg !== '--yes')
+    if ((sub === 'uninstall' || sub === 'show') && names.length === 0) {
+      err(`ERROR: ${sub} にはパッケージ名が必要です`)
+      return { code: 1 }
+    }
+    py.globals.set('__pip_mode', sub)
+    py.globals.set('__pip_args', py.toPy(names))
+    py.globals.set('__pip_default_site', defaultSitePackages(py))
+    const code = Number(py.runPython(PIP_PY))
+    return sub === 'uninstall'
+      ? { code, sitePackages: readSitePackages(py) }
+      : { code }
+  }
+
+  err(`ERROR: 未対応のpipコマンド: ${sub}（pip --help を参照）`)
+  return { code: 2 }
+}
+
 self.onmessage = async (event: MessageEvent<ToolRequest>) => {
   const req = event.data
   if (req.type !== 'run') return
@@ -204,6 +625,7 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
     const py = await loadPyodideOnce(id)
     stdinReader = req.stdinSab != null ? new StdinReader(req.stdinSab) : null
 
+    stdoutIsTty = req.stdinIsTty
     py.setStdout({
       isatty: req.stdinIsTty,
       write: (buffer: Uint8Array) => {
@@ -232,29 +654,16 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
     }
 
     syncIn(py, req.cwd, req.files)
+    syncSitePackagesIn(py, req.sitePackages)
     let code = 0
+    let sitePackages: FileTree | undefined
     try {
       if (job.mode === 'repl') {
         code = await runRepl(py)
       } else if (job.mode === 'pip') {
-        if (job.argv[0] !== 'install' || job.argv.length < 2) {
-          emit(
-            'stderr',
-            new TextEncoder().encode('python -m pip: install <package>... のみ対応\n')
-          )
-          code = 2
-        } else {
-          await py.loadPackage('micropip', {
-            messageCallback: (msg: string) =>
-              emit('stderr', new TextEncoder().encode(msg + '\n'))
-          })
-          const micropip = py.pyimport('micropip')
-          await micropip.install(job.argv.slice(1))
-          emit(
-            'stdout',
-            new TextEncoder().encode(`インストール完了: ${job.argv.slice(1).join(', ')}\n`)
-          )
-        }
+        const result = await runPip(py, job.argv, req.cwd)
+        code = result.code
+        sitePackages = result.sitePackages
       } else {
         py.globals.set('__browser_ide_mode', job.mode)
         py.globals.set('__browser_ide_argv', py.toPy(job.argv))
@@ -273,8 +682,11 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
     }
     const files = syncOut(py, req.cwd)
     post(
-      { type: 'done', id, code, files },
-      Object.values(files).map((data) => data.buffer as ArrayBuffer)
+      { type: 'done', id, code, files, sitePackages },
+      [
+        ...Object.values(files),
+        ...Object.values(sitePackages ?? {})
+      ].map((data) => data.buffer as ArrayBuffer)
     )
   } catch (e) {
     post({ type: 'error', id, message: e instanceof Error ? e.message : String(e) })

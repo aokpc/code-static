@@ -1,5 +1,13 @@
 // メインスレッド（tools.ts）と各Worker（clang / wasm / python）の共通プロトコル。
 
+/**
+ * pipのインストール先（ZenFS上、永続化される）。
+ * Python実行時はPyodide FSの同じパスへ同期してsys.pathに載せ、
+ * basedpyrightにも同じパスを見せる。
+ */
+export const SITE_PACKAGES_DIR =
+  '/home/user/.local/lib/python3.14/site-packages'
+
 /** cwd配下のファイル群。キーはcwdからの相対パス。 */
 export type FileTree = Record<string, Uint8Array>
 
@@ -21,11 +29,24 @@ export interface ToolRequest {
   stdinIsTty: boolean
   /** Python割り込みバッファ（Ctrl+CでSIGINT=2を書く） */
   interruptSab?: SharedArrayBuffer
+  /**
+   * site-packages配下のファイル群（キーは相対パス）。
+   * Worker再生成後やpip更新後の初回だけ送り、Worker側で置き換える。
+   * undefinedならWorker内の現状を維持する。
+   */
+  sitePackages?: FileTree
 }
 
 export type ToolResponse =
   | { type: 'stdout'; id: number; data: Uint8Array }
   | { type: 'stderr'; id: number; data: Uint8Array }
   | { type: 'progress'; id: number; message: string }
-  | { type: 'done'; id: number; code: number; files?: FileTree }
+  | {
+      type: 'done'
+      id: number
+      code: number
+      files?: FileTree
+      /** pip install/uninstall後のsite-packages全体（永続化用） */
+      sitePackages?: FileTree
+    }
   | { type: 'error'; id: number; message: string }

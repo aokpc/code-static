@@ -692,6 +692,13 @@ export async function writeBytes(path: string, data: Uint8Array): Promise<void> 
   notifyChange(path, exists ? FileChangeType.UPDATED : FileChangeType.ADDED)
 }
 
+/** ファイル削除（pip uninstallの書き戻し用）。無ければ何もしない。 */
+export async function deletePath(path: string): Promise<void> {
+  if (!(await pathExists(path))) return
+  await pfs.rm(path, { force: true })
+  notifyChange(path, FileChangeType.DELETED)
+}
+
 /** テスト・デバッグ用にZenFSのpromises APIを公開する。 */
 export const zenfsPromises = pfs
 

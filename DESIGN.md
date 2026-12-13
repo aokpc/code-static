@@ -416,3 +416,33 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   .git等も含めてすべてコピーし、空ディレクトリはwebkitdirectoryの
   仕様で取得できないため作られない。書き込みはwriteBytes経由で
   /workspace・/home・/mnt配下のいずれでも動き、変更イベントも発火する。
+
+## pip永続化・bash/sh【2026-12-14】
+
+- pipはmicropip強化方式（本物のpipはsubprocess/ソケット前提で
+  Pyodide上では動かない）。シェルに pip / pip3 コマンドを追加し、
+  install（-r requirements.txt、--no-deps、-U）/ uninstall / list /
+  freeze / show に対応。python -m pip も同じ経路。
+- 永続化: micropipは既定site-packagesへ入れるため、インストール前後の
+  差分ファイルをZenFSの ~/.local/lib/python3.14/site-packages へ
+  コピーし、Worker再生成後・再訪時はそこからPyodide FSの同じパスへ
+  同期してsys.pathに載せる（同期は世代+バージョン管理で初回のみ全体転送）。
+  uninstallはRECORDベースで永続側と既定側の両方から削除し、
+  import済みモジュールもsys.modulesから捨てる。
+  アップグレード時は同名旧版を先に消して残骸を防ぐ。
+  入るのはpure Python wheelとPyodide公式パッケージのみで、
+  manylinux wheelしかないものは理由を表示して失敗する。
+  wheel（files.pythonhosted.org）はSWツールチェーンキャッシュ対象に
+  追加し、PyPIのJSON APIはキャッシュしない（解決が古くならないため）。
+- basedpyright連携: 永続site-packagesの.py/.pyi（.pyi優先、上限
+  3000ファイル/24MB）を初期投入ファイルに混ぜ、extraPathsにも追加する。
+  site-packages配下の変更は疑似didOpenせず、作成/削除で再起動して
+  初期投入し直す（件数が多いため）。
+- bash / sh コマンド: 既存シェルエンジンをサブシェルとして実行する
+  （状態コピー、終了後破棄。cd/export/aliasは呼び出し元へ漏れない。
+  sourceは従来通り現在のシェルに効く）。script.sh実行、-c、-e、
+  パイプ入力（echo '...' | bash、cat script.sh | sh）、位置パラメータ
+  $0/$1..$9/$@/$*/$#/${...}、exit組み込みと終了コード伝播に対応。
+  制約: 1行ずつ実行するエンジンのため、if/for等の複数行構文や
+  関数定義は未対応（従来のシェル自体の制約と同じ）。
+  あわせてリダイレクトの 2>&1 / 1>&2 / &> / &>> に対応した。

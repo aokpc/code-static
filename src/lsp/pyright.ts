@@ -9,11 +9,58 @@
 import * as vscode from 'vscode'
 import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, workspaceRoots } from './files'
+import { SITE_PACKAGES_DIR } from '../tool-protocol'
+import { zenfsPromises } from '../vfs'
 
 const PYRIGHT_WORKER_URL =
   'https://cdn.jsdelivr.net/npm/browser-basedpyright@1.40.2/dist/pyright.worker.js'
 
 export const PYRIGHT_EXTENSIONS = ['.py', '.pyi']
+
+const MAX_SITE_PACKAGES_FILES = 3000
+const MAX_SITE_PACKAGES_BYTES = 24 * 1024 * 1024
+
+/**
+ * pipで入れたパッケージ（永続site-packages）の.py/.pyiを集める。
+ * basedpyrightの仮想FSへ初期投入し、import解決・補完に使う。
+ * ファイル数が多い場合は.pyiを優先して上限で打ち切る。
+ */
+async function collectSitePackagesFiles(): Promise<Record<string, string>> {
+  const decoder = new TextDecoder()
+  const candidates: string[] = []
+  const walk = async (dir: string): Promise<void> => {
+    let entries
+    try {
+      entries = await zenfsPromises.readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (entry.name === '__pycache__') continue
+      const path = `${dir}/${entry.name}`
+      if (entry.isDirectory()) await walk(path)
+      else if (/\.(py|pyi)$/i.test(entry.name)) candidates.push(path)
+    }
+  }
+  await walk(SITE_PACKAGES_DIR)
+  candidates.sort((a, b) => {
+    const rank = (path: string) => (path.endsWith('.pyi') ? 0 : 1)
+    return rank(a) - rank(b) || a.localeCompare(b)
+  })
+  const files: Record<string, string> = {}
+  let total = 0
+  for (const path of candidates.slice(0, MAX_SITE_PACKAGES_FILES)) {
+    try {
+      const data = await zenfsPromises.readFile(path)
+      total += data.length
+      if (total > MAX_SITE_PACKAGES_BYTES) break
+      files[path] = decoder.decode(data)
+    } catch {
+      // 読めないファイルは飛ばす
+    }
+  }
+  return files
+}
 
 async function fetchWorkerText(
   onProgress: (message: string) => void
@@ -56,6 +103,7 @@ async function startPyright(
     'pyrightconfig.json',
     'pyproject.toml'
   ])
+  Object.assign(files, await collectSitePackagesFiles())
 
   onProgress('Pyright: ダウンロード中…（初回のみ約3MB）')
   const workerText = await fetchWorkerText(onProgress)
@@ -125,7 +173,7 @@ async function startPyright(
         autoImportCompletions: true,
         diagnosticMode: 'openFilesOnly',
         // ワークスペースルート直下のモジュールもimportできるようにする
-        extraPaths: workspaceRoots()
+        extraPaths: [...workspaceRoots(), SITE_PACKAGES_DIR]
       }
       // sectionが 'python' でも 'python.analysis' でも読める形で返す
       return { analysis, ...analysis }

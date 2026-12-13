@@ -2,8 +2,13 @@
 // 各ツールは専用Workerで動き、stdinはSABチャネルでターミナルとつながる。
 import type { ExternalContext } from './shell'
 import { StdinWriter, stdinChannelSupported } from './stdin-channel'
-import type { FileTree, ToolRequest, ToolResponse } from './tool-protocol'
-import { writeBytes, zenfsPromises } from './vfs'
+import {
+  SITE_PACKAGES_DIR,
+  type FileTree,
+  type ToolRequest,
+  type ToolResponse
+} from './tool-protocol'
+import { deletePath, writeBytes, zenfsPromises } from './vfs'
 
 import ClangWorker from './workers/clang.worker?worker'
 import PythonWorker from './workers/python.worker?worker'
@@ -21,7 +26,11 @@ class Interrupted extends Error {
 }
 
 interface Pending {
-  resolve: (result: { code: number; files?: FileTree }) => void
+  resolve: (result: {
+    code: number
+    files?: FileTree
+    sitePackages?: FileTree
+  }) => void
   reject: (e: Error) => void
   onStdout: (data: Uint8Array) => void
   onStderr: (data: Uint8Array) => void
@@ -31,13 +40,21 @@ interface Pending {
 /** Workerを1つ保持し、リクエストを直列に処理する。terminateで割り込みできる。 */
 class ToolWorker {
   private worker: Worker | null = null
+  /** Worker再生成のたびに増える（site-packages再同期の判定用）。 */
+  generation = 0
   private nextId = 1
   private pending = new Map<number, Pending>()
 
   constructor(private create: () => Worker) {}
 
+  /** 次回callで使われるgeneration（未生成なら生成後の値）。 */
+  peekGeneration(): number {
+    return this.generation + (this.worker == null ? 1 : 0)
+  }
+
   private ensure(): Worker {
     if (this.worker == null) {
+      this.generation++
       this.worker = this.create()
       this.worker.onmessage = (event: MessageEvent<ToolResponse>) => {
         const msg = event.data
@@ -55,7 +72,11 @@ class ToolWorker {
             break
           case 'done':
             this.pending.delete(msg.id)
-            pending.resolve({ code: msg.code, files: msg.files })
+            pending.resolve({
+              code: msg.code,
+              files: msg.files,
+              sitePackages: msg.sitePackages
+            })
             break
           case 'error':
             this.pending.delete(msg.id)
@@ -76,7 +97,7 @@ class ToolWorker {
   call(
     request: Omit<ToolRequest, 'type' | 'id'>,
     handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress'>
-  ): Promise<{ code: number; files?: FileTree }> {
+  ): Promise<{ code: number; files?: FileTree; sitePackages?: FileTree }> {
     const worker = this.ensure()
     const id = this.nextId++
     return new Promise((resolve, reject) => {
@@ -161,6 +182,77 @@ async function writeBackTree(
   }
 }
 
+// --- pip永続site-packagesの同期 ---
+
+const MAX_SITE_PACKAGES_FILES = 20000
+const MAX_SITE_PACKAGES_BYTES = 512 * 1024 * 1024
+
+/** ZenFS上のsite-packages全体を集める（無ければ空）。 */
+async function collectSitePackages(): Promise<FileTree> {
+  const out: FileTree = {}
+  let total = 0
+  let count = 0
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    let entries
+    try {
+      entries = await zenfsPromises.readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (entry.name === '__pycache__') continue
+      const path = `${dir}/${entry.name}`
+      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+      if (entry.isDirectory()) {
+        await walk(path, rel)
+      } else if (entry.isFile()) {
+        if (++count > MAX_SITE_PACKAGES_FILES) {
+          throw new Error(
+            `site-packagesのファイル数が上限（${MAX_SITE_PACKAGES_FILES}）を超えています`
+          )
+        }
+        const data = new Uint8Array(await zenfsPromises.readFile(path))
+        total += data.length
+        if (total > MAX_SITE_PACKAGES_BYTES) {
+          throw new Error('site-packagesの合計サイズが上限を超えています')
+        }
+        out[rel] = data
+      }
+    }
+  }
+  await walk(SITE_PACKAGES_DIR, '')
+  return out
+}
+
+/** pip install/uninstall後のsite-packagesをZenFSへ反映する（削除含む）。 */
+async function writeBackSitePackages(
+  before: FileTree,
+  after: FileTree | undefined
+): Promise<void> {
+  if (after == null) return
+  for (const rel of Object.keys(before)) {
+    if (!(rel in after)) await deletePath(`${SITE_PACKAGES_DIR}/${rel}`)
+  }
+  for (const [rel, data] of Object.entries(after)) {
+    const prev = before[rel]
+    if (
+      prev != null &&
+      prev.length === data.length &&
+      prev.every((byte, i) => byte === data[i])
+    ) {
+      continue
+    }
+    await writeBytes(`${SITE_PACKAGES_DIR}/${rel}`, data)
+  }
+}
+
+/**
+ * Workerへsite-packagesを同期済みの状態。
+ * Worker再生成時と、pipで内容が変わった直後だけ全体を送り直す。
+ */
+let syncedSitePackages: { generation: number; version: number } | null = null
+let sitePackagesVersion = 0
+
 // --- 共通の実行ブリッジ ---
 
 interface RunOptions {
@@ -177,7 +269,9 @@ interface RunOptions {
  * Workerを1回実行し、stdout/stderr/stdinをターミナル（またはパイプ）とつなぐ。
  * 割り込み時は130を返す。
  */
-async function runTool(options: RunOptions): Promise<{ code: number; files?: FileTree }> {
+async function runTool(
+  options: RunOptions
+): Promise<{ code: number; files?: FileTree; sitePackages?: FileTree }> {
   const { ctx } = options
   const stdoutDecoder = new TextDecoder()
   const stderrDecoder = new TextDecoder()
@@ -311,6 +405,15 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
 
 async function runPython(ctx: ExternalContext): Promise<number> {
   const files = await collectTree(ctx.cwd)
+  // site-packagesはWorker再生成後・pip更新後の初回だけ全体を同期する
+  const generation = pythonWorker.peekGeneration()
+  const needSiteSync =
+    syncedSitePackages == null ||
+    syncedSitePackages.generation !== generation ||
+    syncedSitePackages.version !== sitePackagesVersion
+  const sitePackagesBefore = needSiteSync
+    ? await collectSitePackages()
+    : null
   const interruptSab = stdinChannelSupported() ? new SharedArrayBuffer(4) : undefined
   const interruptView = interruptSab != null ? new Int32Array(interruptSab) : null
   const isRepl = ctx.args.length === 0
@@ -325,7 +428,8 @@ async function runPython(ctx: ExternalContext): Promise<number> {
       args: ctx.args,
       cwd: ctx.cwd,
       env: ctx.env,
-      files
+      files,
+      sitePackages: sitePackagesBefore ?? undefined
     },
     onInterrupt: (stdin) => {
       interruptCount++
@@ -347,7 +451,21 @@ async function runPython(ctx: ExternalContext): Promise<number> {
   })
   finished = true
   await writeBackTree(ctx.cwd, files, result.files)
+  if (result.sitePackages != null) {
+    // pip install/uninstall: 永続化して、次回は再同期不要にする
+    const before = sitePackagesBefore ?? (await collectSitePackages())
+    await writeBackSitePackages(before, result.sitePackages)
+    sitePackagesVersion++
+    syncedSitePackages = { generation, version: sitePackagesVersion }
+  } else if (sitePackagesBefore != null) {
+    syncedSitePackages = { generation, version: sitePackagesVersion }
+  }
   return result.code
+}
+
+/** pip / pip3 コマンド（python -m pip へ委譲）。 */
+async function runPip(ctx: ExternalContext): Promise<number> {
+  return runPython({ ...ctx, command: 'python', args: ['-m', 'pip', ...ctx.args] })
 }
 
 /**
@@ -357,6 +475,7 @@ async function runPython(ctx: ExternalContext): Promise<number> {
 export const clangCommandHandler = (ctx: ExternalContext) => runClang(ctx)
 export const wasmCommandHandler = (ctx: ExternalContext) => runWasm(ctx)
 export const pythonCommandHandler = (ctx: ExternalContext) => runPython(ctx)
+export const pipCommandHandler = (ctx: ExternalContext) => runPip(ctx)
 
 export function terminateClangWorkers(): void {
   clangWorker.terminate()
