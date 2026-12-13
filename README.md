@@ -95,6 +95,19 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   maintainer scriptは実行しない。依存不足は警告＋リンク表示。
   対話型TUI（nanoの編集画面等）のtermios/winsizeは未対応で、
   `--version`等の非対話実行が中心
+- 共同編集（Yjs + y-webrtc）: コマンド「Browser IDE: 共同編集を開始 / 参加」
+  でルーム名（＋任意パスワード）を指定すると、ワークスペースのファイル群を
+  相手とリアルタイム同期する。テキストは文字単位、バイナリは256KBまで
+  スナップショット、大容量ファイルと.git/node_modulesは除外。
+  作成・削除、相手のカーソル位置表示、チャット（参加者一覧付きパネル、
+  新着通知）に対応。招待リンク（`#collab=<ルーム>&pwd=<パスワード>`）を
+  開くと参加を提案する。シグナリングはy-webrtc既定の公開サーバ
+  （設定 `browser-ide.collab.signalingUrls` で差し替え可能）、
+  データはWebRTC P2Pで直接やり取りする。
+  **セキュリティ注意: ルーム名（とパスワード）を知る者は誰でも
+  読み書きできる。公開シグナリングサーバ経由で接続するため、
+  秘密情報を含むフォルダを共有しないこと。参加時は同名ファイルが
+  相手側の内容で上書きされる**
 - Python実行: `python main.py` / `python -c '...'` / `python -m module` /
   `python`（REPL）。Pyodide 314.0.8 を専用WorkerでCDNから遅延ロード。
   input()対話、traceback、終了コード、実行前後のcwd配下FS同期に対応。

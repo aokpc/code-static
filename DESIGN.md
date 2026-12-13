@@ -102,6 +102,24 @@ xterm.js + 自作シェル。プロセスは存在しないので
   試み、失敗時はpackages.debian.orgリンク＋手動案内（公式ミラーは
   ACAOなしで現状取得不可。設定browser-ide.apt.mirrorUrlで差し替え可能）。
   maintainer script不実行、amd64/all以外は拒否、依存不足は警告＋リンク
+- 共同編集（Yjs + y-webrtc）: 内蔵拡張browser-ide.collab、yjs/y-webrtcは
+  開始時に遅延ロード（チャンク約110KB）。同期モデルはY.Doc内の
+  files: Y.Map<path, Y.Text>（テキスト512KBまで、文字単位）、
+  binary: Y.Map<path, base64>（256KBまでスナップショット）、
+  chat: Y.Array。作成・削除はMapの増減、リネームは削除＋作成として伝わる。
+  ローカル変更はonVfsChange（300msデバウンス）と
+  onDidChangeTextDocument（未保存編集）からY.Textへ差分適用、
+  リモート変更は開いているドキュメントへWorkspaceEdit、無ければ
+  ZenFSへ書き込み。applyingRemoteガード＋内容一致チェックでループ防止。
+  空Y.Textを先に公開すると相手が空ファイルで上書きするため内容入りで
+  一度に登録する。awarenessで参加者・カーソル（装飾表示）。
+  シグナリングはy-webrtc既定の公開サーバ、設定
+  browser-ide.collab.signalingUrlsで差し替え可能。招待リンクは
+  #collab=<ルーム>&pwd=<パスワード>。ルーム名を知る者は誰でも
+  読み書きできるため秘密情報の共有は禁止（README明記）。
+  VM内はUDP遮断でICEが成立せず、実WebRTC接続は未検証
+  （同一ブラウザ2タブのBroadcastChannel経由で編集・チャット・
+  参加者表示・停止を検証）
 - python / python3 … Pyodide Worker。スクリプト実行とREPL。
   Ctrl+Cは割り込みバッファ + 猶予後Worker再生成（Phase 3）
 - git … isomorphic-git（下記）

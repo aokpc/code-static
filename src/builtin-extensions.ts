@@ -662,6 +662,86 @@ const workspaceExtension: BuiltinExtension = {
   }
 }
 
+const collabExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'collab',
+    displayName: 'Browser IDE 共同編集 (Yjs)',
+    description:
+      'y-webrtcによる共同編集（ワークスペース共有、チャット、参加者表示）',
+    contributes: {
+      commands: [
+        {
+          command: 'browser-ide.collab.start',
+          title: 'Browser IDE: 共同編集を開始 / 参加'
+        },
+        {
+          command: 'browser-ide.collab.stop',
+          title: 'Browser IDE: 共同編集を停止'
+        },
+        {
+          command: 'browser-ide.collab.chat',
+          title: 'Browser IDE: 共同編集チャットを開く'
+        },
+        {
+          command: 'browser-ide.collab.copyInvite',
+          title: 'Browser IDE: 共同編集の招待リンクをコピー'
+        },
+        { command: 'browser-ide.collab.menu', title: 'Browser IDE: 共同編集メニュー' }
+      ],
+      configuration: {
+        title: 'Browser IDE 共同編集',
+        properties: {
+          'browser-ide.collab.name': {
+            type: 'string',
+            default: '',
+            description: '共同編集での表示名（空欄ならguest-xxxx）'
+          },
+          'browser-ide.collab.signalingUrls': {
+            type: 'array',
+            items: { type: 'string' },
+            default: [],
+            description:
+              'y-webrtcシグナリングサーバURL一覧（空欄ならy-webrtc既定の公開サーバ）'
+          }
+        }
+      }
+    }
+  }),
+  activate: (api) => {
+    // yjs / y-webrtcは開始時に遅延ロードする
+    const load = () => import('./collab')
+    void load().then((collab) => collab.checkInviteHash())
+    return [
+      api.commands.registerCommand(
+        'browser-ide.collab.start',
+        async (options?: { room?: string; password?: string; name?: string }) =>
+          (await load()).startCollab(options ?? {})
+      ),
+      api.commands.registerCommand('browser-ide.collab.stop', async () =>
+        (await load()).stopCollab()
+      ),
+      api.commands.registerCommand('browser-ide.collab.chat', async () =>
+        (await load()).openChatPanel()
+      ),
+      api.commands.registerCommand('browser-ide.collab.copyInvite', async () =>
+        (await load()).copyInviteLink()
+      ),
+      api.commands.registerCommand('browser-ide.collab.menu', async () =>
+        (await load()).collabMenu()
+      ),
+      api.commands.registerCommand(
+        'browser-ide.collab.sendChat',
+        async (text: string) => (await load()).sendChatMessage(text)
+      ),
+      {
+        dispose: () => {
+          void load().then((collab) => collab.stopCollab())
+        }
+      }
+    ]
+  }
+}
+
 const builtinExtensions: BuiltinExtension[] = [
   coreExtension,
   shellExtension,
@@ -673,7 +753,8 @@ const builtinExtensions: BuiltinExtension[] = [
   gitExtension,
   previewServerExtension,
   previewUiExtension,
-  workspaceExtension
+  workspaceExtension,
+  collabExtension
 ]
 
 interface ExtensionState {
