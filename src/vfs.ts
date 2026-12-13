@@ -83,7 +83,17 @@ function fireChanges(changes: IFileChange[]): void {
 /** 自分（エディタ保存・シェル操作）による変更。ポーリングでの二重通知を抑える。 */
 const ownWrites = new Map<string, number>()
 function markOwnWrite(path: string): void {
-  ownWrites.set(path, Date.now())
+  // ポーリング対象は/mnt配下だけ。それ以外を記録すると、
+  // マウントが無い環境では掃除されずパス数だけ増え続ける
+  if (!path.startsWith('/mnt/')) return
+  const now = Date.now()
+  ownWrites.set(path, now)
+  // ポーリングが止まっていても無制限に溜まらないよう古い分を掃除する
+  if (ownWrites.size > 4096) {
+    for (const [p, at] of ownWrites) {
+      if (now - at > POLL_INTERVAL_MS * 4) ownWrites.delete(p)
+    }
+  }
 }
 
 function parentOf(path: string): string {

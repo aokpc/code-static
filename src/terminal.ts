@@ -69,6 +69,9 @@ export function isShellEnabled(): boolean {
 const BANNER = 'browser-ide shell — help でコマンド一覧（~ は永続化されます）\r\n'
 
 /** 生成済みセッション（シェル拡張の無効化時に全て止める） */
+/** コマンド履歴の保持上限（メモリ・~/.bash_history共通）。 */
+const MAX_HISTORY_LINES = 1000
+
 const activeSessions = new Set<{ dispose(): void }>()
 
 export function disposeAllShellSessions(): void {
@@ -114,7 +117,14 @@ class ShellSession {
   private async init(): Promise<void> {
     try {
       const historyText = await shellFileSystem.read(BASH_HISTORY_PATH)
-      this.history = historyText.split('\n').filter((l) => l.trim() !== '')
+      const lines = historyText.split('\n').filter((l) => l.trim() !== '')
+      this.history = lines.slice(-MAX_HISTORY_LINES)
+      // ファイル自体も際限なく育たないよう、大きすぎたら切り詰めて書き直す
+      if (lines.length > MAX_HISTORY_LINES * 2) {
+        void shellFileSystem
+          .write(BASH_HISTORY_PATH, this.history.join('\n') + '\n', false)
+          .catch(() => {})
+      }
     } catch {
       // 履歴が無ければ空で開始
     }
@@ -527,6 +537,9 @@ class ShellSession {
     this.applyColorSetting()
     if (line.trim() !== '') {
       this.history.push(line)
+      if (this.history.length > MAX_HISTORY_LINES) {
+        this.history.splice(0, this.history.length - MAX_HISTORY_LINES)
+      }
       // ~/.bash_history へ追記して永続化する（失敗してもシェルは止めない）
       void shellFileSystem.write(BASH_HISTORY_PATH, line + '\n', true).catch(() => {})
     }

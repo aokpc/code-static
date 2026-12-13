@@ -446,3 +446,52 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   制約: 1行ずつ実行するエンジンのため、if/for等の複数行構文や
   関数定義は未対応（従来のシェル自体の制約と同じ）。
   あわせてリダイレクトの 2>&1 / 1>&2 / &> / &>> に対応した。
+
+## メモリ使用量の調査と対策【2026-12-14】
+
+- 実測（ヘッドレスChrome、CDN資産はローカル差し替え、PSS換算）:
+  起動直後（初期レイアウトでclangd/Pyright起動済み）約839MB →
+  Python/Pyright約1005MB → TS/HTML言語機能約1168MB →
+  clangコンパイル後約1317MB → Python実行後約1272MB。
+  同じ操作を2周繰り返しても1240〜1280MB帯で単調増加なし
+  （大量ターミナル出力・プレビュー・git・ファイル開閉30件も同様）。
+  リロード直後は約432MB。つまり「1GB」はリークの蓄積ではなく、
+  大型Worker常駐（clangd wasm、Pyright前後景、TS/HTMLサーバ、
+  clang、Pyodide）の正当な常駐量が大半。メインスレッドJSヒープは
+  約65MB、Pyright前後景はヒープ約64MB+backing約94MB、
+  TSサーバ対はヒープ約65MB、clangd backing約49MB等。
+- 見つけて直した保持・蓄積:
+  - clangd Worker: sysroot tar（約30MB）のsubarrayと初期ファイル群を
+    preRunクロージャが保持し続けていた → 展開後に参照を切る
+    （backing 48.9MB→20.4MBを実測確認）
+  - builtinファイル供給: sysroot tar全体をメインスレッドに常駐 →
+    索引だけ残し60秒アイドルで解放（次回はSWキャッシュから再取得）。
+    typeshed内容キャッシュは無制限 → LRU 8MB上限
+  - LSP bridge: initialize送信後もinitializationOptions
+    （Pyright初期投入ファイル群、最大数十MB）を保持 → 送信後に破棄
+  - tools: cwd/site-packagesのFileTreeを構造化クローンで送り
+    メイン側にもコピーが残っていた → transfer化し、書き戻し比較は
+    ハッシュ（長さ+FNV-1a×2）で持つ
+  - Python Worker: syncInが削除・リネーム済みファイルを掃除せず、
+    Worker FSに残り続けてsyncOutで復活していた → 前回投入分との
+    差分で削除する
+  - vfs ownWrites: /mntマウントが無いと掃除されずパス数だけ増えた
+    → /mnt配下のみ記録+上限掃除
+  - シェル履歴: 無制限 → メモリ・~/.bash_historyとも1000行上限
+    （ファイルは2000行超で切り詰め）。scrollback既定1000行を明示
+  - プレビュー: 別オリジンホストの隠しiframeが配信停止後も残った
+    → そのホストのセッションが無くなったらiframeごと片付ける
+- アイドル時Worker停止（設定 browser-ide.memory.idleShutdownMinutes、
+  既定10分、0で無効）: clang/wasm/python実行Workerは最終実行から、
+  clangd/Pyrightは対象タブが無い状態から、それぞれ設定時間で停止。
+  引き換えは再初期化コスト（SWキャッシュ命中でも数秒、LSPは診断
+  再計算、Pythonはimport済みモジュール喪失）。実測（3秒設定で検証）:
+  全Worker常駐1144MB → アイドル停止後467MB（-677MB、target 22→8）、
+  その後のPython再実行・Pyright再起動も正常動作を確認（679MB）。
+  LSPの「開いている」判定はtextDocumentsではなくタブで行う
+  （閉じたタブのモデルが残り、停止が発火しないため）。
+- 残る常駐: workbench本体+拡張ホスト+editor/textmate Worker、
+  開いている対象ファイルのLSP、TS/HTML/CSS言語サーバ
+  （VSCode拡張側のWorkerで、こちらからは止められない）、
+  SWキャッシュ（ディスク、RAMではない）。全部開いたまま使う場合は
+  1.2GB前後が目安で、これは仕様としてREADMEに明記した。

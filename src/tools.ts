@@ -99,15 +99,72 @@ class ToolWorker {
     handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress'>
   ): Promise<{ code: number; files?: FileTree; sitePackages?: FileTree }> {
     const worker = this.ensure()
+    this.clearIdleTimer()
     const id = this.nextId++
+    // ファイル群のバッファはtransferしてメイン側のコピーを残さない
+    // （構造化クローンだとcwd全体が両側に残る）。書き戻し比較は
+    // 呼び出し側がハッシュで持つ
+    const transfer = new Set<ArrayBuffer>()
+    for (const tree of [request.files, request.sitePackages]) {
+      if (tree == null) continue
+      for (const data of Object.values(tree)) {
+        if (data.buffer instanceof ArrayBuffer) transfer.add(data.buffer)
+      }
+    }
+    if (request.wasm?.buffer instanceof ArrayBuffer) {
+      transfer.add(request.wasm.buffer)
+    }
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, ...handlers })
-      worker.postMessage({ type: 'run', id, ...request } satisfies ToolRequest)
+      this.pending.set(id, {
+        resolve: (result) => {
+          this.scheduleIdleShutdown()
+          resolve(result)
+        },
+        reject: (error) => {
+          this.scheduleIdleShutdown()
+          reject(error)
+        },
+        ...handlers
+      })
+      worker.postMessage({ type: 'run', id, ...request } satisfies ToolRequest, [
+        ...transfer
+      ])
     })
+  }
+
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** 設定変更時にアイドルタイマーを張り直す。 */
+  refreshIdleTimer(): void {
+    this.scheduleIdleShutdown()
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer != null) clearTimeout(this.idleTimer)
+    this.idleTimer = null
+  }
+
+  /**
+   * アイドルが続いたらWorkerを落として常駐メモリ（clang/Pyodideの
+   * wasmメモリ等）を解放する。次回実行で再生成される（資産はSW
+   * キャッシュから読むため再ダウンロードは無いが、初期化は数秒かかる。
+   * Pythonのimport済みモジュール・REPL変数は失われる）。
+   * 実行中（pending有り）は落とさない。
+   */
+  private scheduleIdleShutdown(): void {
+    this.clearIdleTimer()
+    if (idleShutdownMs <= 0 || this.worker == null || this.pending.size > 0) {
+      return
+    }
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (this.pending.size === 0) this.terminate()
+    }, idleShutdownMs)
   }
 
   /** Ctrl+C: Workerごと落とす。次回呼び出しで再生成される。 */
   terminate(): void {
+    this.clearIdleTimer()
     this.worker?.terminate()
     this.worker = null
     for (const pending of this.pending.values()) pending.reject(new Interrupted())
@@ -118,6 +175,16 @@ class ToolWorker {
 const clangWorker = new ToolWorker(() => new ClangWorker())
 const wasmWorker = new ToolWorker(() => new WasmWorker())
 const pythonWorker = new ToolWorker(() => new PythonWorker())
+
+/** アイドル時Worker停止までの時間（ms）。0以下で無効。設定から反映される。 */
+let idleShutdownMs = 10 * 60_000
+
+export function setIdleShutdownMinutes(minutes: number): void {
+  idleShutdownMs = minutes > 0 ? minutes * 60_000 : 0
+  for (const worker of [clangWorker, wasmWorker, pythonWorker]) {
+    worker.refreshIdleTimer()
+  }
+}
 
 // --- ファイルツリーの収集と書き戻し ---
 
@@ -161,23 +228,40 @@ async function collectTree(cwd: string): Promise<FileTree> {
   return out
 }
 
-/** 実行前ツリーと比較して、新規・変更ファイルだけZenFSへ書き戻す。 */
+/**
+ * 実行前ツリーのダイジェスト（相対パス -> "長さ:ハッシュ"）。
+ * ファイル群はWorkerへtransferしてしまうため、書き戻し比較用に
+ * 本体ではなくハッシュだけをメイン側に残す。
+ */
+type TreeDigest = Map<string, string>
+
+function digestBytes(data: Uint8Array): string {
+  // FNV-1a 32bit x2（種違い）。変更検出用途で衝突は実質無視できる
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  for (let i = 0; i < data.length; i++) {
+    h1 = Math.imul(h1 ^ data[i], 0x01000193)
+    h2 = Math.imul(h2 ^ data[i], 0x811c9dc5)
+  }
+  return `${data.length}:${h1 >>> 0}:${h2 >>> 0}`
+}
+
+function digestTree(tree: FileTree): TreeDigest {
+  const out: TreeDigest = new Map()
+  for (const [rel, data] of Object.entries(tree)) out.set(rel, digestBytes(data))
+  return out
+}
+
+/** 実行前ダイジェストと比較して、新規・変更ファイルだけZenFSへ書き戻す。 */
 async function writeBackTree(
   cwd: string,
-  before: FileTree,
+  before: TreeDigest,
   after: FileTree | undefined
 ): Promise<void> {
   if (after == null) return
   for (const [rel, data] of Object.entries(after)) {
     if (rel.split('/').some((part) => EXCLUDE_DIRS.has(part))) continue
-    const prev = before[rel]
-    if (
-      prev != null &&
-      prev.length === data.length &&
-      prev.every((byte, i) => byte === data[i])
-    ) {
-      continue
-    }
+    if (before.get(rel) === digestBytes(data)) continue
     await writeBytes(`${cwd}/${rel}`, data)
   }
 }
@@ -226,22 +310,15 @@ async function collectSitePackages(): Promise<FileTree> {
 
 /** pip install/uninstall後のsite-packagesをZenFSへ反映する（削除含む）。 */
 async function writeBackSitePackages(
-  before: FileTree,
+  before: TreeDigest,
   after: FileTree | undefined
 ): Promise<void> {
   if (after == null) return
-  for (const rel of Object.keys(before)) {
+  for (const rel of before.keys()) {
     if (!(rel in after)) await deletePath(`${SITE_PACKAGES_DIR}/${rel}`)
   }
   for (const [rel, data] of Object.entries(after)) {
-    const prev = before[rel]
-    if (
-      prev != null &&
-      prev.length === data.length &&
-      prev.every((byte, i) => byte === data[i])
-    ) {
-      continue
-    }
+    if (before.get(rel) === digestBytes(data)) continue
     await writeBytes(`${SITE_PACKAGES_DIR}/${rel}`, data)
   }
 }
@@ -349,6 +426,7 @@ async function runTool(
 
 async function runClang(ctx: ExternalContext): Promise<number> {
   const files = await collectTree(ctx.cwd)
+  const before = digestTree(files)
   const result = await runTool({
     worker: clangWorker,
     ctx,
@@ -359,7 +437,7 @@ async function runClang(ctx: ExternalContext): Promise<number> {
       files
     }
   })
-  await writeBackTree(ctx.cwd, files, result.files)
+  await writeBackTree(ctx.cwd, before, result.files)
   return result.code
 }
 
@@ -388,6 +466,7 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
   // 実行ファイル自体はpreopenに含めない（書き戻しで壊さないため）
   const rel = path.startsWith(`${ctx.cwd}/`) ? path.slice(ctx.cwd.length + 1) : null
   if (rel != null) delete files[rel]
+  const before = digestTree(files)
   const result = await runTool({
     worker: wasmWorker,
     ctx,
@@ -399,12 +478,13 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
       wasm
     }
   })
-  await writeBackTree(ctx.cwd, files, result.files)
+  await writeBackTree(ctx.cwd, before, result.files)
   return result.code
 }
 
 async function runPython(ctx: ExternalContext): Promise<number> {
   const files = await collectTree(ctx.cwd)
+  const before = digestTree(files)
   // site-packagesはWorker再生成後・pip更新後の初回だけ全体を同期する
   const generation = pythonWorker.peekGeneration()
   const needSiteSync =
@@ -414,6 +494,8 @@ async function runPython(ctx: ExternalContext): Promise<number> {
   const sitePackagesBefore = needSiteSync
     ? await collectSitePackages()
     : null
+  const sitePackagesDigest =
+    sitePackagesBefore != null ? digestTree(sitePackagesBefore) : null
   const interruptSab = stdinChannelSupported() ? new SharedArrayBuffer(4) : undefined
   const interruptView = interruptSab != null ? new Int32Array(interruptSab) : null
   const isRepl = ctx.args.length === 0
@@ -450,11 +532,12 @@ async function runPython(ctx: ExternalContext): Promise<number> {
     }
   })
   finished = true
-  await writeBackTree(ctx.cwd, files, result.files)
+  await writeBackTree(ctx.cwd, before, result.files)
   if (result.sitePackages != null) {
     // pip install/uninstall: 永続化して、次回は再同期不要にする
-    const before = sitePackagesBefore ?? (await collectSitePackages())
-    await writeBackSitePackages(before, result.sitePackages)
+    const digest =
+      sitePackagesDigest ?? digestTree(await collectSitePackages())
+    await writeBackSitePackages(digest, result.sitePackages)
     sitePackagesVersion++
     syncedSitePackages = { generation, version: sitePackagesVersion }
   } else if (sitePackagesBefore != null) {

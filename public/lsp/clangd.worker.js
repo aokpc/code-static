@@ -144,6 +144,11 @@ async function init(msg) {
         for (const [path, content] of Object.entries(msg.files || {})) {
           writeFile(m.FS, path, content)
         }
+        // tar全体（約30MB）を指すsubarrayと初期ファイル群を解放する。
+        // preRunクロージャがmoduleRef経由で保持し続けるため明示的に切る
+        headerFiles.length = 0
+        msg.files = null
+        mod.preRun = []
       }
     ]
   }

@@ -43,9 +43,24 @@ interface TarEntry {
 }
 
 interface SysrootIndex {
-  data: Uint8Array
+  /**
+   * tar全体（約30MB）。索引だけ残してアイドル時に解放し、
+   * 次回読み取りでSWキャッシュから再取得する（常駐させない）。
+   */
+  data: Uint8Array | null
   files: Map<string, TarEntry> // 'include/...' -> entry
   dirs: Set<string> // 'include/...'（末尾スラッシュなし）
+}
+
+const SYSROOT_IDLE_RELEASE_MS = 60_000
+let sysrootReleaseTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleSysrootRelease(index: SysrootIndex): void {
+  if (sysrootReleaseTimer != null) clearTimeout(sysrootReleaseTimer)
+  sysrootReleaseTimer = setTimeout(() => {
+    sysrootReleaseTimer = null
+    index.data = null
+  }, SYSROOT_IDLE_RELEASE_MS)
 }
 
 let sysrootPromise: Promise<SysrootIndex> | null = null
@@ -110,19 +125,32 @@ function parseTar(data: Uint8Array): SysrootIndex {
   return { data, files, dirs }
 }
 
+async function fetchSysrootTar(): Promise<Uint8Array> {
+  const response = await fetch(SYSROOT_TAR_URL)
+  if (!response.ok) {
+    throw new Error(`sysrootヘッダの取得に失敗: ${response.status}`)
+  }
+  return new Uint8Array(await response.arrayBuffer())
+}
+
 async function loadSysroot(): Promise<SysrootIndex> {
   sysrootPromise ??= (async () => {
-    const response = await fetch(SYSROOT_TAR_URL)
-    if (!response.ok) {
-      throw new Error(`sysrootヘッダの取得に失敗: ${response.status}`)
-    }
-    return parseTar(new Uint8Array(await response.arrayBuffer()))
+    const index = parseTar(await fetchSysrootTar())
+    scheduleSysrootRelease(index)
+    return index
   })().catch((error) => {
     // 失敗時は次回アクセスで再試行できるようにする
     sysrootPromise = null
     throw error
   })
   return sysrootPromise
+}
+
+/** tar本体が解放済みなら再取得する（SWキャッシュ命中でネットワークは使わない）。 */
+async function sysrootData(index: SysrootIndex): Promise<Uint8Array> {
+  index.data ??= await fetchSysrootTar()
+  scheduleSysrootRelease(index)
+  return index.data
 }
 
 /** /sysroot/... -> tar内パス（include/...）。対象外はnull。 */
@@ -140,7 +168,36 @@ interface TypeshedIndex {
 }
 
 let typeshedPromise: Promise<TypeshedIndex> | null = null
+/** 開いたスタブの内容キャッシュ（LRU、上限つき。無制限に溜めない）。 */
 const typeshedContentCache = new Map<string, Uint8Array>()
+let typeshedContentBytes = 0
+const MAX_TYPESHD_CACHE_BYTES = 8 * 1024 * 1024
+
+function typeshedCacheGet(rel: string): Uint8Array | undefined {
+  const cached = typeshedContentCache.get(rel)
+  if (cached != null) {
+    // LRU: 最近使ったものを末尾へ
+    typeshedContentCache.delete(rel)
+    typeshedContentCache.set(rel, cached)
+  }
+  return cached
+}
+
+function typeshedCacheSet(rel: string, data: Uint8Array): void {
+  const existing = typeshedContentCache.get(rel)
+  if (existing != null) typeshedContentBytes -= existing.length
+  typeshedContentCache.delete(rel)
+  typeshedContentCache.set(rel, data)
+  typeshedContentBytes += data.length
+  while (
+    typeshedContentBytes > MAX_TYPESHD_CACHE_BYTES &&
+    typeshedContentCache.size > 1
+  ) {
+    const oldest = typeshedContentCache.keys().next().value as string
+    typeshedContentBytes -= typeshedContentCache.get(oldest)?.length ?? 0
+    typeshedContentCache.delete(oldest)
+  }
+}
 
 async function loadTypeshedIndex(): Promise<TypeshedIndex> {
   typeshedPromise ??= (async () => {
@@ -259,16 +316,17 @@ export async function readBuiltinFile(path: string): Promise<Uint8Array> {
     const index = await loadSysroot()
     const file = index.files.get(tarPath)
     if (file == null) throw notFound(path)
-    return index.data.slice(file.offset, file.offset + file.size)
+    const data = await sysrootData(index)
+    return data.slice(file.offset, file.offset + file.size)
   }
   const rel = typeshedRelPath(path)
   if (rel != null) {
-    const cached = typeshedContentCache.get(rel)
+    const cached = typeshedCacheGet(rel)
     if (cached != null) return cached
     const response = await fetch(TYPESHD_BASE_URL + rel)
     if (!response.ok) throw notFound(path)
     const data = new Uint8Array(await response.arrayBuffer())
-    typeshedContentCache.set(rel, data)
+    typeshedCacheSet(rel, data)
     return data
   }
   throw notFound(path)

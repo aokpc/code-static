@@ -313,6 +313,12 @@ interface HostChannel {
 
 const hostChannels = new Map<string, HostChannel>()
 
+/** ホスト接続を閉じる（隠しiframeもDOMから外してレンダラを解放する）。 */
+function closeHostChannel(hostUrl: string): void {
+  hostChannels.get(hostUrl)?.iframe?.remove()
+  hostChannels.delete(hostUrl)
+}
+
 function waitControllerReady(origin: string, timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
@@ -533,7 +539,7 @@ async function startSession(
       await syncToHost(session)
     } catch (e) {
       if (!options.waitForHostMs) {
-        hostChannels.delete(session.hostUrl)
+        closeHostChannel(session.hostUrl)
         throw new PreviewHostConnectionError(session.hostUrl, e)
       }
       // ホスト側SW登録を待って再接続を繰り返す
@@ -541,7 +547,7 @@ async function startSession(
       let lastError: unknown = e
       let synced = false
       while (Date.now() < deadline) {
-        hostChannels.delete(session.hostUrl)
+        closeHostChannel(session.hostUrl)
         await new Promise((resolve) => setTimeout(resolve, 3000))
         try {
           await syncToHost(session)
@@ -552,7 +558,7 @@ async function startSession(
         }
       }
       if (!synced) {
-        hostChannels.delete(session.hostUrl)
+        closeHostChannel(session.hostUrl)
         throw new PreviewHostConnectionError(session.hostUrl, lastError)
       }
     }
@@ -574,7 +580,14 @@ async function stopSession(root: string): Promise<boolean> {
     await unregisterSameOrigin(session).catch(() => {})
   } else {
     await hostSend(session, { type: 'preview-stop', id: session.id }).catch(() => {})
+    // そのホストを使うセッションが無くなったら隠しiframeも片付ける
+    // （残すと別オリジンのレンダラが常駐し続ける）
+    const stillUsed = [...sessions.values()].some(
+      (s) => s.mode === 'host' && s.hostUrl === session.hostUrl
+    )
+    if (!stillUsed) closeHostChannel(session.hostUrl)
   }
+  session.snapshot.clear()
   fireSessionsChanged()
   return true
 }

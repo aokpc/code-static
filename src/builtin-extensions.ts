@@ -45,6 +45,7 @@ import {
   clangCommandHandler,
   pipCommandHandler,
   pythonCommandHandler,
+  setIdleShutdownMinutes,
   terminateClangWorkers,
   terminatePythonWorker,
   wasmCommandHandler
@@ -106,6 +107,13 @@ const coreExtension: BuiltinExtension = {
             default: 'ja',
             description:
               'workbenchの表示言語（ja=日本語、en=英語）。変更はリロード後に反映されます'
+          },
+          'browser-ide.memory.idleShutdownMinutes': {
+            type: 'number',
+            default: 10,
+            minimum: 0,
+            description:
+              'アイドル時に大型Worker（clang / Python実行、対象ファイルが開いていないclangd / Pyright）を停止してメモリを解放するまでの分数。0で無効。停止後の次回利用では再初期化に数秒かかり、Pythonのimport済みモジュールは失われます'
           }
         }
       }
@@ -138,6 +146,22 @@ const coreExtension: BuiltinExtension = {
         if (action === '今すぐリロード') window.location.reload()
       })
     ]
+    // アイドル時Worker停止の設定をtools側へ反映する（LSP側はlsp/index.tsが読む）
+    const applyIdleShutdown = (): void => {
+      setIdleShutdownMinutes(
+        api.workspace
+          .getConfiguration('browser-ide.memory')
+          .get<number>('idleShutdownMinutes', 10)
+      )
+    }
+    applyIdleShutdown()
+    disposables.push(
+      api.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration('browser-ide.memory')) {
+          applyIdleShutdown()
+        }
+      })
+    )
     // 旧方式（内蔵扱い）で保存済みのVSIXをユーザー拡張へ移行する。
     // 新規インストール分は標準の拡張管理に直接登録される
     void syncInstalledVsixExtensions().catch((e) =>

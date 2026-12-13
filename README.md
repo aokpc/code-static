@@ -232,6 +232,33 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 キャッシュされ、2回目以降とオフライン再訪では再ダウンロードされない。
 CDNの圧縮方式（brotli等）で実際の転送量は変わる。
 
+### メモリ使用量の目安と対策
+
+大型Worker（clangd / Pyright / TS・HTML言語サーバ / clang / Pyodide）は
+一度起動すると常駐し、wasmメモリは縮まないため、全部使うと
+Chrome全体で1GB超になる（ヘッドレスChrome実測、PSS換算:
+起動直後約0.84GB、C/Python/TS/HTMLを開いて約1.16GB、
+clangコンパイル後約1.31GB、その後繰り返し使っても単調増加はしない。
+リロード直後は約0.42GB）。内訳の大半は常駐Workerのwasmメモリと
+解析データで、メインスレッドのJSヒープは約65MB程度。
+
+対策として、アイドル時に大型Workerを停止して解放する
+（設定 `browser-ide.memory.idleShutdownMinutes`、既定10分、0で無効）:
+
+- clang / wasm実行 / Python実行のWorker: 最後の実行から設定時間
+  経過で停止。次回実行で再生成される（資産はSWキャッシュから読むため
+  再ダウンロードは無いが、初期化に数秒かかる。Pythonのimport済み
+  モジュール・REPL変数は失われる。実行中・REPL中は停止しない）
+- clangd / Pyright: 対象ファイルのタブが1つも開いていない状態が
+  設定時間続くと停止。次に対象ファイルを開くと再起動する
+  （診断の再計算に数秒〜十数秒かかる）
+
+実測では、アイドル停止で約1.14GB→約0.47GBまで下がった。
+すぐ解放したい場合は、対象ファイルを閉じて待つか、内蔵拡張
+（browser-ide.clangd 等）を無効化するか、ページをリロードする。
+ターミナルのscrollbackは既定1000行（`terminal.integrated.scrollback`）、
+シェル履歴は1000行まで保持する。
+
 永続バックエンドにIndexedDBを選んだ理由: promises APIでトランザクション完了まで
 待てるため書き込みの耐久性が単純で、権限も不要。OPFSの同期アクセスは
 Worker専用でメインスレッドでは結局asyncになるため、実フォルダ用の

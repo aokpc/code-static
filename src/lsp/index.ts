@@ -57,7 +57,40 @@ export function registerLspServer(
     }
     statusBar.show()
   }
-  session.onStateChange = (_state, detail) => updateStatusBar(detail)
+  // アイドル停止: 対象ファイルが1つも開いていない状態が続いたら
+  // Workerを落として常駐メモリを解放する（次に開いたとき再起動。
+  // 開いている間は診断が消えないよう止めない）
+  let idleTimer: ReturnType<typeof setTimeout> | null = null
+  // 「開いている」はタブで判定する（textDocumentsはタブを閉じても
+  // モデルが残ることがあり、アイドル停止が永遠に発火しないため）
+  const hasOpenTab = (): boolean =>
+    api.window.tabGroups.all.some((group) =>
+      group.tabs.some((tab) => {
+        const uri = (tab.input as { uri?: vscode.Uri } | undefined)?.uri
+        if (uri == null || uri.scheme !== 'file') return false
+        const lower = uri.path.toLowerCase()
+        return definition.fileExtensions.some((ext) => lower.endsWith(ext))
+      })
+    )
+  const armIdleStop = (): void => {
+    if (idleTimer != null) clearTimeout(idleTimer)
+    idleTimer = null
+    const minutes = api.workspace
+      .getConfiguration('browser-ide.memory')
+      .get<number>('idleShutdownMinutes', 10)
+    if (minutes <= 0 || !session.running || hasOpenTab()) return
+    idleTimer = setTimeout(() => {
+      idleTimer = null
+      if (!hasOpenTab() && session.running) {
+        session.stop()
+        updateStatusBar()
+      }
+    }, minutes * 60_000)
+  }
+  session.onStateChange = (_state, detail) => {
+    updateStatusBar(detail)
+    armIdleStop()
+  }
   updateStatusBar()
 
   const maybeStart = (): void => {
@@ -165,6 +198,8 @@ export function registerLspServer(
   disposables.push(
     api.workspace.onDidOpenTextDocument((document) => {
       if (!isSupportedDocument(definition, document)) return
+      if (idleTimer != null) clearTimeout(idleTimer)
+      idleTimer = null
       if (session.running) session.didOpen(document)
       else maybeStart()
     }),
@@ -174,8 +209,12 @@ export function registerLspServer(
       }
     }),
     api.workspace.onDidCloseTextDocument((document) => {
-      if (isSupportedDocument(definition, document)) session.didClose(document)
+      if (isSupportedDocument(definition, document)) {
+        session.didClose(document)
+        armIdleStop()
+      }
     }),
+    api.window.tabGroups.onDidChangeTabs(() => armIdleStop()),
     api.workspace.onDidSaveTextDocument((document) => {
       if (session.running && isSupportedDocument(definition, document)) {
         session.didSave(document)
@@ -206,6 +245,7 @@ export function registerLspServer(
   // 設定変更: 無効化されたら止める。有効化されたら開いている対象ファイルで起動
   disposables.push(
     api.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('browser-ide.memory')) armIdleStop()
       if (!event.affectsConfiguration('browser-ide.lsp')) return
       if (!isEnabled(definition)) {
         session.stop()
@@ -231,6 +271,8 @@ export function registerLspServer(
 
   return {
     dispose: () => {
+      if (idleTimer != null) clearTimeout(idleTimer)
+      idleTimer = null
       for (const timer of pendingFileChanges.values()) clearTimeout(timer)
       pendingFileChanges.clear()
       for (const disposable of disposables.reverse()) disposable.dispose()

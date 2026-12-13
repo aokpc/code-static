@@ -128,6 +128,9 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   'files.eol': '\n',
   'terminal.integrated.fontSize': 13,
   'terminal.integrated.cwd': REAL_WORKSPACE_DIR,
+  // 大量出力でxtermバッファが際限なく増えないよう上限を明示する
+  // （VSCode既定も1000行。増やしたい場合はユーザー設定で上書き可）
+  'terminal.integrated.scrollback': 1000,
   // セマンティックハイライト（LSPの変数・関数等の色分け）を常時有効化。
   // 既定のconfiguredByThemeだとDark Modernで効かず、Pythonの変数が白くなる
   'editor.semanticHighlighting.enabled': true

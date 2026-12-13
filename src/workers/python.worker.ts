@@ -49,15 +49,40 @@ async function loadPyodideOnce(id: number): Promise<Pyodide> {
   return loading
 }
 
-/** cwd配下のファイルをPyodide FSの同じ絶対パスへ投入する。 */
+/** 前回syncInで投入した絶対パス（cwdごと）。削除済みファイルの掃除用。 */
+const syncedPaths = new Map<string, Set<string>>()
+
+/**
+ * cwd配下のファイルをPyodide FSの同じ絶対パスへ投入する。
+ * 前回投入分で今回無いものは削除する（放置すると削除・リネームした
+ * ファイルがWorker FSに残り続け、syncOutで書き戻されて復活する）。
+ */
 function syncIn(py: Pyodide, cwd: string, files: FileTree): void {
   py.FS.mkdirTree(cwd)
+  const current = new Set<string>()
   for (const [rel, data] of Object.entries(files)) {
     const path = `${cwd}/${rel}`
+    current.add(path)
     const dir = path.slice(0, path.lastIndexOf('/'))
     if (dir !== '') py.FS.mkdirTree(dir)
     py.FS.writeFile(path, data)
   }
+  for (const [prevCwd, prevPaths] of syncedPaths) {
+    for (const path of prevPaths) {
+      if (prevCwd === cwd && current.has(path)) continue
+      // site-packages配下はsyncSitePackagesInの管理下なので触らない
+      if (path === SITE_PACKAGES_DIR || path.startsWith(`${SITE_PACKAGES_DIR}/`)) {
+        continue
+      }
+      try {
+        py.FS.unlink(path)
+      } catch {
+        // 既に無い・ディレクトリ化した等は無視
+      }
+    }
+  }
+  syncedPaths.clear()
+  syncedPaths.set(cwd, current)
 }
 
 /** ディレクトリを再帰削除する（無ければ何もしない）。 */

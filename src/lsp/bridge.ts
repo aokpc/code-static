@@ -426,6 +426,9 @@ export class LspSession {
         },
         180000
       )
+      // initializationOptions（Pyrightの初期投入ファイル群など）は
+      // initialize送信済みなので保持しない（数十MB級の文字列が残るため）
+      started.initializationOptions = undefined
       if (generation !== this.generation || this.disposed) {
         this.disposeClient()
         return
