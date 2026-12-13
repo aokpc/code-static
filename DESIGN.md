@@ -275,7 +275,7 @@ CORP cross-origin（iframe埋め込みとisolationを壊さない）。
   無効化を反映する。
   注意: contributes.terminal.profiles を書くと拡張自体が無効判定される
   （検証済み）ため、ターミナルプロファイルはAPI登録のみ。
-- 検証: ヘッドレスChromeでPhase 8専用18項目PASS
+- 検証: ヘッドレスChromeでPhase 8専用19項目PASS
   （日本語UI/en切替、@builtin一覧、git/プレビュー無効化→停止→再有効化、
   VSIX拒否/インストール/動作/リロード後残存/アンインストール、
   Open VSX実在拡張のVSIXインストール）+ 従来回帰21項目PASS

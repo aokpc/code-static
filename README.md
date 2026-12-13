@@ -189,7 +189,7 @@ WebAccess経路と役割を分けた。
 
 検証: ヘッドレスChrome（distをヘッダなし配信、CDN資産は同バージョンの
 ローカル資産に差し替え）で回帰一式21項目PASS。
-Phase 8は別途18項目PASS（日本語UI・en切替、拡張機能タブの@builtin一覧、
+Phase 8は別途19項目PASS（日本語UI・en切替、拡張機能タブの@builtin一覧、
 git/プレビュー無効化→停止→再有効化、VSIX拒否/インストール/動作/
 リロード後残存/アンインストール、Open VSX実在拡張のVSIXインストール）
 （workbench起動、エクスプローラ、シェル、clang→実行、python、LSP診断C/Python、

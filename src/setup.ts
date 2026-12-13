@@ -11,6 +11,7 @@ import getConfigurationServiceOverride from '@codingame/monaco-vscode-configurat
 import getDialogsServiceOverride from '@codingame/monaco-vscode-dialogs-service-override'
 import getEnvironmentServiceOverride from '@codingame/monaco-vscode-environment-service-override'
 import getExplorerServiceOverride from '@codingame/monaco-vscode-explorer-service-override'
+import { createIndexedDBProviders } from '@codingame/monaco-vscode-files-service-override'
 import getExtensionGalleryServiceOverride from '@codingame/monaco-vscode-extension-gallery-service-override'
 import getExtensionServiceOverride from '@codingame/monaco-vscode-extensions-service-override'
 import getKeybindingsServiceOverride, {
@@ -122,6 +123,10 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   'terminal.integrated.fontSize': 13,
   'terminal.integrated.cwd': WORKSPACE_DIR
 }
+// ユーザーデータ（settings.json / インストール済み拡張のextensions.json等）を
+// IndexedDBへ永続化する。これを呼ばないとvscode-userdata:がInMemoryのままで、
+// 設定変更もギャラリーから入れた拡張もリロードで消える
+await createIndexedDBProviders()
 await Promise.all([
   initUserConfiguration(JSON.stringify(DEFAULT_SETTINGS, null, 2)),
   initUserKeybindings('[]')
@@ -201,7 +206,7 @@ export const constructOptions: IWorkbenchConstructionOptions = {
       resourceUrlTemplate:
         'https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}',
       extensionUrlTemplate:
-        'https://open-vsx.org/vscode/gallery/{publisher}/{name}/{version}',
+        'https://open-vsx.org/vscode/gallery/{publisher}/{name}/latest',
       controlUrl: '',
       recommendationsUrl: '',
       nlsBaseUrl: ''
