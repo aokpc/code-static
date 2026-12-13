@@ -506,10 +506,20 @@ export class Shell {
           stage.stderrFile == null && !stage.stderrToStdout && this.colorEnabled()
         )
       }
-      for (const [file, content] of [
-        [stage.stdoutFile, captured],
-        [stage.stderrFile, capturedErr]
-      ] as const) {
+      // `> file 2>&1` のようにstdout/stderrが同じファイルなら、
+      // 空のstderr側で上書きしないよう合流して1回だけ書く
+      const sameFile =
+        stage.stdoutFile != null &&
+        stage.stderrFile != null &&
+        this.resolve(stage.stdoutFile.path) ===
+          this.resolve(stage.stderrFile.path)
+      const outputs: [Stage['stdoutFile'], string][] = sameFile
+        ? [[stage.stdoutFile, captured + capturedErr]]
+        : [
+            [stage.stdoutFile, captured],
+            [stage.stderrFile, capturedErr]
+          ]
+      for (const [file, content] of outputs) {
         if (file == null) continue
         if (this.resolve(file.path) === '/dev/null') continue
         try {

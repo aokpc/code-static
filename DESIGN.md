@@ -75,6 +75,16 @@ xterm.js + 自作シェル。プロセスは存在しないので
 - coreutils相当（JS実装）: ls cat echo mkdir rm cp mv pwd cd touch head tail grep wc find clear
 - clang / clang++ … YoWASP clang をWorkerで実行（既存 clang-wasm-min の移植）
 - ./a.out … wasmバイナリを検出してWASIシムで実行。
+- Linux ELF実行（Phase 12）: OSなしユーザーモードエミュレーション。
+  blink（jart/blink、ISC）のwasm化パッケージ @specy/x86 7.0.0（ISC）を
+  CDN遅延ロードし、syscall層をcwdファイル群（ZenFSと実行前後同期）と
+  ターミナルへ橋渡しする。標準ライブラリは実装せずmusl/glibcを
+  ゲスト側で実行させる。x86-64のみ。静的リンクと動的リンクglibc
+  （パッケージ同梱のld-linux/libc.so.6等を遅延取得）に対応。
+  スレッド・fork・ソケットは未検証。IDE内clang（YoWASP）は
+  wasmターゲット専用でx86-64オブジェクトを生成できないため、
+  ELFのコンパイル経路は未対応（持ち込みELF前提。将来はchibicc等の
+  wasm化Cコンパイラ＋blink内GNU as/ldが候補）。
   対話stdinはSAB + Atomics.waitのブロッキングチャネルで実装（Phase 3）
 - python / python3 … Pyodide Worker。スクリプト実行とREPL。
   Ctrl+Cは割り込みバッファ + 猶予後Worker再生成（Phase 3）

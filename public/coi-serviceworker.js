@@ -32,6 +32,8 @@ const TOOLCHAIN_PREFIXES = [
   'https://cdn.jsdelivr.net/npm/basedpyright@1.40.2/',
   'https://data.jsdelivr.com/v1/packages/npm/basedpyright@1.40.2',
   'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/',
+  // ELF実行（blink wasm化 @specy/x86。glibc資産含む）
+  'https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/',
   // pip（micropip）が取得するwheel。再取得を避けるためキャッシュする
   // （PyPIのJSON API自体はバージョン解決が古くならないようキャッシュしない）
   'https://files.pythonhosted.org/'

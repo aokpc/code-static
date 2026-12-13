@@ -11,6 +11,7 @@ import {
 import { deletePath, writeBytes, zenfsPromises } from './vfs'
 
 import ClangWorker from './workers/clang.worker?worker'
+import ElfWorker from './workers/elf.worker?worker'
 import PythonWorker from './workers/python.worker?worker'
 import WasmWorker from './workers/wasm.worker?worker'
 
@@ -174,6 +175,7 @@ class ToolWorker {
 
 const clangWorker = new ToolWorker(() => new ClangWorker())
 const wasmWorker = new ToolWorker(() => new WasmWorker())
+const elfWorker = new ToolWorker(() => new ElfWorker())
 const pythonWorker = new ToolWorker(() => new PythonWorker())
 
 /** アイドル時Worker停止までの時間（ms）。0以下で無効。設定から反映される。 */
@@ -181,7 +183,7 @@ let idleShutdownMs = 10 * 60_000
 
 export function setIdleShutdownMinutes(minutes: number): void {
   idleShutdownMs = minutes > 0 ? minutes * 60_000 : 0
-  for (const worker of [clangWorker, wasmWorker, pythonWorker]) {
+  for (const worker of [clangWorker, wasmWorker, pythonWorker, elfWorker]) {
     worker.refreshIdleTimer()
   }
 }
@@ -482,6 +484,80 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
   return result.code
 }
 
+/** ELFかどうか（マジックのみ）。wasm実行との判別に使う。 */
+function isElf(data: Uint8Array): boolean {
+  return (
+    data.length >= 20 &&
+    data[0] === 0x7f &&
+    data[1] === 0x45 && // E
+    data[2] === 0x4c && // L
+    data[3] === 0x46 // F
+  )
+}
+
+/**
+ * Linux x86-64 ELFをblink（ユーザーモードエミュレーション）で実行する。
+ * ELFでなければnullを返し、wasm実行ハンドラへフォールスルーする
+ * （explicit=trueのelfコマンドではエラーにする）。
+ */
+async function runElf(
+  ctx: ExternalContext,
+  command: string,
+  args: string[],
+  explicit: boolean
+): Promise<number | null> {
+  const path = command.startsWith('/')
+    ? command
+    : `${ctx.cwd}/${command.replace(/^\.\//, '')}`
+  let elf: Uint8Array
+  try {
+    elf = new Uint8Array(await zenfsPromises.readFile(path))
+  } catch {
+    if (!explicit) return null
+    ctx.writeErr(`${command}: ファイルが存在しません\n`)
+    return 127
+  }
+  if (!isElf(elf)) {
+    if (!explicit) return null
+    ctx.writeErr(`${command}: ELFバイナリではありません\n`)
+    return 126
+  }
+  // EI_CLASS(4)=2: 64bit、e_machine(18)=62: x86-64 のみ対応
+  if (elf[4] !== 2 || elf[18] !== 62 || elf[19] !== 0) {
+    ctx.writeErr(
+      `${command}: x86-64 ELFのみ実行できます（32bit・他アーキテクチャは非対応）\n`
+    )
+    return 126
+  }
+  const files = await collectTree(ctx.cwd)
+  // 実行ファイル自体はcwdツリーに含めない（書き戻しで壊さないため）
+  const rel = path.startsWith(`${ctx.cwd}/`) ? path.slice(ctx.cwd.length + 1) : null
+  if (rel != null) delete files[rel]
+  const before = digestTree(files)
+  const result = await runTool({
+    worker: elfWorker,
+    ctx,
+    request: {
+      args: [command, ...args],
+      cwd: ctx.cwd,
+      env: ctx.env,
+      files,
+      wasm: elf
+    }
+  })
+  await writeBackTree(ctx.cwd, before, result.files)
+  return result.code
+}
+
+/** elf コマンド: `elf <path> [args...]` */
+async function runElfCommand(ctx: ExternalContext): Promise<number> {
+  if (ctx.args.length === 0) {
+    ctx.writeErr('使い方: elf <ELFファイル> [args...]\n')
+    return 2
+  }
+  return (await runElf(ctx, ctx.args[0], ctx.args.slice(1), true)) ?? 126
+}
+
 async function runPython(ctx: ExternalContext): Promise<number> {
   const files = await collectTree(ctx.cwd)
   const before = digestTree(files)
@@ -557,6 +633,10 @@ async function runPip(ctx: ExternalContext): Promise<number> {
  */
 export const clangCommandHandler = (ctx: ExternalContext) => runClang(ctx)
 export const wasmCommandHandler = (ctx: ExternalContext) => runWasm(ctx)
+export const elfCommandHandler = (ctx: ExternalContext) => runElfCommand(ctx)
+/** ./prog のようなパス実行。ELFでなければnullでwasm実行へ回す。 */
+export const elfPathHandler = (ctx: ExternalContext) =>
+  runElf(ctx, ctx.command, ctx.args, false)
 export const pythonCommandHandler = (ctx: ExternalContext) => runPython(ctx)
 export const pipCommandHandler = (ctx: ExternalContext) => runPip(ctx)
 
@@ -567,4 +647,8 @@ export function terminateClangWorkers(): void {
 
 export function terminatePythonWorker(): void {
   pythonWorker.terminate()
+}
+
+export function terminateElfWorker(): void {
+  elfWorker.terminate()
 }

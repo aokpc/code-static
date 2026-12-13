@@ -43,10 +43,13 @@ import {
 } from './terminal'
 import {
   clangCommandHandler,
+  elfCommandHandler,
+  elfPathHandler,
   pipCommandHandler,
   pythonCommandHandler,
   setIdleShutdownMinutes,
   terminateClangWorkers,
+  terminateElfWorker,
   terminatePythonWorker,
   wasmCommandHandler
 } from './tools'
@@ -294,6 +297,31 @@ const clangExtension: BuiltinExtension = {
       handler: wasmCommandHandler
     }),
     { dispose: terminateClangWorkers }
+  ]
+}
+
+const elfExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'elf',
+    displayName: 'Browser IDE Linux ELF (blink)',
+    description:
+      'シェルのelf / ./prog.elf（blinkユーザーモードエミュレーション、Worker内）'
+  }),
+  activate: () => [
+    registerExternalCommand({
+      names: ['elf'],
+      helpLines: ['  elf <file> [args]    Linux x86-64 ELFを実行'],
+      handler: elfCommandHandler
+    }),
+    registerExternalCommand({
+      // wasm実行（priority -1）より先にELF判定する。ELFでなければ
+      // nullを返してwasm実行へフォールスルーする
+      match: (command) => command.includes('/'),
+      priority: 0,
+      helpLines: ['  ./prog.elf [args]    Linux x86-64 ELFを実行（wasmも可）'],
+      handler: elfPathHandler
+    }),
+    { dispose: terminateElfWorker }
   ]
 }
 
@@ -588,6 +616,7 @@ const builtinExtensions: BuiltinExtension[] = [
   coreExtension,
   shellExtension,
   clangExtension,
+  elfExtension,
   pythonExtension,
   clangdExtension,
   pyrightExtension,

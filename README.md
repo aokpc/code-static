@@ -70,6 +70,18 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   `./a.out` は @bjorn3/browser_wasi_shim 0.4.2（npm同梱）でWorker実行。
   scanf等の対話入力、argv、cwd配下ファイルの読み書き（preopen）に対応。
   Ctrl+CでWorkerを落として止められる
+- Linux ELF実行: `./prog.elf` / `elf <file> [args]`。OSなしの
+  ユーザーモードエミュレーションで、blink（jart/blink、ISC）を
+  Emscriptenでwasm化した @specy/x86 7.0.0（ISC）を専用Workerで
+  jsDelivr CDNから遅延ロードする（本体約0.65MB、動的リンク時の
+  glibc資産は必要分だけ追加取得、以後SWキャッシュ）。
+  x86-64 ELFのみ（32bit・他アーキテクチャは非対応）。静的リンク
+  musl/glibcと、動的リンクglibc（同梱ld-linux/libc等）に対応。
+  syscall層はcwd配下ファイル群（ZenFSと実行前後同期）・ターミナルへ
+  橋渡しし、scanf対話、argv/env、終了コード、ファイルI/Oが使える。
+  Ctrl+CでWorkerを落として止められる。IDE内clangはwasmターゲット
+  専用のためx86-64 ELFは生成できず、持ち込みELFの実行が前提
+  （コンパイル経路は未対応）
 - Python実行: `python main.py` / `python -c '...'` / `python -m module` /
   `python`（REPL）。Pyodide 314.0.8 を専用WorkerでCDNから遅延ロード。
   input()対話、traceback、終了コード、実行前後のcwd配下FS同期に対応。
@@ -305,8 +317,8 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 - `src/folder.ts` … フォルダを開く / 前回のフォルダを再度開く（ハンドル永続化）
 - `src/workspace.ts` … サンプルファイルと初期化入口
 - `src/shell.ts` … UI非依存の最小シェル本体
-- `src/tools.ts` … clang / wasm実行 / python のメインスレッド側（Worker管理・FS同期）
-- `src/workers/` … clang.worker / wasm.worker / python.worker
+- `src/tools.ts` … clang / wasm実行 / ELF実行 / python のメインスレッド側（Worker管理・FS同期）
+- `src/workers/` … clang.worker / wasm.worker / elf.worker / python.worker
 - `src/stdin-channel.ts` … SABブロッキングstdinチャネル
 - `src/tool-protocol.ts` … メイン⇄Workerの共通プロトコル
 - `src/terminal.ts` … 疑似ターミナルと既定ターミナル用バックエンド
