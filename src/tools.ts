@@ -417,6 +417,13 @@ interface RunOptions {
   onInterrupt?: (stdin: StdinWriter | null) => void
   /** Python割り込みバッファを使う場合に渡す */
   interruptSab?: SharedArrayBuffer
+  /**
+   * TUI対応（ELF実行）: 代替画面への出入りをstdoutで検出して
+   * ターミナル入力をrawモードへ切り替え、出力は改行変換なしで流す。
+   * blinkのfakettyはTCSETSを無視する（raw切替をゲストから検知できない）
+   * ため、ncurses等が必ず出す代替画面シーケンスを合図にする。
+   */
+  tui?: boolean
 }
 
 /**
@@ -453,6 +460,36 @@ async function runTool(
     )
   }
 
+  // TUI検出: 代替画面の出入り（DECSET/DECRST 1049・1047・47）を見る。
+  // チャンク境界でシーケンスが割れても拾えるよう末尾を持ち越す
+  const tuiEnabled =
+    options.tui === true &&
+    ctx.stdin.kind === 'terminal' &&
+    ctx.setRawInput != null &&
+    ctx.writeRaw != null
+  let tuiActive = false
+  let tuiTail = ''
+  const ALT_ENTER = /\x1b\[\?(?:1049|1047|47)h/
+  const ALT_EXIT = /\x1b\[\?(?:1049|1047|47)l/
+  const writeStdout = (text: string) => {
+    if (!tuiEnabled) {
+      ctx.write(text)
+      return
+    }
+    const probe = tuiTail + text
+    tuiTail = probe.slice(-16)
+    if (!tuiActive && ALT_ENTER.test(probe)) {
+      tuiActive = true
+      ctx.setRawInput!(true)
+    }
+    if (tuiActive) ctx.writeRaw!(text)
+    else ctx.write(text)
+    if (tuiActive && ALT_EXIT.test(probe)) {
+      tuiActive = false
+      ctx.setRawInput!(false)
+    }
+  }
+
   let interrupted = false
   ctx.attachProcess({
     writeStdin: (data) => stdin?.writeText(data),
@@ -478,11 +515,14 @@ async function runTool(
       {
         onStdout: (data) => {
           clearProgress()
-          ctx.write(stdoutDecoder.decode(data, { stream: true }))
+          writeStdout(stdoutDecoder.decode(data, { stream: true }))
         },
         onStderr: (data) => {
           clearProgress()
-          ctx.writeErr(stderrDecoder.decode(data, { stream: true }))
+          const text = stderrDecoder.decode(data, { stream: true })
+          // TUI中はstderrも改行変換なし（画面描画を壊さない）
+          if (tuiActive) ctx.writeRaw!(text)
+          else ctx.writeErr(text)
         },
         onProgress: (message) => {
           ctx.writeErr(`\r\x1b[K${message}`)
@@ -492,7 +532,7 @@ async function runTool(
     )
     clearProgress()
     const restOut = stdoutDecoder.decode()
-    if (restOut !== '') ctx.write(restOut)
+    if (restOut !== '') writeStdout(restOut)
     const restErr = stderrDecoder.decode()
     if (restErr !== '') ctx.writeErr(restErr)
     return interrupted ? { ...result, code: 130 } : result
@@ -501,6 +541,11 @@ async function runTool(
     if (e instanceof Interrupted) return { code: 130 }
     throw e
   } finally {
+    // TUIが代替画面を戻さず終わっても端末状態を復元する
+    if (tuiActive) {
+      tuiActive = false
+      ctx.setRawInput?.(false)
+    }
     ctx.attachProcess(null)
   }
 }
@@ -624,11 +669,24 @@ async function runElf(
     // rootfsのbinとmultiarchライブラリを検索対象にする
     env.PATH = `/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin${env.PATH ? `:${env.PATH}` : ''}`
     env.LD_LIBRARY_PATH = `/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/local/lib${env.LD_LIBRARY_PATH ? `:${env.LD_LIBRARY_PATH}` : ''}`
-    env.TERM ??= 'xterm-256color'
   }
+  // TUI（ncurses等）向け端末環境。blinkのfakettyはTIOCGWINSZが
+  // 80x24固定のため、実際の寸法はCOLUMNS/LINESで渡す
+  // （ncursesは環境変数をwinsizeより優先する。実行中のリサイズは
+  // SIGWINCHを届ける手段が無く未対応）
+  env.TERM ??= 'xterm-256color'
+  const size = ctx.terminalSize?.() ?? null
+  if (size != null) {
+    env.COLUMNS ??= String(size.cols)
+    env.LINES ??= String(size.rows)
+  }
+  // ゲストのuidは0で、シェルのHOME（/home/user）はゲストFSに無い。
+  // nanoの履歴等が書けるよう既定HOMEだけ/rootへ寄せる
+  if (env.HOME === '/home/user') env.HOME = '/root'
   const result = await runTool({
     worker: elfWorker,
     ctx,
+    tui: true,
     request: {
       args: [command, ...args],
       cwd: ctx.cwd,

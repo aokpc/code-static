@@ -96,7 +96,15 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   musl/glibcと、動的リンクglibc（同梱ld-linux/libc等）に対応。
   syscall層はcwd配下ファイル群（ZenFSと実行前後同期）・ターミナルへ
   橋渡しし、scanf対話、argv/env、終了コード、ファイルI/Oが使える。
-  Ctrl+CでWorkerを落として止められる。IDE内clangはwasmターゲット
+  対話型TUI（ncurses等）にも対応: 代替画面への出入りを検出して
+  ターミナル入力をrawモード（キー入力を逐次ゲストへ。Ctrl+Cも
+  ゲストへ渡る）に切り替え、エスケープシーケンスはそのまま流し、
+  終了時に端末状態を復元する。画面サイズは起動時のターミナル寸法を
+  COLUMNS/LINESで渡す（実行中のリサイズ追従は未対応）。
+  TERM=xterm-256colorを設定し、terminfoがrootfsに無い場合は
+  同梱のxterm/xterm-256color用terminfoで補う。
+  Ctrl+CでWorkerを落として止められる（TUI raw中はCtrl+Cが
+  ゲストへ渡るため、強制終了はターミナルを閉じる）。IDE内clangはwasmターゲット
   専用のためx86-64 ELFは生成できず、持ち込みELFの実行が前提
   （コンパイル経路は未対応）
 - dpkg / apt: `dpkg -i <file.deb>` でDebian/Ubuntuの.deb
@@ -110,8 +118,9 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   （取得先は設定 `browser-ide.apt.mirrorUrl` で差し替え可能。
   CORS対応プロキシを指定すれば自動取得できる）。
   maintainer scriptは実行しない。依存不足は警告＋リンク表示。
-  対話型TUI（nanoの編集画面等）のtermios/winsizeは未対応で、
-  `--version`等の非対話実行が中心
+  nano・less等の対話型TUIも編集画面で動く（nano 8.4＋
+  libncursesw6/libtinfo6、less 668で確認。terminfoは
+  ncurses-baseが無くても同梱分で補われる）
 - 共同編集（Yjs + y-webrtc）: 左側アクティビティバーに共同編集アイコンがあり、
   ビューから共有開始/参加・停止、接続状態と参加者一覧の確認、
   招待リンクのコピー、チャット（未読件数表示）、表示名設定へ進める

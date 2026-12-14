@@ -85,7 +85,25 @@ xterm.js + 自作シェル。プロセスは存在しないので
   wasmターゲット専用でx86-64オブジェクトを生成できないため、
   ELFのコンパイル経路は未対応（持ち込みELF前提。将来はchibicc等の
   wasm化Cコンパイラ＋blink内GNU as/ldが候補）。
-  対話stdinはSAB + Atomics.waitのブロッキングチャネルで実装（Phase 3）
+  対話stdinはSAB + Atomics.waitのブロッキングチャネルで実装（Phase 3）。
+  TUI対応: @specy/x86のfakettyはisatty真・TCGETSでcooked設定を返すが
+  TCSETSは成功して何も変えず（raw切替をゲストから検知できない）、
+  TIOCGWINSZは80x24固定。そこでホスト側で代替画面の出入り
+  （DECSET/DECRST 1049/1047/47、チャンク境界持ち越し付き）をstdoutで
+  検出してターミナル入力をraw化し、キー入力（矢印・制御文字・ESC）を
+  SAB経由でバイト単位に逐次渡す。cooked時はEnterで1行まとめて届くため
+  scanf等の行入力は従来どおり。入力待ちはrunUntilBlockedの
+  stopReason(kind='input')で受けてprovideInput→再開をループする
+  （inputRequestコールバック内でprovideInputすると次の読み取りで
+  止まる）。画面サイズは起動時のxterm寸法をCOLUMNS/LINESで渡す
+  （ncursesは環境変数を優先。実行中リサイズのSIGWINCH通知は
+  @specy/x86に手段が無く未対応）。TERM=xterm-256colorを常時設定し、
+  terminfoはrootfs優先、無ければ同梱のxterm/xterm-256color
+  （ncurses-base由来。nano/lessの依存に含まれないため）を配置。
+  /etc/passwd・/etc/group・/root/.local/share/nano/も無ければ補い
+  （ゲストuid=0、HOME=/root）、nanoのidentity/history警告を防ぐ。
+  終了時は代替画面・bracketed paste・keypad・カーソル表示を復元。
+  SAB無し環境では対話入力不可の警告＋EOF（TUIはキー入力を受けられない）
 - dpkg / apt（.deb手動導入）: ar＋tar（pax/GNU longname対応）を自前解析し、
   data.tar.xzはxz-decompress 0.2.3、.zstはfzstd 0.1.1をCDN遅延ロード、
   .gzはDecompressionStreamで展開。展開先はZenFS永続rootfs

@@ -128,6 +128,33 @@ class ShellSession {
   private queuedStdin: string[] = []
   /** type-aheadで先行入力された次のコマンド行 */
   private pendingCommands: string[] = []
+  /** ターミナルの現在の寸法（winsize相当。TUIへCOLUMNS/LINESで渡す） */
+  private dimensions: { cols: number; rows: number } | null = null
+  /**
+   * TUI raw入力中か。trueの間は行編集・エコーをせず、キー入力を
+   * そのまま実行中プロセスへ送る（Ctrl+Cもバイトとして届く）。
+   * 切り替えは代替画面の出入りを見てtools側が行う。
+   */
+  private rawInput = false
+
+  setDimensions(cols: number, rows: number): void {
+    if (cols > 0 && rows > 0) this.dimensions = { cols, rows }
+  }
+
+  /**
+   * TUI raw入力の切替。解除時は代替画面・括弧付き貼り付け・
+   * アプリケーションカーソルキー・カーソル非表示を念のため戻す
+   * （ゲストが異常終了して戻し忘れた場合の復元）。
+   */
+  private setRawInput(raw: boolean): void {
+    if (this.rawInput === raw) return
+    this.rawInput = raw
+    if (!raw) {
+      this.stdinLine = ''
+      this.stdinCursor = 0
+      this.write('\x1b[?1049l\x1b[?2004l\x1b[?1l\x1b>\x1b[?25h')
+    }
+  }
 
   constructor(private writeRaw: (data: string) => void) {
     activeSessions.add(this)
@@ -164,7 +191,10 @@ class ShellSession {
       writeErr: (text) => this.write(text.replace(/\r?\n/g, '\r\n')),
       clear: () => this.write('\x1b[2J\x1b[H'),
       attachProcess: () => {},
-      readLine: async () => null
+      readLine: async () => null,
+      writeRaw: (text) => this.write(text),
+      setRawInput: (raw) => this.setRawInput(raw),
+      terminalSize: () => this.dimensions
     }
     try {
       const rc = await shellFileSystem.read(BASHRC_PATH)
@@ -209,6 +239,13 @@ class ShellSession {
   }
 
   input(data: string): void {
+    if (this.running && this.rawInput) {
+      // TUI rawモード: 矢印キー・制御文字・貼り付けをそのままゲストへ。
+      // Ctrl+Cも割り込みではなくバイトとして届く（nanoの^C等）。
+      // 強制終了はターミナルを閉じる操作で行う
+      this.process?.writeStdin(data)
+      return
+    }
     let i = 0
     while (i < data.length) {
       const c = data[i]
@@ -591,13 +628,18 @@ class ShellSession {
       readLine: () =>
         new Promise<string | null>((resolve, reject) => {
           this.pendingReadLine = { resolve, reject }
-        })
+        }),
+      writeRaw: (text) => this.write(text),
+      setRawInput: (raw) => this.setRawInput(raw),
+      terminalSize: () => this.dimensions
     }
     try {
       await this.shell.exec(line, io)
     } catch (e) {
       this.write(`${e instanceof Error ? e.message : String(e)}\r\n`)
     } finally {
+      // TUIが異常終了した場合も端末状態を必ず戻す
+      this.setRawInput(false)
       this.running = false
       this.process = null
       this.pendingReadLine = null
@@ -635,8 +677,15 @@ export class ShellPseudoterminal implements vscode.Pseudoterminal {
   onDidWrite = this.writeEmitter.event
   onDidClose = this.closeEmitter.event
 
-  open(): void {
+  open(dimensions?: vscode.TerminalDimensions): void {
+    if (dimensions != null) {
+      this.session.setDimensions(dimensions.columns, dimensions.rows)
+    }
     this.session.start()
+  }
+
+  setDimensions(dimensions: vscode.TerminalDimensions): void {
+    this.session.setDimensions(dimensions.columns, dimensions.rows)
   }
 
   close(): void {
@@ -674,7 +723,9 @@ export class ShellTerminalBackend extends SimpleTerminalBackend {
       override input(data: string): void {
         session.input(data)
       }
-      override resize(): void {}
+      override resize(cols: number, rows: number): void {
+        session.setDimensions(cols, rows)
+      }
       override clearBuffer(): void {}
       override sendSignal(): void {}
       // SimpleTerminalProcessの既定はundefinedを返し、workbench側の

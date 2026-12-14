@@ -6,7 +6,11 @@
 // capability経由でcwd配下のファイル群（ZenFSから同期投入）へつながる。
 // 標準ライブラリは実装せず、musl/glibcをゲスト側でそのまま実行させる
 // （動的リンクELF用のglibc一式もパッケージ同梱資産から遅延取得される）。
-// stdinはSABチャネルでターミナルとつながる（scanf対話対応）。
+// stdinはSABチャネルでターミナルとつながる（scanf対話・TUIキー入力対応）。
+// blinkのfakettyはisatty/TCGETS/TIOCGWINSZ(80x24固定)に応答するが、
+// TCSETSは無視されるためraw切替はゲストから検知できない。TUI対応は
+// 代替画面シーケンス検出によるホスト側raw入力切替（tools.ts/terminal.ts）と、
+// ここでのバイト単位入力送出で成立させる。
 import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
 
@@ -79,7 +83,7 @@ interface X86Module {
     callbacks: {
       stdout?: (bytes: Uint8Array) => void
       stderr?: (bytes: Uint8Array) => void
-      inputRequest?: () => void
+      inputRequest?: (event: { maxBytes: number | bigint }) => void
       unimplementedSyscall?: (event: { number: number; name: string }) => void
     }
   }): Promise<X86Emulator>
@@ -314,18 +318,10 @@ async function loadEmulator(id: number): Promise<X86Emulator> {
             copy.buffer as ArrayBuffer
           ])
         },
-        inputRequest: () => {
-          if (current == null || current.emulator == null) return
-          const { reader, emulator, endOfInput } = current
-          if (reader == null) {
-            emulator.provideInput(endOfInput)
-            return
-          }
-          // SABチャネルで1行ブロッキング読み取りする（Worker内なので可）。
-          // パイプ入力はメイン側が書いてEOFにしているため即座に返る
-          const line = reader.readLine()
-          emulator.provideInput(line == null ? endOfInput : `${line}\n`)
-        },
+        // 入力待ちはrunUntilBlockedのstopReason(kind='input')で受け、
+        // 実行ループ側でSABから読んでprovideInputする（READMEの推奨形。
+        // コールバック内でprovideInputすると次の読み取りで止まってしまう）
+        inputRequest: () => {},
         unimplementedSyscall: (event) => {
           if (current == null || current.warnedSyscalls.has(event.name)) return
           current.warnedSyscalls.add(event.name)
@@ -412,6 +408,163 @@ async function stageRootfs(
   }
 }
 
+/**
+ * ゲストの基本ファイル（/etc/passwd等）を配置する。rootfsに実物が
+ * あればそちらを優先する。ゲストuidは0のため、nanoのロックファイル
+ * identity判定や履歴保存（~/.local/share/nano）が警告なく動くよう
+ * rootのホーム配下も用意する（systemFilesはファイル実体のみのため
+ * ディレクトリは.keepで作る）。
+ */
+function stageGuestBasics(emulator: X86Emulator): void {
+  const systemFiles = emulator.runtime.systemFiles
+  const put = (guestPath: string, text: string) => {
+    if (!systemFiles.has(guestPath)) {
+      systemFiles.set(guestPath, new TextEncoder().encode(text))
+    }
+  }
+  put(
+    '/etc/passwd',
+    'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:/root:/bin/sh\n'
+  )
+  put('/etc/group', 'root:x:0:\nuser:x:1000:\n')
+  put('/root/.local/share/nano/.keep', '')
+  for (const [name, encoded] of [
+    ['xterm', TERMINFO_XTERM],
+    ['xterm-256color', TERMINFO_XTERM_256COLOR]
+  ] as const) {
+    const guestPath = `/usr/share/terminfo/x/${name}`
+    if (!systemFiles.has(guestPath)) {
+      systemFiles.set(guestPath, decodeBase64(encoded))
+    }
+  }
+}
+
+/**
+ * 同梱terminfo（ncurses-base由来、ncursesライセンス）。
+ * nano/less等の依存にはncurses-baseが含まれない（Debianでは必須
+ * パッケージとして常在が前提）ため、rootfsにterminfoが無いと
+ * "Error opening terminal" になる。xterm系2件だけを補い、
+ * rootfs側に実物があればそちらを優先する。
+ */
+const TERMINFO_XTERM =
+  'GgEwACYADwCdARAGeHRlcm18eHRlcm0gdGVybWluYWwgZW11bGF0b3IgKFggV2luZG93IFN5c3RlbSkAAAEAAAEAAAABAAAAAAEB' +
+  'AAAAAAAAAAEAAAEAAAEAAAAAAAAAAAFQAAgAGAD//////////////////////////wgAQAAAAAQABgAIABkAHgAmACoALgD//zkA' +
+  'SgBMAFAAVwD//1kAZgD//2oAbgB4AHwA/////4AAhACJAI4A//+gAKUAqgD//68AtAC5AL4AxwDLANIA///kAOkA7wD1AP//////' +
+  '/wcB////////GQH//x0B////////HwH//yQB//////////8oASwBMgE2AToBPgFEAUoBUAFWAVwBYAH//2UB//9pAW4BcwF3AX4B' +
+  '//+FAYkBkQH/////////////////////////////mQGiAasB//+uAbcBwAHJAdIB2wHkAe0B9gH/Af///////wgCDAIRAhYCKgIt' +
+  'Av////8/AkICTQJQAlICVQKyAv//tQL//////////7cCuwK/AsMCxwL/////ywL//wAD/////wQDCgP/////////////EAP/////' +
+  '////////FAMYA///////////////////////////////////////////////////////////////////HAP/////IwP/////////' +
+  '/yoDMQM4A/////8/A///RgP///////9NA/////////////9UA1oDYANnA24DdQN8A4QDjAOUA5wDpAOsA7QDvAPDA8oD0QPYA+AD' +
+  '6APwA/gDAAQIBBAEGAQfBCYELQQ0BDwERARMBFQEXARkBGwEdAR7BIIEiQSQBJgEoASoBLAEuATABMgE0ATXBN4E5QTqBP//////' +
+  '////////////////////////////////////////////////////8QT8BAEFFAUYBf//////////IQVnBf//////////////////' +
+  'rQX///////////////////////+yBf////////////////////////////////////////////////////+4BckF////////////' +
+  '/////////////////9sF////////3wXpBf//////////////////8wX/////////////////////////////////////////////' +
+  '//////////////////////////////////////////////////////////////////8KBg0GG1taAAcADQAbWyVpJXAxJWQ7JXAy' +
+  'JWRyABtbM2cAG1tIG1sySgAbW0sAG1tKABtbJWklcDElZEcAG1slaSVwMSVkOyVwMiVkSAAKABtbSAAbWz8yNWwACAAbWz8xMmwb' +
+  'Wz8yNWgAG1tDABtbQQAbWz8xMjsyNWgAG1tQABtbTQAbKDAAG1s1bQAbWzFtABtbPzEwNDloG1syMjswOzB0ABtbMm0AG1s0aAAb' +
+  'WzhtABtbN20AG1s3bQAbWzRtABtbJXAxJWRYABsoQgAbKEIbW20AG1s/MTA0OWwbWzIzOzA7MHQAG1s0bAAbWzI3bQAbWzI0bQAb' +
+  'Wz81aCQ8MTAwLz4bWz81bAAbWyFwG1s/Mzs0bBtbNGwbPgAbW0wAfwAbWzN+ABtPQgAbT1AAG1syMX4AG09RABtPUgAbT1MAG1sx' +
+  'NX4AG1sxN34AG1sxOH4AG1sxOX4AG1syMH4AG09IABtbMn4AG09EABtbNn4AG1s1fgAbT0MAG1sxOzJCABtbMTsyQQAbT0EAG1s/' +
+  'MWwbPgAbWz8xaBs9ABtbPzEwMzRsABtbPzEwMzRoABtFABtbJXAxJWRQABtbJXAxJWRNABtbJXAxJWRCABtbJXAxJWRAABtbJXAx' +
+  'JWRTABtbJXAxJWRMABtbJXAxJWREABtbJXAxJWRDABtbJXAxJWRUABtbJXAxJWRBABtbaQAbWzRpABtbNWkAJXAxJWMbWyVwMiV7' +
+  'MX0lLSVkYgAbYwAbWyFwG1s/Mzs0bBtbNGwbPgAbOAAbWyVpJXAxJWRkABs3AAoAG00AJT8lcDkldBsoMCVlGyhCJTsbWzAlPyVw' +
+  'NiV0OzElOyU/JXA1JXQ7MiU7JT8lcDIldDs0JTslPyVwMSVwMyV8JXQ7NyU7JT8lcDQldDs1JTslPyVwNyV0OzglO20AG0gACQAb' +
+  'T3cAG095ABtPdQAbT3EAG09zAGBgYWFmZmdnaWlqamtrbGxtbW5ub29wcHFxcnJzc3R0dXV2dnd3eHh5eXp6e3t8fH19fn4AG1ta' +
+  'ABtbPzdoABtbPzdsABtPRQAbT0YAG09NABtbMzsyfgAbWzE7MkYAG1sxOzJIABtbMjsyfgAbWzE7MkQAG1s2OzJ+ABtbNTsyfgAb' +
+  'WzE7MkMAG1syM34AG1syNH4AG1sxOzJQABtbMTsyUQAbWzE7MlIAG1sxOzJTABtbMTU7Mn4AG1sxNzsyfgAbWzE4OzJ+ABtbMTk7' +
+  'Mn4AG1syMDsyfgAbWzIxOzJ+ABtbMjM7Mn4AG1syNDsyfgAbWzE7NVAAG1sxOzVRABtbMTs1UgAbWzE7NVMAG1sxNTs1fgAbWzE3' +
+  'OzV+ABtbMTg7NX4AG1sxOTs1fgAbWzIwOzV+ABtbMjE7NX4AG1syMzs1fgAbWzI0OzV+ABtbMTs2UAAbWzE7NlEAG1sxOzZSABtb' +
+  'MTs2UwAbWzE1OzZ+ABtbMTc7Nn4AG1sxODs2fgAbWzE5OzZ+ABtbMjA7Nn4AG1syMTs2fgAbWzIzOzZ+ABtbMjQ7Nn4AG1sxOzNQ' +
+  'ABtbMTszUQAbWzE7M1IAG1sxOzNTABtbMTU7M34AG1sxNzszfgAbWzE4OzN+ABtbMTk7M34AG1syMDszfgAbWzIxOzN+ABtbMjM7' +
+  'M34AG1syNDszfgAbWzE7NFAAG1sxOzRRABtbMTs0UgAbWzFLABtbPzY5bAAbWyVpJWQ7JWRSABtbNm4AG1s/JVs7MDEyMzQ1Njc4' +
+  'OV1jABtbYwAbWzM5OzQ5bQAbWzMlPyVwMSV7MX0lPSV0NCVlJXAxJXszfSU9JXQ2JWUlcDElezR9JT0ldDElZSVwMSV7Nn0lPSV0' +
+  'MyVlJXAxJWQlO20AG1s0JT8lcDElezF9JT0ldDQlZSVwMSV7M30lPSV0NiVlJXAxJXs0fSU9JXQxJWUlcDElezZ9JT0ldDMlZSVw' +
+  'MSVkJTttABtbM20AG1syM20AG1s/NjloG1slaSVwMSVkcwAbWz82OWgbWyVpOyVwMSVkcwAbWzwAG1szJXAxJWRtABtbNCVwMSVk' +
+  'bQAbWz82OWgbWyVpJXAxJWQ7JXAyJWRzABtsABttAAMAAABWAK8AUwQBAQEAAAAJABIAGQAlACoAPABDAEoATwBVAF8AfwCFAI4A' +
+  'lwCeAKUArACzALoAwQDIAM8A1gDdAOQA6wDyAPkAAAEHAQ4BFQEcASMBKgExATgBPwFGAU0BVAFbAWIBaQFwAXcBfgGFAYwBkwGa' +
+  'AaEBqAGvAbYBvQHEAcsB0gHZAeAB5wHuAfUB/AEDAgcCCwIPAhMCFwIbAh8CIwInAisCLwIzAjcCOwJBAloCXwKEAgAAAwAGAAkA' +
+  'DAAPABIAFQAYABsAHgAhACQAJwAqAC0AMAAzADYAOwBAAEUASgBPAFMAWABdAGIAZwBsAHIAeAB+AIQAigCQAJYAnACiAKgArQCy' +
+  'ALcAvADBAMcAzQDTANkA3wDlAOsA8QD3AP0AAwEJAQ8BFQEbASEBJwEtATMBOQE9AUIBRwFMAVEBVgFaAV4BYgFmAWoBcAF2AXwB' +
+  'ggGIAY4BlAGZAZ8BpAGnAawBrwEbWz8yMDA0bAAbWz8yMDA0aAAbXTExMgcAG10xMjslcDElcwcAG1szSgAbXTUyOyVwMSVzOyVw' +
+  'MiVzBwAbWzIwMX4AG1syMDB+ABtbPmMAG1syIHEAG1slcDElZCBxABtbPzEwMDY7MTAwMCU/JXAxJXsxfSU9JXRoJWVsJTsAG1s+' +
+  'MHEAG1s/MTAwNGwAG1s/MTAwNGgAG1szOzN+ABtbMzs0fgAbWzM7NX4AG1szOzZ+ABtbMzs3fgAbWzE7MkIAG1sxOzNCABtbMTs0' +
+  'QgAbWzE7NUIAG1sxOzZCABtbMTs3QgAbWzE7M0YAG1sxOzRGABtbMTs1RgAbWzE7NkYAG1sxOzdGABtbMTszSAAbWzE7NEgAG1sx' +
+  'OzVIABtbMTs2SAAbWzE7N0gAG1syOzN+ABtbMjs0fgAbWzI7NX4AG1syOzZ+ABtbMjs3fgAbWzE7M0QAG1sxOzREABtbMTs1RAAb' +
+  'WzE7NkQAG1sxOzdEABtbNjszfgAbWzY7NH4AG1s2OzV+ABtbNjs2fgAbWzY7N34AG1s1OzN+ABtbNTs0fgAbWzU7NX4AG1s1OzZ+' +
+  'ABtbNTs3fgAbWzE7M0MAG1sxOzRDABtbMTs1QwAbWzE7NkMAG1sxOzdDABtbMTsyQQAbWzE7M0EAG1sxOzRBABtbMTs1QQAbWzE7' +
+  'NkEAG1sxOzdBABtPeAAbT3QAG092ABtPcgAbT0UAG09rABtPbAAbT28AG09uABtPagAbT20AG09wABtbSQAbW08AG1syOW0AG1xb' +
+  'NDE7WzEtNl1bMC05XVswLTldOzBjABtbOW0AG1s8JWklcDMlZDslcDElZDslcDIlZDslPyVwNCV0TSVlbSU7ABtQPlx8WFRlcm1c' +
+  'KFsxLTldWzAtOV0rXCkbXFwAQVgAWEYAWFQAQkQAQkUAQ3IAQ3MARTMATXMAUEUAUFMAUlYAU2UAU3MAWE0AWFIAZmQAZmUAa0RD' +
+  'MwBrREM0AGtEQzUAa0RDNgBrREM3AGtETgBrRE4zAGtETjQAa0RONQBrRE42AGtETjcAa0VORDMAa0VORDQAa0VORDUAa0VORDYA' +
+  'a0VORDcAa0hPTTMAa0hPTTQAa0hPTTUAa0hPTTYAa0hPTTcAa0lDMwBrSUM0AGtJQzUAa0lDNgBrSUM3AGtMRlQzAGtMRlQ0AGtM' +
+  'RlQ1AGtMRlQ2AGtMRlQ3AGtOWFQzAGtOWFQ0AGtOWFQ1AGtOWFQ2AGtOWFQ3AGtQUlYzAGtQUlY0AGtQUlY1AGtQUlY2AGtQUlY3' +
+  'AGtSSVQzAGtSSVQ0AGtSSVQ1AGtSSVQ2AGtSSVQ3AGtVUABrVVAzAGtVUDQAa1VQNQBrVVA2AGtVUDcAa2EyAGtiMQBrYjMAa2My' +
+  'AGtwNQBrcEFERABrcENNQQBrcERJVgBrcERPVABrcE1VTABrcFNVQgBrcFpSTwBreElOAGt4T1VUAHJteHgAcnYAc214eAB4bQB4' +
+  'cgA='
+const TERMINFO_XTERM_256COLOR =
+  'HgIlACYADwCdAVoGeHRlcm0tMjU2Y29sb3J8eHRlcm0gd2l0aCAyNTYgY29sb3JzAAABAAABAAAAAQAAAAABAQAAAAAAAAABAAAB' +
+  'AAEBAAAAAAAAAAABAFAAAAAIAAAAGAAAAP////////////////////////////////////////////////////8AAQAAAAABAAAA' +
+  'BAAGAAgAGQAeACYAKgAuAP//OQBKAEwAUABXAP//WQBmAP//agBuAHgAfAD/////gACEAIkAjgD//6AApQCqAP//rwC0ALkAvgDH' +
+  'AMsA0gD//+QA6QDvAPUA////////BwH///////8ZAf//HQH///////8fAf//JAH//////////ygBLAEyATYBOgE+AUQBSgFQAVYB' +
+  'XAFgAf//ZQH//2kBbgFzAXcBfgH//4UBiQGRAf////////////////////////////+ZAaIBqwH//64BtwHAAckB0gHbAeQB7QH2' +
+  'Af8B////////CAIMAhECFgIqAjMC/////0UCSAJTAlYCWAJbArgC//+7Av//////////vQLBAsUCyQLNAv/////RAv//BgP/////' +
+  'CgMQA/////////////8WA/////////////8aAx4D////////////////////////////////////////////////////////////' +
+  '//////8iA/////8pA///////////MAM3Az4D/////0UD//9MA////////1MD/////////////1oDYANmA20DdAN7A4IDigOSA5oD' +
+  'ogOqA7IDugPCA8kD0APXA94D5gPuA/YD/gMGBA4EFgQeBCUELAQzBDoEQgRKBFIEWgRiBGoEcgR6BIEEiASPBJYEngSmBK4EtgS+' +
+  'BMYEzgTWBN0E5ATrBPAE///////////////////////////////////////////////////////////3BAIFBwUaBR4FJwUuBf//' +
+  '//////////////////////////+MBf///////////////////////5EF////////////////////////////////////////////' +
+  '/////////5cFqAX/////////////////////////////ugX///////++Bf0F//////////////////89Bv//////////////////' +
+  '/////////////////////////////////////////////////////////////////////////////////////////////1QGVwYb' +
+  'W1oABwANABtbJWklcDElZDslcDIlZHIAG1szZwAbW0gbWzJKABtbSwAbW0oAG1slaSVwMSVkRwAbWyVpJXAxJWQ7JXAyJWRIAAoA' +
+  'G1tIABtbPzI1bAAIABtbPzEybBtbPzI1aAAbW0MAG1tBABtbPzEyOzI1aAAbW1AAG1tNABsoMAAbWzVtABtbMW0AG1s/MTA0OWgb' +
+  'WzIyOzA7MHQAG1sybQAbWzRoABtbOG0AG1s3bQAbWzdtABtbNG0AG1slcDElZFgAGyhCABsoQhtbbQAbWz8xMDQ5bBtbMjM7MDsw' +
+  'dAAbWzRsABtbMjdtABtbMjRtABtbPzVoJDwxMDAvPhtbPzVsABtbIXAbWz8zOzRsG1s0bBs+ABtbTAB/ABtbM34AG09CABtPUAAb' +
+  'WzIxfgAbT1EAG09SABtPUwAbWzE1fgAbWzE3fgAbWzE4fgAbWzE5fgAbWzIwfgAbT0gAG1syfgAbT0QAG1s2fgAbWzV+ABtPQwAb' +
+  'WzE7MkIAG1sxOzJBABtPQQAbWz8xbBs+ABtbPzFoGz0AG1s/MTAzNGwAG1s/MTAzNGgAG0UAG1slcDElZFAAG1slcDElZE0AG1sl' +
+  'cDElZEIAG1slcDElZEAAG1slcDElZFMAG1slcDElZEwAG1slcDElZEQAG1slcDElZEMAG1slcDElZFQAG1slcDElZEEAG1tpABtb' +
+  'NGkAG1s1aQAlcDElYxtbJXAyJXsxfSUtJWRiABtjG10xMDQHABtbIXAbWz8zOzRsG1s0bBs+ABs4ABtbJWklcDElZGQAGzcACgAb' +
+  'TQAlPyVwOSV0GygwJWUbKEIlOxtbMCU/JXA2JXQ7MSU7JT8lcDUldDsyJTslPyVwMiV0OzQlOyU/JXAxJXAzJXwldDs3JTslPyVw' +
+  'NCV0OzUlOyU/JXA3JXQ7OCU7bQAbSAAJABtPdwAbT3kAG091ABtPcQAbT3MAYGBhYWZmZ2dpaWpqa2tsbG1tbm5vb3BwcXFycnNz' +
+  'dHR1dXZ2d3d4eHl5enp7e3x8fX1+fgAbW1oAG1s/N2gAG1s/N2wAG09FABtPRgAbT00AG1szOzJ+ABtbMTsyRgAbWzE7MkgAG1sy' +
+  'OzJ+ABtbMTsyRAAbWzY7Mn4AG1s1OzJ+ABtbMTsyQwAbWzIzfgAbWzI0fgAbWzE7MlAAG1sxOzJRABtbMTsyUgAbWzE7MlMAG1sx' +
+  'NTsyfgAbWzE3OzJ+ABtbMTg7Mn4AG1sxOTsyfgAbWzIwOzJ+ABtbMjE7Mn4AG1syMzsyfgAbWzI0OzJ+ABtbMTs1UAAbWzE7NVEA' +
+  'G1sxOzVSABtbMTs1UwAbWzE1OzV+ABtbMTc7NX4AG1sxODs1fgAbWzE5OzV+ABtbMjA7NX4AG1syMTs1fgAbWzIzOzV+ABtbMjQ7' +
+  'NX4AG1sxOzZQABtbMTs2UQAbWzE7NlIAG1sxOzZTABtbMTU7Nn4AG1sxNzs2fgAbWzE4OzZ+ABtbMTk7Nn4AG1syMDs2fgAbWzIx' +
+  'OzZ+ABtbMjM7Nn4AG1syNDs2fgAbWzE7M1AAG1sxOzNRABtbMTszUgAbWzE7M1MAG1sxNTszfgAbWzE3OzN+ABtbMTg7M34AG1sx' +
+  'OTszfgAbWzIwOzN+ABtbMjE7M34AG1syMzszfgAbWzI0OzN+ABtbMTs0UAAbWzE7NFEAG1sxOzRSABtbMUsAG1s/NjlsABtbJWkl' +
+  'ZDslZFIAG1s2bgAbWz8lWzswMTIzNDU2Nzg5XWMAG1tjABtbMzk7NDltABtdMTA0BwAbXTQ7JXAxJWQ7cmdiOiVwMiV7MjU1fSUq' +
+  'JXsxMDAwfSUvJTIuMlgvJXAzJXsyNTV9JSolezEwMDB9JS8lMi4yWC8lcDQlezI1NX0lKiV7MTAwMH0lLyUyLjJYG1wAG1szbQAb' +
+  'WzIzbQAbWz82OWgbWyVpJXAxJWRzABtbPzY5aBtbJWk7JXAxJWRzABtbPAAbWyU/JXAxJXs4fSU8JXQzJXAxJWQlZSVwMSV7MTZ9' +
+  'JTwldDklcDElezh9JS0lZCVlMzg7NTslcDElZCU7bQAbWyU/JXAxJXs4fSU8JXQ0JXAxJWQlZSVwMSV7MTZ9JTwldDEwJXAxJXs4' +
+  'fSUtJWQlZTQ4OzU7JXAxJWQlO20AG1s/NjloG1slaSVwMSVkOyVwMiVkcwAbbAAbbQADAAAAVgCvAFMEAQEBAAAACQASABkAJQAq' +
+  'ADwAQwBKAE8AVQBfAH8AhQCOAJcAngClAKwAswC6AMEAyADPANYA3QDkAOsA8gD5AAABBwEOARUBHAEjASoBMQE4AT8BRgFNAVQB' +
+  'WwFiAWkBcAF3AX4BhQGMAZMBmgGhAagBrwG2Ab0BxAHLAdIB2QHgAecB7gH1AfwBAwIHAgsCDwITAhcCGwIfAiMCJwIrAi8CMwI3' +
+  'AjsCQQJaAl8ChAIAAAMABgAJAAwADwASABUAGAAbAB4AIQAkACcAKgAtADAAMwA2ADsAQABFAEoATwBTAFgAXQBiAGcAbAByAHgA' +
+  'fgCEAIoAkACWAJwAogCoAK0AsgC3ALwAwQDHAM0A0wDZAN8A5QDrAPEA9wD9AAMBCQEPARUBGwEhAScBLQEzATkBPQFCAUcBTAFR' +
+  'AVYBWgFeAWIBZgFqAXABdgF8AYIBiAGOAZQBmQGfAaQBpwGsAa8BG1s/MjAwNGwAG1s/MjAwNGgAG10xMTIHABtdMTI7JXAxJXMH' +
+  'ABtbM0oAG101MjslcDElczslcDIlcwcAG1syMDF+ABtbMjAwfgAbWz5jABtbMiBxABtbJXAxJWQgcQAbWz8xMDA2OzEwMDAlPyVw' +
+  'MSV7MX0lPSV0aCVlbCU7ABtbPjBxABtbPzEwMDRsABtbPzEwMDRoABtbMzszfgAbWzM7NH4AG1szOzV+ABtbMzs2fgAbWzM7N34A' +
+  'G1sxOzJCABtbMTszQgAbWzE7NEIAG1sxOzVCABtbMTs2QgAbWzE7N0IAG1sxOzNGABtbMTs0RgAbWzE7NUYAG1sxOzZGABtbMTs3' +
+  'RgAbWzE7M0gAG1sxOzRIABtbMTs1SAAbWzE7NkgAG1sxOzdIABtbMjszfgAbWzI7NH4AG1syOzV+ABtbMjs2fgAbWzI7N34AG1sx' +
+  'OzNEABtbMTs0RAAbWzE7NUQAG1sxOzZEABtbMTs3RAAbWzY7M34AG1s2OzR+ABtbNjs1fgAbWzY7Nn4AG1s2Ozd+ABtbNTszfgAb' +
+  'WzU7NH4AG1s1OzV+ABtbNTs2fgAbWzU7N34AG1sxOzNDABtbMTs0QwAbWzE7NUMAG1sxOzZDABtbMTs3QwAbWzE7MkEAG1sxOzNB' +
+  'ABtbMTs0QQAbWzE7NUEAG1sxOzZBABtbMTs3QQAbT3gAG090ABtPdgAbT3IAG09FABtPawAbT2wAG09vABtPbgAbT2oAG09tABtP' +
+  'cAAbW0kAG1tPABtbMjltABtcWzQxO1sxLTZdWzAtOV1bMC05XTswYwAbWzltABtbPCVpJXAzJWQ7JXAxJWQ7JXAyJWQ7JT8lcDQl' +
+  'dE0lZW0lOwAbUD5cfFhUZXJtXChbMS05XVswLTldK1wpG1xcAEFYAFhGAFhUAEJEAEJFAENyAENzAEUzAE1zAFBFAFBTAFJWAFNl' +
+  'AFNzAFhNAFhSAGZkAGZlAGtEQzMAa0RDNABrREM1AGtEQzYAa0RDNwBrRE4Aa0ROMwBrRE40AGtETjUAa0RONgBrRE43AGtFTkQz' +
+  'AGtFTkQ0AGtFTkQ1AGtFTkQ2AGtFTkQ3AGtIT00zAGtIT000AGtIT001AGtIT002AGtIT003AGtJQzMAa0lDNABrSUM1AGtJQzYA' +
+  'a0lDNwBrTEZUMwBrTEZUNABrTEZUNQBrTEZUNgBrTEZUNwBrTlhUMwBrTlhUNABrTlhUNQBrTlhUNgBrTlhUNwBrUFJWMwBrUFJW' +
+  'NABrUFJWNQBrUFJWNgBrUFJWNwBrUklUMwBrUklUNABrUklUNQBrUklUNgBrUklUNwBrVVAAa1VQMwBrVVA0AGtVUDUAa1VQNgBr' +
+  'VVA3AGthMgBrYjEAa2IzAGtjMgBrcDUAa3BBREQAa3BDTUEAa3BESVYAa3BET1QAa3BNVUwAa3BTVUIAa3BaUk8Aa3hJTgBreE9V' +
+  'VABybXh4AHJ2AHNteHgAeG0AeHIA'
+
+function decodeBase64(text: string): Uint8Array {
+  const binary = atob(text)
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+  return bytes
+}
+
 function normalizePath(path: string): string | null {
   const parts: string[] = []
   for (const part of path.split('/')) {
@@ -455,6 +608,7 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
       if (req.rootfs != null) {
         await stageRootfs(emulator, req.rootfs, req.rootfsLinks ?? {})
       }
+      stageGuestBasics(emulator)
       // rootfsで満たされるライブラリは不足として警告しない
       const rootfsSonames = new Set(
         Object.keys(req.rootfs ?? {})
@@ -480,8 +634,26 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
       try {
         // マウントはloadExecutableの後・実行前（前に付けると外れる）
         emulator.mountProjectFileSystem(treeFs)
-        await emulator.runUntilBlocked()
-        stop = emulator.stopReason
+        // 入力待ちで止まるたびにSABチャネルでブロッキング読み取りして
+        // provideInputし、再開する。cooked時はターミナルがEnterで1行分を
+        // まとめて書くためそのまま行入力になり、TUI raw時はキー入力が
+        // 逐次届く。blink側のキューがcanonical読み取り（LFで区切る）を担う。
+        // パイプ入力はメイン側が書いてEOFにしているため即座に返る。
+        // EOF（空読み）はEND_OF_INPUTで、その読み取りだけ0バイトになる
+        for (;;) {
+          await emulator.runUntilBlocked()
+          stop = emulator.stopReason
+          if (stop?.kind !== 'input') break
+          const reader = current?.reader
+          if (reader == null) {
+            emulator.provideInput(mod.END_OF_INPUT)
+          } else {
+            const bytes = reader.read(64 * 1024)
+            emulator.provideInput(
+              bytes.length === 0 ? mod.END_OF_INPUT : bytes
+            )
+          }
+        }
       } finally {
         nativeModule.blinkenlibSetProgramArguments = original
         // 停止直後はprogramSourcesが立っていてunmountできないため先にclearする

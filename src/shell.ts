@@ -49,6 +49,19 @@ export interface ShellIO {
   attachProcess(proc: RunningProcess | null): void
   /** 組み込みコマンド用にターミナルから1行読む。EOF(Ctrl+D)でnull、Ctrl+Cでreject。 */
   readLine(): Promise<string | null>
+  /**
+   * TUI（nano/less等）用: 改行変換なしでそのまま書く。
+   * 通常のwriteはLF→CRLF変換（ONLCR相当）を行うため、
+   * 代替画面等のエスケープシーケンス列にはこちらを使う。
+   */
+  writeRaw?(text: string): void
+  /**
+   * TUI用: 入力をrawモード（行編集・エコーなし、キー逐次送出、
+   * Ctrl+Cもバイトとしてゲストへ）へ切り替える。falseでcookedへ戻す。
+   */
+  setRawInput?(raw: boolean): void
+  /** ターミナルの現在の寸法（winsize相当）。不明ならnull。 */
+  terminalSize?(): { cols: number; rows: number } | null
 }
 
 export interface ExternalContext {
@@ -63,6 +76,13 @@ export interface ExternalContext {
   write(text: string): void
   writeErr(text: string): void
   attachProcess(proc: RunningProcess | null): void
+  /**
+   * stdin/stdoutともターミナル直結のときだけ渡されるTUI用入出力。
+   * パイプ/リダイレクト時はundefined（TUIは成立しない）。
+   */
+  writeRaw?(text: string): void
+  setRawInput?(raw: boolean): void
+  terminalSize?(): { cols: number; rows: number } | null
 }
 
 /** 色付けモード。auto=ttyのみ、always=ttyならNO_COLORも無視、never=無効。 */
@@ -516,7 +536,9 @@ export class Shell {
           io,
           // パイプ/リダイレクト先へは色コードを混入させない（tty判定相当）
           !capture && this.colorEnabled(),
-          stage.stderrFile == null && !stage.stderrToStdout && this.colorEnabled()
+          stage.stderrFile == null && !stage.stderrToStdout && this.colorEnabled(),
+          // stdin/stdoutともターミナル直結か（TUI用入出力の可否）
+          !capture && stdinBytes == null
         )
       }
       // `> file 2>&1` のようにstdout/stderrが同じファイルなら、
@@ -653,7 +675,8 @@ export class Shell {
     writeErrRaw: (text: string) => void,
     io: ShellIO,
     color: boolean,
-    errColor: boolean
+    errColor: boolean,
+    tty = false
   ): Promise<number> {
     const [cmd, ...rest] = args
     const line = (text: string) => write(text + '\n')
@@ -1122,7 +1145,10 @@ export class Shell {
               color,
               write,
               writeErr: writeErrRaw,
-              attachProcess: (proc) => io.attachProcess(proc)
+              attachProcess: (proc) => io.attachProcess(proc),
+              writeRaw: tty ? io.writeRaw?.bind(io) : undefined,
+              setRawInput: tty ? io.setRawInput?.bind(io) : undefined,
+              terminalSize: tty ? io.terminalSize?.bind(io) : undefined
             })
             if (code != null) return code
           }
@@ -1228,7 +1254,10 @@ export class Shell {
       writeErr: writeErrRaw,
       clear: () => io.clear(),
       attachProcess: (proc) => io.attachProcess(proc),
-      readLine: () => io.readLine()
+      readLine: () => io.readLine(),
+      writeRaw: io.writeRaw?.bind(io),
+      setRawInput: io.setRawInput?.bind(io),
+      terminalSize: io.terminalSize?.bind(io)
     }
 
     let script: string
