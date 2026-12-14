@@ -32,10 +32,12 @@ export interface ArduinoCompileRequest {
     sources: string[]
     names: string[]
   }
+  /** ライブラリオブジェクトキャッシュ（ソースパス -> base64）。内容ハッシュで検証済みのものだけ渡される */
+  cachedObjects?: Record<string, string>
 }
 
 export type ArduinoCompileResponse =
-  | { type: 'progress'; id: number; message: string }
+  | { type: 'progress'; id: number; message: string; percent?: number }
   | {
       type: 'done'
       id: number
@@ -43,6 +45,8 @@ export type ArduinoCompileResponse =
       flashBytes: number
       sramBytes: number
       stderr: string[]
+      /** 今回コンパイルしたライブラリオブジェクト（キャッシュ保存用） */
+      compiledObjects: Record<string, string>
     }
   | { type: 'error'; id: number; message: string; stderr: string[] }
 
@@ -286,15 +290,40 @@ function flashBytesOfHex(hex: string): number {
   return total
 }
 
+function toBase64(data: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+  for (let i = 0; i < data.length; i += chunk) {
+    binary += String.fromCharCode(...data.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
+function fromBase64(text: string): Uint8Array {
+  const binary = atob(text)
+  const data = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i++) data[i] = binary.charCodeAt(i)
+  return data
+}
+
 async function compile(req: ArduinoCompileRequest): Promise<void> {
   const stderr: string[] = []
-  try {
+  const compiledObjects: Record<string, string> = {}
+  // 進捗: 資産ロード1 + スケッチ1 + ライブラリ各1 + リンク1 + objcopy1
+  const libSources = [...new Set(req.userLibraries?.sources ?? [])]
+  const totalSteps = 4 + libSources.length
+  let step = 0
+  const progress = (message: string): void => {
+    step++
     post({
       type: 'progress',
       id: req.id,
-      message:
-        'avr-gcc（wasm）とArduino coreをロード中…（初回のみダウンロード）'
+      message,
+      percent: Math.min(100, Math.round((step / totalSteps) * 100))
     })
+  }
+  try {
+    progress('avr-gcc（wasm）とArduino coreをロード中…（初回のみダウンロード）')
     const manifest = await fetchArduinoManifest()
     const headers = selectArduinoHeaders(manifest, req.includes)
     const headerData = await Promise.all(
@@ -303,7 +332,7 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
         data: await fetchBytes(`assets/fs${path}`)
       }))
     )
-    post({ type: 'progress', id: req.id, message: 'コンパイル中…' })
+    progress('スケッチをコンパイル中…')
     const userLibs = req.userLibraries ?? {
       files: {},
       includeDirs: [],
@@ -337,16 +366,21 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       '/build/sketch.o',
       stderr
     )
-    // ユーザーライブラリのソースもコンパイルする
+    // ユーザーライブラリのソースもコンパイルする（同一ソースは1回だけ。
+    // キャッシュ済みオブジェクトがあれば再利用する）
     const userObjects: { path: string; data: Uint8Array }[] = []
-    for (const [index, sourcePath] of userLibs.sources.entries()) {
-      post({
-        type: 'progress',
-        id: req.id,
-        message: `ライブラリをコンパイル中… ${sourcePath.split('/').pop()}`
-      })
+    for (const [index, sourcePath] of libSources.entries()) {
       const asmPath = `/build/userlib-${index}.s`
       const objPath = `/build/userlib-${index}.o`
+      const cached = req.cachedObjects?.[sourcePath]
+      if (cached != null) {
+        progress(
+          `ライブラリ（キャッシュ再利用）… ${sourcePath.split('/').pop()}`
+        )
+        userObjects.push({ path: objPath, data: fromBase64(cached) })
+        continue
+      }
+      progress(`ライブラリをコンパイル中… ${sourcePath.split('/').pop()}`)
       const libAssembly = await runTool(
         'cc1plus',
         compileArgs(sourcePath, asmPath, userLibs.includeDirs),
@@ -362,6 +396,7 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
         stderr
       )
       userObjects.push({ path: objPath, data: libObject })
+      compiledObjects[sourcePath] = toBase64(libObject)
     }
     const objectPaths = selectObjects(manifest, req.includes, userLibs.names)
     const [objectData, libData, ldscript] = await Promise.all([
@@ -379,7 +414,7 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       ),
       fetchBytes('assets/ldscripts/avr5.xn')
     ])
-    post({ type: 'progress', id: req.id, message: 'リンク中…' })
+    progress('リンク中…')
     const elf = await runTool(
       'avr-ld',
       [
@@ -411,6 +446,7 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       '/build/sketch.elf',
       stderr
     )
+    progress('HEX生成中…')
     const hexBytes = await runTool(
       'avr-objcopy',
       ['-O', 'ihex', '-R', '.eeprom', '/build/sketch.elf', '/build/sketch.hex'],
@@ -425,7 +461,8 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       hex,
       flashBytes: flashBytesOfHex(hex),
       sramBytes: sramBytesOfElf(elf),
-      stderr
+      stderr,
+      compiledObjects
     })
   } catch (error) {
     post({

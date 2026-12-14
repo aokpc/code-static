@@ -402,10 +402,95 @@ export interface CompileResult {
 
 let nextCompileId = 1
 
+// ライブラリオブジェクトキャッシュ（IndexedDB）。
+// キーはライブラリ全ファイル内容＋ソースパスのSHA-256。ライブラリ更新で
+// 内容が変われば自動で無効化される。ボードはUno/NanoともATmega328Pで
+// コンパイル条件が同一のため、ボード設定変更では無効化しない。
+const OBJECT_CACHE_DB = 'browser-ide-arduino-cache'
+const OBJECT_CACHE_STORE = 'objects'
+
+function openObjectCacheDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(OBJECT_CACHE_DB, 1)
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(OBJECT_CACHE_STORE)
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function libraryCacheKey(
+  files: Record<string, string>,
+  sourcePath: string
+): Promise<string> {
+  const parts = Object.keys(files)
+    .sort()
+    .map((path) => `${path}\0${files[path]}`)
+    .join('\0')
+  const digest = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`atmega328p\0${sourcePath}\0${parts}`)
+  )
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+async function readCachedObjects(
+  userLibraries: { files: Record<string, string>; sources: string[] } | undefined
+): Promise<Record<string, string>> {
+  const out: Record<string, string> = {}
+  if (userLibraries == null || userLibraries.sources.length === 0) return out
+  try {
+    const db = await openObjectCacheDb()
+    for (const sourcePath of userLibraries.sources) {
+      const key = await libraryCacheKey(userLibraries.files, sourcePath)
+      const value = await new Promise<unknown>((resolve) => {
+        const request = db
+          .transaction(OBJECT_CACHE_STORE, 'readonly')
+          .objectStore(OBJECT_CACHE_STORE)
+          .get(key)
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () => resolve(undefined)
+      })
+      if (typeof value === 'string') out[sourcePath] = value
+    }
+  } catch {
+    // キャッシュが読めなくてもコンパイルは続行する
+  }
+  return out
+}
+
+async function storeCompiledObjects(
+  userLibraries: { files: Record<string, string>; sources: string[] } | undefined,
+  compiled: Record<string, string>
+): Promise<void> {
+  if (userLibraries == null) return
+  const entries = Object.entries(compiled)
+  if (entries.length === 0) return
+  try {
+    const db = await openObjectCacheDb()
+    for (const [sourcePath, data] of entries) {
+      const key = await libraryCacheKey(userLibraries.files, sourcePath)
+      await new Promise<void>((resolve) => {
+        const request = db
+          .transaction(OBJECT_CACHE_STORE, 'readwrite')
+          .objectStore(OBJECT_CACHE_STORE)
+          .put(data, key)
+        request.onsuccess = () => resolve()
+        request.onerror = () => resolve()
+      })
+    }
+  } catch {
+    // 保存失敗は無視する
+  }
+}
+
 export async function compileSketch(
   source: string,
   localFiles: Record<string, string>,
-  onProgress: (message: string) => void = () => {}
+  onProgress: (message: string, percent?: number) => void = () => {}
 ): Promise<CompileResult> {
   const includes = sketchIncludes(source)
   const userLibraries = await collectUserLibraries(
@@ -417,6 +502,7 @@ export async function compileSketch(
       `ユーザーライブラリを使用: ${userLibraries.names.join(', ')}`
     )
   }
+  const cachedObjects = await readCachedObjects(userLibraries)
   const worker = createModuleWorker(arduinoWorkerUrl)
   const id = nextCompileId++
   return new Promise((resolve, reject) => {
@@ -424,9 +510,10 @@ export async function compileSketch(
       const res = event.data as ArduinoCompileResponse
       if (res.id !== id) return
       if (res.type === 'progress') {
-        onProgress(res.message)
+        onProgress(res.message, res.percent)
       } else if (res.type === 'done') {
         worker.terminate()
+        void storeCompiledObjects(userLibraries, res.compiledObjects)
         resolve({
           hex: res.hex,
           flashBytes: res.flashBytes,
@@ -449,7 +536,8 @@ export async function compileSketch(
       source: preprocessSketch(source),
       localFiles,
       includes,
-      userLibraries
+      userLibraries,
+      cachedObjects
     }
     worker.postMessage(req)
   })
@@ -496,10 +584,14 @@ function sizeReport(result: CompileResult): string {
 async function compileFile(
   path: string,
   outputPath: string | null,
-  log: (message: string) => void
+  log: (message: string) => void,
+  onPercent?: (message: string, percent: number) => void
 ): Promise<{ result: CompileResult; hexPath: string }> {
   const { source, localFiles } = await readSketchWithLocalFiles(path)
-  const result = await compileSketch(source, localFiles, log)
+  const result = await compileSketch(source, localFiles, (message, percent) => {
+    log(percent != null ? `[${percent}%] ${message}` : message)
+    if (percent != null) onPercent?.(message, percent)
+  })
   for (const line of result.stderr) log(line)
   const hexPath =
     outputPath ?? path.replace(/\.(ino|cpp|c)$/, '') + '.hex'
@@ -577,17 +669,109 @@ function activeSketchPath(): string | null {
   const editor = vscode.window.activeTextEditor
   if (!editor) return null
   const path = editor.document.uri.path
-  return /\.(ino|cpp|c)$/.test(path) ? path : null
+  return /\.ino$/.test(path) ? path : null
 }
 
+/** 開いているタブ内の.ino一覧（重複排除）。 */
+function openSketchPaths(): string[] {
+  const paths = new Set<string>()
+  for (const group of vscode.window.tabGroups.all) {
+    for (const tab of group.tabs) {
+      const input = tab.input as { uri?: vscode.Uri } | undefined
+      const path = input?.uri?.path
+      if (path != null && /\.ino$/.test(path)) paths.add(path)
+    }
+  }
+  return [...paths]
+}
+
+/** ディレクトリ配下の.inoを深さ制限付きで探す。 */
+async function findSketches(
+  root: string,
+  maxDepth = 3
+): Promise<string[]> {
+  const out: string[] = []
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > maxDepth || out.length >= 50) return
+    let entries
+    try {
+      entries = await zenfsPromises.readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries as { name: string; isDirectory(): boolean }[]) {
+      if (['.git', 'node_modules'].includes(entry.name)) continue
+      const path = `${dir.replace(/\/$/, '')}/${entry.name}`
+      if (entry.isDirectory()) await walk(path, depth + 1)
+      else if (/\.ino$/.test(entry.name)) out.push(path)
+    }
+  }
+  await walk(root, 0)
+  return out
+}
+
+/**
+ * 書き込み・コンパイル対象スケッチを推測する。
+ * アクティブな.ino → 開いているタブの.ino → ワークスペース内の.ino。
+ * 複数候補がある場合だけ選択させる。
+ */
 async function pickSketchPath(): Promise<string | null> {
   const active = activeSketchPath()
   if (active) return active
+  const open = openSketchPaths()
+  if (open.length === 1) return open[0]
+  if (open.length > 1) {
+    return (
+      (await vscode.window.showQuickPick(open, {
+        title: '対象スケッチを選択（開いているタブ）'
+      })) ?? null
+    )
+  }
+  const found = await findSketches('/workspace')
+  if (found.length === 1) return found[0]
+  if (found.length > 1) {
+    return (
+      (await vscode.window.showQuickPick(found, {
+        title: '対象スケッチを選択（ワークスペース内）'
+      })) ?? null
+    )
+  }
   const input = await vscode.window.showInputBox({
     prompt: 'スケッチ（.ino）のパス',
     value: '/workspace/Blink/Blink.ino'
   })
   return input?.trim() || null
+}
+
+/** コンパイルを通知プログレスバー付きで実行する。 */
+async function compileWithProgress(
+  path: string,
+  log: (message: string) => void
+): Promise<{ result: CompileResult; hexPath: string }> {
+  return vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: `Arduinoコンパイル: ${path.split('/').pop()}`,
+      cancellable: false
+    },
+    async (progress) => {
+      let last = 0
+      return compileFile(path, null, log, (message, percent) => {
+        progress.report({
+          message: `${message}（${percent}%）`,
+          increment: Math.max(0, percent - last)
+        })
+        last = percent
+      })
+    }
+  )
+}
+
+async function saveSketchDocument(path: string): Promise<void> {
+  const doc = vscode.workspace.textDocuments.find(
+    (d) => d.uri.path === path
+  )
+  if (doc?.isDirty) await doc.save()
 }
 
 export async function arduinoCompileCommand(): Promise<void> {
@@ -596,8 +780,8 @@ export async function arduinoCompileCommand(): Promise<void> {
   const channel = vscode.window.createOutputChannel('Arduino')
   channel.show(true)
   try {
-    await vscode.window.activeTextEditor?.document.save()
-    await compileFile(path, null, (m) => channel.appendLine(m))
+    await saveSketchDocument(path)
+    await compileWithProgress(path, (m) => channel.appendLine(m))
     void vscode.window.showInformationMessage('Arduino: コンパイル完了')
   } catch (error) {
     channel.appendLine(error instanceof Error ? error.message : String(error))
@@ -611,8 +795,8 @@ export async function arduinoUploadCommand(): Promise<void> {
   const channel = vscode.window.createOutputChannel('Arduino')
   channel.show(true)
   try {
-    await vscode.window.activeTextEditor?.document.save()
-    const { result } = await compileFile(path, null, (m) =>
+    await saveSketchDocument(path)
+    const { result } = await compileWithProgress(path, (m) =>
       channel.appendLine(m)
     )
     await uploadHex(result.hex, configuredBoard(), (m) =>
@@ -671,8 +855,8 @@ export async function arduinoNewSketchCommand(): Promise<void> {
 
 const ARDUINO_HELP = [
   '使い方:',
-  '  arduino compile <sketch.ino> [-o <out.hex>]',
-  '  arduino upload <sketch.ino|file.hex> [--board uno|nano|nano-old]',
+  '  arduino compile [sketch.ino] [-o <out.hex>]  省略時はcwd配下の.inoを推測',
+  '  arduino upload [sketch.ino|file.hex] [--board uno|nano|nano-old]',
   '  arduino monitor [baud]',
   '  arduino new [名前]        Blinkスケッチを作成',
   '  arduino lib search <語>   公式索引からライブラリ検索',
@@ -680,6 +864,27 @@ const ARDUINO_HELP = [
   '  arduino lib list / remove <名前>  一覧 / 削除',
   '対応ボード: ATmega328P（Uno / Nano）。書き込み・モニタはWebSerial必須'
 ].join('\n')
+
+/** シェル引数省略時: cwd配下の.inoが1つだけならそれを使う。 */
+async function inferShellSketch(
+  ctx: ExternalContext
+): Promise<string | null> {
+  const found = await findSketches(ctx.cwd)
+  if (found.length === 1) {
+    ctx.write(`対象スケッチを推測: ${found[0]}\n`)
+    return found[0]
+  }
+  if (found.length === 0) {
+    ctx.writeErr(
+      `cwd配下に.inoがありません。スケッチを指定してください\n${ARDUINO_HELP}\n`
+    )
+  } else {
+    ctx.writeErr(
+      `cwd配下に.inoが複数あります。指定してください:\n${found.join('\n')}\n`
+    )
+  }
+  return null
+}
 
 export async function arduinoCommandHandler(
   ctx: ExternalContext
@@ -710,10 +915,11 @@ export async function arduinoCommandHandler(
       return 0
     }
     if (sub === 'compile') {
-      const file = rest.find((a) => !a.startsWith('-'))
+      let file = rest.find((a) => !a.startsWith('-'))
       if (!file) {
-        ctx.writeErr(`${ARDUINO_HELP}\n`)
-        return 1
+        const inferred = await inferShellSketch(ctx)
+        if (inferred == null) return 1
+        file = inferred
       }
       const outIndex = rest.indexOf('-o')
       const output =
@@ -724,10 +930,11 @@ export async function arduinoCommandHandler(
       return 0
     }
     if (sub === 'upload') {
-      const file = rest.find((a) => !a.startsWith('-'))
+      let file = rest.find((a) => !a.startsWith('-'))
       if (!file) {
-        ctx.writeErr(`${ARDUINO_HELP}\n`)
-        return 1
+        const inferred = await inferShellSketch(ctx)
+        if (inferred == null) return 1
+        file = inferred
       }
       let board = configuredBoard()
       const boardIndex = rest.indexOf('--board')

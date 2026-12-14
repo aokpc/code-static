@@ -149,9 +149,17 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   拡張を無効化するとリロード後にアイコンも消える。
   コマンド「Arduino: 新規スケッチ（Blink）」「スケッチをコンパイル」
   「ボードへ書き込み」「シリアルモニタ」と、シェルの
-  `arduino compile <sketch.ino> [-o out.hex]` /
-  `arduino upload <sketch.ino|file.hex> [--board uno|nano|nano-old]` /
+  `arduino compile [sketch.ino] [-o out.hex]` /
+  `arduino upload [sketch.ino|file.hex] [--board uno|nano|nano-old]` /
   `arduino monitor [baud]` / `arduino new [名前]` に対応。
+  コンパイル・書き込みの対象は、アクティブな.ino → 開いているタブの.ino →
+  ワークスペース内の.inoの順で推測し、複数候補がある場合だけ選択させる
+  （シェルで引数省略時はcwd配下の.inoを推測）。
+  コンパイル進捗は通知プログレスバーと出力パネル／シェルの割合表示で出す。
+  同一ライブラリソースは重複排除して1回だけコンパイルし、
+  コンパイル済みオブジェクトは内容ハッシュキーでIndexedDBにキャッシュして
+  再利用する（ライブラリ更新で自動無効化。Uno/NanoともATmega328Pで
+  コンパイル条件が同一のためボード変更では無効化しない）
   コンパイラはavr-gcc 7.3.0 + binutils 2.42のwasmビルド
   （@horang-corp/avr-gcc-wasm 0.2.0、GPL-3.0）をjsDelivrから遅延ロードし、
   Arduino core（LGPL-2.1+）/ avr-libc（BSD系）/ Wire / SPI / Servo等の

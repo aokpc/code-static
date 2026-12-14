@@ -510,6 +510,10 @@ export async function collectUserLibraries(
       if (SOURCE_RE.test(entry.rel)) result.sources.push(guestPath)
     }
   }
+  // 同一ソース・同一ライブラリの重複を排除する（重複コンパイル防止）
+  result.sources = [...new Set(result.sources)]
+  result.names = [...new Set(result.names)]
+  result.includeDirs = [...new Set(result.includeDirs)]
   return result
 }
 
