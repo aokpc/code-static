@@ -48,6 +48,18 @@ import {
   syncExtensionBackup,
   watchExtensionManagement
 } from './debug'
+import {
+  arduinoCommandHandler,
+  arduinoCompileCommand,
+  compileSketch,
+  arduinoMonitorCommand,
+  arduinoNewSketchCommand,
+  arduinoUploadCommand,
+  parseIntelHex,
+  preprocessSketch,
+  stk500Upload,
+  stopSerialMonitor
+} from './arduino'
 import { setAptMirrorUrl } from './deb'
 import {
   aptCommandHandler,
@@ -777,6 +789,80 @@ const collabExtension: BuiltinExtension = {
   }
 }
 
+const arduinoExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'arduino',
+    displayName: 'Browser IDE Arduino (ATmega328P)',
+    description:
+      'avr-gcc wasmでスケッチをコンパイルし、WebSerial + STK500でUno/Nanoへ書き込み。シリアルモニタ付き',
+    contributes: {
+      commands: [
+        {
+          command: 'browser-ide.arduino.compile',
+          title: 'Arduino: スケッチをコンパイル'
+        },
+        {
+          command: 'browser-ide.arduino.upload',
+          title: 'Arduino: ボードへ書き込み'
+        },
+        {
+          command: 'browser-ide.arduino.monitor',
+          title: 'Arduino: シリアルモニタ'
+        },
+        {
+          command: 'browser-ide.arduino.newSketch',
+          title: 'Arduino: 新規スケッチ（Blink）'
+        }
+      ],
+      languages: [
+        {
+          id: 'cpp',
+          extensions: ['.ino']
+        }
+      ],
+      configuration: {
+        title: 'Browser IDE Arduino',
+        properties: {
+          'browser-ide.arduino.board': {
+            type: 'string',
+            enum: ['uno', 'nano', 'nano-old'],
+            default: 'uno',
+            description:
+              '書き込み先ボード（ATmega328Pのみ）。uno/nanoは115200bps、nano-oldは旧ブートローダ57600bps'
+          }
+        }
+      }
+    }
+  }),
+  activate: (api) => [
+    api.commands.registerCommand('browser-ide.arduino.compile', () =>
+      arduinoCompileCommand()
+    ),
+    api.commands.registerCommand('browser-ide.arduino.upload', () =>
+      arduinoUploadCommand()
+    ),
+    api.commands.registerCommand('browser-ide.arduino.monitor', () =>
+      arduinoMonitorCommand()
+    ),
+    api.commands.registerCommand('browser-ide.arduino.newSketch', () =>
+      arduinoNewSketchCommand()
+    ),
+    registerExternalCommand({
+      names: ['arduino'],
+      helpLines: [
+        '  arduino compile <sketch.ino>  ATmega328P向けにコンパイル',
+        '  arduino upload <sketch.ino>   WebSerialで書き込み（monitor/newも可）'
+      ],
+      handler: arduinoCommandHandler
+    }),
+    {
+      dispose: () => {
+        void stopSerialMonitor()
+      }
+    }
+  ]
+}
+
 const builtinExtensions: BuiltinExtension[] = [
   coreExtension,
   shellExtension,
@@ -789,7 +875,8 @@ const builtinExtensions: BuiltinExtension[] = [
   previewServerExtension,
   previewUiExtension,
   workspaceExtension,
-  collabExtension
+  collabExtension,
+  arduinoExtension
 ]
 
 interface ExtensionState {
@@ -897,4 +984,6 @@ export async function activateBuiltinExtensions(): Promise<void> {
       await uninstallVsixById(id)
     }
   }
+  // 検証用: STK500プロトコルをモックtransportで単体検証できるようにする
+  hook.arduino = { compileSketch, parseIntelHex, preprocessSketch, stk500Upload }
 }

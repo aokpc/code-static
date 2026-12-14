@@ -565,3 +565,36 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   （VSCode拡張側のWorkerで、こちらからは止められない）、
   SWキャッシュ（ディスク、RAMではない）。全部開いたまま使う場合は
   1.2GB前後が目安で、これは仕様としてREADMEに明記した。
+
+## Arduino（ATmega328P）【2026-12-14】
+
+- コンパイル経路の選定: 既存のavr-gcc wasmビルド
+  @horang-corp/avr-gcc-wasm 0.2.0（avr-gcc 7.3.0 + binutils 2.42、
+  Emscriptenビルド、GPL-3.0）をjsDelivrから遅延ロードする方式を採用。
+  clang AVRターゲット（YoWASPはwasm専用）、avr-gcc自前Emscriptenビルド
+  （工数大）、blink上でLinux版avr-gcc実行（cc1等の子プロセス起動が
+  blinkで未対応）はいずれも不採用。
+- GCCドライバはvfork依存のため使わず、cc1plus → avr-as → avr-ld →
+  avr-objcopyをWorker内で直接駆動する。Arduino core / Wire / SPI /
+  Servo等のオブジェクトとavr-libcはパッケージ同梱のプリコンパイル済み
+  資産を使う（coreはLGPL-2.1+、avr-libcはBSD系。リポジトリへは同梱せず
+  CDN取得のみで、SWツールチェーンキャッシュ対象）。
+- 取得資産の絞り込み: パッケージ全資産は約55MB・ヘッダ504ファイルだが、
+  大半は他MCU用io*.hとAdafruitフォント等。ATmega328Pに必要な分
+  （core/variant/sysroot最小/Wire/SPI/Servo、include検出時のみ追加
+  ライブラリ）だけ取得する。リンクは-Tdata=0x800100必須
+  （avr5既定のSRAM原点0x800060はI/Oレジスタと重なる）。
+- 前処理は最小実装: Arduino.h自動include、関数定義からの
+  プロトタイプ生成（デフォルト引数除去、setup/loop除外）。
+  同フォルダのヘッダは/buildへ配置してinclude可能。複数.ino連結や
+  ライブラリ自動検出（Arduino IDE相当）は未対応。
+- サイズ表示: フラッシュはHEXデータバイト数、SRAMはELFの
+  .data+.bss+.noinitセクション合計。
+- 書き込み: WebSerial + STK500v1自前実装（同期リトライ、ENTER_PROGMODE、
+  128バイトページ書込、READ_PAGEベリファイ、DTRリセット）。
+  Uno/Nano（optiboot）115200bps、Nano旧ブートローダ57600bps。
+  シリアルモニタはボーレート選択・受信表示・行送信に対応。
+- 検証: ヘッドレスChrome（CDN資産は同バージョンをローカル差し替え）で
+  Blink+Serial+補助関数のコンパイル（フラッシュ2670バイト、
+  SRAM 201バイト）、シェル経由コンパイル、STK500モック書き込み+
+  ベリファイ、前処理を確認。実機書き込みと実CDN取得は未検証。

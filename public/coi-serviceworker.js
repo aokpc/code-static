@@ -39,7 +39,9 @@ const TOOLCHAIN_PREFIXES = [
   'https://files.pythonhosted.org/',
   // .deb展開（data.tar.xz / .zst）
   'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/',
-  'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/'
+  'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/',
+  // Arduino（avr-gcc wasm + Arduino core資産）
+  'https://cdn.jsdelivr.net/npm/@horang-corp/avr-gcc-wasm@0.2.0/'
 ]
 
 if (typeof window === 'undefined') {

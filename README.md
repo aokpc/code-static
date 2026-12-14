@@ -117,6 +117,23 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   読み書きできる。公開シグナリングサーバ経由で接続するため、
   秘密情報を含むフォルダを共有しないこと。参加時は同名ファイルが
   相手側の内容で上書きされる**
+- Arduino（ATmega328Pのみ、Uno/Nano）: 内蔵拡張 `browser-ide.arduino`。
+  コマンド「Arduino: 新規スケッチ（Blink）」「スケッチをコンパイル」
+  「ボードへ書き込み」「シリアルモニタ」と、シェルの
+  `arduino compile <sketch.ino> [-o out.hex]` /
+  `arduino upload <sketch.ino|file.hex> [--board uno|nano|nano-old]` /
+  `arduino monitor [baud]` / `arduino new [名前]` に対応。
+  コンパイラはavr-gcc 7.3.0 + binutils 2.42のwasmビルド
+  （@horang-corp/avr-gcc-wasm 0.2.0、GPL-3.0）をjsDelivrから遅延ロードし、
+  Arduino core（LGPL-2.1+）/ avr-libc（BSD系）/ Wire / SPI / Servo等の
+  プリコンパイル済みオブジェクトとリンクして.hexを生成する
+  （取得資産はATmega328Pに必要な分へ絞り、以後SWキャッシュ）。
+  前処理はArduino.h自動includeと関数プロトタイプ生成の最小実装。
+  フラッシュ（上限32256バイト）とSRAM（2048バイト）の使用量を表示する。
+  書き込みはWebSerial + STK500v1（Uno/Nano 115200bps、Nano旧
+  ブートローダ57600bps、設定 `browser-ide.arduino.board`）、
+  DTRリセット・ベリファイ付き。WebSerialはChrome/Edgeデスクトップのみ。
+  実機書き込みは未検証（STK500はモックで単体検証済み）
 - Python実行: `python main.py` / `python -c '...'` / `python -m module` /
   `python`（REPL）。Pyodide 314.0.8 を専用WorkerでCDNから遅延ロード。
   input()対話、traceback、終了コード、実行前後のcwd配下FS同期に対応。
