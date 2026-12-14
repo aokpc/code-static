@@ -535,6 +535,9 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   postMessage共有の実測で判定し、共有できない環境ではclangdを
   起動せず理由を一度だけ通知して診断・補完なしで編集・コンパイル・
   実行のみ使える。PyrightはSAB不要でそのまま動く。
+  SW更新で隔離が成立していない文書は自動で更新確認＋リロードして
+  自己修復する。効いているSWの世代とCOEPモードは
+  「Browser IDE: デバッグ情報を表示」で確認できる。
 - Safari／SAB未対応環境の対応範囲: エディタ・シェル・仮想FS・git・
   clangコンパイル・wasm/Python/ELF実行・Arduinoコンパイルは利用可
   （対話stdinとPythonのCtrl+C割り込みバッファは不可。Ctrl+Cは

@@ -67,9 +67,15 @@ function serviceWorkerPlugin(): Plugin {
       walk(distDir)
       const hash = createHash('sha256')
       for (const file of files.sort()) {
-        if (file === 'coi-serviceworker.js') continue
         hash.update(file)
         hash.update(String(fs.statSync(path.join(distDir, file)).size))
+        // SW自体の変更でも世代が変わるよう内容も混ぜる（この時点では
+        // プレースホルダ未差し替えのため自己参照にはならない）。
+        // 世代が変わらないとデバッグ情報で新SWか判別できず、
+        // アプリキャッシュ名も切り替わらない
+        if (file === 'coi-serviceworker.js') {
+          hash.update(fs.readFileSync(path.join(distDir, file)))
+        }
       }
       const version = hash.digest('hex').slice(0, 12)
 

@@ -499,7 +499,7 @@ async function collectDebugInfo(
   push(`clangd診断: ${JSON.stringify(getClangdDiagnostics())}`)
   push(`online: ${navigator.onLine}`)
 
-  // Service Worker
+  // Service Worker（世代・COEPモードまで出す。新SWが効いているかの判別用）
   try {
     const registration = await navigator.serviceWorker?.getRegistration()
     push(
@@ -509,6 +509,52 @@ async function collectDebugInfo(
         `waiting=${registration?.waiting?.state ?? '-'} ` +
         `installing=${registration?.installing?.state ?? '-'}`
     )
+    const isWebKit =
+      /AppleWebKit/.test(navigator.userAgent) &&
+      !/Chrome|Chromium|Edg\//.test(navigator.userAgent)
+    push(
+      `SW期待COEP: ${isWebKit ? 'require-corp' : 'credentialless'} (WebKit判定=${isWebKit})`
+    )
+    const querySwInfo = (
+      worker: ServiceWorker | null | undefined
+    ): Promise<Record<string, unknown> | null> =>
+      new Promise((resolve) => {
+        if (worker == null) {
+          resolve(null)
+          return
+        }
+        const channel = new MessageChannel()
+        const timer = setTimeout(() => resolve(null), 1000)
+        channel.port1.onmessage = (event) => {
+          clearTimeout(timer)
+          resolve(event.data as Record<string, unknown>)
+        }
+        try {
+          worker.postMessage({ type: 'browser-ide-sw-info' }, [channel.port2])
+        } catch {
+          clearTimeout(timer)
+          resolve(null)
+        }
+      })
+    const describeWorker = async (
+      label: string,
+      worker: ServiceWorker | null | undefined
+    ): Promise<void> => {
+      if (worker == null) return
+      const info = await querySwInfo(worker)
+      push(
+        info == null
+          ? `SW情報(${label}): 応答なし（旧世代SWの可能性） state=${worker.state} script=${worker.scriptURL}`
+          : `SW情報(${label}): 世代=${String(info.buildVersion)} COEP=${String(info.coep)} ` +
+              `WebKit判定=${String(info.isWebKit)} state=${worker.state} script=${worker.scriptURL}`
+      )
+    }
+    await describeWorker('controller', navigator.serviceWorker?.controller)
+    if (registration?.active !== navigator.serviceWorker?.controller) {
+      await describeWorker('active', registration?.active)
+    }
+    await describeWorker('waiting', registration?.waiting)
+    await describeWorker('installing', registration?.installing)
   } catch (e) {
     push(`ServiceWorker: 取得失敗 ${String(e)}`)
   }

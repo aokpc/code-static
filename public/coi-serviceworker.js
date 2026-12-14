@@ -105,6 +105,54 @@ if (typeof window === 'undefined') {
           console.warn('toolchain cache prune failed', e)
         }
         await self.clients.claim()
+        // 旧ページコード救済: 旧SW制御下で読み込まれた文書はCOEPヘッダが
+        // 付いておらず隔離未成立だが、ページ側の自己修復コードも旧版
+        // （リロード試行を使い切っている等）だと自力でリロードできない。
+        // 新コードのページは隔離状態を応答するので、応答が無いクライアント
+        // （旧コード）だけをnavigateして新SW下で読み直させる。
+        // 隔離済みタブや新コードのタブは触らない（作業状態を失わない）
+        try {
+          const scopePath = new URL(self.registration.scope).pathname
+          const clients = await self.clients.matchAll({
+            type: 'window',
+            includeUncontrolled: true
+          })
+          for (const client of clients) {
+            const url = new URL(client.url)
+            if (
+              url.origin !== self.location.origin ||
+              (url.pathname !== scopePath &&
+                url.pathname !== scopePath + 'index.html')
+            ) {
+              continue
+            }
+            const isolated = await new Promise((resolve) => {
+              const channel = new MessageChannel()
+              const timer = setTimeout(() => resolve(null), 1000)
+              channel.port1.onmessage = (event) => {
+                clearTimeout(timer)
+                resolve(!!(event.data && event.data.crossOriginIsolated))
+              }
+              try {
+                client.postMessage({ type: 'browser-ide-coi-check' }, [
+                  channel.port2
+                ])
+              } catch (e) {
+                clearTimeout(timer)
+                resolve(null)
+              }
+            })
+            if (isolated === null && typeof client.navigate === 'function') {
+              console.warn(
+                'coi-serviceworker: 旧ページコードのクライアントを再読み込みします',
+                client.url
+              )
+              await client.navigate(client.url).catch(() => {})
+            }
+          }
+        } catch (e) {
+          console.warn('coi-serviceworker: クライアント救済に失敗', e)
+        }
       })()
     )
   })
@@ -379,7 +427,21 @@ if (typeof window === 'undefined') {
 
   self.addEventListener('message', (event) => {
     const data = event.data || {}
-    if (data.type === 'preview-register') {
+    if (data.type === 'browser-ide-sw-info') {
+      // デバッグ情報・自己修復用: このSWの世代とCOEPモードを返す。
+      // 旧SW（このハンドラが無い版）は応答しないため、ページ側は
+      // タイムアウトで「旧世代」と判別できる
+      const port = event.ports && event.ports[0]
+      if (port) {
+        port.postMessage({
+          type: 'browser-ide-sw-info',
+          buildVersion: BUILD_VERSION,
+          coep: COEP_VALUE,
+          isWebKit: IS_WEBKIT,
+          scope: self.registration.scope
+        })
+      }
+    } else if (data.type === 'preview-register') {
       previewSessions.set(data.id, data.root)
       previewRegistryLoaded = true
       event.waitUntil(savePreviewRegistry())
@@ -647,7 +709,20 @@ if (typeof window === 'undefined') {
         safeRespond(event, networkOnly(request), request)
         return
       }
-      if (url.pathname.includes('/assets/')) {
+      if (url.pathname.endsWith('/coi-serviceworker.js')) {
+        // SWスクリプト自体（ページ側の登録・自己修復コード含む）は
+        // SWRで古い版を返さない。古い自己修復コードが残ると、
+        // 新SWが有効化されてもリロードされず隔離が成立しない
+        safeRespond(
+          event,
+          (async () =>
+            withCoiHeaders(
+              await fetchNetwork(request, { cache: 'no-cache' }),
+              request
+            ))(),
+          request
+        )
+      } else if (url.pathname.includes('/assets/')) {
         safeRespond(event, cacheFirst(request, APP_CACHE), request)
       } else {
         safeRespond(event, staleWhileRevalidate(request, event), request)
@@ -704,24 +779,52 @@ if (typeof window === 'undefined') {
     const scriptUrl = document.currentScript?.src
     if (!scriptUrl) return
     const RELOAD_FLAG = 'browser-ide-coi-reloaded'
-    const reloadOnce = () => {
+    // 制御中SWへ世代・COEPモードを問い合わせる。旧SW（応答ハンドラが
+    // 無い版）はタイムアウトしてnullになる＝旧世代と判別できる
+    const querySwInfo = (worker) =>
+      new Promise((resolve) => {
+        if (!worker) {
+          resolve(null)
+          return
+        }
+        const channel = new MessageChannel()
+        const timer = setTimeout(() => resolve(null), 1000)
+        channel.port1.onmessage = (event) => {
+          clearTimeout(timer)
+          resolve(event.data)
+        }
+        try {
+          worker.postMessage({ type: 'browser-ide-sw-info' }, [channel.port2])
+        } catch (e) {
+          clearTimeout(timer)
+          resolve(null)
+        }
+      })
+    // 隔離が成立していない文書を、SW世代ごとに上限付きでリロードする。
+    // ガードを世代別にするのが要点: 旧SW（credentialless固定等）の下で
+    // 試行回数を使い切っても、新SWが有効化されたら改めてリロードできる
+    // （従来は回数が永続し、Safariで新SWが来てもリロードされなかった）
+    const reloadOnce = (swVersion) => {
       if (window.crossOriginIsolated) return
-      // 登録解除直後の再登録等では、リロードが取りこぼされることがあるため
-      // 回数上限付きで再試行する（無限リロードにはしない）
+      const version = swVersion || 'unknown'
       let attempts = 0
       try {
         const parsed = JSON.parse(sessionStorage.getItem(RELOAD_FLAG) || 'null')
-        if (parsed && typeof parsed.count === 'number') {
+        if (parsed && parsed.version === version && typeof parsed.count === 'number') {
           if (Date.now() - parsed.at < 3000) return
           attempts = parsed.count
         }
         if (attempts >= 3) {
-          console.warn('coi-serviceworker: isolationが有効化されませんでした')
+          console.warn(
+            'coi-serviceworker: isolationが有効化されませんでした (SW世代=' +
+              version +
+              ')'
+          )
           return
         }
         sessionStorage.setItem(
           RELOAD_FLAG,
-          JSON.stringify({ at: Date.now(), count: attempts + 1 })
+          JSON.stringify({ version, at: Date.now(), count: attempts + 1 })
         )
       } catch (e) {
         /* sessionStorage不可でも一度だけ試す */
@@ -779,6 +882,17 @@ if (typeof window === 'undefined') {
         if (event.data && event.data.type === 'browser-ide-asset-missing') {
           void heal('asset missing: ' + event.data.url)
         }
+        if (event.data && event.data.type === 'browser-ide-coi-check') {
+          // 新SWのactivate時救済への応答（応答が無い旧コードだけ
+          // SW側がnavigateする）
+          const port = event.ports && event.ports[0]
+          if (port) {
+            port.postMessage({
+              type: 'browser-ide-coi-check',
+              crossOriginIsolated: window.crossOriginIsolated
+            })
+          }
+        }
       })
       const isChunkError = (message) =>
         /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|ChunkLoadError/.test(
@@ -794,13 +908,53 @@ if (typeof window === 'undefined') {
         }
       })
       if (!window.crossOriginIsolated) {
-        // 登録解除直後の再読み込み等では、claim済みでも文書自体は
-        // COEPヘッダ無しで読み込まれているため、activeなら一度リロードする
-        // （controllerchangeを取りこぼす競合への対策。ガードで1回まで）
-        if (registration.active) {
-          reloadOnce()
+        // 自己修復: 隔離が成立していない文書は、まずSW更新を確認し、
+        // 新SWの有効化（skipWaiting+claim）を待ってからリロードする。
+        // 旧SW制御下で読み込まれた文書は、claim済みでもCOEPヘッダが
+        // 付いていないため、リロードしないと隔離は成立しない。
+        // リロード回数はSW世代別に上限を付ける（reloadOnce参照）
+        let healing = false
+        const waitForActivation = (worker) =>
+          new Promise((resolve) => {
+            if (!worker || worker.state === 'activated') {
+              resolve()
+              return
+            }
+            const timer = setTimeout(resolve, 20000)
+            worker.addEventListener('statechange', () => {
+              if (worker.state === 'activated' || worker.state === 'redundant') {
+                clearTimeout(timer)
+                resolve()
+              }
+            })
+          })
+        const healIsolation = async () => {
+          if (window.crossOriginIsolated || healing) return
+          healing = true
+          try {
+            await registration.update().catch(() => {})
+            const pending = registration.installing || registration.waiting
+            if (pending) await waitForActivation(pending)
+            if (window.crossOriginIsolated) return
+            const info = await querySwInfo(
+              navigator.serviceWorker.controller || registration.active
+            )
+            console.warn(
+              'coi-serviceworker: 隔離未成立のためSW更新確認後にリロードします',
+              info
+            )
+            reloadOnce(info && info.buildVersion)
+          } finally {
+            healing = false
+          }
         }
-        navigator.serviceWorker.addEventListener('controllerchange', reloadOnce)
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          void healIsolation()
+        })
+        registration.addEventListener('updatefound', () => {
+          void healIsolation()
+        })
+        void healIsolation()
       }
       // SW更新時は強制リロードしない（skipWaiting済みなので次回ナビゲーションで新版）。
       // 作業中の状態を失わないため。
