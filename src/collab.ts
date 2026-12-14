@@ -569,16 +569,36 @@ export async function sendFileToChatCommand(): Promise<void> {
     void vscode.window.showWarningMessage('共同編集を開始していません')
     return
   }
-  const uris = await vscode.window.showOpenDialog({
-    canSelectMany: false,
-    openLabel: 'チャットへ添付',
-    title: `添付ファイルを選択（${formatBytes(MAX_CHAT_FILE_BYTES)}まで）`
-  })
-  const uri = uris?.[0]
-  if (uri == null) return
-  const data = await vscode.workspace.fs.readFile(uri)
-  const name = uri.path.split('/').pop() ?? 'file'
-  sendChatFile(s, name, data.byteLength, toBase64(new Uint8Array(data)))
+  // showOpenDialogはWeb構成で開かない場合があるため、ワークスペース内の
+  // ファイル一覧からQuickPickで選ぶ（ローカルファイルはチャットパネルの
+  // 📎ボタン / ドラッグ＆ドロップで添付できる）
+  const files = await scanWorkspace()
+  const candidates = files.filter((f) => f.data.length <= MAX_CHAT_FILE_BYTES)
+  if (candidates.length === 0) {
+    void vscode.window.showWarningMessage(
+      `添付できるファイルがありません（上限${formatBytes(MAX_CHAT_FILE_BYTES)}）`
+    )
+    return
+  }
+  const picked = await vscode.window.showQuickPick(
+    candidates.map((f) => ({
+      label: f.rel,
+      description: formatBytes(f.data.length),
+      file: f
+    })),
+    {
+      title: `添付ファイルを選択（${formatBytes(MAX_CHAT_FILE_BYTES)}まで）`,
+      placeHolder: 'ワークスペース内のファイル'
+    }
+  )
+  if (picked == null) return
+  const name = picked.file.rel.split('/').pop() ?? 'file'
+  sendChatFile(
+    s,
+    name,
+    picked.file.data.length,
+    toBase64(picked.file.data)
+  )
   openChatPanel()
 }
 
@@ -628,23 +648,35 @@ async function saveChatFile(s: Session, index: number): Promise<void> {
   const message = s.chat.get(index)
   if (message?.kind !== 'file' || message.file == null) return
   const base = message.file.name.split('/').pop() ?? 'file'
-  let target = `${SHARE_ROOT}/${base}`
-  for (let n = 1; ; n++) {
+  const dot = base.lastIndexOf('.')
+  const stem = dot > 0 ? base.slice(0, dot) : base
+  const ext = dot > 0 ? base.slice(dot) : ''
+  for (let n = 0; n < 100; n++) {
+    const target =
+      n === 0
+        ? `${SHARE_ROOT}/${base}`
+        : `${SHARE_ROOT}/${stem}-${n}${ext}`
     const exists = await zenfsPromises
       .stat(target)
       .then(() => true)
       .catch(() => false)
-    if (!exists) break
-    const dot = base.lastIndexOf('.')
-    target =
-      dot > 0
-        ? `${SHARE_ROOT}/${base.slice(0, dot)}-${n}${base.slice(dot)}`
-        : `${SHARE_ROOT}/${base}-${n}`
+    if (exists) continue
+    try {
+      await writeBytes(target, fromBase64(message.file.data))
+    } catch (e) {
+      // 同名が同時に作られた場合は次の候補へ
+      if (String(e).includes('EEXIST')) continue
+      void vscode.window.showErrorMessage(
+        `保存に失敗しました: ${e instanceof Error ? e.message : String(e)}`
+      )
+      return
+    }
+    void vscode.window.showInformationMessage(
+      `ワークスペースへ保存しました: ${target}`
+    )
+    return
   }
-  await writeBytes(target, fromBase64(message.file.data))
-  void vscode.window.showInformationMessage(
-    `ワークスペースへ保存しました: ${target}`
-  )
+  void vscode.window.showErrorMessage('保存先のファイル名を決められませんでした')
 }
 
 /** 添付ファイルをブラウザのダウンロードとして保存する。 */
