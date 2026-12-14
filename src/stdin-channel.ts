@@ -60,6 +60,37 @@ export class StdinWriter {
   }
 }
 
+/** Worker側stdin読み取り口の共通形（SAB版とバッファ版）。 */
+export interface StdinSource {
+  read(max: number): Uint8Array
+  readLine(): string | null
+}
+
+/**
+ * SABが使えない環境向け: パイプ/リダイレクトで確定済みの入力バイト列を
+ * そのまま読ませる（対話入力は不可だが、echo x | prog 等は動く）。
+ */
+export class BufferedStdin implements StdinSource {
+  private pos = 0
+
+  constructor(private data: Uint8Array) {}
+
+  read(max: number): Uint8Array {
+    const out = this.data.subarray(this.pos, this.pos + max)
+    this.pos += out.length
+    return new Uint8Array(out)
+  }
+
+  readLine(): string | null {
+    if (this.pos >= this.data.length) return null
+    const nl = this.data.indexOf(0x0a, this.pos)
+    const end = nl >= 0 ? nl : this.data.length
+    const line = new TextDecoder().decode(this.data.subarray(this.pos, end))
+    this.pos = nl >= 0 ? nl + 1 : this.data.length
+    return line.replace(/\r$/, '')
+  }
+}
+
 export class StdinInterrupted extends Error {
   constructor() {
     super('stdin interrupted')
@@ -68,7 +99,7 @@ export class StdinInterrupted extends Error {
 }
 
 /** Worker側のブロッキング読み取り口。 */
-export class StdinReader {
+export class StdinReader implements StdinSource {
   private header: Int32Array
   private data: Uint8Array
   private readPos = 0

@@ -7,7 +7,7 @@
 // 標準ライブラリは実装せず、musl/glibcをゲスト側でそのまま実行させる
 // （動的リンクELF用のglibc一式もパッケージ同梱資産から遅延取得される）。
 // stdinはSABチャネルでターミナルとつながる（scanf対話対応）。
-import { StdinReader } from '../stdin-channel'
+import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
 
 const ELF_CDN =
@@ -283,7 +283,7 @@ let emulatorPromise: Promise<X86Emulator> | null = null
 /** 現在実行中リクエストの入出力先（エミュレータは1つを直列利用） */
 let current: {
   id: number
-  reader: StdinReader | null
+  reader: StdinSource | null
   endOfInput: symbol
   emulator: X86Emulator | null
   warnedSyscalls: Set<string>
@@ -437,7 +437,12 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
     const treeFs = new TreeFileSystem(req.files)
     current = {
       id,
-      reader: req.stdinSab != null ? new StdinReader(req.stdinSab) : null,
+      reader:
+        req.stdinSab != null
+          ? new StdinReader(req.stdinSab)
+          : req.stdinBytes != null
+            ? new BufferedStdin(req.stdinBytes)
+            : null,
       endOfInput: mod.END_OF_INPUT,
       emulator,
       warnedSyscalls: new Set()

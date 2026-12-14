@@ -1,7 +1,12 @@
 // Python（Pyodide）をCDNから遅延ロードして実行するWorker。
 // スクリプト / -c / -m / REPL に対応。stdinはSABチャネルで対話入力（input()）。
 // cwd配下は実行前にPyodide FSへ投入し、実行後に変更分を返す。
-import { StdinInterrupted, StdinReader } from '../stdin-channel'
+import {
+  BufferedStdin,
+  StdinInterrupted,
+  StdinReader,
+  type StdinSource
+} from '../stdin-channel'
 import {
   SITE_PACKAGES_DIR,
   type FileTree,
@@ -18,7 +23,7 @@ type Pyodide = any
 let pyodide: Pyodide = null
 let loading: Promise<Pyodide> | null = null
 let currentId = 0
-let stdinReader: StdinReader | null = null
+let stdinReader: StdinSource | null = null
 let stdoutIsTty = false
 
 function post(message: ToolResponse, transfer?: Transferable[]): void {
@@ -648,7 +653,12 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
       return
     }
     const py = await loadPyodideOnce(id)
-    stdinReader = req.stdinSab != null ? new StdinReader(req.stdinSab) : null
+    stdinReader =
+      req.stdinSab != null
+        ? new StdinReader(req.stdinSab)
+        : req.stdinBytes != null
+          ? new BufferedStdin(req.stdinBytes)
+          : null
 
     stdoutIsTty = req.stdinIsTty
     py.setStdout({

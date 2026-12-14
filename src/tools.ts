@@ -408,7 +408,10 @@ async function collectRootfs(): Promise<
 
 interface RunOptions {
   worker: ToolWorker
-  request: Omit<ToolRequest, 'type' | 'id' | 'stdinSab' | 'stdinIsTty' | 'interruptSab'>
+  request: Omit<
+    ToolRequest,
+    'type' | 'id' | 'stdinSab' | 'stdinBytes' | 'stdinIsTty' | 'interruptSab'
+  >
   ctx: ExternalContext
   /** Ctrl+C時の挙動。既定はWorker terminate。 */
   onInterrupt?: (stdin: StdinWriter | null) => void
@@ -443,8 +446,10 @@ async function runTool(
       stdin.eof()
     }
   } else if (ctx.stdin.kind === 'terminal') {
+    // SAB無し: 対話入力は不可（EOF）。パイプ/リダイレクト入力は
+    // stdinBytesでそのまま渡すため警告なしで動く
     ctx.writeErr(
-      '警告: cross-origin isolationが無効なため対話入力は使えません（stdinはEOF）\n'
+      '警告: この環境では対話入力は使えません（SharedArrayBuffer未対応。stdinはEOF、パイプ入力は利用可）\n'
     )
   }
 
@@ -463,6 +468,10 @@ async function runTool(
       {
         ...options.request,
         stdinSab: stdin?.sab,
+        stdinBytes:
+          stdin == null && ctx.stdin.kind === 'bytes'
+            ? ctx.stdin.data
+            : undefined,
         stdinIsTty: ctx.stdin.kind === 'terminal',
         interruptSab: options.interruptSab
       },

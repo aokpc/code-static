@@ -5,6 +5,8 @@
 export interface LspTransport {
   send(message: unknown): void
   onMessage(handler: (message: Record<string, unknown>) => void): void
+  /** サーバプロセス/Worker自体の異常終了（起動失敗等）の通知 */
+  onError?(handler: (message: string) => void): void
   dispose(): void
 }
 
@@ -23,6 +25,7 @@ export class LspClient {
   private notificationHandlers = new Map<string, NotificationHandler[]>()
   private requestHandlers = new Map<string, RequestHandler>()
   private disposed = false
+  private disposeReason: string | null = null
 
   constructor(private transport: LspTransport) {
     transport.onMessage((message) => this.handle(message))
@@ -77,7 +80,9 @@ export class LspClient {
   }
 
   request<T>(method: string, params: unknown, timeoutMs = 60000): Promise<T> {
-    if (this.disposed) return Promise.reject(new Error('LSP client disposed'))
+    if (this.disposed) {
+      return Promise.reject(new Error(this.disposeReason ?? 'LSP client disposed'))
+    }
     const id = this.nextId++
     return new Promise<T>((resolve, reject) => {
       const timer =
@@ -111,11 +116,12 @@ export class LspClient {
     this.requestHandlers.set(method, handler as RequestHandler)
   }
 
-  dispose(): void {
+  dispose(reason?: string): void {
     this.disposed = true
+    if (reason != null) this.disposeReason = reason
     for (const pending of this.pending.values()) {
       if (pending.timer != null) clearTimeout(pending.timer)
-      pending.reject(new Error('LSP client disposed'))
+      pending.reject(new Error(this.disposeReason ?? 'LSP client disposed'))
     }
     this.pending.clear()
     this.transport.dispose()

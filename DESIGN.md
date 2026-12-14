@@ -746,3 +746,30 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 - 制約: バージョン指定インストールなし（常に最新）、.cもcc1plusで
   処理（C専用構文で失敗する場合あり）、src配下のサブフォルダ構成は
   includeルート=src固定。
+
+## Safari / SharedArrayBuffer未対応環境【2026-12-14】
+
+- clangd.wasm（@decompme/clangd-wasm-core-small 23.1.5）はpthreadビルドで
+  共有メモリ（SharedArrayBuffer）必須。配布物はclangd.js/wasmのみで
+  単スレッド版は無い。cross-origin isolationが効かない環境では
+  起動を試みず、理由を一度だけ通知してステータスバーに使用不可を表示する
+  （LspServerDefinition.unavailableReason / session state 'unavailable'）。
+  従来はWorkerのready後にwasm初期化が失敗し、initialize待ちが
+  'LSP client disposed' として表示されていた。transport.onErrorで
+  Workerの実エラーをpending requestのreject理由へ伝播させるよう修正。
+- SAB依存の棚卸しとフォールバック:
+  - clangd: 上記の通り起動しない（診断・補完なし、編集は可）。
+  - 対話stdin（wasm scanf / Python input() / ELF）: SAB必須。
+    無い環境では対話はEOF＋警告。パイプ/リダイレクト入力は
+    ToolRequest.stdinBytes + BufferedStdinでそのまま渡すよう追加
+    （従来はSAB無しだとパイプ入力も失われていた）。
+  - Python Ctrl+C割り込みバッファ: SAB必須。無い場合は猶予後の
+    Worker terminateで代替（既存挙動）。
+  - Pyodide / YoWASP clang / blink（ELF）/ avr-gcc / Pyright:
+    SAB不要で実行可能（対話stdinの制約のみ）。
+  - フォルダを開く（File System Access）/ Arduino書き込み（WebSerial）:
+    非対応ブラウザでは理由を表示する既存挙動を維持。
+- デバッグ情報のcrossOriginIsolated / SharedArrayBuffer表示と、
+  LSP状態表示（unavailable: 理由）を整合させた。
+- Safari実機は未検証。検証はCOOP/COEP無し配信（coi SW無効化）で
+  crossOriginIsolated=false相当の条件を作って行う。

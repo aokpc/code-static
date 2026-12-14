@@ -202,7 +202,8 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   import解決・補完が効く。wheelはSWキャッシュで再取得を避ける。
   入るのはpure Python wheelとPyodide公式パッケージのみ
 - stdin対話はSharedArrayBuffer + Atomics.waitのブロッキングチャネル
-  （cross-origin isolation前提。無効時はEOFにフォールバック）
+  （cross-origin isolation前提。SABが使えない環境では対話入力のみ不可で
+  EOFになり、パイプ/リダイレクト入力はそのまま渡る）
 - フォルダのアップロード: エクスプローラでフォルダを右クリック→
   「Browser IDE: フォルダをアップロード」で、選択したフォルダの中身を
   そのフォルダ配下へコピーする（webkitdirectory方式のためFile System
@@ -527,8 +528,17 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   manylinux wheelしかないパッケージは入らない（理由を表示して失敗する）。
 - wasm32のため `sizeof(long)==4`。C/C++のファイルI/Oはcwd配下のみ。
 - LSPの初回ロードはCDN依存（clangd約21MB・Pyright約3MB、以後SWキャッシュ）。
-  clangdはpthreadを使うためcross-origin isolation必須
-  （coi-serviceworkerが後付け。無効な環境では起動失敗として表示される）。
+  clangd.wasmはpthreadビルドでSharedArrayBuffer必須
+  （単スレッド版は配布されていない）。cross-origin isolationが効かない
+  環境（SafariでCOEPが効かない場合等）ではclangdを起動せず、理由を
+  一度だけ通知して診断・補完なしで編集・コンパイル・実行のみ使える。
+  PyrightはSAB不要でそのまま動く。
+- Safari／SAB未対応環境の対応範囲: エディタ・シェル・仮想FS・git・
+  clangコンパイル・wasm/Python/ELF実行・Arduinoコンパイルは利用可
+  （対話stdinとPythonのCtrl+C割り込みバッファは不可。Ctrl+Cは
+  Worker再生成で代替、パイプ入力は可）。clangdは上記の通り不可。
+  フォルダを開く（File System Access）とArduino書き込み（WebSerial）は
+  非対応ブラウザでは理由を表示する。Safari実機は未検証。
 - Pyrightの仮想FSは起動時に投入したファイルが基準。起動後に作った
   開いていない.pyは、開くかPyrightを再起動するまでimport解決に載らないことがある。
 - clangdのcompile_commands.json自動生成は起動時点のソース一覧が基準。

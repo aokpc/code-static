@@ -11,7 +11,7 @@ import {
   wasi as wasiDefs,
   type Inode
 } from '@bjorn3/browser_wasi_shim'
-import { StdinReader } from '../stdin-channel'
+import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
 
 function post(message: ToolResponse, transfer?: Transferable[]): void {
@@ -19,7 +19,7 @@ function post(message: ToolResponse, transfer?: Transferable[]): void {
 }
 
 class StdinFd extends Fd {
-  constructor(private reader: StdinReader | null) {
+  constructor(private reader: StdinSource | null) {
     super()
   }
   override fd_fdstat_get() {
@@ -96,7 +96,13 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
     const preopen = new PreopenDirectory('.', buildDirectory(req.files))
     const env = Object.entries(req.env).map(([k, v]) => `${k}=${v}`)
     const wasi = new WASI(req.args, env, [
-      new StdinFd(req.stdinSab != null ? new StdinReader(req.stdinSab) : null),
+      new StdinFd(
+        req.stdinSab != null
+          ? new StdinReader(req.stdinSab)
+          : req.stdinBytes != null
+            ? new BufferedStdin(req.stdinBytes)
+            : null
+      ),
       new OutputFd((data) => post({ type: 'stdout', id, data }, [data.buffer as ArrayBuffer])),
       new OutputFd((data) => post({ type: 'stderr', id, data }, [data.buffer as ArrayBuffer])),
       preopen

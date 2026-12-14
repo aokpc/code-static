@@ -7,7 +7,13 @@ import { SITE_PACKAGES_DIR } from '../tool-protocol'
 import { LspClient, type LspTransport } from './client'
 import { readWorkspaceFile } from './files'
 
-export type LspServerState = 'stopped' | 'starting' | 'running' | 'error'
+export type LspServerState =
+  | 'stopped'
+  | 'starting'
+  | 'running'
+  | 'error'
+  /** この環境では起動できない（SAB未対応等）。理由はlastErrorに入る */
+  | 'unavailable'
 
 export interface StartedServer {
   transport: LspTransport
@@ -53,6 +59,12 @@ export interface LspServerDefinition {
   restartOnFileCreateDelete?: boolean
   /** サーバへ送るテキストの変換（.inoの前処理等。行数は変えない前提） */
   transformText?: (path: string, text: string) => string
+  /**
+   * この環境で起動できない場合に理由（ユーザー向け文言）を返す。
+   * 例: clangd.wasmはpthreadビルドでSharedArrayBuffer必須のため、
+   * cross-origin isolationが効かない環境（Safari等）では起動しない。
+   */
+  unavailableReason?: () => string | null
   start(onProgress: (message: string) => void): Promise<StartedServer>
 }
 
@@ -315,8 +327,25 @@ export class LspSession {
     return this.state === 'running' && this.client != null
   }
 
+  /**
+   * 起動可否を判定する。不可ならstateを'unavailable'にして理由を返す
+   * （起動は試みない。内部エラー文をユーザーに見せないため）。
+   */
+  checkUnavailable(): string | null {
+    const reason = this.definition.unavailableReason?.() ?? null
+    if (reason != null && this.state !== 'running' && this.state !== 'starting') {
+      this.lastError = reason
+      if (this.state !== 'unavailable') {
+        this.output.appendLine(`この環境では起動しません: ${reason}`)
+        this.setState('unavailable', reason)
+      }
+    }
+    return reason
+  }
+
   async ensureStarted(): Promise<void> {
     if (this.running) return
+    if (this.checkUnavailable() != null) return
     if (this.startPromise != null) return this.startPromise
     this.startPromise = this.start().finally(() => {
       this.startPromise = null
@@ -342,6 +371,19 @@ export class LspSession {
       started.requestRestart = () => this.scheduleRestart()
       const client = new LspClient(started.transport)
       this.client = client
+      // Worker自体の異常終了は、initialize待ちのreject理由として
+      // 実エラーを伝える（'LSP client disposed'に化けさせない）
+      started.transport.onError?.((message) => {
+        if (this.client !== client) return
+        this.output.appendLine(`サーバ異常終了: ${message}`)
+        if (this.state === 'running') {
+          this.lastError = message
+          this.disposeClient()
+          this.setState('error', message)
+        } else {
+          client.dispose(message)
+        }
+      })
 
       client.onNotification<{ uri: string; diagnostics: LspDiagnostic[] }>(
         'textDocument/publishDiagnostics',

@@ -21,9 +21,11 @@ const sessions = new Map<string, LspSession>()
 export function getLspStates(): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [id, session] of sessions) {
+    session.checkUnavailable()
     out[id] =
-      session.state === 'error' && session.lastError
-        ? `error: ${session.lastError}`
+      (session.state === 'error' || session.state === 'unavailable') &&
+      session.lastError
+        ? `${session.state}: ${session.lastError}`
         : session.state
   }
   return out
@@ -54,6 +56,7 @@ export function registerLspServer(
   const disposables: vscode.Disposable[] = [statusBar]
 
   const updateStatusBar = (detail?: string): void => {
+    session.checkUnavailable()
     if (!isEnabled(definition)) {
       statusBar.text = `$(circle-slash) ${definition.displayName}`
       statusBar.tooltip = `${definition.displayName} は設定で無効化されています`
@@ -66,6 +69,9 @@ export function registerLspServer(
     } else if (session.state === 'error') {
       statusBar.text = `$(error) ${definition.displayName}`
       statusBar.tooltip = `${definition.displayName} 起動失敗: ${session.lastError ?? ''}（クリックで再試行）`
+    } else if (session.state === 'unavailable') {
+      statusBar.text = `$(circle-slash) ${definition.displayName}`
+      statusBar.tooltip = session.lastError ?? `${definition.displayName} はこの環境では使えません`
     } else {
       statusBar.text = `$(circle-outline) ${definition.displayName}`
       statusBar.tooltip = `${definition.displayName} 未起動（対象ファイルを開くと起動、クリックで今すぐ起動）`
@@ -108,11 +114,22 @@ export function registerLspServer(
   }
   updateStatusBar()
 
+  // 起動不可の理由通知はセッション中一度だけ（ファイルを開くたびに出さない）
+  let unavailableNotified = false
   const maybeStart = (): void => {
     if (!isEnabled(definition)) return
     if (session.state === 'running' || session.state === 'starting') return
     // 起動失敗時は自動で繰り返さない（再起動コマンド/ステータスバークリックで再試行）
     if (session.state === 'error') return
+    const unavailable = session.checkUnavailable()
+    if (unavailable != null) {
+      updateStatusBar()
+      if (!unavailableNotified) {
+        unavailableNotified = true
+        void api.window.showInformationMessage(unavailable)
+      }
+      return
+    }
     session.ensureStarted().catch(() => {})
   }
 
@@ -194,6 +211,12 @@ export function registerLspServer(
           await api.window.showInformationMessage(
             `${definition.displayName} は設定 browser-ide.lsp.${definition.id}.enabled で無効化されています`
           )
+          return
+        }
+        const unavailable = session.checkUnavailable()
+        if (unavailable != null) {
+          updateStatusBar()
+          await api.window.showInformationMessage(unavailable)
           return
         }
         try {

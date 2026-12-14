@@ -24,7 +24,19 @@ import { collectAllUserLibraryHeaders } from '../arduino-libs'
 import { SYSROOT_TAR_URL } from '../builtin-files'
 import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, readWorkspaceFile } from './files'
+import { stdinChannelSupported } from '../stdin-channel'
 import { createClassicWorker } from '../worker-blob'
+
+/**
+ * clangd.wasm（core-small）はpthreadビルドで、共有メモリ
+ * （SharedArrayBuffer）が必須。単スレッド版は配布されていないため、
+ * cross-origin isolationが効かない環境（SafariでCOEPが効かない場合等）
+ * では起動せず理由を表示する。編集・コンパイル・実行はそのまま使える。
+ */
+export function clangdUnavailableReason(): string | null {
+  if (stdinChannelSupported()) return null
+  return 'clangdはこのブラウザ環境では使えません（SharedArrayBuffer／cross-origin isolationが必要です。Safari等では診断・補完なしで編集・コンパイル・実行のみ利用できます）'
+}
 
 const CLANGD_BASE_URL =
   'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/dist'
@@ -87,6 +99,8 @@ function argumentsFor(file: string, arduino: boolean): string[] {
 async function startClangd(
   onProgress: (message: string) => void
 ): Promise<StartedServer> {
+  const unavailable = clangdUnavailableReason()
+  if (unavailable != null) throw new Error(unavailable)
   onProgress('clangd: ワークスペースを収集中…')
   const { files, roots } = await collectWorkspaceFiles(CLANGD_EXTENSIONS, [
     '.clangd',
@@ -190,7 +204,9 @@ async function startClangd(
   const workerUrl = new URL('lsp/clangd.worker.js', document.baseURI)
   const worker = createClassicWorker(workerUrl)
   let messageHandler: ((message: Record<string, unknown>) => void) | null = null
+  let errorHandler: ((message: string) => void) | null = null
   let workerError: Error | null = null
+  let readyDone = false
 
   const ready = new Promise<void>((resolve, reject) => {
     const timer = setTimeout(
@@ -203,11 +219,14 @@ async function startClangd(
         onProgress(`clangd: ${String(msg.message)}`)
       } else if (msg.type === 'ready') {
         clearTimeout(timer)
+        readyDone = true
         resolve()
       } else if (msg.type === 'error') {
         clearTimeout(timer)
         workerError = new Error(String(msg.message))
-        reject(workerError)
+        // ready後の失敗（wasm初期化失敗等）はtransport経由でbridgeへ伝える
+        if (readyDone) errorHandler?.(workerError.message)
+        else reject(workerError)
       } else if (msg.type === 'lsp') {
         messageHandler?.(msg.message as Record<string, unknown>)
       } else if (msg.type === 'stderr') {
@@ -216,7 +235,9 @@ async function startClangd(
     }
     worker.onerror = (event) => {
       clearTimeout(timer)
-      reject(new Error(event.message || 'clangd Workerエラー'))
+      const message = event.message || 'clangd Workerエラー'
+      if (readyDone) errorHandler?.(message)
+      else reject(new Error(message))
     }
   })
 
@@ -283,6 +304,11 @@ async function startClangd(
       onMessage: (handler) => {
         messageHandler = handler
       },
+      onError: (handler) => {
+        errorHandler = handler
+        // ハンドラ登録前に届いていた失敗も伝える
+        if (workerError != null) handler(workerError.message)
+      },
       dispose: () => worker.terminate()
     },
     initializationOptions: {
@@ -323,5 +349,6 @@ export const clangdDefinition: LspServerDefinition = {
   // .inoはArduino前処理（プロトタイプ生成）を行ってからclangdへ渡す
   transformText: (path, text) =>
     path.toLowerCase().endsWith('.ino') ? transformSketchForClangd(text) : text,
+  unavailableReason: clangdUnavailableReason,
   start: startClangd
 }

@@ -32,6 +32,11 @@ export interface ToolRequest {
   wasm?: Uint8Array
   /** 対話stdinチャネル（SAB）。bytes入力の場合はメイン側が書き込んでEOFにする */
   stdinSab?: SharedArrayBuffer
+  /**
+   * SABが使えない環境向けの確定済みstdin（パイプ/リダイレクト入力）。
+   * stdinSabがある場合はそちらを使う。
+   */
+  stdinBytes?: Uint8Array
   /** stdinがターミナル対話かどうか（isatty判定用） */
   stdinIsTty: boolean
   /** Python割り込みバッファ（Ctrl+CでSIGINT=2を書く） */
