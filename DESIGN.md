@@ -828,3 +828,29 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   「旧SW制御下＋ガード使い切り」からの更新の両方で
   crossOriginIsolated=true・COEP require-corpを確認。通常UAは
   credentialless維持。Safari実機は未検証。
+
+## SafariでSandbox access violationが量産される問題【2026-12-14】
+
+- 実機報告: clangd起動後、拡張詳細等のスクリプト無効Webviewで
+  「Sandbox access violation: Blocked a frame at ... lacks the
+  "allow-same-origin" flag」が量産された。発生源はVSCode Webviewの
+  pre/index.html（assets/index-*.html）1123行目、Safariかつ
+  スクリプト無効時に内側iframeの読み込み完了を10ms間隔で
+  ポーリングする箇所。
+- 真因: ポーリング判定が `pathname.endsWith('/fake.html')` 固定だが、
+  Viteのアセット処理でfake.htmlはfake-<hash>.htmlに改名されるため
+  判定が永遠に一致せず、ポーリングが止まらない。Safariではその
+  たびにcontentDocumentアクセスがSandbox access violationとして
+  記録され、Webview内容も書き込まれない。ChromeはDOMContentLoaded
+  経路のため発生しない。
+- 修正: vite.config.tsのcloseBundleでWebview pre/index.htmlを
+  パッチし、判定を `/\/fake(?:-[^/]+)?\.html$/` に差し替え、
+  アクセス例外の捕捉と試行上限（600回=6秒）を追加。
+  インラインスクリプト変更に伴いCSPのsha256も再計算する。
+  sandbox属性自体は変更していない（隔離は弱めていない）。
+- 検証: 最小再現ハーネス（ヘッドレスChrome）で旧判定は1.5秒で
+  147回アクセスし続け内容も書かれないこと、新判定は1回で完了し
+  内容が書かれることを確認。typecheck/build成功、パッチ済み
+  成果物のCSPハッシュ一致と構文確認、IDE起動・拡張機能ビュー
+  表示の回帰なし（コンソールエラーはVM内CDN到達不可分のみ）。
+  Safari実機は未検証。

@@ -56,6 +56,74 @@ function serviceWorkerPlugin(): Plugin {
         fs.writeFileSync(file, patch + fs.readFileSync(file, 'utf8'))
         console.log(`webview service worker patched: ${name}`)
       }
+      // VSCode Webviewのpre/index.html（assets/index-*.html）は、Safariかつ
+      // スクリプト無効Webview（拡張詳細のREADME等）で内側iframeの
+      // 読み込み完了を10ms間隔でポーリングし、判定が
+      // pathname.endsWith('/fake.html') 固定になっている。しかしViteの
+      // アセット処理でfake.htmlはfake-<hash>.htmlに改名されるため判定が
+      // 永遠に一致せず、ポーリングが止まらない。Safariではそのたびに
+      // contentDocumentアクセスがSandbox access violationとして記録され
+      // エラーが量産されるうえ、Webview内容も書き込まれない。
+      // ハッシュ付きファイル名も一致する判定に差し替え、あわせて
+      // アクセス失敗時の例外と無限ポーリングを止める。
+      // インラインスクリプトを変更するためCSPのsha256も再計算する。
+      for (const name of fs.readdirSync(assetsDir)) {
+        if (!/^index-.*\.html$/.test(name)) continue
+        const file = path.join(assetsDir, name)
+        const html = fs.readFileSync(file, 'utf8')
+        if (!html.includes("endsWith('/fake.html')")) continue
+        const t = '\t'
+        const oldBlock = [
+          `${t.repeat(5)}const interval = setInterval(() => {`,
+          `${t.repeat(6)}// If the frame is no longer mounted, loading has stopped`,
+          `${t.repeat(6)}if (!newFrame.parentElement) {`,
+          `${t.repeat(7)}clearInterval(interval);`,
+          `${t.repeat(7)}return;`,
+          `${t.repeat(6)}}`,
+          '',
+          `${t.repeat(6)}const contentDocument = assertIsDefined(newFrame.contentDocument);`,
+          `${t.repeat(6)}if (contentDocument.location.pathname.endsWith('/fake.html') && contentDocument.readyState !== 'loading') {`,
+          `${t.repeat(7)}clearInterval(interval);`,
+          `${t.repeat(7)}onFrameLoaded(contentDocument);`,
+          `${t.repeat(6)}}`,
+          `${t.repeat(5)}}, 10);`
+        ].join('\n')
+        const newBlock = [
+          `${t.repeat(5)}let attempts = 0;`,
+          `${t.repeat(5)}const interval = setInterval(() => {`,
+          `${t.repeat(6)}// If the frame is no longer mounted, loading has stopped`,
+          `${t.repeat(6)}if (!newFrame.parentElement || ++attempts > 600) {`,
+          `${t.repeat(7)}clearInterval(interval);`,
+          `${t.repeat(7)}return;`,
+          `${t.repeat(6)}}`,
+          `${t.repeat(6)}let contentDocument = null;`,
+          `${t.repeat(6)}try {`,
+          `${t.repeat(7)}contentDocument = newFrame.contentDocument;`,
+          `${t.repeat(6)}} catch {`,
+          `${t.repeat(7)}return;`,
+          `${t.repeat(6)}}`,
+          `${t.repeat(6)}// browser-ide: fake.htmlはビルドでfake-<hash>.htmlに改名される`,
+          `${t.repeat(6)}if (contentDocument && /\\/fake(?:-[^/]+)?\\.html$/.test(contentDocument.location.pathname) && contentDocument.readyState !== 'loading') {`,
+          `${t.repeat(7)}clearInterval(interval);`,
+          `${t.repeat(7)}onFrameLoaded(contentDocument);`,
+          `${t.repeat(6)}}`,
+          `${t.repeat(5)}}, 10);`
+        ].join('\n')
+        if (!html.includes(oldBlock)) {
+          throw new Error(`webview index.html patch target not found: ${name}`)
+        }
+        let patched = html.replace(oldBlock, newBlock)
+        const script = patched.match(
+          /<script async type="module">([\s\S]*?)<\/script>/
+        )
+        if (!script) throw new Error(`webview index.html script not found: ${name}`)
+        const cspHash =
+          'sha256-' +
+          createHash('sha256').update(script[1]).digest('base64')
+        patched = patched.replace(/sha256-[A-Za-z0-9+/=]+/, cspHash)
+        fs.writeFileSync(file, patched)
+        console.log(`webview index.html patched: ${name}`)
+      }
       const files: string[] = []
       const walk = (dir: string) => {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
