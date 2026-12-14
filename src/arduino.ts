@@ -804,3 +804,169 @@ export async function arduinoCommandHandler(
     return 1
   }
 }
+
+// ---- アクティビティバーのArduinoビュー ----
+
+export const BOARD_LABELS: Record<BoardKind, string> = {
+  uno: 'Arduino Uno（ATmega328P）',
+  nano: 'Arduino Nano（ATmega328P）',
+  'nano-old': 'Arduino Nano 旧ブートローダ（ATmega328P）'
+}
+
+interface ArduinoTreeItem {
+  label: string
+  description?: string
+  tooltip?: string
+  icon: string
+  command?: string
+}
+
+class ArduinoViewProvider
+  implements vscode.TreeDataProvider<ArduinoTreeItem>
+{
+  private readonly emitter = new vscode.EventEmitter<
+    ArduinoTreeItem | undefined
+  >()
+  readonly onDidChangeTreeData = this.emitter.event
+  private grantedPorts: number | null = null
+
+  refresh(): void {
+    void this.updatePortStatus()
+    this.emitter.fire(undefined)
+  }
+
+  private async updatePortStatus(): Promise<void> {
+    const serial = serialApi()
+    if (!serial?.getPorts) {
+      this.grantedPorts = null
+      return
+    }
+    try {
+      const ports = await serial.getPorts()
+      const count = Array.isArray(ports) ? ports.length : 0
+      if (count !== this.grantedPorts) {
+        this.grantedPorts = count
+        this.emitter.fire(undefined)
+      }
+    } catch {
+      this.grantedPorts = null
+    }
+  }
+
+  getTreeItem(item: ArduinoTreeItem): vscode.TreeItem {
+    const treeItem = new vscode.TreeItem(item.label)
+    treeItem.description = item.description
+    treeItem.tooltip = item.tooltip ?? item.label
+    treeItem.iconPath = new vscode.ThemeIcon(item.icon)
+    if (item.command) {
+      treeItem.command = { command: item.command, title: item.label }
+    }
+    return treeItem
+  }
+
+  getChildren(): ArduinoTreeItem[] {
+    const board = configuredBoard()
+    const supported = webSerialSupported()
+    const portDescription = !supported
+      ? 'WebSerial非対応（Chrome / Edgeデスクトップで利用可能）'
+      : monitorTransport != null
+        ? 'シリアルモニタ接続中'
+        : this.grantedPorts == null
+          ? '未確認（更新ボタンで再確認）'
+          : this.grantedPorts > 0
+            ? `許可済みポート ${this.grantedPorts} 件`
+            : '未接続（書き込み/モニタ時に選択）'
+    return [
+      {
+        label: 'ボード',
+        description: `${BOARD_LABELS[board]} / ${boardBaudRate(board)}bps`,
+        tooltip: 'クリックしてボードを変更（設定 browser-ide.arduino.board）',
+        icon: 'circuit-board',
+        command: 'browser-ide.arduino.selectBoard'
+      },
+      {
+        label: 'ポート',
+        description: portDescription,
+        tooltip: supported
+          ? 'WebSerialの接続状態。クリックで再確認'
+          : 'このブラウザはWebSerialに対応していません。Chrome / Edge（デスクトップ）で開いてください',
+        icon: 'plug',
+        command: 'browser-ide.arduino.refreshView'
+      },
+      {
+        label: '新規スケッチ（Blink）',
+        icon: 'new-file',
+        command: 'browser-ide.arduino.newSketch'
+      },
+      {
+        label: 'スケッチをコンパイル',
+        description: '開いている.ino',
+        icon: 'play',
+        command: 'browser-ide.arduino.compile'
+      },
+      {
+        label: 'ボードへ書き込み',
+        description: supported ? undefined : 'WebSerial必須',
+        icon: 'cloud-upload',
+        command: 'browser-ide.arduino.upload'
+      },
+      {
+        label: 'シリアルモニタ',
+        description: supported ? undefined : 'WebSerial必須',
+        icon: 'terminal',
+        command: 'browser-ide.arduino.monitor'
+      }
+    ]
+  }
+}
+
+export async function arduinoSelectBoardCommand(): Promise<void> {
+  const current = configuredBoard()
+  const picked = await vscode.window.showQuickPick(
+    (Object.keys(BOARD_LABELS) as BoardKind[]).map((board) => ({
+      label: BOARD_LABELS[board],
+      description: `${boardBaudRate(board)}bps${board === current ? '（現在）' : ''}`,
+      board
+    })),
+    { placeHolder: '書き込み先ボードを選択（ATmega328Pのみ）' }
+  )
+  if (!picked) return
+  await vscode.workspace
+    .getConfiguration('browser-ide.arduino')
+    .update('board', picked.board, vscode.ConfigurationTarget.Global)
+}
+
+/** Arduinoビューを登録する。拡張無効化時はdisposeでビューごと消える。 */
+export function registerArduinoView(
+  api: typeof vscode
+): vscode.Disposable[] {
+  const provider = new ArduinoViewProvider()
+  const disposables: vscode.Disposable[] = [
+    api.window.registerTreeDataProvider('browser-ide.arduinoView', provider),
+    api.commands.registerCommand('browser-ide.arduino.selectBoard', () =>
+      arduinoSelectBoardCommand()
+    ),
+    api.commands.registerCommand('browser-ide.arduino.refreshView', () =>
+      provider.refresh()
+    ),
+    api.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('browser-ide.arduino')) {
+        provider.refresh()
+      }
+    })
+  ]
+  const serial = serialApi()
+  if (serial?.addEventListener) {
+    const onChange = (): void => provider.refresh()
+    serial.addEventListener('connect', onChange)
+    serial.addEventListener('disconnect', onChange)
+    disposables.push({
+      dispose: () => {
+        serial.removeEventListener?.('connect', onChange)
+        serial.removeEventListener?.('disconnect', onChange)
+      }
+    })
+  }
+  provider.refresh()
+  return disposables
+}

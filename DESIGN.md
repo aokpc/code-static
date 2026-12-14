@@ -598,3 +598,32 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   Blink+Serial+補助関数のコンパイル（フラッシュ2670バイト、
   SRAM 201バイト）、シェル経由コンパイル、STK500モック書き込み+
   ベリファイ、前処理を確認。実機書き込みと実CDN取得は未検証。
+
+## Arduinoビュー / 右クリックフォルダマウント【2026-12-14】
+
+- アクティビティバー: 内蔵拡張 `browser-ide.arduino` のmanifestに
+  viewsContainers（iconはcodicon `$(circuit-board)`）とviewsを宣言し、
+  TreeDataProvider（src/arduino.ts registerArduinoView）でボード選択・
+  ポート状態（WebSerial対応可否、許可済みポート数、モニタ接続中）・
+  新規スケッチ/コンパイル/書き込み/シリアルモニタへの導線を表示する。
+  ボード選択は設定 `browser-ide.arduino.board` へ保存し、設定変更・
+  シリアルのconnect/disconnectでビューを更新する。
+- 無効化時のアイコン: workbench初期化前の登録時点では有効/無効を
+  判定できないため、前回起動時に無効だった拡張IDをlocalStorage
+  （browser-ide.disabledExtensions）へ写し、次回登録時に
+  viewsContainers/viewsを除いたmanifestで登録する（拡張自体は
+  @builtinに残り再有効化可能）。反映にはリロードが要るため、
+  状態が変わった起動時にリロードを案内する。
+- エクスプローラ右クリック: workspace拡張のmenus explorer/contextに
+  「フォルダを開く」「前回のフォルダを再度開く」（常時表示、非対応
+  ブラウザでは実行時に理由表示）と「フォルダのマウントを解除」
+  （resourcePathが/mnt/配下のときだけ表示）を追加し、既存の
+  フォルダアップロード・プレビュー項目と同じnavigationグループに並べた。
+  マウント解除はZenFS umount＋ワークスペースフォルダ除去で、
+  実フォルダには触らない。
+- 検証: ヘッドレスChromeでアイコン表示（codicon-circuit-board）・
+  ビュー内容・ボード選択の設定保存と表示反映、右クリック項目の表示
+  （フォルダ上と/mnt上）、OPFS代替マウント→メニューから解除、
+  無効化+リロードでアイコン消滅・再有効化+リロードで復帰を確認。
+  実フォルダピッカーはヘッドレスで開けないため未検証。
+  pageerrorは既知のterminal parent問題のみ。

@@ -3,7 +3,12 @@
 // ハンドルはIndexedDBに保存し、再訪時に権限再付与して復元できる。
 import * as vscode from 'vscode'
 import { uploadFolderFiles } from './upload'
-import { mountDirectoryHandle, mountedFolders, zenfsPromises } from './vfs'
+import {
+  mountDirectoryHandle,
+  mountedFolders,
+  unmountDirectoryHandle,
+  zenfsPromises
+} from './vfs'
 
 interface DirectoryPickerOptions {
   mode?: 'read' | 'readwrite'
@@ -154,6 +159,49 @@ export async function reopenFolderCommand(): Promise<void> {
       `フォルダを再度開けませんでした: ${e instanceof Error ? e.message : String(e)}`
     )
   }
+}
+
+/** File System Access API（フォルダマウント）が使えるブラウザか。 */
+export function folderMountSupported(): boolean {
+  return getPicker() != null
+}
+
+/**
+ * マウント解除。右クリック対象が /mnt/<name> 配下ならそのマウントを、
+ * 対象が無い/範囲外ならマウント一覧から選ばせる。
+ */
+export async function unmountFolderCommand(
+  uri?: vscode.Uri
+): Promise<void> {
+  const mounts = mountedFolders()
+  if (mounts.length === 0) {
+    await vscode.window.showInformationMessage(
+      'マウント中のフォルダがありません。'
+    )
+    return
+  }
+  let mountPoint: string | undefined
+  if (uri) {
+    mountPoint = mounts.find(
+      (m) => uri.path === m || uri.path.startsWith(`${m}/`)
+    )
+  }
+  if (!mountPoint) {
+    mountPoint = await vscode.window.showQuickPick(mounts, {
+      placeHolder: 'マウント解除するフォルダを選択'
+    })
+    if (!mountPoint) return
+  }
+  const name = mountPoint.replace(/^\/mnt\//, '')
+  const folders = vscode.workspace.workspaceFolders ?? []
+  const index = folders.findIndex((f) => f.uri.path === mountPoint)
+  if (index >= 0) {
+    vscode.workspace.updateWorkspaceFolders(index, 1)
+  }
+  await unmountDirectoryHandle(mountPoint)
+  await vscode.window.showInformationMessage(
+    `フォルダ「${name}」のマウントを解除しました（実フォルダの内容はそのままです）。`
+  )
 }
 
 /** 起動時: 前回のフォルダがあれば通知から復元できるようにする。 */

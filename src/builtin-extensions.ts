@@ -25,7 +25,8 @@ import {
   installTestHook,
   openFolderCommand,
   promptReopenLastFolder,
-  reopenFolderCommand
+  reopenFolderCommand,
+  unmountFolderCommand
 } from './folder'
 import { clearSessionTokens, runGitCommand } from './git'
 import { clangdDefinition, pyrightDefinition, registerLspServer } from './lsp'
@@ -56,6 +57,7 @@ import {
   arduinoNewSketchCommand,
   arduinoUploadCommand,
   parseIntelHex,
+  registerArduinoView,
   preprocessSketch,
   stk500Upload,
   stopSerialMonitor
@@ -674,10 +676,27 @@ const workspaceExtension: BuiltinExtension = {
         {
           command: 'browser-ide.uploadFolder',
           title: 'Browser IDE: フォルダをアップロード'
+        },
+        {
+          command: 'browser-ide.unmountFolder',
+          title: 'Browser IDE: フォルダのマウントを解除'
         }
       ],
       menus: {
         'explorer/context': [
+          {
+            command: 'browser-ide.openFolder',
+            group: 'navigation'
+          },
+          {
+            command: 'browser-ide.reopenFolder',
+            group: 'navigation'
+          },
+          {
+            command: 'browser-ide.unmountFolder',
+            when: 'resourcePath =~ /^\\/mnt\\//',
+            group: 'navigation'
+          },
           {
             command: 'browser-ide.uploadFolder',
             when: 'explorerResourceIsFolder',
@@ -702,6 +721,10 @@ const workspaceExtension: BuiltinExtension = {
       api.commands.registerCommand(
         'browser-ide.uploadFolder',
         (uri?: vscode.Uri) => uploadFolderCommand(uri)
+      ),
+      api.commands.registerCommand(
+        'browser-ide.unmountFolder',
+        (uri?: vscode.Uri) => unmountFolderCommand(uri)
       )
     ]
     void promptReopenLastFolder()
@@ -812,8 +835,43 @@ const arduinoExtension: BuiltinExtension = {
         {
           command: 'browser-ide.arduino.newSketch',
           title: 'Arduino: 新規スケッチ（Blink）'
+        },
+        {
+          command: 'browser-ide.arduino.selectBoard',
+          title: 'Arduino: ボードを選択'
+        },
+        {
+          command: 'browser-ide.arduino.refreshView',
+          title: 'Arduino: ビューを更新',
+          icon: '$(refresh)'
         }
       ],
+      viewsContainers: {
+        activitybar: [
+          {
+            id: 'browser-ide-arduino',
+            title: 'Arduino',
+            icon: '$(circuit-board)'
+          }
+        ]
+      },
+      views: {
+        'browser-ide-arduino': [
+          {
+            id: 'browser-ide.arduinoView',
+            name: 'Arduino（ATmega328P）'
+          }
+        ]
+      },
+      menus: {
+        'view/title': [
+          {
+            command: 'browser-ide.arduino.refreshView',
+            when: 'view == browser-ide.arduinoView',
+            group: 'navigation'
+          }
+        ]
+      },
       languages: [
         {
           id: 'cpp',
@@ -847,6 +905,7 @@ const arduinoExtension: BuiltinExtension = {
     api.commands.registerCommand('browser-ide.arduino.newSketch', () =>
       arduinoNewSketchCommand()
     ),
+    ...registerArduinoView(api),
     registerExternalCommand({
       names: ['arduino'],
       helpLines: [
@@ -884,6 +943,8 @@ interface ExtensionState {
   result: RegisterLocalProcessExtensionResult | null
   disposables: vscode.Disposable[]
   active: boolean
+  /** 無効化フラグによりviewsContainersを除いて登録したか */
+  strippedView: boolean
 }
 
 const states = new Map<string, ExtensionState>()
@@ -893,10 +954,58 @@ function extensionId(definition: BuiltinExtension): string {
   return `${m.publisher}.${m.name}`
 }
 
+// 無効化された内蔵拡張のアクティビティバーアイコンを消すためのフラグ。
+// workbench初期化前の登録時点では有効/無効を判定できない（isEnabledは
+// 初期化後）ため、前回起動時に無効だった拡張IDをlocalStorageへ写し、
+// 次回登録時にviewsContainers/viewsを除いたmanifestで登録する。
+// 拡張自体は@builtinに残るので再有効化できる。
+const DISABLED_STORAGE_KEY = 'browser-ide.disabledExtensions'
+
+function disabledExtensionIds(): Set<string> {
+  try {
+    const parsed = JSON.parse(
+      localStorage.getItem(DISABLED_STORAGE_KEY) ?? '[]'
+    ) as unknown
+    return new Set(Array.isArray(parsed) ? parsed.map(String) : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function setExtensionDisabledFlag(id: string, disabled: boolean): void {
+  const ids = disabledExtensionIds()
+  if (disabled) ids.add(id)
+  else ids.delete(id)
+  localStorage.setItem(DISABLED_STORAGE_KEY, JSON.stringify([...ids]))
+}
+
+function hasViewContainer(definition: BuiltinExtension): boolean {
+  const contributes = (
+    definition.manifest as { contributes?: Record<string, unknown> }
+  ).contributes
+  return contributes?.viewsContainers != null
+}
+
 function registerState(state: ExtensionState): void {
   if (state.result != null) return
+  let manifest = state.definition.manifest
+  state.strippedView = false
+  if (
+    hasViewContainer(state.definition) &&
+    disabledExtensionIds().has(extensionId(state.definition))
+  ) {
+    const clone = JSON.parse(JSON.stringify(manifest)) as {
+      contributes?: Record<string, unknown>
+    }
+    if (clone.contributes) {
+      delete clone.contributes.viewsContainers
+      delete clone.contributes.views
+    }
+    manifest = clone as Manifest
+    state.strippedView = true
+  }
   state.result = registerExtension(
-    state.definition.manifest,
+    manifest,
     ExtensionHostKind.LocalProcess,
     // system扱いにしないと拡張機能ビューの@builtinにも@installedにも出ない
     { system: true }
@@ -912,7 +1021,13 @@ export function registerBuiltinExtensions(): void {
   for (const definition of builtinExtensions) {
     const id = extensionId(definition)
     if (!states.has(id)) {
-      states.set(id, { definition, result: null, disposables: [], active: false })
+      states.set(id, {
+        definition,
+        result: null,
+        disposables: [],
+        active: false,
+        strippedView: false
+      })
     }
     registerState(states.get(id) as ExtensionState)
   }
@@ -933,12 +1048,43 @@ async function activateExtension(state: ExtensionState): Promise<void> {
     if (extensionId(state.definition) === 'browser-ide.terminal') {
       setShellEnabled(false)
     }
+    setExtensionDisabledFlag(extensionId(state.definition), true)
     state.active = false
+    // アイコン付き拡張は、次回起動時の登録でアイコンが消える。
+    // 今回分がまだ表示されている場合はリロードを案内する
+    if (hasViewContainer(state.definition) && !state.strippedView) {
+      // activate全体を止めないよう案内は待たない
+      void result
+        .getApi()
+        .then((api) =>
+          api.window.showInformationMessage(
+            `${extensionId(state.definition)} の無効化をアイコンへ反映するにはリロードが必要です。`,
+            '今すぐリロード'
+          )
+        )
+        .then((action) => {
+          if (action === '今すぐリロード') window.location.reload()
+        })
+        .catch(() => {})
+    }
     return
   }
+  setExtensionDisabledFlag(extensionId(state.definition), false)
   const api = await result.getApi()
   state.disposables = state.definition.activate(api)
   state.active = true
+  if (state.strippedView) {
+    // 前回無効だったためアイコン無しで登録されている。再有効化を
+    // アイコンへ反映するにはリロードが要る（activate全体は止めない）
+    void api.window
+      .showInformationMessage(
+        `${extensionId(state.definition)} のアイコンを表示するにはリロードが必要です。`,
+        '今すぐリロード'
+      )
+      .then((action) => {
+        if (action === '今すぐリロード') window.location.reload()
+      })
+  }
 }
 
 async function deactivateExtension(state: ExtensionState): Promise<void> {
@@ -951,6 +1097,7 @@ async function deactivateExtension(state: ExtensionState): Promise<void> {
   }
   state.disposables = []
   state.active = false
+  setExtensionDisabledFlag(extensionId(state.definition), true)
   await state.result?.dispose().catch(() => {})
   state.result = null
 }

@@ -118,6 +118,11 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   秘密情報を含むフォルダを共有しないこと。参加時は同名ファイルが
   相手側の内容で上書きされる**
 - Arduino（ATmega328Pのみ、Uno/Nano）: 内蔵拡張 `browser-ide.arduino`。
+  左側アクティビティバーにArduinoアイコン（回路基板）があり、ビューから
+  ボード選択（Uno/Nano/Nano旧ブートローダ、設定
+  `browser-ide.arduino.board` へ保存）、ポート接続状態の確認、
+  新規スケッチ・コンパイル・書き込み・シリアルモニタへ進める。
+  拡張を無効化するとリロード後にアイコンも消える。
   コマンド「Arduino: 新規スケッチ（Blink）」「スケッチをコンパイル」
   「ボードへ書き込み」「シリアルモニタ」と、シェルの
   `arduino compile <sketch.ino> [-o out.hex]` /
@@ -153,8 +158,13 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   キャンセル付き。既存ファイルと衝突する場合は上書き/スキップを確認。
   .git等も含めてすべてコピーし、空ディレクトリは作られない。
   アップロード先は/workspace・/home・/mnt配下）
-- フォルダを開く: コマンドパレット「Browser IDE: フォルダを開く」で
-  showDirectoryPicker → `/mnt/<名前>` にマウントしてワークスペースフォルダに追加。
+- フォルダを開く: コマンドパレット「Browser IDE: フォルダを開く」
+  （Ctrl+K Ctrl+O）、またはエクスプローラの右クリックメニュー
+  「Browser IDE: フォルダを開く」で showDirectoryPicker →
+  `/mnt/<名前>` にマウントしてワークスペースフォルダに追加。
+  右クリックには「前回のフォルダを再度開く」もあり、/mnt配下では
+  「フォルダのマウントを解除」も表示される（実フォルダはそのまま）。
+  File System Access非対応ブラウザでは理由を表示する。
   ハンドルはIndexedDBに保存され、再訪時は通知または
   「Browser IDE: 前回のフォルダを再度開く」から権限再付与して復元できる。
   外部変更は3秒間隔ポーリング（.git / node_modules 除外、最大5000件）で検知

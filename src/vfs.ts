@@ -15,7 +15,13 @@
 //
 // VSCode側はオーバーレイFSプロバイダ（優先度1）として登録し、
 // シェルも同じZenFSを共有する。どちらで変更しても onDidChangeFile を発火する。
-import { InMemory, configure, fs, resolveMountConfig } from '@zenfs/core'
+import {
+  InMemory,
+  configure,
+  fs,
+  resolveMountConfig,
+  umount
+} from '@zenfs/core'
 import { IndexedDB, WebAccess } from '@zenfs/dom'
 import {
   FileChangeType,
@@ -602,6 +608,22 @@ export async function mountDirectoryHandle(
   startPolling()
   notifyChange(mountPoint, FileChangeType.ADDED)
   return mountPoint
+}
+
+/** /mnt/<name> のマウントを解除する。実フォルダ自体には触らない。 */
+export async function unmountDirectoryHandle(
+  mountPoint: string
+): Promise<boolean> {
+  if (!mounts.has(mountPoint)) return false
+  mounts.delete(mountPoint)
+  for (const path of [...snapshot.keys()]) {
+    if (path === mountPoint || path.startsWith(`${mountPoint}/`)) {
+      snapshot.delete(path)
+    }
+  }
+  await umount(mountPoint).catch(() => {})
+  notifyChange(mountPoint, FileChangeType.DELETED)
+  return true
 }
 
 // --- 外部変更のポーリング（/mnt 配下のみ、3秒間隔） ---
