@@ -252,17 +252,44 @@ export async function installedPackages(): Promise<Registry> {
   return readRegistry()
 }
 
+const ROOTFS_BIN_DIRS = [
+  'usr/local/bin',
+  'usr/bin',
+  'bin',
+  'usr/local/sbin',
+  'usr/sbin',
+  'sbin'
+]
+
 /** rootfsのbinディレクトリから実行ファイルを探す（PATH解決用） */
 export async function findRootfsCommand(
   name: string
 ): Promise<string | null> {
   if (name.includes('/')) return null
-  for (const dir of ['usr/local/bin', 'usr/bin', 'bin', 'usr/local/sbin', 'usr/sbin', 'sbin']) {
+  for (const dir of ROOTFS_BIN_DIRS) {
     const path = `${ROOTFS_DIR}/${dir}/${name}`
     const stat = await zenfsPromises.stat(path).catch(() => null)
     if (stat?.isFile()) return path
   }
   return null
+}
+
+/** rootfsのbinにあるコマンド名の一覧（入力行ハイライトの既知判定用） */
+export async function listRootfsCommands(): Promise<string[]> {
+  const names = new Set<string>()
+  for (const dir of ROOTFS_BIN_DIRS) {
+    try {
+      const entries = await zenfsPromises.readdir(`${ROOTFS_DIR}/${dir}`, {
+        withFileTypes: true
+      })
+      for (const entry of entries) {
+        if (entry.isFile() || entry.isSymbolicLink()) names.add(entry.name)
+      }
+    } catch {
+      // 無いディレクトリは飛ばす
+    }
+  }
+  return [...names]
 }
 
 // --- インストール / 削除 ---

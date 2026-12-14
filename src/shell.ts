@@ -172,6 +172,13 @@ export function highlightShellLine(line: string, knownExternal: (name: string) =
       continue
     }
     const word = line.slice(i, j)
+    if (commandPosition && /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
+      // FOO=bar cmd の前置代入はコマンドではない。次単語がコマンド位置のまま
+      const eq = word.indexOf('=')
+      out += paint(true, ANSI.magenta, word.slice(0, eq + 1)) + word.slice(eq + 1)
+      i = j
+      continue
+    }
     if (commandPosition) {
       const known = BUILTIN_COMMANDS.has(word) || knownExternal(word) || word.includes('/')
       out += paint(true, known ? ANSI.boldGreen : ANSI.boldRed, word)
@@ -205,7 +212,12 @@ export type ExternalCommandHandler = (ctx: ExternalContext) => Promise<number | 
 export interface ExternalCommandSpec {
   /** 完全一致するコマンド名（'clang'、'python' 等） */
   names?: string[]
-  /** 名前で判定できない場合のマッチャ（wasm実行の「/を含む」等） */
+  /**
+   * 名前で判定できない場合のディスパッチ用マッチャ（wasm実行の「/を含む」等）。
+   * rootfs PATH解決のような「他に担当が無ければ拾う」フォールバックも
+   * ここで表すため、matchが真でも既知コマンドとは限らない
+   * （入力行ハイライトの既知判定には使わない）。
+   */
   match?: (command: string) => boolean
   /** 大きいほど優先。既定0。wasmフォールバックは負の値にする */
   priority?: number
@@ -258,6 +270,17 @@ export function setRootfsCommandFinder(
   finder: ((name: string) => Promise<string | null>) | null
 ): void {
   rootfsCommandFinder = finder
+}
+
+/**
+ * rootfsのbinにあるコマンド名の一覧（入力行ハイライトの既知判定用）。
+ * elf拡張が登録する。未登録ならrootfsコマンドは既知扱いにならない。
+ */
+let rootfsCommandLister: (() => Promise<string[]>) | null = null
+export function setRootfsCommandLister(
+  lister: (() => Promise<string[]>) | null
+): void {
+  rootfsCommandLister = lister
 }
 
 function externalHelpLines(): string[] {
@@ -383,12 +406,75 @@ export class Shell {
     return `user@browser-ide:${this.displayCwd()}$ `
   }
 
-  /** 入力行ハイライト用: 外部コマンドとして登録済みか。 */
+  /** rootfs/PATHに実在するコマンド名のキャッシュ（ハイライト既知判定用）。 */
+  private pathCommands = new Set<string>()
+  private pathCommandsAt = 0
+  private pathCommandsRefreshing: Promise<void> | null = null
+  /** pathCommandsが変わったときに呼ばれる（ターミナルが入力行を再描画する）。 */
+  onKnownCommandsChanged: (() => void) | null = null
+
+  /**
+   * rootfs（/usr/bin等）とPATH上の実行ファイル一覧を読み直す。
+   * ハイライト判定は同期のため、結果はキャッシュして使う。
+   * forceでなければ3秒以内の再取得は省く。
+   */
+  async refreshPathCommands(force = false): Promise<void> {
+    if (this.pathCommandsRefreshing != null) {
+      // force時は進行中の取得（登録前のlister等、古い条件の可能性あり）の
+      // 完了後にもう一度読み直す
+      return force
+        ? this.pathCommandsRefreshing.then(() => this.refreshPathCommands(true))
+        : this.pathCommandsRefreshing
+    }
+    if (!force && Date.now() - this.pathCommandsAt < 3000) return
+    this.pathCommandsRefreshing = (async () => {
+      const names = new Set<string>()
+      try {
+        for (const name of (await rootfsCommandLister?.()) ?? []) {
+          names.add(name)
+        }
+      } catch {
+        // rootfs未導入等は空扱い
+      }
+      for (const dir of (this.env.PATH ?? '').split(':')) {
+        if (dir === '') continue
+        try {
+          for (const entry of await this.fs.list(this.resolve(dir))) {
+            if (!entry.directory) names.add(entry.name)
+          }
+        } catch {
+          // PATHの実在しないディレクトリは飛ばす
+        }
+      }
+      const changed =
+        names.size !== this.pathCommands.size ||
+        [...names].some((name) => !this.pathCommands.has(name))
+      this.pathCommands = names
+      this.pathCommandsAt = Date.now()
+      if (changed) this.onKnownCommandsChanged?.()
+    })().finally(() => {
+      this.pathCommandsRefreshing = null
+    })
+    return this.pathCommandsRefreshing
+  }
+
+  /**
+   * 入力行ハイライト用: 既知コマンドか。
+   * alias・名前完全一致の外部コマンド・rootfs/PATH実在のみを既知とする。
+   * spec.matchはrootfs PATH解決のようなフォールバック拾いも含むため
+   * 既知判定には使わない（使うと未知コマンドまで全部緑になる）。
+   */
   isExternalCommand(name: string): boolean {
     if (this.aliases.has(name)) return true
-    return [...externalCommands].some(
-      (spec) => spec.names?.includes(name) === true || spec.match?.(name) === true
-    )
+    if (
+      [...externalCommands].some((spec) => spec.names?.includes(name) === true)
+    ) {
+      return true
+    }
+    if (this.pathCommands.has(name)) return true
+    // 未知の名前は、rootfs/PATHへ入った直後かもしれないので裏で読み直す
+    void this.refreshPathCommands()
+    return false
   }
 
   async exec(line: string, io: ShellIO): Promise<void> {

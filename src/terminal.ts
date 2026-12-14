@@ -136,6 +136,8 @@ class ShellSession {
    * 切り替えは代替画面の出入りを見てtools側が行う。
    */
   private rawInput = false
+  /** 初期プロンプト表示済みか（既知コマンド更新時の再描画可否判定用） */
+  private started = false
 
   setDimensions(cols: number, rows: number): void {
     if (cols > 0 && rows > 0) this.dimensions = { cols, rows }
@@ -159,6 +161,10 @@ class ShellSession {
   constructor(private writeRaw: (data: string) => void) {
     activeSessions.add(this)
     liveSessions.push(this)
+    // rootfs/PATHの既知コマンド一覧が更新されたら入力行の色を直す
+    this.shell.onKnownCommandsChanged = () => {
+      if (this.started && !this.running) this.redrawLine()
+    }
   }
 
   private write(data: string): void {
@@ -168,6 +174,8 @@ class ShellSession {
 
   start(): void {
     this.applyColorSetting()
+    // rootfs/PATHの既知コマンドを先読みして、打ち始めから色が合うようにする
+    void this.shell.refreshPathCommands(true)
     void this.init()
   }
 
@@ -202,6 +210,7 @@ class ShellSession {
     } catch {
       // .bashrc が無ければ何もしない
     }
+    this.started = true
     this.write(BANNER + this.shell.prompt())
     if (this.line !== '') this.redrawLine()
   }
@@ -650,6 +659,8 @@ class ShellSession {
       this.queuedStdin = []
       const ahead = this.stdinLine
       this.stdinLine = ''
+      // dpkg install等でrootfs/PATHのコマンドが増減しているかもしれない
+      void this.shell.refreshPathCommands(true)
       this.write(this.shell.prompt())
       if (queued.length > 0) {
         const [first, ...rest] = queued

@@ -38,7 +38,11 @@ import { clangdDefinition, pyrightDefinition, registerLspServer } from './lsp'
 import { registerPreviewServer } from './preview-server'
 import { registerPreviewUi } from './preview-ui'
 import { registerGitScm } from './scm'
-import { registerExternalCommand, setRootfsCommandFinder } from './shell'
+import {
+  registerExternalCommand,
+  setRootfsCommandFinder,
+  setRootfsCommandLister
+} from './shell'
 import { uploadFolderCommand } from './upload'
 import {
   ShellPseudoterminal,
@@ -83,7 +87,7 @@ import {
   applyLightweightPresetCommand,
   restoreLightweightPresetCommand
 } from './lightweight'
-import { findRootfsCommand, setAptMirrorUrl } from './deb'
+import { findRootfsCommand, listRootfsCommands, setAptMirrorUrl } from './deb'
 import {
   aptCommandHandler,
   clangCommandHandler,
@@ -482,9 +486,14 @@ const elfExtension: BuiltinExtension = {
       const path = await findRootfsCommand(name)
       return path?.replace(/^\/home\/user\/.local\/rootfs/, '') ?? null
     })
+    // 入力行ハイライト用: rootfsのbinにあるコマンド名一覧
+    setRootfsCommandLister(listRootfsCommands)
     return [
       {
-        dispose: () => setRootfsCommandFinder(null)
+        dispose: () => {
+          setRootfsCommandFinder(null)
+          setRootfsCommandLister(null)
+        }
       },
       api.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration('browser-ide.apt')) applyMirror()
