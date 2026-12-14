@@ -1,0 +1,535 @@
+// Arduinoライブラリマネージャ相当。
+//
+// 公式索引 https://downloads.arduino.cc/libraries/library_index.json.gz
+// （Access-Control-Allow-Origin: * でブラウザ取得可能、約5.5MB）を
+// 遅延取得し、Cache Storageに24時間キャッシュする。インストール先は
+// ZenFS永続領域 /home/user/.local/arduino/libraries/<名前>。
+// 依存ライブラリ（dependencies）も解決して入れる。
+import { extractZip } from './vsix'
+import { deletePath, writeBytes, zenfsPromises } from './vfs'
+
+export const ARDUINO_LIBRARIES_DIR = '/home/user/.local/arduino/libraries'
+const REGISTRY_PATH = '/home/user/.local/arduino/libraries.json'
+const INDEX_URL =
+  'https://downloads.arduino.cc/libraries/library_index.json.gz'
+const INDEX_CACHE = 'browser-ide-arduino-index'
+const INDEX_TTL_MS = 24 * 60 * 60 * 1000
+const MAX_LIB_FILES = 5000
+const MAX_LIB_BYTES = 64 * 1024 * 1024
+
+export interface LibraryIndexEntry {
+  name: string
+  version: string
+  author?: string
+  sentence?: string
+  paragraph?: string
+  architectures?: string[]
+  dependencies?: { name: string; version?: string }[] | null
+  url: string
+  archiveFileName?: string
+  size?: number
+  checksum?: string
+  includes?: string[] | null
+}
+
+export interface InstalledLibrary {
+  name: string
+  version: string
+  architectures: string[]
+  depends: string[]
+  /** ARDUINO_LIBRARIES_DIR配下のディレクトリ名 */
+  dir: string
+  installedAt: number
+  source: 'index' | 'zip'
+}
+
+type Registry = Record<string, InstalledLibrary>
+
+// --- 索引取得・キャッシュ ---
+
+let indexPromise: Promise<LibraryIndexEntry[]> | null = null
+
+async function gunzip(data: Uint8Array): Promise<Uint8Array> {
+  const stream = new Blob([data as BlobPart])
+    .stream()
+    .pipeThrough(new DecompressionStream('gzip'))
+  return new Uint8Array(await new Response(stream).arrayBuffer())
+}
+
+async function fetchWithRetry(url: string): Promise<Response> {
+  let lastError: unknown = null
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await fetch(url)
+    } catch (error) {
+      lastError = error
+      await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)))
+    }
+  }
+  throw new Error(
+    `取得に失敗しました: ${url}（${
+      lastError instanceof Error ? lastError.message : String(lastError)
+    }）`
+  )
+}
+
+async function fetchIndexBytes(): Promise<Uint8Array> {
+  // Cache Storageに取得時刻付きで保持し、TTL内は再取得しない
+  try {
+    const cache = await caches.open(INDEX_CACHE)
+    const cached = await cache.match(INDEX_URL)
+    if (cached) {
+      const fetchedAt = Number(cached.headers.get('x-fetched-at') || 0)
+      if (Date.now() - fetchedAt < INDEX_TTL_MS) {
+        return new Uint8Array(await cached.arrayBuffer())
+      }
+    }
+  } catch {
+    // Cache Storage不可でもネットワーク取得へ進む
+  }
+  const response = await fetchWithRetry(INDEX_URL)
+  if (!response.ok) {
+    throw new Error(`ライブラリ索引の取得に失敗: HTTP ${response.status}`)
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  try {
+    const cache = await caches.open(INDEX_CACHE)
+    await cache.put(
+      INDEX_URL,
+      new Response(bytes as BodyInit, {
+        headers: { 'x-fetched-at': String(Date.now()) }
+      })
+    )
+  } catch {
+    // キャッシュ失敗は無視
+  }
+  return bytes
+}
+
+function compareVersions(a: string, b: string): number {
+  const pa = a.split(/[.-]/).map((part) => Number(part) || 0)
+  const pb = b.split(/[.-]/).map((part) => Number(part) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return a.localeCompare(b)
+}
+
+/** 索引（全バージョン）から名前ごとに最新版だけを残す。 */
+export function loadLibraryIndex(): Promise<LibraryIndexEntry[]> {
+  indexPromise ??= (async () => {
+    const bytes = await fetchIndexBytes()
+    const jsonBytes =
+      bytes[0] === 0x1f && bytes[1] === 0x8b ? await gunzip(bytes) : bytes
+    const parsed = JSON.parse(new TextDecoder().decode(jsonBytes)) as {
+      libraries?: LibraryIndexEntry[]
+    }
+    const latest = new Map<string, LibraryIndexEntry>()
+    for (const entry of parsed.libraries ?? []) {
+      const existing = latest.get(entry.name)
+      if (!existing || compareVersions(entry.version, existing.version) > 0) {
+        latest.set(entry.name, entry)
+      }
+    }
+    return [...latest.values()]
+  })().catch((error) => {
+    indexPromise = null
+    throw error
+  })
+  return indexPromise
+}
+
+export async function searchLibraries(
+  query: string,
+  limit = 30
+): Promise<LibraryIndexEntry[]> {
+  const index = await loadLibraryIndex()
+  const q = query.trim().toLowerCase()
+  const scored = index
+    .map((entry) => {
+      const name = entry.name.toLowerCase()
+      let score = -1
+      if (name === q) score = 100
+      else if (name.startsWith(q)) score = 80
+      else if (name.includes(q)) score = 60
+      else if ((entry.sentence ?? '').toLowerCase().includes(q)) score = 30
+      else if ((entry.author ?? '').toLowerCase().includes(q)) score = 20
+      return { entry, score }
+    })
+    .filter(({ score }) => score >= 0)
+    .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name))
+  return scored.slice(0, limit).map(({ entry }) => entry)
+}
+
+function architecturesOk(entry: LibraryIndexEntry): boolean {
+  const archs = entry.architectures ?? []
+  return (
+    archs.length === 0 ||
+    archs.includes('*') ||
+    archs.includes('all') ||
+    archs.includes('avr')
+  )
+}
+
+// --- レジストリ ---
+
+async function readRegistry(): Promise<Registry> {
+  try {
+    return JSON.parse(
+      await zenfsPromises.readFile(REGISTRY_PATH, 'utf8')
+    ) as Registry
+  } catch {
+    return {}
+  }
+}
+
+async function writeRegistry(registry: Registry): Promise<void> {
+  await writeBytes(
+    REGISTRY_PATH,
+    new TextEncoder().encode(JSON.stringify(registry, null, 2))
+  )
+}
+
+export async function installedLibraries(): Promise<InstalledLibrary[]> {
+  const registry = await readRegistry()
+  return Object.values(registry).sort((a, b) => a.name.localeCompare(b.name))
+}
+
+function sanitizeDirName(name: string): string {
+  return name.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_') || 'library'
+}
+
+// --- library.properties ---
+
+export function parseLibraryProperties(text: string): Record<string, string> {
+  const props: Record<string, string> = {}
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (trimmed === '' || trimmed.startsWith('#')) continue
+    const eq = trimmed.indexOf('=')
+    if (eq > 0) props[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim()
+  }
+  return props
+}
+
+// --- インストール ---
+
+async function verifyChecksum(
+  bytes: Uint8Array,
+  checksum: string | undefined
+): Promise<void> {
+  if (!checksum?.startsWith('SHA-256:')) return
+  const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource)
+  const hex = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+  if (hex !== checksum.slice('SHA-256:'.length).toLowerCase()) {
+    throw new Error('ダウンロードしたzipのSHA-256が索引と一致しません')
+  }
+}
+
+/** zipを展開してライブラリディレクトリへ配置する。 */
+async function installFromZipBytes(
+  bytes: Uint8Array,
+  fallbackName: string,
+  source: 'index' | 'zip',
+  log: (message: string) => void
+): Promise<InstalledLibrary> {
+  const extracted = await extractZip(bytes)
+  if (extracted.size > MAX_LIB_FILES) {
+    throw new Error(`ファイル数が上限（${MAX_LIB_FILES}）を超えています`)
+  }
+  let total = 0
+  for (const data of extracted.values()) total += data.length
+  if (total > MAX_LIB_BYTES) {
+    throw new Error(`ライブラリが大きすぎます（${total}バイト）`)
+  }
+  // トップフォルダ1つに包まれている場合は剥がす
+  const names = [...extracted.keys()]
+  const topDirs = new Set(names.map((name) => name.split('/')[0]))
+  const stripPrefix =
+    topDirs.size === 1 && names.every((name) => name.includes('/'))
+      ? `${[...topDirs][0]}/`
+      : ''
+  const files = new Map<string, Uint8Array>()
+  for (const [name, data] of extracted) {
+    const rel = name.slice(stripPrefix.length)
+    if (rel === '' || rel.split('/').includes('..')) continue
+    files.set(rel, data)
+  }
+  const propsText = files.get('library.properties')
+  const props = propsText
+    ? parseLibraryProperties(new TextDecoder().decode(propsText))
+    : {}
+  const name = props.name || fallbackName
+  const dir = sanitizeDirName(name)
+  const destDir = `${ARDUINO_LIBRARIES_DIR}/${dir}`
+  // 旧版を消してから配置する
+  await deletePath(destDir).catch(() => {})
+  for (const [rel, data] of files) {
+    await writeBytes(`${destDir}/${rel}`, data)
+  }
+  const installed: InstalledLibrary = {
+    name,
+    version: props.version || 'unknown',
+    architectures: (props.architectures || '*')
+      .split(',')
+      .map((a) => a.trim())
+      .filter(Boolean),
+    depends: (props.depends || '')
+      .split(',')
+      .map((d) => d.trim().split(/\s+/)[0])
+      .filter(Boolean),
+    dir,
+    installedAt: Date.now(),
+    source
+  }
+  const registry = await readRegistry()
+  registry[name] = installed
+  await writeRegistry(registry)
+  log(
+    `インストール完了: ${name} ${installed.version}（${files.size}ファイル）→ ${destDir}`
+  )
+  return installed
+}
+
+/**
+ * 索引から名前でインストールする（依存も解決）。
+ * architecturesがavr/allでないものは拒否する。
+ */
+export async function installLibraryByName(
+  name: string,
+  log: (message: string) => void,
+  seen = new Set<string>()
+): Promise<InstalledLibrary> {
+  if (seen.has(name.toLowerCase())) {
+    throw new Error(`依存が循環しています: ${name}`)
+  }
+  seen.add(name.toLowerCase())
+  const index = await loadLibraryIndex()
+  const entry =
+    index.find((e) => e.name.toLowerCase() === name.toLowerCase()) ??
+    (await searchLibraries(name, 1))[0]
+  if (!entry) throw new Error(`ライブラリが見つかりません: ${name}`)
+  if (!architecturesOk(entry)) {
+    throw new Error(
+      `${entry.name} は architectures=${(entry.architectures ?? []).join(',')} で、ATmega328P（avr）には対応していません`
+    )
+  }
+  // 依存を先に入れる
+  for (const dep of entry.dependencies ?? []) {
+    const installed = await installedLibraries()
+    if (installed.some((lib) => lib.name.toLowerCase() === dep.name.toLowerCase())) {
+      continue
+    }
+    log(`依存ライブラリをインストール: ${dep.name}`)
+    await installLibraryByName(dep.name, log, seen)
+  }
+  log(`ダウンロード中: ${entry.name} ${entry.version}（${entry.size ?? '?'}バイト）`)
+  const response = await fetchWithRetry(entry.url)
+  if (!response.ok) {
+    throw new Error(`ダウンロード失敗: HTTP ${response.status} ${entry.url}`)
+  }
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  await verifyChecksum(bytes, entry.checksum)
+  return installFromZipBytes(bytes, entry.name, 'index', log)
+}
+
+/** ワークスペース内の.zipからインポートする。 */
+export async function installLibraryFromZipFile(
+  path: string,
+  log: (message: string) => void
+): Promise<InstalledLibrary> {
+  const bytes = await zenfsPromises.readFile(path)
+  const fallback = path.split('/').pop()?.replace(/\.zip$/i, '') || 'library'
+  const installed = await installFromZipBytes(
+    new Uint8Array(bytes),
+    fallback,
+    'zip',
+    log
+  )
+  // library.propertiesのdependsも解決を試みる
+  for (const dep of installed.depends) {
+    const all = await installedLibraries()
+    if (all.some((lib) => lib.name.toLowerCase() === dep.toLowerCase())) continue
+    log(`依存ライブラリをインストール: ${dep}`)
+    await installLibraryByName(dep, log).catch((error) => {
+      log(
+        `警告: 依存 ${dep} を入れられませんでした: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      )
+    })
+  }
+  return installed
+}
+
+export async function removeLibrary(name: string): Promise<boolean> {
+  const registry = await readRegistry()
+  const key = Object.keys(registry).find(
+    (k) => k.toLowerCase() === name.toLowerCase()
+  )
+  if (!key) return false
+  await deletePath(`${ARDUINO_LIBRARIES_DIR}/${registry[key].dir}`).catch(
+    () => {}
+  )
+  delete registry[key]
+  await writeRegistry(registry)
+  return true
+}
+
+// --- コンパイル / clangd連携 ---
+
+export interface UserLibraryFiles {
+  /** ゲスト/実パス -> テキスト内容（ヘッダとソース） */
+  files: Record<string, string>
+  /** includeディレクトリ（filesのキーと同じ座標系） */
+  includeDirs: string[]
+  /** コンパイル対象ソース（filesのキーと同じ座標系） */
+  sources: string[]
+  /** マッチしたライブラリ名 */
+  names: string[]
+}
+
+const SOURCE_RE = /\.(cpp|cc|cxx|c|S)$/
+const HEADER_RE = /\.(h|hpp|hh|hxx)$/
+
+async function walkLibrary(
+  dir: string,
+  base: string,
+  out: { rel: string; path: string }[]
+): Promise<void> {
+  let entries
+  try {
+    entries = await zenfsPromises.readdir(dir, { withFileTypes: true })
+  } catch {
+    return
+  }
+  for (const entry of entries as { name: string; isDirectory(): boolean }[]) {
+    if (['examples', 'extras', 'test', 'tests', '.git'].includes(entry.name)) {
+      continue
+    }
+    const path = `${dir}/${entry.name}`
+    if (entry.isDirectory()) await walkLibrary(path, base, out)
+    else out.push({ rel: path.slice(base.length + 1), path })
+  }
+}
+
+/**
+ * include一覧にマッチするインストール済みライブラリのファイルを集める。
+ * pathPrefixで座標系を選ぶ: コンパイルWorker用は
+ * '/arduino-user-libraries'、clangd用は実パス（定義ジャンプで開ける）。
+ * ライブラリヘッダ内のincludeも辿って依存ライブラリを拾う。
+ */
+export async function collectUserLibraries(
+  includes: string[],
+  pathPrefix: string
+): Promise<UserLibraryFiles> {
+  const installed = await installedLibraries()
+  const result: UserLibraryFiles = {
+    files: {},
+    includeDirs: [],
+    sources: [],
+    names: []
+  }
+  if (installed.length === 0) return result
+
+  // 各ライブラリのヘッダ名一覧を先に調べる
+  interface LibInfo {
+    lib: InstalledLibrary
+    entries: { rel: string; path: string }[]
+    headerNames: Set<string>
+    includeRootRel: string // 'src' または ''
+  }
+  const infos: LibInfo[] = []
+  for (const lib of installed) {
+    const base = `${ARDUINO_LIBRARIES_DIR}/${lib.dir}`
+    const entries: { rel: string; path: string }[] = []
+    await walkLibrary(base, base, entries)
+    const hasSrc = entries.some((e) => e.rel.startsWith('src/'))
+    infos.push({
+      lib,
+      entries,
+      headerNames: new Set(
+        entries
+          .filter((e) => HEADER_RE.test(e.rel))
+          .map((e) => e.rel.split('/').pop() as string)
+      ),
+      includeRootRel: hasSrc ? 'src' : ''
+    })
+  }
+
+  const wanted = new Set(includes.map((inc) => inc.split('/').pop() as string))
+  const matched = new Set<LibInfo>()
+  let changed = true
+  while (changed) {
+    changed = false
+    for (const info of infos) {
+      if (matched.has(info)) continue
+      const hit = [...wanted].some((inc) => info.headerNames.has(inc))
+      if (!hit) continue
+      matched.add(info)
+      changed = true
+      // このライブラリのヘッダがincludeするものも辿る
+      for (const entry of info.entries) {
+        if (!HEADER_RE.test(entry.rel) && !SOURCE_RE.test(entry.rel)) continue
+        try {
+          const text = await zenfsPromises.readFile(entry.path, 'utf8')
+          for (const m of text.matchAll(/#\s*include\s*[<"]([^>"]+)[>"]/g)) {
+            wanted.add(m[1].split('/').pop() as string)
+          }
+        } catch {
+          // 読めないファイルは無視
+        }
+      }
+    }
+  }
+
+  const decoder = new TextDecoder()
+  for (const info of matched) {
+    result.names.push(info.lib.name)
+    const guestBase = `${pathPrefix}/${info.lib.dir}`
+    result.includeDirs.push(
+      info.includeRootRel ? `${guestBase}/${info.includeRootRel}` : guestBase
+    )
+    for (const entry of info.entries) {
+      if (!HEADER_RE.test(entry.rel) && !SOURCE_RE.test(entry.rel)) continue
+      // src配下があればソースはsrc配下のみ、無ければルート直下のみ
+      const inSrc = entry.rel.startsWith('src/')
+      if (info.includeRootRel === 'src' && !inSrc) continue
+      if (info.includeRootRel === '' && entry.rel.includes('/')) continue
+      const guestPath = `${guestBase}/${entry.rel}`
+      try {
+        result.files[guestPath] = decoder.decode(
+          await zenfsPromises.readFile(entry.path)
+        )
+      } catch {
+        continue
+      }
+      if (SOURCE_RE.test(entry.rel)) result.sources.push(guestPath)
+    }
+  }
+  return result
+}
+
+/** clangd用: インストール済み全ライブラリのヘッダとincludeパス（実パス座標）。 */
+export async function collectAllUserLibraryHeaders(): Promise<UserLibraryFiles> {
+  const installed = await installedLibraries()
+  if (installed.length === 0) {
+    return { files: {}, includeDirs: [], sources: [], names: [] }
+  }
+  // 全ヘッダ名をinclude扱いにして全ライブラリをマッチさせる
+  const allIncludes: string[] = []
+  for (const lib of installed) {
+    const base = `${ARDUINO_LIBRARIES_DIR}/${lib.dir}`
+    const entries: { rel: string; path: string }[] = []
+    await walkLibrary(base, base, entries)
+    for (const entry of entries) {
+      if (HEADER_RE.test(entry.rel)) {
+        allIncludes.push(entry.rel.split('/').pop() as string)
+      }
+    }
+  }
+  return collectUserLibraries(allIncludes, ARDUINO_LIBRARIES_DIR)
+}

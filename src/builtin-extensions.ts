@@ -855,6 +855,10 @@ const arduinoExtension: BuiltinExtension = {
           title: 'Arduino: 新規スケッチ（Blink）'
         },
         {
+          command: 'browser-ide.arduino.libraryManager',
+          title: 'Arduino: ライブラリマネージャ'
+        },
+        {
           command: 'browser-ide.arduino.selectBoard',
           title: 'Arduino: ボードを選択'
         },

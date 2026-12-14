@@ -20,6 +20,7 @@ import {
   sketchIncludes,
   transformSketchForClangd
 } from '../arduino-assets'
+import { collectAllUserLibraryHeaders } from '../arduino-libs'
 import { SYSROOT_TAR_URL } from '../builtin-files'
 import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, readWorkspaceFile } from './files'
@@ -62,13 +63,15 @@ function dirOf(path: string): string {
 }
 
 /** ファイルごとのコンパイル引数（Arduino向けか通常かで切り替え）。 */
+let userLibraryIncludeDirs: string[] = []
+
 function argumentsFor(file: string, arduino: boolean): string[] {
   if (arduino) {
     return [
       'clang',
       // .inoは拡張子から言語判定できないため明示する
       ...(file.toLowerCase().endsWith('.ino') ? ['-x', 'c++'] : []),
-      ...arduinoClangFlags(dirOf(file)),
+      ...arduinoClangFlags(dirOf(file), userLibraryIncludeDirs),
       // Arduino前処理の自動include相当（プロトタイプはbridgeのテキスト変換）
       ...(file.toLowerCase().endsWith('.ino')
         ? ['-include', 'Arduino.h']
@@ -147,6 +150,15 @@ async function startClangd(
     }).catch((error) => {
       console.warn('[clangd] Arduinoヘッダ取得に失敗:', error)
     })
+    // インストール済みユーザーライブラリのヘッダ（実パス座標で供給し、
+    // 定義ジャンプでZenFS上の実ファイルを開けるようにする）
+    const userLibs = await collectAllUserLibraryHeaders().catch(() => null)
+    if (userLibs) {
+      userLibraryIncludeDirs = userLibs.includeDirs
+      for (const [path, content] of Object.entries(userLibs.files)) {
+        files[path] = content
+      }
+    }
   }
 
   // compile_commands.json が無いルートには既定フラグで生成してclangd FSへだけ置く

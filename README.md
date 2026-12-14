@@ -145,7 +145,20 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   Serial、補助関数の前方参照で誤診断は出ない。Arduino.hへの定義ジャンプも
   開ける）。Arduino向け.cpp/.h（Arduino系ヘッダをinclude、または同じ
   フォルダに.inoがあるもの）も同じ扱いで、通常のC/C++は従来どおり
-  wasm32-wasip1前提で解析する
+  wasm32-wasip1前提で解析する。
+  ライブラリマネージャ: Arduinoビューの「ライブラリマネージャ」または
+  コマンド「Arduino: ライブラリマネージャ」、シェルの
+  `arduino lib search <語>` / `arduino lib install <名前|.zip>` /
+  `arduino lib list` / `arduino lib remove <名前>`。
+  公式索引（library_index.json.gz、約5.5MB）を遅延取得して24時間
+  キャッシュし、名前検索→最新版インストール（依存ライブラリも解決、
+  SHA-256検証付き）。インストール先は
+  `/home/user/.local/arduino/libraries/<名前>` で永続化される。
+  architecturesがavr/allでないものは拒否する。ワークスペース内の
+  .zipからのインポートも可。スケッチの#includeから検出した
+  ライブラリはincludeパス追加＋ソース（src配下等）もコンパイル対象に
+  なり、clangdの補完・定義ジャンプ対象にもなる。同梱ライブラリ
+  （Wire/SPI/Servo等）よりユーザーライブラリが優先される
 - Python実行: `python main.py` / `python -c '...'` / `python -m module` /
   `python`（REPL）。Pyodide 314.0.8 を専用WorkerでCDNから遅延ロード。
   input()対話、traceback、終了コード、実行前後のcwd配下FS同期に対応。

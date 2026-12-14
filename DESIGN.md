@@ -691,3 +691,34 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   crossOriginIsolated復帰）、キャッシュ全削除コマンド（確認ダイアログ、
   削除、データ保持、分離復帰）、オフライン再訪、which全種別と
   終了コードを確認。pageerrorは既知の上流問題のみ。
+
+## Arduinoライブラリインポート【2026-12-14】
+
+- 公式索引 https://downloads.arduino.cc/libraries/library_index.json.gz
+  （ACAO: *、約5.5MB、57,331エントリ=全バージョン）を遅延取得し、
+  Cache Storage（browser-ide-arduino-index）に24時間キャッシュ。
+  名前ごとに最新版へ畳んで検索する（src/arduino-libs.ts）。
+- UI: Arduinoビュー「ライブラリマネージャ」＋コマンド
+  browser-ide.arduino.libraryManager（検索→インストール、一覧→削除、
+  .zipインポート）、シェル arduino lib search/install/list/remove。
+- インストール先 /home/user/.local/arduino/libraries/<名前>
+  （レジストリ libraries.json）。zip展開はvsix.tsのextractZipを流用、
+  library.properties読み取り、SHA-256検証、依存（dependencies /
+  depends）再帰解決、architecturesがavr/all/*でないものは拒否。
+- コンパイル連携: スケッチ#include→インストール済みライブラリ検出
+  （ライブラリヘッダ内のincludeも辿る）→includeパス追加（同梱より
+  優先）＋src配下（無ければルート直下）の.cpp/.cをcc1plusで
+  コンパイルしてリンク。同名の同梱オブジェクトはリンクしない。
+- clangd連携: インストール済み全ライブラリのヘッダを実パス座標で
+  clangd FSへ供給しincludeパス追加。定義ジャンプでZenFS上の
+  実ファイルが開く。ライブラリ追加後はclangd再起動で反映。
+- 検証（ヘッドレスChrome、索引・zip・avr-gcc・clangdは実物を
+  ローカル差し替え）: ArduinoJson 7.4.3 / Adafruit NeoPixel 1.16.0
+  検索→インストール、Adafruit SSD1306の依存（GFX→BusIO）解決、
+  両ライブラリを使うスケッチのコンパイル成功
+  （フラッシュ9786/32256、SRAM283/2048）、clangd診断エラーなし・
+  NeoPixel定義ジャンプ、リロード後保持、一覧・削除。
+  実CDN取得は未検証（ACAO:*はcurlで確認済み）。
+- 制約: バージョン指定インストールなし（常に最新）、.cもcc1plusで
+  処理（C専用構文で失敗する場合あり）、src配下のサブフォルダ構成は
+  includeルート=src固定。

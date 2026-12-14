@@ -25,6 +25,13 @@ export interface ArduinoCompileRequest {
   localFiles: Record<string, string>
   /** スケッチがincludeしているライブラリ名（資産選択用） */
   includes: string[]
+  /** インストール済みユーザーライブラリ（arduino-libs.tsが収集） */
+  userLibraries?: {
+    files: Record<string, string>
+    includeDirs: string[]
+    sources: string[]
+    names: string[]
+  }
 }
 
 export type ArduinoCompileResponse =
@@ -55,8 +62,19 @@ async function fetchBytes(path: string): Promise<Uint8Array> {
   return new Uint8Array(await res.arrayBuffer())
 }
 
-function selectObjects(manifest: Manifest, includes: string[]): string[] {
+function selectObjects(
+  manifest: Manifest,
+  includes: string[],
+  userLibraryNames: string[] = []
+): string[] {
+  // ユーザーライブラリが同名機能を提供する場合は同梱オブジェクトを
+  // リンクしない（重複シンボル防止。ユーザーライブラリ優先）
+  const userProvides = (name: string): boolean =>
+    userLibraryNames.some((lib) =>
+      lib.toLowerCase().replace(/[^a-z0-9]/g, '').includes(name)
+    )
   const has = (name: string): boolean =>
+    !userProvides(name) &&
     includes.some((inc) => inc.toLowerCase().includes(name))
   const objects = ['/objects/core_abi.o']
   for (const path of manifest.objectGroups.base ?? []) {
@@ -146,7 +164,12 @@ async function runTool(
   }
 }
 
-const COMPILE_ARGS = [
+function compileArgs(
+  input: string,
+  output: string,
+  userIncludeDirs: string[] = []
+): string[] {
+  return [
   '-quiet',
   '-imultilib',
   'avr5',
@@ -162,6 +185,8 @@ const COMPILE_ARGS = [
   '/sysroot/avr/include',
   '-I',
   '/build',
+  // ユーザーライブラリは同梱ライブラリより優先する（Arduino IDE互換）
+  ...userIncludeDirs.flatMap((dir) => ['-I', dir]),
   '-I',
   '/arduino/core',
   '-I',
@@ -194,14 +219,14 @@ const COMPILE_ARGS = [
   '/libraries/Adafruit_BusIO',
   '-I',
   '/libraries/Adafruit_Unified_Sensor',
-  '/build/sketch.cpp',
+  input,
   '-mn-flash=1',
   '-mno-skip-bug',
   '-dumpbase',
-  'sketch.cpp',
+  input.split('/').pop() ?? 'sketch.cpp',
   '-mmcu=avr5',
   '-auxbase-strip',
-  '/build/sketch.s',
+  output,
   '-Os',
   '-std=gnu++11',
   '-fpermissive',
@@ -213,8 +238,9 @@ const COMPILE_ARGS = [
   '-fdata-sections',
   '-Wall',
   '-o',
-  '/build/sketch.s'
-]
+  output
+  ]
+}
 
 /** ELF32のセクションサイズからSRAM使用量（.data+.bss+.noinit）を出す。 */
 function sramBytesOfElf(elf: Uint8Array): number {
@@ -278,19 +304,32 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       }))
     )
     post({ type: 'progress', id: req.id, message: 'コンパイル中…' })
+    const userLibs = req.userLibraries ?? {
+      files: {},
+      includeDirs: [],
+      sources: [],
+      names: []
+    }
+    const setupFs = (fs: AnyModule): void => {
+      for (const { path, data } of headerData) writeFile(fs, path, data)
+      for (const [name, content] of Object.entries(req.localFiles)) {
+        writeFile(fs, `/build/${name}`, content)
+      }
+      for (const [path, content] of Object.entries(userLibs.files)) {
+        writeFile(fs, path, content)
+      }
+      writeFile(fs, '/build/sketch.cpp', req.source)
+    }
     const assembly = await runTool(
       'cc1plus',
-      COMPILE_ARGS,
-      (fs) => {
-        for (const { path, data } of headerData) writeFile(fs, path, data)
-        for (const [name, content] of Object.entries(req.localFiles)) {
-          writeFile(fs, `/build/${name}`, content)
-        }
-        writeFile(fs, '/build/sketch.cpp', req.source)
-      },
+      compileArgs('/build/sketch.cpp', '/build/sketch.s', userLibs.includeDirs),
+      setupFs,
       '/build/sketch.s',
       stderr
     )
+    if (stderr.some((line) => line.includes('fatal error'))) {
+      throw new Error('スケッチのコンパイルに失敗しました')
+    }
     const object = await runTool(
       'avr-as',
       ['-mmcu=atmega328p', '-o', '/build/sketch.o', '/build/sketch.s'],
@@ -298,7 +337,33 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       '/build/sketch.o',
       stderr
     )
-    const objectPaths = selectObjects(manifest, req.includes)
+    // ユーザーライブラリのソースもコンパイルする
+    const userObjects: { path: string; data: Uint8Array }[] = []
+    for (const [index, sourcePath] of userLibs.sources.entries()) {
+      post({
+        type: 'progress',
+        id: req.id,
+        message: `ライブラリをコンパイル中… ${sourcePath.split('/').pop()}`
+      })
+      const asmPath = `/build/userlib-${index}.s`
+      const objPath = `/build/userlib-${index}.o`
+      const libAssembly = await runTool(
+        'cc1plus',
+        compileArgs(sourcePath, asmPath, userLibs.includeDirs),
+        setupFs,
+        asmPath,
+        stderr
+      )
+      const libObject = await runTool(
+        'avr-as',
+        ['-mmcu=atmega328p', '-o', objPath, asmPath],
+        (fs) => writeFile(fs, asmPath, libAssembly),
+        objPath,
+        stderr
+      )
+      userObjects.push({ path: objPath, data: libObject })
+    }
+    const objectPaths = selectObjects(manifest, req.includes, userLibs.names)
     const [objectData, libData, ldscript] = await Promise.all([
       Promise.all(
         objectPaths.map(async (path) => ({
@@ -328,6 +393,7 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
         '/build/sketch.elf',
         '/libs/crtatmega328p.o',
         '/build/sketch.o',
+        ...userObjects.map((obj) => obj.path),
         ...objectPaths,
         '-L/libs',
         '-lm',
@@ -336,6 +402,7 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       ],
       (fs) => {
         writeFile(fs, '/build/sketch.o', object)
+        for (const obj of userObjects) writeFile(fs, obj.path, obj.data)
         writeFile(fs, '/ldscripts/avr5.xn', ldscript)
         for (const { path, data } of [...objectData, ...libData]) {
           writeFile(fs, path, data)

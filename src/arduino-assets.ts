@@ -119,7 +119,10 @@ export const ARDUINO_INCLUDE_DIRS = [
 ]
 
 /** clangdへ渡すArduino向けフラグ（dirはスケッチのあるフォルダ）。 */
-export function arduinoClangFlags(dir: string): string[] {
+export function arduinoClangFlags(
+  dir: string,
+  userIncludeDirs: string[] = []
+): string[] {
   return [
     '--target=avr',
     '-mmcu=atmega328p',
@@ -131,6 +134,8 @@ export function arduinoClangFlags(dir: string): string[] {
     '/sysroot/avr/include',
     '-I',
     dir,
+    // ユーザーライブラリは同梱ライブラリより優先
+    ...userIncludeDirs.flatMap((includeDir) => ['-I', includeDir]),
     ...ARDUINO_INCLUDE_DIRS.flatMap((includeDir) => ['-I', includeDir]),
     '-std=gnu++11',
     '-fpermissive',

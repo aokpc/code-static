@@ -5,6 +5,14 @@
 // （Uno optiboot 115200bps / Nano旧ブートローダ 57600bps）。
 import * as vscode from 'vscode'
 import { extractPrototypes, sketchIncludes } from './arduino-assets'
+import {
+  collectUserLibraries,
+  installLibraryByName,
+  installLibraryFromZipFile,
+  installedLibraries,
+  removeLibrary,
+  searchLibraries
+} from './arduino-libs'
 import type { ExternalContext } from './shell'
 import { writeBytes, zenfsPromises } from './vfs'
 import ArduinoWorker from './workers/arduino.worker?worker'
@@ -393,11 +401,21 @@ export interface CompileResult {
 
 let nextCompileId = 1
 
-export function compileSketch(
+export async function compileSketch(
   source: string,
   localFiles: Record<string, string>,
   onProgress: (message: string) => void = () => {}
 ): Promise<CompileResult> {
+  const includes = sketchIncludes(source)
+  const userLibraries = await collectUserLibraries(
+    includes,
+    '/arduino-user-libraries'
+  ).catch(() => undefined)
+  if (userLibraries && userLibraries.names.length > 0) {
+    onProgress(
+      `ユーザーライブラリを使用: ${userLibraries.names.join(', ')}`
+    )
+  }
   const worker = new ArduinoWorker()
   const id = nextCompileId++
   return new Promise((resolve, reject) => {
@@ -429,7 +447,8 @@ export function compileSketch(
       id,
       source: preprocessSketch(source),
       localFiles,
-      includes: sketchIncludes(source)
+      includes,
+      userLibraries
     }
     worker.postMessage(req)
   })
@@ -655,6 +674,9 @@ const ARDUINO_HELP = [
   '  arduino upload <sketch.ino|file.hex> [--board uno|nano|nano-old]',
   '  arduino monitor [baud]',
   '  arduino new [名前]        Blinkスケッチを作成',
+  '  arduino lib search <語>   公式索引からライブラリ検索',
+  '  arduino lib install <名前|.zip>  ライブラリをインストール（依存も解決）',
+  '  arduino lib list / remove <名前>  一覧 / 削除',
   '対応ボード: ATmega328P（Uno / Nano）。書き込み・モニタはWebSerial必須'
 ].join('\n')
 
@@ -776,6 +798,62 @@ export async function arduinoCommandHandler(
       }
       return interrupted ? 130 : 0
     }
+    if (sub === 'lib') {
+      const [libSub, ...libRest] = rest
+      if (libSub === 'search') {
+        const query = libRest.join(' ')
+        if (!query) {
+          ctx.writeErr('検索語を指定してください\n')
+          return 1
+        }
+        log('ライブラリ索引を取得中…（初回のみ約5.5MB）')
+        const results = await searchLibraries(query, 15)
+        if (results.length === 0) log('見つかりませんでした')
+        for (const entry of results) {
+          const archs = (entry.architectures ?? []).join(',')
+          log(
+            `${entry.name} ${entry.version} [${archs}] ${entry.sentence ?? ''}`
+          )
+        }
+        return 0
+      }
+      if (libSub === 'install') {
+        const target = libRest.join(' ')
+        if (!target) {
+          ctx.writeErr('ライブラリ名または.zipパスを指定してください\n')
+          return 1
+        }
+        if (target.endsWith('.zip')) {
+          await installLibraryFromZipFile(resolvePath(ctx.cwd, target), log)
+        } else {
+          await installLibraryByName(target, log)
+        }
+        return 0
+      }
+      if (libSub === 'list') {
+        const libs = await installedLibraries()
+        if (libs.length === 0) log('インストール済みライブラリはありません')
+        for (const lib of libs) {
+          log(`${lib.name} ${lib.version} [${lib.architectures.join(',')}]`)
+        }
+        return 0
+      }
+      if (libSub === 'remove') {
+        const target = libRest.join(' ')
+        if (!target) {
+          ctx.writeErr('ライブラリ名を指定してください\n')
+          return 1
+        }
+        if (await removeLibrary(target)) log(`削除: ${target}`)
+        else {
+          ctx.writeErr(`インストールされていません: ${target}\n`)
+          return 1
+        }
+        return 0
+      }
+      ctx.writeErr(`不明なlibサブコマンド: ${libSub ?? ''}\n${ARDUINO_HELP}\n`)
+      return 1
+    }
     ctx.writeErr(`不明なサブコマンド: ${sub}\n${ARDUINO_HELP}\n`)
     return 1
   } catch (error) {
@@ -890,6 +968,12 @@ class ArduinoViewProvider
         command: 'browser-ide.arduino.upload'
       },
       {
+        label: 'ライブラリマネージャ',
+        description: '検索・インストール・削除',
+        icon: 'library',
+        command: 'browser-ide.arduino.libraryManager'
+      },
+      {
         label: 'シリアルモニタ',
         description: supported ? undefined : 'WebSerial必須',
         icon: 'terminal',
@@ -915,6 +999,102 @@ export async function arduinoSelectBoardCommand(): Promise<void> {
     .update('board', picked.board, vscode.ConfigurationTarget.Global)
 }
 
+/** ライブラリマネージャUI（検索→インストール、一覧→削除、zipインポート）。 */
+export async function arduinoLibraryManagerCommand(): Promise<void> {
+  const action = await vscode.window.showQuickPick(
+    [
+      { label: '$(search) ライブラリを検索してインストール', id: 'search' },
+      { label: '$(list-unordered) インストール済み一覧 / 削除', id: 'list' },
+      { label: '$(file-zip) .zipファイルからインポート', id: 'zip' }
+    ],
+    { placeHolder: 'Arduinoライブラリマネージャ' }
+  )
+  if (!action) return
+  const log = (message: string): void => {
+    void vscode.window.showInformationMessage(message)
+  }
+  try {
+    if (action.id === 'search') {
+      const query = await vscode.window.showInputBox({
+        prompt: 'ライブラリ名で検索（公式索引、初回のみ約5.5MB取得）',
+        placeHolder: '例: ArduinoJson'
+      })
+      if (!query) return
+      const results = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: 'ライブラリ索引を検索中…'
+        },
+        () => searchLibraries(query, 50)
+      )
+      if (results.length === 0) {
+        void vscode.window.showWarningMessage('見つかりませんでした')
+        return
+      }
+      const picked = await vscode.window.showQuickPick(
+        results.map((entry) => ({
+          label: entry.name,
+          description: `${entry.version} [${(entry.architectures ?? []).join(',')}]`,
+          detail: entry.sentence,
+          entry
+        })),
+        { placeHolder: 'インストールするライブラリを選択' }
+      )
+      if (!picked) return
+      const installed = await vscode.window.withProgress(
+        {
+          location: vscode.ProgressLocation.Notification,
+          title: `${picked.entry.name} をインストール中…`
+        },
+        () => installLibraryByName(picked.entry.name, () => {})
+      )
+      log(
+        `インストール完了: ${installed.name} ${installed.version}。#includeしてコンパイルできます`
+      )
+    } else if (action.id === 'list') {
+      const libs = await installedLibraries()
+      if (libs.length === 0) {
+        void vscode.window.showInformationMessage(
+          'インストール済みライブラリはありません'
+        )
+        return
+      }
+      const picked = await vscode.window.showQuickPick(
+        libs.map((lib) => ({
+          label: lib.name,
+          description: `${lib.version} [${lib.architectures.join(',')}]`,
+          detail: '選択すると削除確認を表示します',
+          lib
+        })),
+        { placeHolder: 'インストール済みライブラリ（選択で削除）' }
+      )
+      if (!picked) return
+      const confirm = await vscode.window.showWarningMessage(
+        `${picked.lib.name} ${picked.lib.version} を削除しますか？`,
+        { modal: true },
+        '削除'
+      )
+      if (confirm !== '削除') return
+      await removeLibrary(picked.lib.name)
+      log(`削除しました: ${picked.lib.name}`)
+    } else {
+      const uris = await vscode.window.showOpenDialog({
+        canSelectMany: false,
+        filters: { 'Arduinoライブラリzip': ['zip'] },
+        openLabel: 'インポート'
+      })
+      const uri = uris?.[0]
+      if (!uri) return
+      const installed = await installLibraryFromZipFile(uri.path, () => {})
+      log(`インポート完了: ${installed.name} ${installed.version}`)
+    }
+  } catch (error) {
+    void vscode.window.showErrorMessage(
+      error instanceof Error ? error.message : String(error)
+    )
+  }
+}
+
 /** Arduinoビューを登録する。拡張無効化時はdisposeでビューごと消える。 */
 export function registerArduinoView(
   api: typeof vscode
@@ -927,6 +1107,10 @@ export function registerArduinoView(
     ),
     api.commands.registerCommand('browser-ide.arduino.refreshView', () =>
       provider.refresh()
+    ),
+    api.commands.registerCommand(
+      'browser-ide.arduino.libraryManager',
+      () => arduinoLibraryManagerCommand()
     ),
     api.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('browser-ide.arduino')) {

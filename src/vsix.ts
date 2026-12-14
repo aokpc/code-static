@@ -155,7 +155,7 @@ function parseZipEntries(bytes: Uint8Array): ZipEntry[] {
   return entries
 }
 
-async function extractZip(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
+export async function extractZip(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const files = new Map<string, Uint8Array>()
   for (const entry of parseZipEntries(bytes)) {
