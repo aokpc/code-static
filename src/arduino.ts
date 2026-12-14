@@ -6,6 +6,12 @@
 import * as vscode from 'vscode'
 import { extractPrototypes, sketchIncludes } from './arduino-assets'
 import {
+  ARDUINO_EXAMPLES,
+  copyExampleToWorkspace,
+  userLibraryExamples,
+  type ArduinoExample
+} from './arduino-examples'
+import {
   collectUserLibraries,
   installLibraryByName,
   installLibraryFromZipFile,
@@ -13,6 +19,11 @@ import {
   removeLibrary,
   searchLibraries
 } from './arduino-libs'
+import {
+  parsePlotLine,
+  serialMonitorHtml,
+  serialPlotterHtml
+} from './arduino-serial-ui'
 import type { ExternalContext } from './shell'
 import { writeBytes, zenfsPromises } from './vfs'
 import arduinoWorkerUrl from './workers/arduino.worker?worker&url'
@@ -25,16 +36,13 @@ import type {
 const FLASH_LIMIT = 32256 // 32KB - optiboot
 const SRAM_LIMIT = 2048
 
-export const BLINK_SKETCH = `// Blink: 内蔵LED（13番ピン）を1秒間隔で点滅させる
-void setup() {
-  pinMode(LED_BUILTIN, OUTPUT);
+/** 新規スケッチの初期内容（setup/loopのみ）。Blinkはexample側にある。 */
+export const EMPTY_SKETCH = `void setup() {
+  // put your setup code here, to run once:
 }
 
 void loop() {
-  digitalWrite(LED_BUILTIN, HIGH);
-  delay(1000);
-  digitalWrite(LED_BUILTIN, LOW);
-  delay(1000);
+  // put your main code here, to run repeatedly:
 }
 `
 
@@ -604,7 +612,7 @@ async function compileFile(
   return { result, hexPath }
 }
 
-// ---- 書き込み / シリアルモニタ ----
+// ---- 書き込み / シリアルセッション（モニタ・プロッタ・シェル共有） ----
 
 async function uploadHex(
   hex: string,
@@ -612,6 +620,8 @@ async function uploadHex(
   log: (message: string) => void
 ): Promise<void> {
   const image = parseIntelHex(hex)
+  // Arduino IDEと同様、書き込み前にモニタ接続を切る
+  await disconnectSerial()
   const port = await requestPort()
   const transport = new SerialTransport(port)
   try {
@@ -631,36 +641,207 @@ async function uploadHex(
   }
 }
 
-let monitorTransport: SerialTransport | null = null
-
-export async function stopSerialMonitor(): Promise<void> {
-  await monitorTransport?.close()
-  monitorTransport = null
+/**
+ * シリアル接続は1セッションをモニタ／プロッタ／シェルの全消費者で
+ * 共有する。受信テキストは登録された全リスナへ流れる。
+ */
+interface SerialSession {
+  transport: SerialTransport
+  baudRate: number
 }
 
+let serialSession: SerialSession | null = null
+const serialListeners = new Set<(text: string) => void>()
+const serialStatusListeners = new Set<() => void>()
+
+function notifySerialStatus(): void {
+  for (const listener of serialStatusListeners) listener()
+}
+
+export function serialConnected(): boolean {
+  return serialSession != null
+}
+
+export async function connectSerial(baudRate: number): Promise<void> {
+  if (serialSession != null) {
+    if (serialSession.baudRate === baudRate) return
+    await disconnectSerial()
+  }
+  const port = await requestPort()
+  const transport = new SerialTransport(port)
+  const decoder = new TextDecoder()
+  transport.onData = (data) => {
+    const text = decoder.decode(data, { stream: true })
+    if (text === '') return
+    for (const listener of serialListeners) listener(text)
+  }
+  try {
+    await transport.open(baudRate)
+  } catch (error) {
+    await transport.close().catch(() => {})
+    throw error
+  }
+  serialSession = { transport, baudRate }
+  notifySerialStatus()
+}
+
+export async function disconnectSerial(): Promise<void> {
+  const session = serialSession
+  serialSession = null
+  if (session != null) {
+    await session.transport.close().catch(() => {})
+    notifySerialStatus()
+  }
+}
+
+/** 拡張無効化時の後片付け（従来名を維持）。 */
+export async function stopSerialMonitor(): Promise<void> {
+  await disconnectSerial()
+}
+
+async function sendSerialText(text: string): Promise<void> {
+  if (serialSession == null) {
+    throw new Error('シリアルポートに接続していません')
+  }
+  await serialSession.transport.write(new TextEncoder().encode(text))
+}
+
+/** シェル版モニタ: 共有セッションへ相乗りし、行入力を送信する。 */
 async function startSerialMonitor(
   baudRate: number,
   onData: (text: string) => void,
   sendLine: () => Promise<string | null>
 ): Promise<void> {
-  await stopSerialMonitor()
-  const port = await requestPort()
-  const transport = new SerialTransport(port)
-  monitorTransport = transport
-  const decoder = new TextDecoder()
-  transport.onData = (data) => onData(decoder.decode(data, { stream: true }))
+  const wasConnected = serialSession != null
+  await connectSerial(baudRate)
+  serialListeners.add(onData)
   try {
-    await transport.open(baudRate)
-    onData(`--- シリアルモニタ開始（${baudRate}bps、Ctrl+Cで終了）---\n`)
+    onData(
+      `--- シリアルモニタ開始（${serialSession?.baudRate}bps、Ctrl+Cで終了）---\n`
+    )
     for (;;) {
       const line = await sendLine()
       if (line == null) break
-      await transport.write(new TextEncoder().encode(`${line}\n`))
+      await sendSerialText(`${line}\n`)
     }
   } finally {
-    await stopSerialMonitor()
+    serialListeners.delete(onData)
+    // 自分で接続した場合だけ切断する（パネル側の接続は残す）
+    if (!wasConnected) await disconnectSerial()
     onData('--- シリアルモニタ終了 ---\n')
   }
+}
+
+// ---- シリアルモニタ / プロッタ パネル ----
+
+let monitorPanel: vscode.WebviewPanel | null = null
+let plotterPanel: vscode.WebviewPanel | null = null
+
+function postSerialStatus(panel: vscode.WebviewPanel): void {
+  void panel.webview.postMessage({
+    type: 'status',
+    connected: serialSession != null,
+    baud: serialSession?.baudRate,
+    text:
+      serialSession != null
+        ? `接続中（${serialSession.baudRate}bps）`
+        : webSerialSupported()
+          ? '未接続'
+          : 'WebSerial非対応（Chrome / Edgeデスクトップで利用可能）'
+  })
+}
+
+interface SerialPanelMessage {
+  type?: string
+  baud?: number
+  text?: string
+}
+
+function wireSerialPanel(
+  panel: vscode.WebviewPanel,
+  kind: 'monitor' | 'plotter'
+): void {
+  let lineBuffer = ''
+  const onData = (text: string): void => {
+    if (kind === 'monitor') {
+      void panel.webview.postMessage({ type: 'data', text })
+      return
+    }
+    lineBuffer += text
+    const lines = lineBuffer.split(/\r?\n/)
+    lineBuffer = lines.pop() ?? ''
+    for (const line of lines) {
+      const points = parsePlotLine(line)
+      if (points.length > 0) {
+        void panel.webview.postMessage({ type: 'sample', points })
+      }
+    }
+  }
+  const onStatus = (): void => postSerialStatus(panel)
+  serialListeners.add(onData)
+  serialStatusListeners.add(onStatus)
+  panel.onDidDispose(() => {
+    serialListeners.delete(onData)
+    serialStatusListeners.delete(onStatus)
+    if (kind === 'monitor') monitorPanel = null
+    else plotterPanel = null
+  })
+  panel.webview.onDidReceiveMessage((message: SerialPanelMessage) => {
+    void (async () => {
+      try {
+        if (message.type === 'ready') {
+          postSerialStatus(panel)
+        } else if (message.type === 'connect') {
+          await connectSerial(message.baud ?? 9600)
+        } else if (message.type === 'disconnect') {
+          await disconnectSerial()
+        } else if (message.type === 'send' && message.text != null) {
+          await sendSerialText(message.text)
+        } else if (message.type === 'openPlotter') {
+          arduinoPlotterCommand()
+        } else if (message.type === 'openMonitor') {
+          arduinoMonitorCommand()
+        }
+      } catch (error) {
+        void vscode.window.showErrorMessage(
+          error instanceof Error ? error.message : String(error)
+        )
+        postSerialStatus(panel)
+      }
+    })()
+  })
+}
+
+export function arduinoMonitorCommand(): void {
+  if (monitorPanel != null) {
+    monitorPanel.reveal()
+    return
+  }
+  const panel = vscode.window.createWebviewPanel(
+    'browser-ide.arduinoSerialMonitor',
+    'シリアルモニタ',
+    vscode.ViewColumn.Beside,
+    { enableScripts: true, retainContextWhenHidden: true }
+  )
+  monitorPanel = panel
+  panel.webview.html = serialMonitorHtml(webSerialSupported())
+  wireSerialPanel(panel, 'monitor')
+}
+
+export function arduinoPlotterCommand(): void {
+  if (plotterPanel != null) {
+    plotterPanel.reveal()
+    return
+  }
+  const panel = vscode.window.createWebviewPanel(
+    'browser-ide.arduinoSerialPlotter',
+    'シリアルプロッタ',
+    vscode.ViewColumn.Beside,
+    { enableScripts: true, retainContextWhenHidden: true }
+  )
+  plotterPanel = panel
+  panel.webview.html = serialPlotterHtml(webSerialSupported())
+  wireSerialPanel(panel, 'plotter')
 }
 
 // ---- VSCodeコマンド ----
@@ -809,34 +990,10 @@ export async function arduinoUploadCommand(): Promise<void> {
   }
 }
 
-export async function arduinoMonitorCommand(): Promise<void> {
-  const baud = await vscode.window.showQuickPick(
-    ['9600', '19200', '38400', '57600', '115200'],
-    { placeHolder: 'ボーレートを選択' }
-  )
-  if (!baud) return
-  const channel = vscode.window.createOutputChannel('Arduino Serial')
-  channel.show(true)
-  try {
-    await startSerialMonitor(
-      Number(baud),
-      (text) => channel.append(text),
-      async () => {
-        const line = await vscode.window.showInputBox({
-          prompt: '送信文字列（キャンセルでモニタ終了）'
-        })
-        return line ?? null
-      }
-    )
-  } catch (error) {
-    channel.appendLine(error instanceof Error ? error.message : String(error))
-  }
-}
-
 export async function arduinoNewSketchCommand(): Promise<void> {
   const name = await vscode.window.showInputBox({
     prompt: 'スケッチ名',
-    value: 'Blink'
+    value: 'sketch'
   })
   if (!name?.trim()) return
   const dir = `/workspace/${name.trim()}`
@@ -846,9 +1003,82 @@ export async function arduinoNewSketchCommand(): Promise<void> {
     .stat(path)
     .then(() => true)
     .catch(() => false)
-  if (!exists) await writeBytes(path, new TextEncoder().encode(BLINK_SKETCH))
+  if (!exists) await writeBytes(path, new TextEncoder().encode(EMPTY_SKETCH))
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(path))
   await vscode.window.showTextDocument(doc)
+}
+
+/**
+ * 「新規example」: 公式／同梱ライブラリ／インストール済み
+ * ユーザーライブラリのexampleを一覧から選び、ワークスペースへ
+ * コピーして開く。同名フォルダがある場合は連番を付ける。
+ */
+export async function arduinoNewExampleCommand(): Promise<void> {
+  const userExamples = await userLibraryExamples()
+  const all = [...ARDUINO_EXAMPLES, ...userExamples]
+  type Item = vscode.QuickPickItem & { example?: ArduinoExample }
+  const items: Item[] = []
+  let lastSource = ''
+  for (const example of all) {
+    const group = example.category
+      ? `${example.source} / ${example.category}`
+      : example.source
+    if (group !== lastSource) {
+      items.push({ label: group, kind: vscode.QuickPickItemKind.Separator })
+      lastSource = group
+    }
+    items.push({
+      label: example.name,
+      description: example.requiresLibrary
+        ? `${example.description ?? ''}（要ライブラリ: ${example.requiresLibrary}）`
+        : example.description,
+      example
+    })
+  }
+  const picked = await vscode.window.showQuickPick(items, {
+    title: '新規example: コピーして開くexampleを選択',
+    placeHolder: '公式 / ライブラリ example'
+  })
+  const example = picked?.example
+  if (example == null) return
+  try {
+    if (example.requiresLibrary != null) {
+      const libs = await installedLibraries()
+      const installed = libs.some(
+        (lib) =>
+          lib.name.toLowerCase() ===
+          example.requiresLibrary?.toLowerCase()
+      )
+      if (!installed) {
+        const action = await vscode.window.showWarningMessage(
+          `このexampleには ${example.requiresLibrary} ライブラリが必要です。インストールしますか？`,
+          { modal: true },
+          'インストールして開く',
+          'そのまま開く'
+        )
+        if (action == null) return
+        if (action === 'インストールして開く') {
+          await vscode.window.withProgress(
+            {
+              location: vscode.ProgressLocation.Notification,
+              title: `${example.requiresLibrary} をインストール中…`
+            },
+            () => installLibraryByName(example.requiresLibrary as string, () => {})
+          )
+        }
+      }
+    }
+    const path = await copyExampleToWorkspace(example)
+    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(path))
+    await vscode.window.showTextDocument(doc)
+    void vscode.window.showInformationMessage(
+      `exampleをコピーしました: ${path}`
+    )
+  } catch (error) {
+    void vscode.window.showErrorMessage(
+      error instanceof Error ? error.message : String(error)
+    )
+  }
 }
 
 // ---- シェルコマンド ----
@@ -858,7 +1088,7 @@ const ARDUINO_HELP = [
   '  arduino compile [sketch.ino] [-o <out.hex>]  省略時はcwd配下の.inoを推測',
   '  arduino upload [sketch.ino|file.hex] [--board uno|nano|nano-old]',
   '  arduino monitor [baud]',
-  '  arduino new [名前]        Blinkスケッチを作成',
+  '  arduino new [名前]        空スケッチ（setup/loopのみ）を作成',
   '  arduino lib search <語>   公式索引からライブラリ検索',
   '  arduino lib install <名前|.zip>  ライブラリをインストール（依存も解決）',
   '  arduino lib list / remove <名前>  一覧 / 削除',
@@ -897,7 +1127,7 @@ export async function arduinoCommandHandler(
       return 0
     }
     if (sub === 'new') {
-      const name = rest[0] ?? 'Blink'
+      const name = rest[0] ?? 'sketch'
       const path = resolvePath(ctx.cwd, `${name}/${name}.ino`)
       await zenfsPromises.mkdir(path.split('/').slice(0, -1).join('/'), {
         recursive: true
@@ -910,7 +1140,7 @@ export async function arduinoCommandHandler(
         ctx.writeErr(`既に存在します: ${path}\n`)
         return 1
       }
-      await writeBytes(path, new TextEncoder().encode(BLINK_SKETCH))
+      await writeBytes(path, new TextEncoder().encode(EMPTY_SKETCH))
       log(`作成: ${path}`)
       return 0
     }
@@ -1134,8 +1364,8 @@ class ArduinoViewProvider
     const supported = webSerialSupported()
     const portDescription = !supported
       ? 'WebSerial非対応（Chrome / Edgeデスクトップで利用可能）'
-      : monitorTransport != null
-        ? 'シリアルモニタ接続中'
+      : serialSession != null
+        ? `シリアル接続中（${serialSession.baudRate}bps）`
         : this.grantedPorts == null
           ? '未確認（更新ボタンで再確認）'
           : this.grantedPorts > 0
@@ -1159,9 +1389,16 @@ class ArduinoViewProvider
         command: 'browser-ide.arduino.refreshView'
       },
       {
-        label: '新規スケッチ（Blink）',
+        label: '新規スケッチ',
+        description: 'setup/loopのみ',
         icon: 'new-file',
         command: 'browser-ide.arduino.newSketch'
+      },
+      {
+        label: '新規example',
+        description: '公式 / ライブラリ',
+        icon: 'book',
+        command: 'browser-ide.arduino.newExample'
       },
       {
         label: 'スケッチをコンパイル',
@@ -1186,6 +1423,12 @@ class ArduinoViewProvider
         description: supported ? undefined : 'WebSerial必須',
         icon: 'terminal',
         command: 'browser-ide.arduino.monitor'
+      },
+      {
+        label: 'シリアルプロッタ',
+        description: supported ? undefined : 'WebSerial必須',
+        icon: 'graph-line',
+        command: 'browser-ide.arduino.plotter'
       }
     ]
   }

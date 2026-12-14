@@ -854,3 +854,49 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   成果物のCSPハッシュ一致と構文確認、IDE起動・拡張機能ビュー
   表示の回帰なし（コンソールエラーはVM内CDN到達不可分のみ）。
   Safari実機は未検証。
+
+## Arduino example / シリアルモニタ・プロッタ【2026-12-14】
+
+- 新規スケッチ: setup()/loop()のみの空スケッチに変更（コマンドID
+  browser-ide.arduino.newSketchは維持、シェル `arduino new` も同じ。
+  既定名はsketch）。Blinkはexample側へ移した。
+- 新規example（browser-ide.arduino.newExample、src/arduino-examples.ts）:
+  公式exampleはarduino/arduino-examples@1.10.2（LGPL-2.1+）から、
+  同梱ライブラリexampleはArduinoCore-avr@1.8.6のWire/SPI
+  （LGPL-2.1+）とarduino-librariesのServo@1.2.2 /
+  LiquidCrystal@1.0.7（LGPL-2.1+）から、いずれもjsDelivr CDN
+  （ACAO: * / CORP: cross-origin確認済み）で遅延取得する。
+  avr-gcc-wasmパッケージ同梱資産にexamplesは含まれていなかった。
+  一覧は出所（公式/カテゴリ、ライブラリ名）で分類し、選んだものを
+  /workspace/<名前>/へコピーして開く。同名フォルダは連番
+  （Blink2等）。ライセンス表記は各example冒頭のものを保持する。
+  LiquidCrystalのように未同梱ライブラリが必要なものは、
+  インストール確認ダイアログを出す。インストール済みユーザー
+  ライブラリ（/home/user/.local/arduino/libraries配下）の
+  examplesフォルダも走査し、スケッチフォルダ単位で一覧に混ぜる
+  （フォルダ内全ファイルをコピー、.inoはフォルダ名へ改名）。
+- シリアルセッション共有: 接続は1セッションをモニタ／プロッタ／
+  シェル `arduino monitor` の全消費者で共有し、受信テキストを
+  全リスナへ流す。書き込み前に切断する（Arduino IDEと同じ）。
+  シェル版は残し、共有セッションへ相乗りする形に統一した
+  （自分で接続した場合だけ終了時に切断）。
+- シリアルモニタ（Webviewパネル、src/arduino-serial-ui.ts）:
+  出力欄（自動スクロール切替、タイムスタンプ切替、クリア、
+  50万文字上限）、入力欄＋送信ボタン（Enter送信、複数回可）、
+  行末設定（なし/LF/CR/CRLF、既定LF）、ボーレート選択、
+  接続/切断・状態表示。従来の「入力ボックス1回のみ」を置き換えた。
+- シリアルプロッタ（同上）: Arduino IDE 2.x仕様に沿い、1行1サンプル、
+  空白/タブ/カンマ/セミコロン区切りの複数系列、`ラベル:値`
+  （`ラベル=値` も可）のラベル付き系列に対応。canvas描画で凡例・
+  自動スケール・線形補間・右端最新スクロール表示、一時停止/クリア、
+  系列あたり500点上限。モニタと同時表示でき、同じ受信データが
+  両方へ流れる。パネル同士はボタンで相互に開ける。
+- 検証: ヘッドレスChrome（CDNはNode fetch中継で実物取得、
+  WebSerialはモック）で全PASS。空スケッチ作成・コンパイル
+  （フラッシュ1882バイト）、Blinkコピー+連番+コンパイル、
+  Servo Sweepコンパイル、ダミーユーザーライブラリのexample
+  走査+コピー、プロッタパーサ（単一/複数/ラベル/非数値）、
+  モニタ接続・受信・複数回送信（行末LF/なし）、プロッタの
+  接続共有・凡例・canvas描画、モニタとプロッタ両方への受信、
+  pageerrorなし。実機シリアル（モニタ/プロッタ/書き込み）と
+  実CDN直接取得は未検証。

@@ -57,11 +57,20 @@ import {
 } from './debug'
 import { registerInstalledExtensionsView } from './extensions-view'
 import {
+  ARDUINO_EXAMPLES,
+  copyExampleToWorkspace,
+  userLibraryExamples
+} from './arduino-examples'
+import { parsePlotLine } from './arduino-serial-ui'
+import {
+  EMPTY_SKETCH,
   arduinoCommandHandler,
   arduinoCompileCommand,
   compileSketch,
   arduinoMonitorCommand,
+  arduinoNewExampleCommand,
   arduinoNewSketchCommand,
+  arduinoPlotterCommand,
   arduinoUploadCommand,
   parseIntelHex,
   registerArduinoView,
@@ -1014,7 +1023,7 @@ const arduinoExtension: BuiltinExtension = {
     name: 'arduino',
     displayName: 'Browser IDE Arduino (ATmega328P)',
     description:
-      'avr-gcc wasmでスケッチをコンパイルし、WebSerial + STK500でUno/Nanoへ書き込み。シリアルモニタ付き',
+      'avr-gcc wasmでスケッチをコンパイルし、WebSerial + STK500でUno/Nanoへ書き込み。シリアルモニタ/プロッタ、example付き',
     contributes: {
       commands: [
         {
@@ -1030,8 +1039,16 @@ const arduinoExtension: BuiltinExtension = {
           title: 'Arduino: シリアルモニタ'
         },
         {
+          command: 'browser-ide.arduino.plotter',
+          title: 'Arduino: シリアルプロッタ'
+        },
+        {
           command: 'browser-ide.arduino.newSketch',
-          title: 'Arduino: 新規スケッチ（Blink）'
+          title: 'Arduino: 新規スケッチ'
+        },
+        {
+          command: 'browser-ide.arduino.newExample',
+          title: 'Arduino: 新規example'
         },
         {
           command: 'browser-ide.arduino.libraryManager',
@@ -1103,8 +1120,14 @@ const arduinoExtension: BuiltinExtension = {
     api.commands.registerCommand('browser-ide.arduino.monitor', () =>
       arduinoMonitorCommand()
     ),
+    api.commands.registerCommand('browser-ide.arduino.plotter', () =>
+      arduinoPlotterCommand()
+    ),
     api.commands.registerCommand('browser-ide.arduino.newSketch', () =>
       arduinoNewSketchCommand()
+    ),
+    api.commands.registerCommand('browser-ide.arduino.newExample', () =>
+      arduinoNewExampleCommand()
     ),
     ...registerArduinoView(api),
     registerExternalCommand({
@@ -1333,5 +1356,5 @@ export async function activateBuiltinExtensions(): Promise<void> {
     }
   }
   // 検証用: STK500プロトコルをモックtransportで単体検証できるようにする
-  hook.arduino = { compileSketch, parseIntelHex, preprocessSketch, stk500Upload }
+  hook.arduino = { compileSketch, parseIntelHex, preprocessSketch, stk500Upload, parsePlotLine, ARDUINO_EXAMPLES, copyExampleToWorkspace, userLibraryExamples, EMPTY_SKETCH }
 }

@@ -145,10 +145,23 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   左側アクティビティバーにArduinoアイコン（回路基板）があり、ビューから
   ボード選択（Uno/Nano/Nano旧ブートローダ、設定
   `browser-ide.arduino.board` へ保存）、ポート接続状態の確認、
-  新規スケッチ・コンパイル・書き込み・シリアルモニタへ進める。
-  拡張を無効化するとリロード後にアイコンも消える。
-  コマンド「Arduino: 新規スケッチ（Blink）」「スケッチをコンパイル」
-  「ボードへ書き込み」「シリアルモニタ」と、シェルの
+  新規スケッチ・新規example・コンパイル・書き込み・シリアルモニタ/
+  プロッタへ進める。拡張を無効化するとリロード後にアイコンも消える。
+  「新規スケッチ」はsetup()/loop()のみの空スケッチを作る
+  （シェル `arduino new [名前]` も同じ）。
+  「新規example」は公式example（Blink、Fade、AnalogReadSerial、Button等。
+  arduino/arduino-examplesから遅延取得）とライブラリexample
+  （同梱Wire/SPI/Servo、LiquidCrystal、インストール済みユーザー
+  ライブラリのexamplesフォルダ）を出所別に一覧し、選んだものを
+  ワークスペースへコピーして開く（同名フォルダは連番。未同梱
+  ライブラリが必要なexampleはインストール導線を出す）。
+  シリアルモニタは入力欄・出力欄・行末設定（なし/LF/CR/CRLF）・
+  ボーレート選択・自動スクロール/タイムスタンプ切替付きパネル。
+  シリアルプロッタはArduino IDE仕様（空白/タブ/カンマ区切りの複数系列、
+  `ラベル:値` のラベル付き系列、凡例・自動スケール・スクロール表示、
+  500点上限）で、モニタとポートを共有して同時表示できる。
+  コマンド「Arduino: 新規スケッチ」「新規example」「スケッチをコンパイル」
+  「ボードへ書き込み」「シリアルモニタ」「シリアルプロッタ」と、シェルの
   `arduino compile [sketch.ino] [-o out.hex]` /
   `arduino upload [sketch.ino|file.hex] [--board uno|nano|nano-old]` /
   `arduino monitor [baud]` / `arduino new [名前]` に対応。

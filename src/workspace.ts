@@ -62,8 +62,9 @@ const SAMPLE_FILES: Record<string, string> = {
 
 ## Arduino（ATmega328P / Uno・Nano）
 
-- 左端のArduinoアイコンから、ボード選択・新規スケッチ（Blink）・
-  コンパイル・書き込み・シリアルモニタへ進めます
+- 左端のArduinoアイコンから、ボード選択・新規スケッチ（setup/loopのみ）・
+  新規example（公式/ライブラリ）・コンパイル・書き込み・
+  シリアルモニタ/プロッタへ進めます
 - シェルでも \`arduino compile <sketch.ino>\` /
   \`arduino upload <sketch.ino>\` / \`arduino monitor [baud]\` /
   \`arduino new [名前]\` が使えます
