@@ -108,7 +108,7 @@ const BUILTIN_COMMANDS = new Set([
   'help', 'echo', 'printf', 'pwd', 'whoami', 'date', 'true', 'false',
   'clear', 'env', 'export', 'ls', 'cat', 'grep', 'wc', 'head', 'tail',
   'cd', 'mkdir', 'touch', 'rm', 'cp', 'mv', 'ln', 'tree', 'alias', 'unalias',
-  'source', '.', 'bash', 'sh', 'exit'
+  'source', '.', 'bash', 'sh', 'exit', 'which'
 ])
 
 /** 入力行のシンタックスハイライト（ターミナル表示用。元の行は変えない）。 */
@@ -228,6 +228,18 @@ export async function dispatchExternalCommand(
   return null
 }
 
+/**
+ * rootfs（dpkgで入れた /usr/bin 等）のコマンド解決。elf拡張が登録する。
+ * 戻り値はゲストパス（/usr/bin/nano等）またはnull。
+ */
+let rootfsCommandFinder: ((name: string) => Promise<string | null>) | null =
+  null
+export function setRootfsCommandFinder(
+  finder: ((name: string) => Promise<string | null>) | null
+): void {
+  rootfsCommandFinder = finder
+}
+
 function externalHelpLines(): string[] {
   return [...externalCommands]
     .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
@@ -251,6 +263,7 @@ function helpText(color: boolean): string {
     '  tree [-L 深さ] [-a] [dir]  ディレクトリツリー表示',
     '  alias [名前[=値]] / unalias 名前  エイリアス（~/.bashrcで定義可）',
     '  bash|sh [script.sh] [args]  スクリプト実行（-c コマンド、stdin入力も可）',
+    '  which <名前>...      コマンドの解決先を表示（組み込み/内蔵/rootfs/PATH）',
     '  source <file>        現在のシェルでスクリプト実行（. も可）',
     '  grep <pat> [file]    行検索 / wc / head [-n N] / tail [-n N]',
     // clang / python / git 等は各内蔵拡張が登録した行がここに入る
@@ -607,6 +620,32 @@ export class Shell {
       )
   }
 
+  /** which: alias → 組み込み → 内蔵外部コマンド → rootfs → PATH の順で解決する。 */
+  private async resolveWhich(name: string): Promise<string | null> {
+    if (name.includes('/')) {
+      const path = this.resolve(name)
+      const stat = await this.fs.stat(path).catch(() => null)
+      return stat != null && !stat.directory ? path : null
+    }
+    if (this.aliases.has(name)) {
+      return `alias ${name}='${this.aliases.get(name)}'`
+    }
+    if (BUILTIN_COMMANDS.has(name)) return `${name}: shell builtin`
+    const external = [...externalCommands].some(
+      (spec) => spec.names?.includes(name) === true
+    )
+    if (external) return `${name} (browser-ide内蔵コマンド)`
+    const rootfsPath = await rootfsCommandFinder?.(name).catch(() => null)
+    if (rootfsPath != null) return rootfsPath
+    for (const dir of (this.env.PATH ?? '').split(':')) {
+      if (dir === '') continue
+      const path = `${dir.replace(/\/$/, '')}/${name}`
+      const stat = await this.fs.stat(path).catch(() => null)
+      if (stat != null && !stat.directory) return path
+    }
+    return null
+  }
+
   private async execCommand(
     args: string[],
     stdinBytes: Uint8Array | null,
@@ -630,6 +669,19 @@ export class Shell {
         return 0
       }
       switch (cmd) {
+        case 'which': {
+          if (rest.length === 0) {
+            writeErr('which: コマンド名を指定してください\n')
+            return 1
+          }
+          let code = 0
+          for (const name of rest) {
+            const found = await this.resolveWhich(name)
+            if (found != null) line(found)
+            else code = 1
+          }
+          return code
+        }
         case 'alias': {
           if (rest.length === 0) {
             for (const [name, value] of [...this.aliases].sort()) {

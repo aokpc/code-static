@@ -33,7 +33,7 @@ import { clangdDefinition, pyrightDefinition, registerLspServer } from './lsp'
 import { registerPreviewServer } from './preview-server'
 import { registerPreviewUi } from './preview-ui'
 import { registerGitScm } from './scm'
-import { registerExternalCommand } from './shell'
+import { registerExternalCommand, setRootfsCommandFinder } from './shell'
 import { uploadFolderCommand } from './upload'
 import {
   ShellPseudoterminal,
@@ -62,7 +62,8 @@ import {
   stk500Upload,
   stopSerialMonitor
 } from './arduino'
-import { setAptMirrorUrl } from './deb'
+import { clearCacheAndReloadCommand } from './cache'
+import { findRootfsCommand, setAptMirrorUrl } from './deb'
 import {
   aptCommandHandler,
   clangCommandHandler,
@@ -128,6 +129,10 @@ const coreExtension: BuiltinExtension = {
         {
           command: 'browser-ide.debug.showInfo',
           title: 'Browser IDE: デバッグ情報を表示'
+        },
+        {
+          command: 'browser-ide.clearCacheAndReload',
+          title: 'Browser IDE: キャッシュを全て削除して再読み込み'
         }
       ],
       configuration: {
@@ -167,6 +172,9 @@ const coreExtension: BuiltinExtension = {
       ),
       api.commands.registerCommand('browser-ide.uninstallVsix', () =>
         uninstallVsixCommand(api)
+      ),
+      api.commands.registerCommand('browser-ide.clearCacheAndReload', () =>
+        clearCacheAndReloadCommand()
       ),
       api.commands.registerCommand('browser-ide.debug.showInfo', () =>
         showDebugInfoCommand(
@@ -382,7 +390,15 @@ const elfExtension: BuiltinExtension = {
       )
     }
     applyMirror()
+    // which用: rootfsのbinをゲストパス（/usr/bin/...）で返す
+    setRootfsCommandFinder(async (name) => {
+      const path = await findRootfsCommand(name)
+      return path?.replace(/^\/home\/user\/.local\/rootfs/, '') ?? null
+    })
     return [
+      {
+        dispose: () => setRootfsCommandFinder(null)
+      },
       api.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration('browser-ide.apt')) applyMirror()
       }),

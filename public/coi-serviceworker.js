@@ -5,8 +5,14 @@
    2. PWAキャッシュ:
       - アプリシェル: ビルドごとに変わるキャッシュ名で、activate時に旧版を削除。
         ハッシュ付き /assets/ は cache-first、ナビゲーションは network-first
-        （オフライン時はキャッシュしたindex.html）、その他同一オリジンは
-        stale-while-revalidate。コアファイルはinstall時にプリキャッシュ。
+        （HTTPキャッシュを再検証し、古いindex.htmlが削除済みハッシュ資産を
+        参照し続けないようにする。オフライン時はキャッシュしたindex.html）、
+        その他同一オリジンは stale-while-revalidate。
+        コアファイルはinstall時にプリキャッシュ。
+        エラーレスポンス（非200）は一切キャッシュせず、過去に混入した
+        非200キャッシュは読むときに捨てる。ハッシュ資産が404の場合は
+        古いindex.htmlを掴んでいる可能性が高いため、キャッシュした
+        index.htmlを捨ててページへ自己修復（キャッシュ掃除+再読み込み）を通知する。
       - CDNツールチェーン（バージョン固定URLのみ）: 別キャッシュに cache-first で
         保持し、アプリ更新では消さない。固定バージョンを変えたら
         TOOLCHAIN_PREFIXES を更新すること（activate時に範囲外エントリを掃除する）。
@@ -59,6 +65,9 @@ if (typeof window === 'undefined') {
             } catch (e) {
               console.warn('precache failed', url, e)
             }
+            // 取得できなかったものは古いエントリも残さない
+            const entry = await cache.match(url)
+            if (entry && entry.status !== 200) await cache.delete(url)
           })
         )
         await self.skipWaiting()
@@ -134,14 +143,65 @@ if (typeof window === 'undefined') {
     return withCoiHeaders(await fetch(request), request)
   }
 
+  // キャッシュ済みレスポンスが正常（200）か。過去の不具合や手動操作で
+  // 非200が混入していたら捨ててネットワークへ行く（掴み続けない）
+  async function validCached(cache, request) {
+    const cached = await cache.match(request)
+    if (!cached) return null
+    if (cached.status !== 200) {
+      await cache.delete(request).catch(() => {})
+      return null
+    }
+    return cached
+  }
+
+  // ハッシュ付き資産が404 = 古いindex.html（削除済み資産を参照）を
+  // 掴んでいる可能性が高い。キャッシュしたindex.htmlを捨て、
+  // ページ側の自己修復（キャッシュ掃除+再読み込み）を促す
+  async function notifyAssetMissing(url) {
+    try {
+      const cache = await caches.open(APP_CACHE)
+      await cache.delete('./index.html')
+      await cache.delete('./')
+    } catch (e) {
+      /* ignore */
+    }
+    const clients = await self.clients.matchAll({
+      type: 'window',
+      includeUncontrolled: true
+    })
+    for (const client of clients) {
+      client.postMessage({ type: 'browser-ide-asset-missing', url })
+    }
+  }
+
   // cache-first（ハッシュ付きアセット / 固定バージョンCDN資産）
   async function cacheFirst(request, cacheName) {
     const cache = await caches.open(cacheName)
-    const cached = await cache.match(request)
+    const cached = await validCached(cache, request)
     if (cached) return withCoiHeaders(cached, request)
-    const response = await fetch(request)
+    let response
+    try {
+      response = await fetch(request)
+    } catch (e) {
+      // ネットワークエラーはキャッシュしない。同一オリジン資産なら
+      // 古いindex.html起因の可能性があるため自己修復を促す
+      if (new URL(request.url).origin === self.location.origin) {
+        await notifyAssetMissing(request.url)
+      }
+      throw e
+    }
     if (response.ok && response.status === 200) {
       await cache.put(request, response.clone()).catch(() => {})
+    } else {
+      // 404等のエラーレスポンスはキャッシュしない（掴み続けない）
+      await cache.delete(request).catch(() => {})
+      if (
+        response.status === 404 &&
+        new URL(request.url).origin === self.location.origin
+      ) {
+        await notifyAssetMissing(request.url)
+      }
     }
     return withCoiHeaders(response, request)
   }
@@ -149,11 +209,14 @@ if (typeof window === 'undefined') {
   // stale-while-revalidate（同一オリジンの非ハッシュ資産）
   async function staleWhileRevalidate(request, event) {
     const cache = await caches.open(APP_CACHE)
-    const cached = await cache.match(request)
+    const cached = await validCached(cache, request)
     const network = fetch(request)
       .then(async (response) => {
         if (response.ok && response.status === 200) {
           await cache.put(request, response.clone()).catch(() => {})
+        } else if (response.status === 404) {
+          // 削除されたファイルの古いキャッシュを残さない
+          await cache.delete(request).catch(() => {})
         }
         return response
       })
@@ -168,18 +231,22 @@ if (typeof window === 'undefined') {
     return withCoiHeaders(await network, request)
   }
 
-  // ナビゲーション: network-first、オフライン時はキャッシュしたindex.html
+  // ナビゲーション: network-first（HTTPキャッシュは再検証）、
+  // オフライン時はキャッシュしたindex.html
   async function navigate(request) {
     const cache = await caches.open(APP_CACHE)
     try {
-      const response = await fetch(request)
-      if (response.ok) {
+      // GitHub PagesのCache-Control（max-age=600）で古いindex.htmlが
+      // HTTPキャッシュから返り、削除済みハッシュ資産を参照し続けるのを防ぐ
+      const response = await fetch(request, { cache: 'no-cache' })
+      if (response.ok && response.status === 200) {
         await cache.put('./index.html', response.clone()).catch(() => {})
       }
       return withCoiHeaders(response, request)
     } catch (e) {
       const cached =
-        (await cache.match(request)) || (await cache.match('./index.html'))
+        (await validCached(cache, request)) ||
+        (await validCached(cache, './index.html'))
       if (cached) return withCoiHeaders(cached, request)
       throw e
     }
@@ -559,16 +626,27 @@ if (typeof window === 'undefined') {
     const RELOAD_FLAG = 'browser-ide-coi-reloaded'
     const reloadOnce = () => {
       if (window.crossOriginIsolated) return
+      // 登録解除直後の再登録等では、リロードが取りこぼされることがあるため
+      // 回数上限付きで再試行する（無限リロードにはしない）
+      let attempts = 0
       try {
-        if (sessionStorage.getItem(RELOAD_FLAG)) {
+        const parsed = JSON.parse(sessionStorage.getItem(RELOAD_FLAG) || 'null')
+        if (parsed && typeof parsed.count === 'number') {
+          if (Date.now() - parsed.at < 3000) return
+          attempts = parsed.count
+        }
+        if (attempts >= 3) {
           console.warn('coi-serviceworker: isolationが有効化されませんでした')
           return
         }
-        sessionStorage.setItem(RELOAD_FLAG, '1')
+        sessionStorage.setItem(
+          RELOAD_FLAG,
+          JSON.stringify({ at: Date.now(), count: attempts + 1 })
+        )
       } catch (e) {
         /* sessionStorage不可でも一度だけ試す */
       }
-      window.location.reload()
+      setTimeout(() => window.location.reload(), 100)
     }
     try {
       if (window.crossOriginIsolated) {
@@ -578,9 +656,68 @@ if (typeof window === 'undefined') {
           /* ignore */
         }
       }
-      const registration = await navigator.serviceWorker.register(scriptUrl)
+      // SWスクリプト自体はHTTPキャッシュを使わず毎回再検証する
+      // （デプロイ後に古いSWが残り続けるのを防ぐ）
+      const registration = await navigator.serviceWorker.register(scriptUrl, {
+        updateViaCache: 'none'
+      })
+      const checkForUpdate = () => registration.update().catch(() => {})
+      setInterval(checkForUpdate, 30 * 60 * 1000)
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') checkForUpdate()
+      })
+      // 自己修復: ハッシュ資産の404（古いindex.htmlを掴んだ状態）や
+      // チャンク読み込み失敗を検知したら、キャッシュを掃除して
+      // 一度だけ再読み込みする（無限リロード防止のガード付き）
+      const HEAL_FLAG = 'browser-ide-cache-healed-at'
+      const heal = async (reason) => {
+        try {
+          const last = Number(sessionStorage.getItem(HEAL_FLAG) || 0)
+          if (Date.now() - last < 60 * 1000) {
+            console.warn('coi-serviceworker: 自己修復済みのため再実行しません', reason)
+            return
+          }
+          sessionStorage.setItem(HEAL_FLAG, String(Date.now()))
+        } catch (e) {
+          /* sessionStorage不可でも一度だけ試す */
+        }
+        console.warn('coi-serviceworker: キャッシュを掃除して再読み込みします', reason)
+        try {
+          for (const name of await caches.keys()) {
+            if (name !== 'browser-ide-preview-registry') {
+              await caches.delete(name)
+            }
+          }
+          const registrations = await navigator.serviceWorker.getRegistrations()
+          await Promise.all(registrations.map((r) => r.unregister()))
+        } catch (e) {
+          console.warn('coi-serviceworker: キャッシュ掃除に失敗', e)
+        }
+        window.location.reload()
+      }
+      navigator.serviceWorker.addEventListener('message', (event) => {
+        if (event.data && event.data.type === 'browser-ide-asset-missing') {
+          void heal('asset missing: ' + event.data.url)
+        }
+      })
+      const isChunkError = (message) =>
+        /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|ChunkLoadError/.test(
+          String(message || '')
+        )
+      window.addEventListener('error', (event) => {
+        if (isChunkError(event.message)) void heal(event.message)
+      })
+      window.addEventListener('unhandledrejection', (event) => {
+        const reason = event.reason
+        if (isChunkError(reason && (reason.message || reason))) {
+          void heal(reason && (reason.message || reason))
+        }
+      })
       if (!window.crossOriginIsolated) {
-        if (registration.active && !navigator.serviceWorker.controller) {
+        // 登録解除直後の再読み込み等では、claim済みでも文書自体は
+        // COEPヘッダ無しで読み込まれているため、activeなら一度リロードする
+        // （controllerchangeを取りこぼす競合への対策。ガードで1回まで）
+        if (registration.active) {
           reloadOnce()
         }
         navigator.serviceWorker.addEventListener('controllerchange', reloadOnce)

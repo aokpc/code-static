@@ -656,3 +656,38 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   診断エラーなし、digitalWrite補完、Serialホバー、Arduino.hへの
   定義ジャンプと表示、通常main.cの診断・printf補完の回帰を確認。
   実CDN取得は未検証。
+
+## SWキャッシュ不具合修正 / which / seed README更新【2026-12-14】
+
+- 不具合: デプロイでハッシュ付きアセット名が変わるとnetwork errorが
+  キャッシュされ続けて壊れる（手動でSWキャッシュ全削除で復旧）。
+  根本原因として、GitHub PagesのCache-Control（max-age=600）で古い
+  index.htmlがHTTPキャッシュから返り削除済みハッシュ資産を参照し続ける
+  経路と、非200キャッシュを掴み続ける経路、SWスクリプト自体の
+  HTTPキャッシュで古いSWが残る経路を特定した。
+- 修正（public/coi-serviceworker.js）:
+  - ナビゲーションはfetch cache:'no-cache'でHTTPキャッシュ再検証
+  - エラーレスポンス（非200）はキャッシュしない。混入した非200
+    キャッシュは読むときに捨てる（cacheFirst/SWR/オフラインfallback共通）
+  - SWRで404が返ったら古いキャッシュを削除する
+  - ハッシュ資産404/ネットワークエラー時はキャッシュしたindex.htmlを
+    捨ててページへ通知し、自己修復（Cache Storage掃除+SW登録解除+
+    再読み込み、60秒ガード付き）。チャンク読み込み失敗も同様
+  - SW登録はupdateViaCache:'none'、30分ごと+表示復帰時にupdate確認
+  - 登録解除後の再登録でcross-origin isolation復帰のリロードが
+    取りこぼされる競合に対処（回数上限付き再試行）
+- 手動復旧コマンド「Browser IDE: キャッシュを全て削除して再読み込み」
+  （core拡張、確認ダイアログで消えるもの/消えないものを明示。
+  IndexedDBのワークスペース等は消さない）。
+- whichコマンド: alias→組み込み→内蔵外部コマンド→rootfs
+  （/usr/bin等、elf拡張が解決関数を登録）→PATHの順で解決。
+  見つからないものがあれば終了コード1。help・ハイライト追加。
+- seed README（初回起動サンプル）を最近の機能一式
+  （pip永続化、bash/sh、ELF、dpkg/apt、共同編集、Arduino、which、
+  キャッシュ削除、デバッグ情報、アイドル停止、フォルダマウント/
+  アップロード等）に合わせて更新。既存ユーザーのファイルは上書きしない。
+- 検証: ヘッドレスChromeで、毒入り404キャッシュ+存在しないハッシュ
+  資産fetchからの自己修復（マーカーキャッシュ消滅、ワークスペース保持、
+  crossOriginIsolated復帰）、キャッシュ全削除コマンド（確認ダイアログ、
+  削除、データ保持、分離復帰）、オフライン再訪、which全種別と
+  終了コードを確認。pageerrorは既知の上流問題のみ。
