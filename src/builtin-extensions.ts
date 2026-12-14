@@ -70,6 +70,10 @@ import {
   stopSerialMonitor
 } from './arduino'
 import { clearCacheAndReloadCommand } from './cache'
+import {
+  applyLightweightPresetCommand,
+  restoreLightweightPresetCommand
+} from './lightweight'
 import { findRootfsCommand, setAptMirrorUrl } from './deb'
 import {
   aptCommandHandler,
@@ -145,6 +149,14 @@ const coreExtension: BuiltinExtension = {
           command: 'browser-ide.installedExtensions.refresh',
           title: 'Browser IDE: インストール済み一覧を更新',
           icon: '$(refresh)'
+        },
+        {
+          command: 'browser-ide.lightweight.apply',
+          title: 'Browser IDE: 軽量設定プリセットを適用'
+        },
+        {
+          command: 'browser-ide.lightweight.restore',
+          title: 'Browser IDE: 軽量設定プリセットを復元'
         }
       ],
       // 標準の@installedは内蔵拡張を除外し、拡張機能コンテナ自体も
@@ -216,6 +228,12 @@ const coreExtension: BuiltinExtension = {
       ),
       api.commands.registerCommand('browser-ide.clearCacheAndReload', () =>
         clearCacheAndReloadCommand()
+      ),
+      api.commands.registerCommand('browser-ide.lightweight.apply', () =>
+        applyLightweightPresetCommand()
+      ),
+      api.commands.registerCommand('browser-ide.lightweight.restore', () =>
+        restoreLightweightPresetCommand()
       ),
       api.commands.registerCommand('browser-ide.debug.showInfo', () =>
         showDebugInfoCommand(

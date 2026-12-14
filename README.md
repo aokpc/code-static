@@ -356,6 +356,13 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     ネットワーク取得へフォールバックするため）。さらに自前Worker
     （clang / wasm / elf / python / arduino / clangd）はBlob URL
     ラッパー経由で起動し、SW未制御・更新途中でも起動できるようにする
+- 軽量設定プリセット: コマンド「Browser IDE: 軽量設定プリセットを適用」で
+  描画・メモリ負荷を下げる設定一式（ミニマップ／スティッキースクロール／
+  括弧ペア色付け／空白描画／セマンティックハイライトの無効化、
+  長い行のトークン化上限引き下げ、スムーススクロール無効化、
+  ターミナルスクロールバック削減、アイドルWorker停止の短縮）を
+  変更一覧の確認後にユーザー設定へ適用する。適用前の値は保存され、
+  「Browser IDE: 軽量設定プリセットを復元」で元に戻せる
 - 既定設定: テーマ（Default Dark Modern / vs-seti）、フォント14px、タブ幅4、
   自動保存off、改行LF、起動時welcomeなし等。投入は2段構え
   （初回のみsettings.jsonへシード + configurationDefaultsで低優先度の既定値）
