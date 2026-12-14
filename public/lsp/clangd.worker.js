@@ -15,6 +15,67 @@
 //   -> {type:'writeFile', path, content} / {type:'deleteFile', path}
 
 let moduleRef = null
+let stage = '初期化前'
+
+// Worker側の環境をメインへ報告する（Safari等でメインとWorkerの
+// 隔離・共有メモリ可否がずれる場合の切り分け用）
+function reportEnv() {
+  const sabGlobal = typeof SharedArrayBuffer !== 'undefined'
+  let sab = false
+  let sharedMemory = false
+  let polyfilled = false
+  let probeError = null
+  try {
+    const memory = new WebAssembly.Memory({ shared: true, initial: 1, maximum: 1 })
+    sharedMemory = memory.buffer != null && memory.buffer.byteLength === 65536
+    // Safari対策: SABグローバルが無い場合は共有メモリのbuffer.constructorで補う。
+    // Emscripten pthreadグルーコードはグローバルSharedArrayBufferを参照するため、
+    // clangd.js読み込み前に注入する必要がある
+    if (sharedMemory && !sabGlobal) {
+      const ctor = memory.buffer.constructor
+      if (typeof ctor === 'function') {
+        self.SharedArrayBuffer = ctor
+        polyfilled = typeof SharedArrayBuffer !== 'undefined'
+      }
+    }
+  } catch (e) {
+    probeError = 'WebAssembly.Memory(shared): ' + String(e)
+  }
+  let sabCloneable = false
+  try {
+    sab = typeof SharedArrayBuffer !== 'undefined' && new SharedArrayBuffer(4).byteLength === 4
+    if (sab) {
+      const channel = new MessageChannel()
+      channel.port1.postMessage(new SharedArrayBuffer(4))
+      channel.port1.close()
+      channel.port2.close()
+      sabCloneable = true
+    }
+  } catch (e) {
+    probeError = probeError || 'SharedArrayBuffer生成/共有: ' + String(e)
+  }
+  postMessage({
+    type: 'env',
+    env: {
+      crossOriginIsolated: self.crossOriginIsolated === true,
+      sabGlobal,
+      sab,
+      sharedMemory,
+      sabCloneable,
+      polyfilled,
+      atomicsWait: typeof Atomics !== 'undefined' && typeof Atomics.wait === 'function',
+      hardwareConcurrency: self.navigator ? self.navigator.hardwareConcurrency : null,
+      probeError
+    }
+  })
+}
+
+function postError(error) {
+  postMessage({
+    type: 'error',
+    message: '[段階: ' + stage + '] ' + String((error && error.stack) || error)
+  })
+}
 let stdoutBuf = []
 let stdoutLength = null
 let stderrBuf = ''
@@ -119,6 +180,8 @@ async function fetchWithProgress(url, label) {
 }
 
 async function init(msg) {
+  reportEnv()
+  stage = '資産取得（clangd.js/sysroot）'
   const [jsBytes, tarBytes] = await Promise.all([
     fetchWithProgress(msg.baseURL + '/clangd.js', 'clangd'),
     fetchWithProgress(msg.sysrootURL, 'sysrootヘッダ')
@@ -126,6 +189,7 @@ async function init(msg) {
   const blobUrl = URL.createObjectURL(
     new Blob([jsBytes], { type: 'application/javascript' })
   )
+  stage = 'clangd.js読み込み（importScripts）'
   importScripts(blobUrl)
   const headerFiles = parseTar(tarBytes).filter((f) => f.name.startsWith('include/'))
   postMessage({ type: 'progress', message: 'clangdを起動中…' })
@@ -153,26 +217,22 @@ async function init(msg) {
     ]
   }
   moduleRef = mod
+  stage = 'wasm初期化（createClangdModule、pthread Worker生成含む）'
   // createClangdModule は importScripts した clangd.js が定義するグローバル
   const started = createClangdModule(mod)
-  started.catch((error) => {
-    postMessage({
-      type: 'error',
-      message: String((error && error.stack) || error)
-    })
-  })
+  started.then(
+    () => {
+      stage = '起動完了'
+    },
+    (error) => postError(error)
+  )
   postMessage({ type: 'ready' })
 }
 
 onmessage = (event) => {
   const msg = event.data
   if (msg.type === 'init') {
-    init(msg).catch((error) => {
-      postMessage({
-        type: 'error',
-        message: String((error && error.stack) || error)
-      })
-    })
+    init(msg).catch((error) => postError(error))
   } else if (msg.type === 'lsp') {
     if (moduleRef != null) moduleRef.messageBuf.push(msg.message)
   } else if (msg.type === 'writeFile') {

@@ -24,18 +24,49 @@ import { collectAllUserLibraryHeaders } from '../arduino-libs'
 import { SYSROOT_TAR_URL } from '../builtin-files'
 import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, readWorkspaceFile } from './files'
-import { stdinChannelSupported } from '../stdin-channel'
+import { sharedMemoryProbe } from '../stdin-channel'
 import { createClassicWorker } from '../worker-blob'
 
 /**
  * clangd.wasm（core-small）はpthreadビルドで、共有メモリ
- * （SharedArrayBuffer）が必須。単スレッド版は配布されていないため、
- * cross-origin isolationが効かない環境（SafariでCOEPが効かない場合等）
- * では起動せず理由を表示する。編集・コンパイル・実行はそのまま使える。
+ * （SharedArrayBuffer）が必須。単スレッド版は配布されていない。
+ * 起動可否はcrossOriginIsolatedフラグではなく実測プローブ
+ * （SAB生成＋共有wasmメモリ生成）で判定する。Safariでは
+ * COEP credentialless未対応で隔離フラグが立たない一方、共有メモリ
+ * 自体は生成できる場合があり、フラグ判定だと誤って止めてしまうため。
+ * Worker側で実際に失敗した場合は、その段階と実エラーを表示する。
  */
 export function clangdUnavailableReason(): string | null {
-  if (stdinChannelSupported()) return null
-  return 'clangdはこのブラウザ環境では使えません（SharedArrayBuffer／cross-origin isolationが必要です。Safari等では診断・補完なしで編集・コンパイル・実行のみ利用できます）'
+  const probe = sharedMemoryProbe()
+  // 最終判定は「共有メモリをスレッドWorkerへpostMessageで渡せるか」。
+  // SABコンストラクタはCOOP/COEPが無いと隠されるが共有wasmメモリ経由では
+  // インスタンスを取得でき（Safari実測）、ポリフィルでコンストラクタも
+  // 補える。ただしpostMessageでの共有自体はcross-origin isolationが
+  // 無いと例外になるため、そこがpthread起動の実条件になる
+  if (probe.sharedMemory && probe.sabCloneable) return null
+  return (
+    'clangdはこのブラウザ環境では使えません（スレッド間共有に' +
+    'cross-origin isolationが必要です: ' +
+    `crossOriginIsolated=${probe.crossOriginIsolated}、` +
+    `共有wasmメモリ生成=${probe.sharedMemory}、postMessage共有=${probe.sabCloneable}、` +
+    `SharedArrayBufferグローバル=${probe.sabGlobal}` +
+    (probe.error ? `、${probe.error}` : '') +
+    '。診断・補完なしで編集・コンパイル・実行のみ利用できます）'
+  )
+}
+
+/** デバッグ情報用: clangd Worker側の環境報告と直近の失敗段階。 */
+export interface ClangdDiagnostics {
+  mainProbe: ReturnType<typeof sharedMemoryProbe>
+  workerEnv: Record<string, unknown> | null
+  lastError: string | null
+}
+
+let workerEnv: Record<string, unknown> | null = null
+let lastClangdError: string | null = null
+
+export function getClangdDiagnostics(): ClangdDiagnostics {
+  return { mainProbe: sharedMemoryProbe(), workerEnv, lastError: lastClangdError }
 }
 
 const CLANGD_BASE_URL =
@@ -214,8 +245,14 @@ async function startClangd(
       300000
     )
     worker.onmessage = (event: MessageEvent) => {
-      const msg = event.data as { type: string; message?: unknown }
-      if (msg.type === 'progress') {
+      const msg = event.data as {
+        type: string
+        message?: unknown
+        env?: Record<string, unknown>
+      }
+      if (msg.type === 'env') {
+        workerEnv = msg.env ?? null
+      } else if (msg.type === 'progress') {
         onProgress(`clangd: ${String(msg.message)}`)
       } else if (msg.type === 'ready') {
         clearTimeout(timer)
@@ -223,7 +260,8 @@ async function startClangd(
         resolve()
       } else if (msg.type === 'error') {
         clearTimeout(timer)
-        workerError = new Error(String(msg.message))
+        lastClangdError = String(msg.message)
+        workerError = new Error(lastClangdError)
         // ready後の失敗（wasm初期化失敗等）はtransport経由でbridgeへ伝える
         if (readyDone) errorHandler?.(workerError.message)
         else reject(workerError)
@@ -236,6 +274,7 @@ async function startClangd(
     worker.onerror = (event) => {
       clearTimeout(timer)
       const message = event.message || 'clangd Workerエラー'
+      lastClangdError = message
       if (readyDone) errorHandler?.(message)
       else reject(new Error(message))
     }

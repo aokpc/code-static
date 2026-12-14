@@ -52,6 +52,15 @@ const TOOLCHAIN_PREFIXES = [
 
 if (typeof window === 'undefined') {
   // ---- Service Worker側 ----
+  // Safari（WebKit）はCOEP credentialless未対応で、付けても無視されて
+  // cross-origin isolationが成立しない。WebKit系UAではrequire-corpにする
+  // （iOSのChrome/FirefoxもエンジンはWebKitのため同じ扱い）。
+  // Chromium/Firefoxはクロスオリジンno-cors資源（Open VSXアイコン等）を
+  // そのまま通せるcredentiallessを維持する
+  const IS_WEBKIT =
+    /AppleWebKit/.test(self.navigator.userAgent) &&
+    !/Chrome|Chromium|Edg\//.test(self.navigator.userAgent)
+  const COEP_VALUE = IS_WEBKIT ? 'require-corp' : 'credentialless'
   self.addEventListener('install', (event) => {
     event.waitUntil(
       (async () => {
@@ -113,9 +122,7 @@ if (typeof window === 'undefined') {
     // ERR_BLOCKED_BY_RESPONSEになる（credentialless属性付きiframeは除く）
     headers.set(
       'Cross-Origin-Embedder-Policy',
-      request && request.destination === 'iframe'
-        ? 'require-corp'
-        : 'credentialless'
+      request && request.destination === 'iframe' ? 'require-corp' : COEP_VALUE
     )
     if (!request || request.destination === 'document') {
       headers.set('Cross-Origin-Opener-Policy', 'same-origin')
@@ -393,9 +400,7 @@ if (typeof window === 'undefined') {
       'Content-Type': contentType,
       'Cache-Control': 'no-store',
       'Cross-Origin-Embedder-Policy':
-        request && request.destination === 'iframe'
-          ? 'require-corp'
-          : 'credentialless',
+        request && request.destination === 'iframe' ? 'require-corp' : COEP_VALUE,
       'Cross-Origin-Resource-Policy': 'cross-origin',
       'X-Content-Type-Options': 'nosniff'
     }
@@ -565,7 +570,7 @@ if (typeof window === 'undefined') {
       headers: {
         'Content-Type': result.mime || 'application/octet-stream',
         'Cross-Origin-Resource-Policy': 'cross-origin',
-        'Cross-Origin-Embedder-Policy': 'credentialless',
+        'Cross-Origin-Embedder-Policy': COEP_VALUE,
         'Cache-Control': 'no-store'
       }
     })
@@ -657,11 +662,37 @@ if (typeof window === 'undefined') {
       return
     }
     // その他のクロスオリジン（Open VSXのアイコン・VSIX取得、gitプロキシ等）は
-    // 横取りしない。SWがfetch(request)して返すと、no-cors画像等はopaque
-    // レスポンス（CORPヘッダ無し）になり、COEP credentialless下のクライアントへ
-    // 渡す際に「Cross-Origin-Resource-Policy prevented from serving the
-    // response」で弾かれる。素通しすればブラウザがcredentiallessとして
-    // 正しく処理する
+    // 原則横取りしない。SWがfetch(request)して返すと、no-cors画像等はopaque
+    // レスポンス（CORPヘッダ無し）になり、COEP下のクライアントへ渡す際に
+    // 「Cross-Origin-Resource-Policy prevented from serving the response」で
+    // 弾かれる。credentialless下では素通しすればブラウザが正しく処理する。
+    // ただしrequire-corp（Safari）下では素通しのno-cors資源がCORP無しで
+    // ブロックされるため、CORSモードで取り直してCORPを付けて返す救済を行う
+    // （ACAOを返す資源のみ成功する。失敗したらCORP付き504で静かに落とす）
+    if (COEP_VALUE === 'require-corp' && request.mode === 'no-cors') {
+      safeRespond(
+        event,
+        (async () => {
+          try {
+            const response = await fetch(request.url, {
+              mode: 'cors',
+              credentials: 'omit',
+              redirect: 'follow'
+            })
+            return withCoiHeaders(response, request)
+          } catch {
+            return withCoiHeaders(
+              new Response('cross-origin resource blocked (no CORS/CORP)', {
+                status: 504
+              }),
+              request
+            )
+          }
+        })(),
+        request
+      )
+      return
+    }
   })
 } else {
   // ---- ページ側: 登録し、cross-origin isolationが効くまで一度だけリロード ----

@@ -773,3 +773,34 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   LSP状態表示（unavailable: 理由）を整合させた。
 - Safari実機は未検証。検証はCOOP/COEP無し配信（coi SW無効化）で
   crossOriginIsolated=false相当の条件を作って行う。
+
+## Safariでclangdが弾かれる問題の再調査【2026-12-14】
+
+- 実機確認: Safariでは `typeof SharedArrayBuffer` は "undefined"
+  （COOP/COEPが無いとコンストラクタが隠される）だが、
+  `new WebAssembly.Memory({shared:true}).buffer` はSharedArrayBuffer
+  として返る。Atomicsは常時利用可能。ただしpostMessageでのSAB共有は
+  cross-origin isolationが無いと例外になるため、pthreadがスレッド
+  Workerへ共有メモリを渡す段階が実条件になる。
+- ずれの原因は2つ: (1) SWがCOEP credentialless固定で、credentialless
+  未対応のSafariでは隔離が成立していなかった。(2) 起動判定が
+  `SAB有り && crossOriginIsolated` で、実条件（共有可否）とずれていた。
+- 修正:
+  - SW: WebKit系UA（iOSのChrome/Firefox含む）ではCOEP require-corpに
+    切替。require-corp下でブロックされるクロスオリジンno-cors資源は
+    CORSモードで取り直してCORPを付けて返す救済を追加（ACAOを返す
+    資源のみ。Open VSXアイコン等）。Chromium/Firefoxはcredentialless維持。
+  - 判定: 共有wasmメモリ生成＋postMessage複製の実測プローブ
+    （sharedMemoryProbe）で判定。理由表示も「スレッド間共有に
+    cross-origin isolationが必要」＋プローブ値に正確化。
+  - SABグローバルが無い場合は共有メモリのbuffer.constructorで
+    ポリフィル（メイン/clangd Worker両方、clangd.js読み込み前）。
+    対話stdinの判定も生成＋複製可否ベースに変更。
+  - clangd Workerが環境（メイン/WorkerそれぞれのCOI・SAB・共有可否・
+    ポリフィル有無）と失敗段階を報告し、デバッグ情報に表示する。
+- 検証: NodeでSABグローバルを消した条件でポリフィル経路を確認。
+  ヘッドレスChromeで通常UA/Safari UAともcrossOriginIsolated=trueで
+  起動することを確認。Safari実機でのclangd起動は未検証
+  （CDN到達不可のため実起動・診断も未確認）。
+  別オリジンプレビューホストはcredentialless前提のため、Safariでは
+  同一オリジン配信へのフォールバックが必要な場合がある。

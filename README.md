@@ -528,11 +528,13 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   manylinux wheelしかないパッケージは入らない（理由を表示して失敗する）。
 - wasm32のため `sizeof(long)==4`。C/C++のファイルI/Oはcwd配下のみ。
 - LSPの初回ロードはCDN依存（clangd約21MB・Pyright約3MB、以後SWキャッシュ）。
-  clangd.wasmはpthreadビルドでSharedArrayBuffer必須
-  （単スレッド版は配布されていない）。cross-origin isolationが効かない
-  環境（SafariでCOEPが効かない場合等）ではclangdを起動せず、理由を
-  一度だけ通知して診断・補完なしで編集・コンパイル・実行のみ使える。
-  PyrightはSAB不要でそのまま動く。
+  clangd.wasmはpthreadビルドで共有メモリ必須
+  （単スレッド版は配布されていない）。SafariはCOEP credentialless
+  未対応のため、WebKit系UAではSWがCOEP require-corpに切り替えて
+  cross-origin isolationを成立させる。起動可否は共有メモリの生成と
+  postMessage共有の実測で判定し、共有できない環境ではclangdを
+  起動せず理由を一度だけ通知して診断・補完なしで編集・コンパイル・
+  実行のみ使える。PyrightはSAB不要でそのまま動く。
 - Safari／SAB未対応環境の対応範囲: エディタ・シェル・仮想FS・git・
   clangコンパイル・wasm/Python/ELF実行・Arduinoコンパイルは利用可
   （対話stdinとPythonのCtrl+C割り込みバッファは不可。Ctrl+Cは

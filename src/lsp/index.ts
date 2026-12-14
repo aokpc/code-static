@@ -11,7 +11,7 @@ import {
   type LspServerDefinition
 } from './bridge'
 
-export { clangdDefinition } from './clangd'
+export { clangdDefinition, getClangdDiagnostics } from './clangd'
 export { pyrightDefinition } from './pyright'
 export type { LspServerDefinition } from './bridge'
 

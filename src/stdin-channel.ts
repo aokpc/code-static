@@ -13,7 +13,91 @@ const HEADER_BYTES = 16
 const CAPACITY = 64 * 1024
 
 export function stdinChannelSupported(): boolean {
-  return typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true
+  // SABグローバル有無やCOIフラグではなく、生成＋Workerへの複製可否で判定
+  // （SafariはSABグローバルが無くても共有メモリ経由で使える場合がある）
+  const probe = sharedMemoryProbe()
+  return probe.sab && probe.sabCloneable
+}
+
+export interface SharedMemoryProbe {
+  /** SharedArrayBufferグローバルが最初から存在したか（Safariでは無い場合がある） */
+  sabGlobal: boolean
+  /** SABを実際に生成できるか（ポリフィル後含む） */
+  sab: boolean
+  /** WebAssembly.Memory({shared:true}) が生成できるか */
+  sharedMemory: boolean
+  /** SABをpostMessageで複製できるか（Workerへ渡せるか） */
+  sabCloneable: boolean
+  crossOriginIsolated: boolean
+  error: string | null
+}
+
+let probeCache: SharedMemoryProbe | null = null
+
+/**
+ * SharedArrayBufferグローバルが無い環境向けポリフィル。
+ * Safari（WebKit）はSABコンストラクタを公開しない一方、
+ * new WebAssembly.Memory({shared:true}).buffer はSharedArrayBufferとして
+ * 返るため、そのconstructorをグローバルへ補う。Emscriptenのpthread
+ * グルーコード等、グローバル参照前提のコードを動かすため。
+ * 補えたらtrue。
+ */
+export function ensureSharedArrayBufferGlobal(): boolean {
+  if (typeof SharedArrayBuffer !== 'undefined') return true
+  try {
+    const memory = new WebAssembly.Memory({ shared: true, initial: 1, maximum: 1 })
+    const ctor = (memory.buffer as object).constructor as typeof SharedArrayBuffer
+    if (typeof ctor !== 'function') return false
+    ;(globalThis as unknown as { SharedArrayBuffer?: typeof SharedArrayBuffer }).SharedArrayBuffer =
+      ctor
+    return typeof SharedArrayBuffer !== 'undefined'
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 共有メモリの実測プローブ。typeof SharedArrayBufferや
+ * crossOriginIsolatedフラグだけでは判定しない（Safariでは
+ * SABグローバルが無くても共有wasmメモリは生成できるため）。
+ */
+export function sharedMemoryProbe(): SharedMemoryProbe {
+  if (probeCache != null) return probeCache
+  const sabGlobal = typeof SharedArrayBuffer !== 'undefined'
+  let sharedMemory = false
+  let error: string | null = null
+  try {
+    const memory = new WebAssembly.Memory({ shared: true, initial: 1, maximum: 1 })
+    sharedMemory = memory.buffer != null && memory.buffer.byteLength === 65536
+  } catch (e) {
+    error = `WebAssembly.Memory(shared): ${String(e)}`
+  }
+  const polyfilled = sharedMemory && ensureSharedArrayBufferGlobal()
+  let sab = false
+  let sabCloneable = false
+  if (polyfilled) {
+    try {
+      const buf = new SharedArrayBuffer(4)
+      sab = buf.byteLength === 4
+      // Workerへ渡せるか（postMessage複製可否）も実測する
+      const channel = new MessageChannel()
+      channel.port1.postMessage(buf)
+      channel.port1.close()
+      channel.port2.close()
+      sabCloneable = true
+    } catch (e) {
+      error = error ?? `SharedArrayBuffer生成/複製: ${String(e)}`
+    }
+  }
+  probeCache = {
+    sabGlobal,
+    sab,
+    sharedMemory,
+    sabCloneable,
+    crossOriginIsolated: globalThis.crossOriginIsolated === true,
+    error
+  }
+  return probeCache
 }
 
 /** メインスレッド側の書き込み口。 */

@@ -10,7 +10,8 @@
 // IndexedDBへバックアップし、起動時に標準記録（extensions.json）から
 // 消えていたら再登録する。VSIX経由はvsix.ts側に同等の仕組みがある。
 import * as vscode from 'vscode'
-import { getLspStates } from './lsp'
+import { getClangdDiagnostics, getLspStates } from './lsp'
+import { sharedMemoryProbe } from './stdin-channel'
 import { getPreviewServerApi } from './preview-server'
 import { getToolWorkerStates } from './tools'
 
@@ -494,6 +495,8 @@ async function collectDebugInfo(
   )
   push(`crossOriginIsolated: ${window.crossOriginIsolated}`)
   push(`SharedArrayBuffer: ${typeof SharedArrayBuffer !== 'undefined'}`)
+  push(`共有メモリプローブ(メイン): ${JSON.stringify(sharedMemoryProbe())}`)
+  push(`clangd診断: ${JSON.stringify(getClangdDiagnostics())}`)
   push(`online: ${navigator.onLine}`)
 
   // Service Worker
