@@ -33,10 +33,18 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 - デバッグ情報: コマンドパレット「Browser IDE: デバッグ情報を表示」で、
   SW状態・crossOriginIsolated・拡張機能のインストール記録・各Worker/LSP/
   プレビュー/共同編集の状態を出力パネルへ表示しクリップボードへコピーする。
-  拡張機能のインストール開始/完了/失敗も出力パネル「Browser IDE Debug」へ
-  ログされる（設定 `browser-ide.debug.enabled`、既定trueで無効化可）。
+  拡張機能のインストール開始/完了/失敗・記録保存確認・有効化完了/実行時エラーも
+  出力パネル「Browser IDE Debug」へログされる
+  （設定 `browser-ide.debug.enabled`、既定trueで無効化可）。
   gallery経由の記録は自前IndexedDBへバックアップされ、標準記録から
-  消えていた場合は起動時に再登録される
+  消えていた場合は起動時に再登録される。
+  起動時にストレージ永続化（navigator.storage.persist）を要求し、
+  IndexedDBのevictionからワークスペース・設定・拡張記録を守る
+- 拡張機能一覧（内蔵含む）: アクティビティバーの「拡張機能一覧」アイコンで、
+  ユーザー拡張（gallery/VSIX）と内蔵拡張を並べた
+  「インストール済み（内蔵含む）」一覧を開ける（標準の@installedは
+  内蔵拡張を除外するVSCode仕様のため）。項目クリックで標準の拡張詳細
+  （有効/無効切り替えボタンがある画面）へ遷移する
 - 内蔵機能は機能ごとの内蔵拡張に分割されている
   （browser-ide.core / .terminal / .clang / .python / .clangd / .pyright /
   .git / .preview-server / .preview-ui / .workspace）。拡張機能ビューの@builtinに一覧表示され、

@@ -353,6 +353,23 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   Node fetchで中継するヘッドレスChrome（モバイル幅）で、信頼ダイアログの
   画面内表示、インストール→@installed表示→リロード後残存、記録削除後の
   バックアップ復旧、VSIX表示、アンインストールまで11/11 PASS。
+  続報（実機ログで記録1件・@installed表示は確認できたが
+  「記録にある拡張が実行中一覧にありません」が出た件）: これは誤警告だった。
+  vscode.extensions.all は同一拡張ホスト分しか含まず、内蔵拡張
+  （メインスレッド）から見るとWeb Worker拡張ホストで動くgallery拡張は
+  有効化されていても現れない。実測ではRainbow CSVはCSVを開くと
+  dist/web/extension.jsが取得されRBQLコマンドが登録される（有効化成功）。
+  起動時チェックはIExtensionService（whenInstalledExtensionsRegistered後に
+  extensions/getExtensionsStatusで登録・有効化・実行時エラーを判定）へ
+  置き換え、有効化開始/完了・実行時エラー・workbench登録もログするよう拡充。
+  あわせてインストール完了後に記録保存をポーリング確認してから
+  バックアップへ写す堅牢化と、起動時のnavigator.storage.persist要求
+  （Android等のIndexedDB eviction対策）を追加。
+  内蔵含む一覧は、拡張機能コンテナがrejectAddedViews:trueでビュー追加不可
+  のため、アクティビティバーに自前アイコン「拡張機能一覧」を置き
+  （src/extensions-view.ts）、ユーザー拡張と内蔵拡張を並べる。
+  項目クリックはshowExtensionsWithIdsで標準詳細（有効/無効切り替え）へ。
+  検証はモバイル幅ヘッドレスChrome（実Open VSX応答中継）で17/17 PASS。
 - .vsix手動インストール: 標準の「Install from VSIX」はWeb専用構成では
   出ない（ローカル/リモートサーバ前提）ため自前実装（src/vsix.ts）。
   zipをDecompressionStreamで展開し、browserエントリあり（または宣言のみ）

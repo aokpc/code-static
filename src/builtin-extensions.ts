@@ -45,10 +45,12 @@ import {
 import {
   debugLog,
   logExtensionStateOnStartup,
+  requestStoragePersistence,
   showDebugInfoCommand,
   syncExtensionBackup,
   watchExtensionManagement
 } from './debug'
+import { registerInstalledExtensionsView } from './extensions-view'
 import {
   arduinoCommandHandler,
   arduinoCompileCommand,
@@ -133,8 +135,42 @@ const coreExtension: BuiltinExtension = {
         {
           command: 'browser-ide.clearCacheAndReload',
           title: 'Browser IDE: キャッシュを全て削除して再読み込み'
+        },
+        {
+          command: 'browser-ide.installedExtensions.refresh',
+          title: 'Browser IDE: インストール済み一覧を更新',
+          icon: '$(refresh)'
         }
       ],
+      // 標準の@installedは内蔵拡張を除外し、拡張機能コンテナ自体も
+      // rejectAddedViewsでビュー追加不可のため、内蔵含む一覧は
+      // 自前のアクティビティバーアイコンで出す（項目クリックで標準の詳細画面へ）
+      viewsContainers: {
+        activitybar: [
+          {
+            id: 'browser-ide-extensions',
+            title: '拡張機能一覧',
+            icon: '$(extensions)'
+          }
+        ]
+      },
+      views: {
+        'browser-ide-extensions': [
+          {
+            id: 'browser-ide.installedExtensionsView',
+            name: 'インストール済み（内蔵含む）'
+          }
+        ]
+      },
+      menus: {
+        'view/title': [
+          {
+            command: 'browser-ide.installedExtensions.refresh',
+            when: 'view == browser-ide.installedExtensionsView',
+            group: 'navigation'
+          }
+        ]
+      },
       configuration: {
         title: 'Browser IDE',
         properties: {
@@ -230,6 +266,25 @@ const coreExtension: BuiltinExtension = {
     void logExtensionStateOnStartup()
     void syncExtensionBackup(api).catch((e) =>
       debugLog(`拡張機能: バックアップ同期に失敗: ${String(e)}`)
+    )
+    // IndexedDB eviction対策（ワークスペース・設定・拡張記録の保護）
+    void requestStoragePersistence()
+    // 拡張機能ビュー内の「インストール済み（内蔵含む）」一覧
+    disposables.push(
+      ...registerInstalledExtensionsView(api, () =>
+        [...states.values()].map((state) => {
+          const m = state.definition.manifest as {
+            displayName?: string
+            description?: string
+          }
+          return {
+            id: extensionId(state.definition),
+            displayName: m.displayName ?? extensionId(state.definition),
+            description: m.description ?? '',
+            active: state.active
+          }
+        })
+      )
     )
     return disposables
   }

@@ -243,9 +243,134 @@ export async function syncExtensionBackup(
   }
 }
 
+// --- workbench側の登録・有効化状態 ---
+//
+// vscode.extensions.all は「同一拡張ホストで動く拡張」しか含まない
+// （内蔵拡張はメインスレッド、gallery拡張はWeb Worker拡張ホスト）。
+// そのため gallery拡張が有効化されていても extensions.all には現れず、
+// 以前の起動時チェックは誤って「実行中一覧にありません」と出していた。
+// 登録・有効化の判定は workbench の IExtensionService で行う。
+
+interface ExtensionServiceLike {
+  extensions: ReadonlyArray<{ identifier: { value: string } }>
+  whenInstalledExtensionsRegistered(): Promise<boolean>
+  getExtensionsStatus(): Record<
+    string,
+    {
+      activationStarted: boolean
+      activationTimes?: { codeLoadingTime: number; activateCallTime: number; activateResolvedTime: number }
+      runtimeErrors: Error[]
+    }
+  >
+  onDidChangeExtensionsStatus: (
+    listener: (ids: Array<{ value: string }>) => void
+  ) => vscode.Disposable
+  onDidChangeExtensions: (
+    listener: (e: {
+      added: ReadonlyArray<{ identifier: { value: string } }>
+      removed: ReadonlyArray<{ identifier: { value: string } }>
+    }) => void
+  ) => vscode.Disposable
+}
+
+async function getExtensionService(): Promise<ExtensionServiceLike | null> {
+  try {
+    const { getService, IExtensionService } = await import(
+      '@codingame/monaco-vscode-api/services'
+    )
+    return (await getService(IExtensionService)) as unknown as ExtensionServiceLike
+  } catch {
+    return null
+  }
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([
+    promise,
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), ms))
+  ])
+}
+
+/** 記録にある拡張の登録・有効化状態を1行で表す。 */
+function describeExtensionState(
+  service: ExtensionServiceLike | null,
+  id: string
+): string {
+  if (service == null) return '登録状態不明（IExtensionService取得失敗）'
+  const registered = service.extensions.some(
+    (e) => e.identifier.value.toLowerCase() === id.toLowerCase()
+  )
+  if (!registered) return 'workbench未登録（読み込み失敗の可能性）'
+  const status = Object.entries(service.getExtensionsStatus()).find(
+    ([key]) => key.toLowerCase() === id.toLowerCase()
+  )?.[1]
+  if (status == null) return '登録済み・有効化状態不明'
+  if (status.runtimeErrors.length > 0) {
+    return `登録済み・実行時エラー: ${status.runtimeErrors.map((e) => String(e)).join(' | ')}`
+  }
+  if (status.activationTimes != null) return '登録済み・有効化済み'
+  if (status.activationStarted) return '登録済み・有効化中'
+  return '登録済み・未有効化（activationEvents待ちの可能性）'
+}
+
+/**
+ * インストール完了後、記録がIndexedDBへ保存されたことを確認して
+ * バックアップへ写す。保存は非同期のため、完了イベント直後に
+ * 読むとまだ書かれていない場合がある（そのままタブを閉じると
+ * 記録もバックアップも残らない）。最大15秒ポーリングする。
+ */
+async function confirmRecordSaved(id: string): Promise<void> {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const records = await readExtensionRecords().catch(() => [])
+    const record = records.find((r) => r.id.toLowerCase() === id.toLowerCase())
+    if (record != null) {
+      debugLog(
+        `拡張機能: 記録保存を確認 ${record.id}@${record.version} (記録${records.length}件, location=${record.location})`
+      )
+      if (!isVsixLocation(record.location)) {
+        await backupPut({
+          id: record.id,
+          version: record.version,
+          location: record.location,
+          savedAt: Date.now()
+        }).catch((e) => debugLog(`拡張機能: バックアップ保存に失敗: ${String(e)}`))
+        const backups = await backupAll()
+        debugLog(`拡張機能: バックアップ保存済み（${backups.length}件）`)
+      }
+      return
+    }
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+  debugLog(
+    `拡張機能: 警告 ${id} のインストール完了後15秒経っても記録が保存されていません`
+  )
+}
+
+/**
+ * ストレージの永続化を要求する（Android Chrome等でのIndexedDB
+ * eviction対策）。ワークスペース・設定・拡張記録はすべてIndexedDB
+ * のため、起動時に一度要求して結果をログへ出す。
+ */
+export async function requestStoragePersistence(): Promise<void> {
+  try {
+    if (navigator.storage?.persist == null) return
+    const already = await navigator.storage.persisted()
+    if (already) {
+      debugLog('ストレージ: 永続化済み')
+      return
+    }
+    const granted = await navigator.storage.persist()
+    debugLog(
+      `ストレージ: 永続化要求の結果=${granted ? '許可' : '不許可（容量逼迫時にIndexedDBが消える可能性）'}`
+    )
+  } catch (e) {
+    debugLog(`ストレージ: 永続化要求に失敗: ${String(e)}`)
+  }
+}
+
 /**
  * 拡張管理サービスのイベントを購読してデバッグログへ出す。
- * インストール開始・完了（失敗含む）・アンインストールが対象。
+ * インストール開始・完了（失敗含む）・アンインストール・有効化が対象。
  */
 export async function watchExtensionManagement(): Promise<vscode.Disposable[]> {
   const disposables: vscode.Disposable[] = []
@@ -289,9 +414,50 @@ export async function watchExtensionManagement(): Promise<vscode.Disposable[]> {
               )
             } else {
               debugLog(`拡張機能: インストール完了 ${result.identifier.id}`)
+              void confirmRecordSaved(result.identifier.id).catch(() => {})
             }
           }
           void syncExtensionBackup().catch(() => {})
+        })
+      )
+    }
+    // 有効化試行と失敗理由をログへ出す（ユーザー拡張のみ。内蔵は対象外）
+    const service = await getExtensionService()
+    if (service != null) {
+      const loggedActivated = new Set<string>()
+      disposables.push(
+        service.onDidChangeExtensionsStatus((ids) => {
+          const statuses = service.getExtensionsStatus()
+          for (const id of ids) {
+            if (id.value.startsWith('browser-ide.')) continue
+            const status = statuses[id.value]
+            if (status == null) continue
+            if (status.runtimeErrors.length > 0) {
+              debugLog(
+                `拡張機能: ${id.value} 実行時エラー: ${status.runtimeErrors.map((e) => String(e)).join(' | ')}`
+              )
+            } else if (
+              status.activationTimes != null &&
+              !loggedActivated.has(id.value)
+            ) {
+              loggedActivated.add(id.value)
+              debugLog(`拡張機能: ${id.value} 有効化完了`)
+            } else if (status.activationStarted && !loggedActivated.has(id.value)) {
+              debugLog(`拡張機能: ${id.value} 有効化開始`)
+            }
+          }
+        })
+      )
+      disposables.push(
+        service.onDidChangeExtensions((e) => {
+          for (const added of e.added) {
+            if (added.identifier.value.startsWith('browser-ide.')) continue
+            debugLog(`拡張機能: ${added.identifier.value} がworkbenchへ登録されました`)
+          }
+          for (const removed of e.removed) {
+            if (removed.identifier.value.startsWith('browser-ide.')) continue
+            debugLog(`拡張機能: ${removed.identifier.value} がworkbenchから外れました`)
+          }
         })
       )
     }
@@ -359,16 +525,24 @@ async function collectDebugInfo(
   push('')
   push('[拡張機能]')
   push(
-    `vscode.extensions.all (${vscode.extensions.all.length}): ` +
+    `vscode.extensions.all (${vscode.extensions.all.length}件、同一拡張ホスト分のみ): ` +
       vscode.extensions.all.map((e) => e.id).join(', ')
   )
+  const service = await getExtensionService()
+  if (service != null) {
+    push(
+      `workbench登録済み拡張 (${service.extensions.length}件): ` +
+        service.extensions.map((e) => e.identifier.value).join(', ')
+    )
+  }
   try {
     const records = await readExtensionRecords()
     push(`インストール記録 extensions.json (${records.length}件):`)
     for (const record of records) {
       push(
         `  - ${record.id}@${record.version} source=${record.source} ` +
-          `manifest=${record.hasManifest ? 'あり' : 'なし'} location=${record.location}`
+          `manifest=${record.hasManifest ? 'あり' : 'なし'} ` +
+          `状態=${describeExtensionState(service, record.id)} location=${record.location}`
       )
     }
   } catch (e) {
@@ -432,25 +606,34 @@ export async function showDebugInfoCommand(
   }
 }
 
-/** 起動時の拡張機能状態ログ（記録と実行中一覧の突き合わせ）。 */
+/**
+ * 起動時の拡張機能状態ログ（記録とworkbench登録状態の突き合わせ）。
+ * 登録完了を待ってから判定する。vscode.extensions.all は同一拡張
+ * ホスト分しか含まないため使わない（gallery拡張は別ホストで動く）。
+ */
 export async function logExtensionStateOnStartup(): Promise<void> {
   try {
     const records = await readExtensionRecords()
+    const backups = await backupAll()
     debugLog(
       `拡張機能: 起動時インストール記録 ${records.length}件` +
         (records.length > 0
           ? ` (${records.map((r) => `${r.id}@${r.version}`).join(', ')})`
-          : '')
+          : '') +
+        ` / バックアップ ${backups.length}件`
     )
-    const running = new Set(
-      vscode.extensions.all.map((e) => e.id.toLowerCase())
-    )
+    if (records.length === 0) return
+    const service = await getExtensionService()
+    if (service != null) {
+      await withTimeout(
+        service.whenInstalledExtensionsRegistered().catch(() => false),
+        30000
+      )
+    }
     for (const record of records) {
-      if (!running.has(record.id.toLowerCase())) {
-        debugLog(
-          `拡張機能: 記録にある ${record.id} が実行中一覧にありません (location=${record.location})`
-        )
-      }
+      debugLog(
+        `拡張機能: ${record.id}@${record.version} ${describeExtensionState(service, record.id)} (location=${record.location})`
+      )
     }
   } catch (e) {
     debugLog(`拡張機能: 起動時状態の取得に失敗: ${String(e)}`)
