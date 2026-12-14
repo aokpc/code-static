@@ -32,7 +32,16 @@ interface ChatMessage {
   name: string
   text: string
   at: number
+  /** text=通常 / file=ファイル添付 / range=ファイル範囲 */
+  kind?: 'text' | 'file' | 'range'
+  file?: { name: string; size: number; data: string }
+  range?: { path: string; startLine: number; endLine: number; text: string }
 }
+
+/** チャット添付ファイルの上限（Yjs経由のため大きすぎるものは送らない） */
+export const MAX_CHAT_FILE_BYTES = 512 * 1024
+/** ファイル範囲送信のコード片上限 */
+const MAX_CHAT_RANGE_CHARS = 16 * 1024
 
 export interface CollabOptions {
   room?: string
@@ -332,9 +341,23 @@ function participants(s: Session): { name: string; color: string; self: boolean 
   return out
 }
 
+function linkify(escaped: string): string {
+  return escaped.replace(
+    /(https?:\/\/[^\s<]+)/g,
+    '<a href="$1" target="_blank" rel="noreferrer">$1</a>'
+  )
+}
+
+function formatBytes(size: number): string {
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / 1024 / 1024).toFixed(1)} MB`
+}
+
 function renderPanel(s: Session): void {
   if (s.panel == null) return
-  const people = participants(s)
+  const peopleList = participants(s)
+  const people = peopleList
     .map(
       (p) =>
         `<li><span style="color:${escapeHtml(p.color)}">●</span> ${escapeHtml(p.name)}${p.self ? '（自分）' : ''}</li>`
@@ -342,24 +365,118 @@ function renderPanel(s: Session): void {
     .join('')
   const messages = s.chat
     .toArray()
-    .map(
-      (m) =>
-        `<div><b>${escapeHtml(m.name)}</b> <small>${new Date(m.at).toLocaleTimeString()}</small><br>${escapeHtml(m.text)}</div>`
-    )
-    .join('<hr>')
-  s.panel.webview.html = `<!DOCTYPE html><html lang="ja"><body>
+    .map((m, index) => {
+      const own = m.name === s.name
+      const time = new Date(m.at).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit'
+      })
+      let body = ''
+      if (m.kind === 'file' && m.file != null) {
+        body =
+          `<div class="card">📎 <b>${escapeHtml(m.file.name)}</b> ` +
+          `<small>${formatBytes(m.file.size)}</small><br>` +
+          `<button data-save="${index}">ワークスペースへ保存</button> ` +
+          `<button data-download="${index}">ダウンロード</button></div>`
+      } else if (m.kind === 'range' && m.range != null) {
+        body =
+          `<div class="card range" data-range="${index}" title="クリックで該当行を開く">` +
+          `<div class="range-head">📄 ${escapeHtml(m.range.path)}:${m.range.startLine + 1}-${m.range.endLine + 1}</div>` +
+          `<pre>${escapeHtml(m.range.text)}</pre></div>`
+      } else {
+        body = `<div class="text">${linkify(escapeHtml(m.text)).replace(/\n/g, '<br>')}</div>`
+      }
+      return (
+        `<div class="msg${own ? ' own' : ''}">` +
+        `<div class="meta"><b>${escapeHtml(m.name)}</b> <small>${time}</small></div>` +
+        `<div class="bubble">${body}</div></div>`
+      )
+    })
+    .join('')
+  s.panel.webview.html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: var(--vscode-font-family, sans-serif); color: var(--vscode-foreground, #ccc);
+    background: var(--vscode-editor-background, #1e1e1e); margin: 0; padding: 12px;
+    box-sizing: border-box; max-width: 100%; overflow-x: hidden; }
+  h3 { margin: 0 0 4px; font-size: 15px; }
+  .people { margin: 0 0 12px; padding: 0; list-style: none; font-size: 12px; opacity: .85; }
+  .people li { display: inline-block; margin-right: 10px; }
+  #messages { display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 85%; align-self: flex-start; }
+  .msg.own { align-self: flex-end; text-align: right; }
+  .meta { font-size: 11px; opacity: .75; margin-bottom: 2px; }
+  .bubble { display: inline-block; text-align: left; padding: 7px 10px; border-radius: 12px;
+    background: var(--vscode-editorWidget-background, #252526);
+    border: 1px solid var(--vscode-editorWidget-border, #454545);
+    word-break: break-word; overflow-wrap: anywhere; font-size: 13px; line-height: 1.45; }
+  .msg.own .bubble { background: var(--vscode-button-background, #0e639c);
+    color: var(--vscode-button-foreground, #fff); border-color: transparent; }
+  .bubble a { color: inherit; text-decoration: underline; }
+  .card button { margin-top: 6px; cursor: pointer; }
+  .card.range { cursor: pointer; }
+  .range-head { font-size: 11px; opacity: .85; margin-bottom: 4px; }
+  .card pre { margin: 0; padding: 6px; overflow-x: auto; max-width: 70vw;
+    background: rgba(0,0,0,.25); border-radius: 6px; font-size: 12px; }
+  #composer { display: flex; gap: 6px; margin-top: 14px; align-items: flex-end; }
+  #msg { flex: 1; min-width: 0; resize: vertical; min-height: 34px; max-height: 120px;
+    background: var(--vscode-input-background, #3c3c3c); color: var(--vscode-input-foreground, #ccc);
+    border: 1px solid var(--vscode-input-border, #555); border-radius: 6px; padding: 7px; }
+  button { background: var(--vscode-button-background, #0e639c);
+    color: var(--vscode-button-foreground, #fff); border: none; border-radius: 6px;
+    padding: 7px 12px; cursor: pointer; white-space: nowrap; }
+  button.secondary { background: var(--vscode-button-secondaryBackground, #3a3d41);
+    color: var(--vscode-button-secondaryForeground, #fff); }
+  .hint { font-size: 11px; opacity: .65; margin-top: 6px; }
+  body.dragover { outline: 2px dashed var(--vscode-focusBorder, #007fd4); outline-offset: -6px; }
+</style></head><body>
 <h3>共同編集: ${escapeHtml(s.room)}</h3>
-<p>参加者（${people === '' ? 0 : participants(s).length}人）</p><ul>${people}</ul>
-<h4>チャット</h4><div>${messages || '<p>まだメッセージはありません</p>'}</div>
-<div style="display:flex;gap:4px;margin-top:8px">
-<input id="msg" style="flex:1" placeholder="メッセージ">
-<button id="send">送信</button></div>
+<ul class="people">${people}</ul>
+<div id="messages">${messages || '<p>まだメッセージはありません</p>'}</div>
+<div id="composer">
+  <button id="attach" class="secondary" title="ファイルを添付（512KBまで）">📎</button>
+  <textarea id="msg" placeholder="メッセージ（Enterで送信、Shift+Enterで改行）" rows="1"></textarea>
+  <button id="send">送信</button>
+</div>
+<div class="hint">ファイルはドラッグ＆ドロップでも添付できます（512KBまで）。エディタの選択範囲は右クリック「共同編集チャットへ選択範囲を送る」から送れます。</div>
+<input id="file" type="file" hidden>
 <script>
 const vscode = acquireVsCodeApi()
 const input = document.getElementById('msg')
+const fileInput = document.getElementById('file')
 const send = () => { if (input.value.trim()) { vscode.postMessage({ type: 'chat', text: input.value }); input.value = '' } }
 document.getElementById('send').addEventListener('click', send)
-input.addEventListener('keydown', e => { if (e.key === 'Enter') send() })
+input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } })
+const sendFile = (file) => {
+  if (!file) return
+  if (file.size > ${MAX_CHAT_FILE_BYTES}) {
+    vscode.postMessage({ type: 'fileTooLarge', name: file.name, size: file.size })
+    return
+  }
+  const reader = new FileReader()
+  reader.onload = () => {
+    const bytes = new Uint8Array(reader.result)
+    let binary = ''
+    for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+    vscode.postMessage({ type: 'file', name: file.name, size: file.size, data: btoa(binary) })
+  }
+  reader.readAsArrayBuffer(file)
+}
+document.getElementById('attach').addEventListener('click', () => fileInput.click())
+fileInput.addEventListener('change', () => { sendFile(fileInput.files[0]); fileInput.value = '' })
+document.body.addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dragover') })
+document.body.addEventListener('dragleave', () => document.body.classList.remove('dragover'))
+document.body.addEventListener('drop', e => {
+  e.preventDefault(); document.body.classList.remove('dragover')
+  sendFile(e.dataTransfer.files[0])
+})
+document.querySelectorAll('[data-save]').forEach(b =>
+  b.addEventListener('click', () => vscode.postMessage({ type: 'saveFile', index: Number(b.dataset.save) })))
+document.querySelectorAll('[data-download]').forEach(b =>
+  b.addEventListener('click', () => vscode.postMessage({ type: 'downloadFile', index: Number(b.dataset.download) })))
+document.querySelectorAll('[data-range]').forEach(el =>
+  el.addEventListener('click', () => vscode.postMessage({ type: 'openRange', index: Number(el.dataset.range) })))
+window.scrollTo(0, document.body.scrollHeight)
 </script></body></html>`
 }
 
@@ -387,12 +504,185 @@ export function openChatPanel(): void {
   panel.onDidDispose(() => {
     s.panel = null
   })
-  panel.webview.onDidReceiveMessage((message: { type?: string; text?: string }) => {
-    if (message.type === 'chat' && typeof message.text === 'string') {
-      s.chat.push([{ name: s.name, text: message.text, at: Date.now() }])
+  panel.webview.onDidReceiveMessage(
+    (message: {
+      type?: string
+      text?: string
+      name?: string
+      size?: number
+      data?: string
+      index?: number
+    }) => {
+      if (message.type === 'chat' && typeof message.text === 'string') {
+        s.chat.push([{ name: s.name, text: message.text, at: Date.now() }])
+      } else if (
+        message.type === 'file' &&
+        typeof message.name === 'string' &&
+        typeof message.data === 'string'
+      ) {
+        sendChatFile(s, message.name, message.size ?? 0, message.data)
+      } else if (message.type === 'fileTooLarge') {
+        void vscode.window.showWarningMessage(
+          `ファイル「${message.name ?? ''}」は上限（${formatBytes(MAX_CHAT_FILE_BYTES)}）を超えているため送れません（${formatBytes(message.size ?? 0)}）`
+        )
+      } else if (message.type === 'saveFile' && message.index != null) {
+        void saveChatFile(s, message.index)
+      } else if (message.type === 'downloadFile' && message.index != null) {
+        downloadChatFile(s, message.index)
+      } else if (message.type === 'openRange' && message.index != null) {
+        void openChatRange(s, message.index)
+      }
     }
-  })
+  )
   renderPanel(s)
+}
+
+/** チャットへファイルを添付して送る（上限超過は理由を表示）。 */
+function sendChatFile(
+  s: Session,
+  name: string,
+  size: number,
+  data: string
+): boolean {
+  if (size > MAX_CHAT_FILE_BYTES) {
+    void vscode.window.showWarningMessage(
+      `ファイル「${name}」は上限（${formatBytes(MAX_CHAT_FILE_BYTES)}）を超えているため送れません（${formatBytes(size)}）`
+    )
+    return false
+  }
+  s.chat.push([
+    {
+      name: s.name,
+      text: `📎 ${name}`,
+      at: Date.now(),
+      kind: 'file',
+      file: { name, size, data }
+    }
+  ])
+  return true
+}
+
+/** ワークスペースのファイルを選んでチャットへ添付するコマンド。 */
+export async function sendFileToChatCommand(): Promise<void> {
+  const s = session
+  if (s == null) {
+    void vscode.window.showWarningMessage('共同編集を開始していません')
+    return
+  }
+  const uris = await vscode.window.showOpenDialog({
+    canSelectMany: false,
+    openLabel: 'チャットへ添付',
+    title: `添付ファイルを選択（${formatBytes(MAX_CHAT_FILE_BYTES)}まで）`
+  })
+  const uri = uris?.[0]
+  if (uri == null) return
+  const data = await vscode.workspace.fs.readFile(uri)
+  const name = uri.path.split('/').pop() ?? 'file'
+  sendChatFile(s, name, data.byteLength, toBase64(new Uint8Array(data)))
+  openChatPanel()
+}
+
+/** エディタの選択範囲（ファイル名・行範囲・コード片）をチャットへ送る。 */
+export function sendRangeToChatCommand(): void {
+  const s = session
+  if (s == null) {
+    void vscode.window.showWarningMessage('共同編集を開始していません')
+    return
+  }
+  const editor = vscode.window.activeTextEditor
+  if (editor == null) {
+    void vscode.window.showWarningMessage('エディタが開いていません')
+    return
+  }
+  const selection = editor.selection
+  const rel = relOf(editor.document.uri.path)
+  const path =
+    rel ?? editor.document.uri.path.split('/').pop() ?? editor.document.uri.path
+  let text = editor.document.getText(
+    selection.isEmpty
+      ? editor.document.lineAt(selection.active.line).range
+      : selection
+  )
+  if (text.length > MAX_CHAT_RANGE_CHARS) {
+    text = text.slice(0, MAX_CHAT_RANGE_CHARS) + '\n…（省略）'
+  }
+  s.chat.push([
+    {
+      name: s.name,
+      text: `📄 ${path}:${selection.start.line + 1}-${selection.end.line + 1}`,
+      at: Date.now(),
+      kind: 'range',
+      range: {
+        path,
+        startLine: selection.start.line,
+        endLine: selection.end.line,
+        text
+      }
+    }
+  ])
+  openChatPanel()
+}
+
+/** 添付ファイルをワークスペースへ保存する（同名は連番）。 */
+async function saveChatFile(s: Session, index: number): Promise<void> {
+  const message = s.chat.get(index)
+  if (message?.kind !== 'file' || message.file == null) return
+  const base = message.file.name.split('/').pop() ?? 'file'
+  let target = `${SHARE_ROOT}/${base}`
+  for (let n = 1; ; n++) {
+    const exists = await zenfsPromises
+      .stat(target)
+      .then(() => true)
+      .catch(() => false)
+    if (!exists) break
+    const dot = base.lastIndexOf('.')
+    target =
+      dot > 0
+        ? `${SHARE_ROOT}/${base.slice(0, dot)}-${n}${base.slice(dot)}`
+        : `${SHARE_ROOT}/${base}-${n}`
+  }
+  await writeBytes(target, fromBase64(message.file.data))
+  void vscode.window.showInformationMessage(
+    `ワークスペースへ保存しました: ${target}`
+  )
+}
+
+/** 添付ファイルをブラウザのダウンロードとして保存する。 */
+function downloadChatFile(s: Session, index: number): void {
+  const message = s.chat.get(index)
+  if (message?.kind !== 'file' || message.file == null) return
+  const blob = new Blob([fromBase64(message.file.data) as BlobPart], {
+    type: 'application/octet-stream'
+  })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = message.file.name.split('/').pop() ?? 'file'
+  anchor.click()
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
+}
+
+/** 範囲メッセージの該当ファイル・該当行を開く。 */
+async function openChatRange(s: Session, index: number): Promise<void> {
+  const message = s.chat.get(index)
+  if (message?.kind !== 'range' || message.range == null) return
+  const uri = vscode.Uri.file(`${SHARE_ROOT}/${message.range.path}`)
+  try {
+    const doc = await vscode.workspace.openTextDocument(uri)
+    const start = Math.min(message.range.startLine, doc.lineCount - 1)
+    const end = Math.min(message.range.endLine, doc.lineCount - 1)
+    const editor = await vscode.window.showTextDocument(doc, {
+      selection: new vscode.Range(start, 0, end, doc.lineAt(end).text.length)
+    })
+    editor.revealRange(
+      new vscode.Range(start, 0, end, 0),
+      vscode.TextEditorRevealType.InCenter
+    )
+  } catch {
+    void vscode.window.showWarningMessage(
+      `ファイルが見つかりません: ${message.range.path}（ワークスペース内に無い可能性があります）`
+    )
+  }
 }
 
 function updateDecorations(s: Session): void {

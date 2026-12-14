@@ -24,6 +24,7 @@ import { collectAllUserLibraryHeaders } from '../arduino-libs'
 import { SYSROOT_TAR_URL } from '../builtin-files'
 import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, readWorkspaceFile } from './files'
+import { createClassicWorker } from '../worker-blob'
 
 const CLANGD_BASE_URL =
   'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/dist'
@@ -187,7 +188,7 @@ async function startClangd(
   }
 
   const workerUrl = new URL('lsp/clangd.worker.js', document.baseURI)
-  const worker = new Worker(workerUrl)
+  const worker = createClassicWorker(workerUrl)
   let messageHandler: ((message: Record<string, unknown>) => void) | null = null
   let workerError: Error | null = null
 

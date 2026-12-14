@@ -15,7 +15,8 @@ import {
 } from './arduino-libs'
 import type { ExternalContext } from './shell'
 import { writeBytes, zenfsPromises } from './vfs'
-import ArduinoWorker from './workers/arduino.worker?worker'
+import arduinoWorkerUrl from './workers/arduino.worker?worker&url'
+import { createModuleWorker } from './worker-blob'
 import type {
   ArduinoCompileRequest,
   ArduinoCompileResponse
@@ -416,7 +417,7 @@ export async function compileSketch(
       `ユーザーライブラリを使用: ${userLibraries.names.join(', ')}`
     )
   }
-  const worker = new ArduinoWorker()
+  const worker = createModuleWorker(arduinoWorkerUrl)
   const id = nextCompileId++
   return new Promise((resolve, reject) => {
     worker.addEventListener('message', (event: MessageEvent) => {

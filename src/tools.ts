@@ -12,10 +12,11 @@ import {
 } from './tool-protocol'
 import { deletePath, writeBytes, zenfsPromises } from './vfs'
 
-import ClangWorker from './workers/clang.worker?worker'
-import ElfWorker from './workers/elf.worker?worker'
-import PythonWorker from './workers/python.worker?worker'
-import WasmWorker from './workers/wasm.worker?worker'
+import clangWorkerUrl from './workers/clang.worker?worker&url'
+import elfWorkerUrl from './workers/elf.worker?worker&url'
+import pythonWorkerUrl from './workers/python.worker?worker&url'
+import wasmWorkerUrl from './workers/wasm.worker?worker&url'
+import { createModuleWorker } from './worker-blob'
 
 const MAX_FILES = 2000
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024
@@ -181,10 +182,10 @@ class ToolWorker {
   }
 }
 
-const clangWorker = new ToolWorker(() => new ClangWorker())
-const wasmWorker = new ToolWorker(() => new WasmWorker())
-const elfWorker = new ToolWorker(() => new ElfWorker())
-const pythonWorker = new ToolWorker(() => new PythonWorker())
+const clangWorker = new ToolWorker(() => createModuleWorker(clangWorkerUrl))
+const wasmWorker = new ToolWorker(() => createModuleWorker(wasmWorkerUrl))
+const elfWorker = new ToolWorker(() => createModuleWorker(elfWorkerUrl))
+const pythonWorker = new ToolWorker(() => createModuleWorker(pythonWorkerUrl))
 
 /** アイドル時Worker停止までの時間（ms）。0以下で無効。設定から反映される。 */
 let idleShutdownMs = 10 * 60_000

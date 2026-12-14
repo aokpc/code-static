@@ -838,6 +838,14 @@ const collabExtension: BuiltinExtension = {
         {
           command: 'browser-ide.collab.setName',
           title: 'Browser IDE: 共同編集の表示名を設定'
+        },
+        {
+          command: 'browser-ide.collab.sendFile',
+          title: 'Browser IDE: 共同編集チャットへファイルを添付'
+        },
+        {
+          command: 'browser-ide.collab.sendRange',
+          title: 'Browser IDE: 共同編集チャットへ選択範囲を送る'
         }
       ],
       viewsContainers: {
@@ -863,6 +871,13 @@ const collabExtension: BuiltinExtension = {
             command: 'browser-ide.collab.refreshView',
             when: 'view == browser-ide.collabView',
             group: 'navigation'
+          }
+        ],
+        'editor/context': [
+          {
+            command: 'browser-ide.collab.sendRange',
+            when: 'editorHasSelection',
+            group: '9_cutcopypaste'
           }
         ]
       },
@@ -915,6 +930,12 @@ const collabExtension: BuiltinExtension = {
       api.commands.registerCommand(
         'browser-ide.collab.sendChat',
         async (text: string) => (await load()).sendChatMessage(text)
+      ),
+      api.commands.registerCommand('browser-ide.collab.sendFile', async () =>
+        (await load()).sendFileToChatCommand()
+      ),
+      api.commands.registerCommand('browser-ide.collab.sendRange', async () =>
+        (await load()).sendRangeToChatCommand()
       ),
       {
         dispose: () => {

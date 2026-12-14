@@ -139,8 +139,52 @@ if (typeof window === 'undefined') {
     })
   }
 
+  // fetchの落とし穴対策:
+  // - 304が返るとCOEPヘッダ無しのままWorker起動等が弾かれるため再取得する
+  // - cache: only-if-cached のリクエストはSW内fetchで失敗し得るため
+  //   通常モードで取り直す
+  async function fetchNetwork(request, init) {
+    let response
+    try {
+      response = await fetch(request, init)
+    } catch (e) {
+      if (request.cache === 'only-if-cached') {
+        return fetch(request.url, { cache: 'default', credentials: 'same-origin' })
+      }
+      throw e
+    }
+    if (response.status === 304) {
+      response = await fetch(request.url, {
+        cache: 'reload',
+        credentials: 'same-origin'
+      })
+    }
+    return response
+  }
+
   async function networkOnly(request) {
-    return withCoiHeaders(await fetch(request), request)
+    return withCoiHeaders(await fetchNetwork(request), request)
+  }
+
+  // respondWithのPromiseがrejectするとブラウザはCOEPヘッダ無しの
+  // ネットワーク取得へフォールバックし、Worker起動が
+  // 「not-set cross-origin-embedder-policy」で弾かれる。
+  // 例外時はネットワーク取得＋COIヘッダで返し、それも駄目なら
+  // COIヘッダ付き504を返す（rejectしない）
+  function safeRespond(event, promise, request) {
+    event.respondWith(
+      Promise.resolve(promise).catch(async (e) => {
+        console.warn('coi-serviceworker: fetch handler error', request.url, e)
+        try {
+          return await networkOnly(request)
+        } catch {
+          return withCoiHeaders(
+            new Response('service worker fetch failed', { status: 504 }),
+            request
+          )
+        }
+      })
+    )
   }
 
   // キャッシュ済みレスポンスが正常（200）か。過去の不具合や手動操作で
@@ -182,7 +226,7 @@ if (typeof window === 'undefined') {
     if (cached) return withCoiHeaders(cached, request)
     let response
     try {
-      response = await fetch(request)
+      response = await fetchNetwork(request)
     } catch (e) {
       // ネットワークエラーはキャッシュしない。同一オリジン資産なら
       // 古いindex.html起因の可能性があるため自己修復を促す
@@ -210,7 +254,7 @@ if (typeof window === 'undefined') {
   async function staleWhileRevalidate(request, event) {
     const cache = await caches.open(APP_CACHE)
     const cached = await validCached(cache, request)
-    const network = fetch(request)
+    const network = fetchNetwork(request)
       .then(async (response) => {
         if (response.ok && response.status === 200) {
           await cache.put(request, response.clone()).catch(() => {})
@@ -238,7 +282,7 @@ if (typeof window === 'undefined') {
     try {
       // GitHub PagesのCache-Control（max-age=600）で古いindex.htmlが
       // HTTPキャッシュから返り、削除済みハッシュ資産を参照し続けるのを防ぐ
-      const response = await fetch(request, { cache: 'no-cache' })
+      const response = await fetchNetwork(request, { cache: 'no-cache' })
       if (response.ok && response.status === 200) {
         await cache.put('./index.html', response.clone()).catch(() => {})
       }
@@ -565,13 +609,18 @@ if (typeof window === 'undefined') {
       }
     }
     if (request.method !== 'GET') return
-    if (request.cache === 'only-if-cached' && request.mode !== 'same-origin') return
+    if (
+      request.cache === 'only-if-cached' &&
+      url.origin !== self.location.origin
+    ) {
+      return
+    }
     if (!url.protocol.startsWith('http')) return
     // Rangeリクエストはキャッシュできない。同一オリジンだけCOIヘッダを付け、
     // クロスオリジンは素通しする（下記の理由）
     if (request.headers.has('range')) {
       if (url.origin === self.location.origin) {
-        event.respondWith(networkOnly(request))
+        safeRespond(event, networkOnly(request), request)
       }
       return
     }
@@ -579,7 +628,7 @@ if (typeof window === 'undefined') {
       // クロスオリジンiframe（プレビューホスト等）はcredentialless属性で
       // 埋め込む前提なので横取りしない。SWがfetchして返すとCORP判定で弾かれる
       if (url.origin === self.location.origin) {
-        event.respondWith(navigate(request))
+        safeRespond(event, navigate(request), request)
       }
       return
     }
@@ -590,13 +639,13 @@ if (typeof window === 'undefined') {
         url.pathname.includes('/node_modules/') ||
         url.search.includes('import')
       ) {
-        event.respondWith(networkOnly(request))
+        safeRespond(event, networkOnly(request), request)
         return
       }
       if (url.pathname.includes('/assets/')) {
-        event.respondWith(cacheFirst(request, APP_CACHE))
+        safeRespond(event, cacheFirst(request, APP_CACHE), request)
       } else {
-        event.respondWith(staleWhileRevalidate(request, event))
+        safeRespond(event, staleWhileRevalidate(request, event), request)
       }
       return
     }
@@ -604,7 +653,7 @@ if (typeof window === 'undefined') {
       request.mode !== 'no-cors' &&
       TOOLCHAIN_PREFIXES.some((prefix) => request.url.startsWith(prefix))
     ) {
-      event.respondWith(cacheFirst(request, TOOLCHAIN_CACHE))
+      safeRespond(event, cacheFirst(request, TOOLCHAIN_CACHE), request)
       return
     }
     // その他のクロスオリジン（Open VSXのアイコン・VSIX取得、gitプロキシ等）は

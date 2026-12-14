@@ -320,6 +320,14 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     SWがfetchして返すとno-cors画像（Open VSXのアイコン等）がopaque
     レスポンスになり、COEP下でCORP判定に弾かれて表示できないため。
     素通しすればブラウザがcredentiallessとして処理する
+  - Worker起動のCOEP対策: crossOriginIsolatedなページからWorkerを
+    起動すると、WorkerスクリプトのレスポンスにCOEPが無い場合に
+    「not-set cross-origin-embedder-policy」でブロックされる。
+    SWは同一オリジン資産へ常にCOEP/CORPを付け、fetchハンドラの
+    例外時もCOEP付きレスポンスで返す（rejectするとCOEP無しの
+    ネットワーク取得へフォールバックするため）。さらに自前Worker
+    （clang / wasm / elf / python / arduino / clangd）はBlob URL
+    ラッパー経由で起動し、SW未制御・更新途中でも起動できるようにする
 - 既定設定: テーマ（Default Dark Modern / vs-seti）、フォント14px、タブ幅4、
   自動保存off、改行LF、起動時welcomeなし等。投入は2段構え
   （初回のみsettings.jsonへシード + configurationDefaultsで低優先度の既定値）
