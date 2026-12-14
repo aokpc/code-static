@@ -4,6 +4,7 @@
 // CDNから遅延ロードして行う。書き込みはWebSerial + STK500v1
 // （Uno optiboot 115200bps / Nano旧ブートローダ 57600bps）。
 import * as vscode from 'vscode'
+import { extractPrototypes, sketchIncludes } from './arduino-assets'
 import type { ExternalContext } from './shell'
 import { writeBytes, zenfsPromises } from './vfs'
 import ArduinoWorker from './workers/arduino.worker?worker'
@@ -38,25 +39,7 @@ void loop() {
  */
 export function preprocessSketch(source: string): string {
   const hasArduinoH = /#\s*include\s*[<"]Arduino\.h[>"]/.test(source)
-  const prototypes: string[] = []
-  const declared = new Set<string>()
-  for (const m of source.matchAll(
-    /^\s*(?:static\s+|inline\s+)?[\w:<>,*&]+\s+(\w+)\s*\([^;{}]*\)\s*;/gm
-  )) {
-    declared.add(m[1])
-  }
-  const definition =
-    /^([ \t]*(?:static\s+|inline\s+)?[\w:<>,*&]+(?:\s+[\w:<>,*&]+)*?)\s+(\w+)\s*\(([^;{}]*)\)\s*\{/gm
-  for (const m of source.matchAll(definition)) {
-    const [, returnType, name, args] = m
-    if (name === 'setup' || name === 'loop') continue
-    if (['if', 'for', 'while', 'switch', 'return'].includes(name)) continue
-    if (declared.has(name)) continue
-    // デフォルト引数はプロトタイプ側に残すと再定義になるため除去
-    const cleanArgs = args.replace(/=[^,)]+/g, '').trim()
-    prototypes.push(`${returnType.trim()} ${name}(${cleanArgs});`)
-    declared.add(name)
-  }
+  const prototypes = extractPrototypes(source)
   let result = source
   if (!hasArduinoH) result = `#include <Arduino.h>\n${result}`
   if (prototypes.length > 0) {
@@ -72,11 +55,7 @@ export function preprocessSketch(source: string): string {
   return result
 }
 
-export function sketchIncludes(source: string): string[] {
-  return [...source.matchAll(/#\s*include\s*[<"]([^>"]+)[>"]/g)].map(
-    (m) => m[1]
-  )
-}
+export { sketchIncludes }
 
 // ---- Intel HEX ----
 

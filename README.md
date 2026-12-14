@@ -138,7 +138,14 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   書き込みはWebSerial + STK500v1（Uno/Nano 115200bps、Nano旧
   ブートローダ57600bps、設定 `browser-ide.arduino.board`）、
   DTRリセット・ベリファイ付き。WebSerialはChrome/Edgeデスクトップのみ。
-  実機書き込みは未検証（STK500はモックで単体検証済み）
+  実機書き込みは未検証（STK500はモックで単体検証済み）。
+  .inoはC++として扱われ、clangdの診断・補完・ホバー・定義ジャンプが効く
+  （Arduino core/avr-libcヘッダを遅延取得して供給し、AVR向けフラグで解析。
+  Arduino.h自動includeとプロトタイプ生成も反映されるため、digitalWriteや
+  Serial、補助関数の前方参照で誤診断は出ない。Arduino.hへの定義ジャンプも
+  開ける）。Arduino向け.cpp/.h（Arduino系ヘッダをinclude、または同じ
+  フォルダに.inoがあるもの）も同じ扱いで、通常のC/C++は従来どおり
+  wasm32-wasip1前提で解析する
 - Python実行: `python main.py` / `python -c '...'` / `python -m module` /
   `python`（REPL）。Pyodide 314.0.8 を専用WorkerでCDNから遅延ロード。
   input()対話、traceback、終了コード、実行前後のcwd配下FS同期に対応。

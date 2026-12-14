@@ -460,6 +460,8 @@ const clangdExtension: BuiltinExtension = {
       'onLanguage:cpp'
     ],
     contributes: {
+      // .inoはC++として扱う（Arduino拡張が無効でもハイライト/clangdが効く）
+      languages: [{ id: 'cpp', extensions: ['.ino'] }],
       commands: [
         {
           command: 'browser-ide.lsp.restart.clangd',

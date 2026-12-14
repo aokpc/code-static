@@ -11,6 +11,8 @@
 //   一覧はjsDelivrのdata APIで1回だけ取得する
 // どちらもワークスペースには書かず、メモリキャッシュのみ。
 
+import { ARDUINO_CDN_BASE, fetchArduinoManifest } from './arduino-assets'
+
 export const SYSROOT_TAR_URL =
   'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/gen/llvm-resources.tar'
 export const TYPESHD_BASE_URL =
@@ -19,7 +21,72 @@ const TYPESHD_LISTING_URL =
   'https://data.jsdelivr.com/v1/packages/npm/basedpyright@1.40.2?structure=flat'
 
 export function isBuiltinPath(path: string): boolean {
-  return /^\/(sysroot|typeshed-fallback)(\/|$)/.test(path)
+  return /^\/(sysroot|typeshed-fallback|arduino|libraries)(\/|$)/.test(path)
+}
+
+/**
+ * Arduino資産（core/avr-libc/同梱ライブラリのヘッダ）のパスか。
+ * clangd内の配置（/arduino/...、/libraries/...、/sysroot/avr|gcc/...）と
+ * 同じパスで供給し、定義ジャンプで開けるようにする。
+ */
+function arduinoAssetPath(path: string): string | null {
+  if (/^\/(arduino|libraries)(\/|$)/.test(path)) return path
+  if (/^\/sysroot\/(avr|gcc)(\/|$)/.test(path)) return path
+  return null
+}
+
+interface ArduinoIndex {
+  files: Set<string>
+  dirs: Set<string>
+}
+
+let arduinoIndexPromise: Promise<ArduinoIndex> | null = null
+const arduinoContentCache = new Map<string, Uint8Array>()
+let arduinoContentBytes = 0
+const MAX_ARDUINO_CACHE_BYTES = 8 * 1024 * 1024
+
+function loadArduinoIndex(): Promise<ArduinoIndex> {
+  arduinoIndexPromise ??= fetchArduinoManifest()
+    .then((manifest) => {
+      const files = new Set(manifest.headerFiles)
+      const dirs = new Set<string>(['/arduino', '/libraries'])
+      for (const file of files) {
+        let dir = file.slice(0, file.lastIndexOf('/'))
+        while (dir !== '' && dir !== '/') {
+          dirs.add(dir)
+          dir = dir.slice(0, dir.lastIndexOf('/'))
+        }
+      }
+      return { files, dirs }
+    })
+    .catch((error) => {
+      arduinoIndexPromise = null
+      throw error
+    })
+  return arduinoIndexPromise
+}
+
+async function readArduinoAsset(path: string): Promise<Uint8Array> {
+  const cached = arduinoContentCache.get(path)
+  if (cached != null) {
+    arduinoContentCache.delete(path)
+    arduinoContentCache.set(path, cached)
+    return cached
+  }
+  const response = await fetch(new URL(`assets/fs${path}`, ARDUINO_CDN_BASE))
+  if (!response.ok) throw notFound(path)
+  const data = new Uint8Array(await response.arrayBuffer())
+  arduinoContentCache.set(path, data)
+  arduinoContentBytes += data.length
+  while (
+    arduinoContentBytes > MAX_ARDUINO_CACHE_BYTES &&
+    arduinoContentCache.size > 1
+  ) {
+    const oldest = arduinoContentCache.keys().next().value as string
+    arduinoContentBytes -= arduinoContentCache.get(oldest)?.length ?? 0
+    arduinoContentCache.delete(oldest)
+  }
+  return data
 }
 
 export interface BuiltinStat {
@@ -242,6 +309,15 @@ function typeshedRelPath(path: string): string | null {
 // --- FSプロバイダ向けAPI ---
 
 export async function statBuiltin(path: string): Promise<BuiltinStat> {
+  const assetPath = arduinoAssetPath(path)
+  if (assetPath != null) {
+    const index = await loadArduinoIndex()
+    if (index.files.has(assetPath)) {
+      return { directory: false, size: (await readArduinoAsset(assetPath)).length }
+    }
+    if (index.dirs.has(assetPath)) return { directory: true, size: 0 }
+    throw notFound(path)
+  }
   const tarPath = sysrootTarPath(path)
   if (tarPath != null) {
     if (tarPath === '') return { directory: true, size: 0 }
@@ -266,6 +342,23 @@ export async function statBuiltin(path: string): Promise<BuiltinStat> {
 export async function readdirBuiltin(
   path: string
 ): Promise<[string, boolean][]> {
+  const assetPath = arduinoAssetPath(path)
+  if (assetPath != null) {
+    const index = await loadArduinoIndex()
+    const prefix = `${assetPath}/`
+    const entries = new Map<string, boolean>()
+    const collect = (full: string, directory: boolean): void => {
+      if (!full.startsWith(prefix)) return
+      const rest = full.slice(prefix.length)
+      const slash = rest.indexOf('/')
+      if (slash === -1) entries.set(rest, directory)
+      else entries.set(rest.slice(0, slash), true)
+    }
+    for (const dir of index.dirs) collect(dir, true)
+    for (const file of index.files) collect(file, false)
+    if (entries.size === 0 && !index.dirs.has(assetPath)) throw notFound(path)
+    return [...entries.entries()].sort((a, b) => a[0].localeCompare(b[0]))
+  }
   const tarPath = sysrootTarPath(path)
   if (tarPath != null) {
     const index = await loadSysroot()
@@ -311,6 +404,12 @@ export async function readdirBuiltin(
 }
 
 export async function readBuiltinFile(path: string): Promise<Uint8Array> {
+  const assetPath = arduinoAssetPath(path)
+  if (assetPath != null) {
+    const index = await loadArduinoIndex()
+    if (!index.files.has(assetPath)) throw notFound(path)
+    return readArduinoAsset(assetPath)
+  }
   const tarPath = sysrootTarPath(path)
   if (tarPath != null) {
     const index = await loadSysroot()

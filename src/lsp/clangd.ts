@@ -7,6 +7,19 @@
 // - sysrootヘッダは同梱されていないため、Phase 3で使うYoWASP clangの
 //   llvm-resources.tar（jsDelivr、gzip約4.3MB）から include/ を展開して供給する
 // - 実行は public/lsp/clangd.worker.js（classic Worker）。distには同梱しない
+//
+// Arduino対応: .inoとArduino向け.cpp/.hには、コンパイル用資産
+// （Arduino core / avr-libc / 同梱ライブラリのヘッダ）をclangd FSへ投入し、
+// AVR向けフラグ（-mmcu=atmega328p等、コンパイル時と同一の定義・includeパス）
+// で解析する。資産取得はArduinoファイルがあるときだけ遅延ロードする。
+// 通常のC/C++は従来どおりwasm32-wasip1前提のフラグ。
+import {
+  arduinoClangFlags,
+  fetchArduinoHeaderTexts,
+  isArduinoSource,
+  sketchIncludes,
+  transformSketchForClangd
+} from '../arduino-assets'
 import { SYSROOT_TAR_URL } from '../builtin-files'
 import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, readWorkspaceFile } from './files'
@@ -22,10 +35,11 @@ export const CLANGD_EXTENSIONS = [
   '.cxx',
   '.hpp',
   '.hh',
-  '.hxx'
+  '.hxx',
+  '.ino'
 ]
 
-const SOURCE_EXTENSIONS = ['.c', '.cpp', '.cc', '.cxx']
+const SOURCE_EXTENSIONS = ['.c', '.cpp', '.cc', '.cxx', '.ino']
 
 /** wasm32-wasi前提の既定コンパイルフラグ（Phase 3のclang実行と揃える）。 */
 function defaultFlags(file: string): string[] {
@@ -43,6 +57,29 @@ function defaultFlags(file: string): string[] {
   ]
 }
 
+function dirOf(path: string): string {
+  return path.slice(0, path.lastIndexOf('/')) || '/'
+}
+
+/** ファイルごとのコンパイル引数（Arduino向けか通常かで切り替え）。 */
+function argumentsFor(file: string, arduino: boolean): string[] {
+  if (arduino) {
+    return [
+      'clang',
+      // .inoは拡張子から言語判定できないため明示する
+      ...(file.toLowerCase().endsWith('.ino') ? ['-x', 'c++'] : []),
+      ...arduinoClangFlags(dirOf(file)),
+      // Arduino前処理の自動include相当（プロトタイプはbridgeのテキスト変換）
+      ...(file.toLowerCase().endsWith('.ino')
+        ? ['-include', 'Arduino.h']
+        : []),
+      '-c',
+      file
+    ]
+  }
+  return ['clang', ...defaultFlags(file), '-c', file]
+}
+
 async function startClangd(
   onProgress: (message: string) => void
 ): Promise<StartedServer> {
@@ -52,10 +89,72 @@ async function startClangd(
     'compile_commands.json'
   ])
 
+  // Arduino向けファイルの判定（同じフォルダに.inoがある.cpp/.hも含む）
+  const inoDirs = new Set(
+    Object.keys(files)
+      .filter((path) => path.toLowerCase().endsWith('.ino'))
+      .map(dirOf)
+  )
+  const arduinoFiles = new Set<string>()
+  const classify = (path: string, text: string | null): boolean => {
+    const arduino = isArduinoSource(path, text, inoDirs.has(dirOf(path)))
+    if (arduino) arduinoFiles.add(path)
+    else arduinoFiles.delete(path)
+    return arduino
+  }
+  for (const [path, text] of Object.entries(files)) {
+    if (SOURCE_EXTENSIONS.some((ext) => path.toLowerCase().endsWith(ext)) ||
+        /\.(h|hpp|hh|hxx)$/i.test(path)) {
+      classify(path, text)
+    }
+  }
+
+  // Arduinoヘッダ資産の遅延取得（Arduinoファイルがあるときだけ）
+  let arduinoAssetsLoaded = false
+  let arduinoAssetsLoading: Promise<void> | null = null
+  const loadedIncludes = new Set<string>()
+  const collectIncludes = (): string[] => {
+    const includes = new Set<string>()
+    for (const path of arduinoFiles) {
+      const text = files[path]
+      if (text) for (const inc of sketchIncludes(text)) includes.add(inc)
+    }
+    return [...includes]
+  }
+  const loadArduinoAssets = async (
+    write: (path: string, content: string) => void
+  ): Promise<void> => {
+    const includes = collectIncludes()
+    const missing = includes.filter((inc) => !loadedIncludes.has(inc))
+    if (arduinoAssetsLoaded && missing.length === 0) return
+    arduinoAssetsLoading ??= (async () => {
+      onProgress('clangd: Arduinoヘッダを取得中…')
+      const headers = await fetchArduinoHeaderTexts(includes)
+      for (const [path, content] of Object.entries(headers)) {
+        write(path, content)
+      }
+      for (const inc of includes) loadedIncludes.add(inc)
+      arduinoAssetsLoaded = true
+    })().finally(() => {
+      arduinoAssetsLoading = null
+    })
+    await arduinoAssetsLoading
+  }
+
+  if (arduinoFiles.size > 0) {
+    await loadArduinoAssets((path, content) => {
+      files[path] = content
+    }).catch((error) => {
+      console.warn('[clangd] Arduinoヘッダ取得に失敗:', error)
+    })
+  }
+
   // compile_commands.json が無いルートには既定フラグで生成してclangd FSへだけ置く
   // （ZenFSには書かない。.clangd / 既存compile_commands.jsonは尊重する）
-  for (const root of roots) {
-    if (files[`${root}/compile_commands.json`] != null) continue
+  const userDbRoots = new Set(
+    roots.filter((root) => files[`${root}/compile_commands.json`] != null)
+  )
+  const buildDb = (root: string): string => {
     const entries = Object.keys(files)
       .filter(
         (path) =>
@@ -65,11 +164,14 @@ async function startClangd(
       .map((file) => ({
         directory: root,
         file,
-        arguments: ['clang', ...defaultFlags(file), '-c', file]
+        arguments: argumentsFor(file, arduinoFiles.has(file))
       }))
-    if (entries.length > 0) {
-      files[`${root}/compile_commands.json`] = JSON.stringify(entries)
-    }
+    return JSON.stringify(entries)
+  }
+  for (const root of roots) {
+    if (userDbRoots.has(root)) continue
+    const db = buildDb(root)
+    if (db !== '[]') files[`${root}/compile_commands.json`] = db
   }
 
   const workerUrl = new URL('lsp/clangd.worker.js', document.baseURI)
@@ -121,7 +223,48 @@ async function startClangd(
   await ready
   if (workerError != null) throw workerError
 
-  return {
+  // 起動時点のDBに載っていたArduinoファイル。これ以外が後から現れたら
+  // clangdはcompile_commands.jsonの変更を拾えない（wasm FS）ため再起動する
+  const initialArduinoFiles = new Set(arduinoFiles)
+  let restartRequested = false
+  const writeToWorker = (path: string, content: string): void => {
+    worker.postMessage({ type: 'writeFile', path, content })
+  }
+  /** compile_commands.jsonを再生成して書き戻し、通知すべきパスを返す。 */
+  const refreshDb = (): string[] => {
+    const changed: string[] = []
+    for (const root of roots) {
+      if (userDbRoots.has(root)) continue
+      const dbPath = `${root}/compile_commands.json`
+      files[dbPath] = buildDb(root)
+      writeToWorker(dbPath, files[dbPath])
+      changed.push(dbPath)
+    }
+    return changed
+  }
+  /** Arduinoファイルなら資産を揃え、DBへ反映する。 */
+  const ensureArduino = async (
+    path: string,
+    text: string | null
+  ): Promise<string[]> => {
+    if (path.toLowerCase().endsWith('.ino')) inoDirs.add(dirOf(path))
+    const wasArduino = arduinoFiles.has(path)
+    const arduino = classify(path, text)
+    if (!arduino && !wasArduino) return []
+    if (text != null) files[path] = text
+    if (arduino) {
+      await loadArduinoAssets(writeToWorker).catch((error) => {
+        console.warn('[clangd] Arduinoヘッダ取得に失敗:', error)
+      })
+      if (!initialArduinoFiles.has(path) && !restartRequested) {
+        restartRequested = true
+        startedServer.requestRestart?.()
+      }
+    }
+    return refreshDb()
+  }
+
+  const startedServer: StartedServer = {
     transport: {
       send: (message) => worker.postMessage({ type: 'lsp', message }),
       onMessage: (handler) => {
@@ -130,22 +273,33 @@ async function startClangd(
       dispose: () => worker.terminate()
     },
     initializationOptions: {
-      // compile_commands.jsonに無いファイル用。-stdは言語で変わるため含めない
+      // compile_commands.jsonに無いファイル用。-stdは言語で変わるため含めない。
+      // ArduinoファイルはDB経由でAVRフラグが付く（新規作成時はDBを再生成する）
       fallbackFlags: defaultFlags('main.c').filter((flag) => !flag.startsWith('-std='))
     },
-    onDocumentOpen: (path, text) => {
-      worker.postMessage({ type: 'writeFile', path, content: text })
+    onDocumentOpen: async (path, text) => {
+      writeToWorker(path, text)
+      files[path] = text
+      return ensureArduino(path, text)
     },
     onFileChanged: async (path, type) => {
       if (type === 'deleted') {
         worker.postMessage({ type: 'deleteFile', path })
-        return
+        delete files[path]
+        if (arduinoFiles.delete(path)) return refreshDb()
+        return []
       }
       const content = await readWorkspaceFile(path)
-      if (content != null) worker.postMessage({ type: 'writeFile', path, content })
+      if (content != null) {
+        writeToWorker(path, content)
+        files[path] = content
+        return ensureArduino(path, content)
+      }
+      return []
     },
     dispose: () => worker.terminate()
   }
+  return startedServer
 }
 
 export const clangdDefinition: LspServerDefinition = {
@@ -153,5 +307,8 @@ export const clangdDefinition: LspServerDefinition = {
   displayName: 'clangd',
   languageIds: ['c', 'cpp'],
   fileExtensions: CLANGD_EXTENSIONS,
+  // .inoはArduino前処理（プロトタイプ生成）を行ってからclangdへ渡す
+  transformText: (path, text) =>
+    path.toLowerCase().endsWith('.ino') ? transformSketchForClangd(text) : text,
   start: startClangd
 }

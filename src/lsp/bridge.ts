@@ -15,10 +15,22 @@ export interface StartedServer {
   /** workspace/configuration リクエストへの応答（section名→設定オブジェクト） */
   configuration?: (section: string | undefined) => unknown
   /** 開いていないファイルの変更をサーバFSへ反映する（clangd用。Pyrightは未対応） */
-  onFileChanged?: (path: string, type: 'created' | 'changed' | 'deleted') => Promise<void>
-  /** didOpen前にサーバFSへ実体を置く（後からマウントされた/mnt配下等。clangd用） */
-  onDocumentOpen?: (path: string, text: string) => void
+  /** 戻り値は追加でdidChangeWatchedFiles通知するパス（compile_commands.json等） */
+  onFileChanged?: (
+    path: string,
+    type: 'created' | 'changed' | 'deleted'
+  ) => Promise<string[] | void>
+  /**
+   * didOpen前にサーバFSへ実体を置く（後からマウントされた/mnt配下等。clangd用）。
+   * Promiseを返した場合は完了後にdidOpenを送る（資産の遅延取得用）。
+   */
+  onDocumentOpen?: (
+    path: string,
+    text: string
+  ) => Promise<string[] | void> | string[] | void
   dispose(): void
+  /** bridgeが起動後に差し込む。サーバ側から再起動を要求する（clangdのDB再読込等） */
+  requestRestart?: () => void
 }
 
 export interface LspServerDefinition {
@@ -39,6 +51,8 @@ export interface LspServerDefinition {
    * import解決のファイル存在判定に載らないため）。
    */
   restartOnFileCreateDelete?: boolean
+  /** サーバへ送るテキストの変換（.inoの前処理等。行数は変えない前提） */
+  transformText?: (path: string, text: string) => string
   start(onProgress: (message: string) => void): Promise<StartedServer>
 }
 
@@ -227,7 +241,12 @@ export function isSupportedDocument(
   if (/^\/(workspace|home|mnt)(\/|$)/.test(path)) return true
   // builtinファイル内でも言語機能を使えるようにする
   // （stdio.h内からのさらなる定義ジャンプ等）。担当サーバのみ。
-  if (definition.id === 'clangd' && /^\/sysroot(\/|$)/.test(path)) return true
+  if (
+    definition.id === 'clangd' &&
+    /^\/(sysroot|arduino|libraries)(\/|$)/.test(path)
+  ) {
+    return true
+  }
   if (definition.id === 'pyright' && /^\/typeshed-fallback(\/|$)/.test(path)) {
     return true
   }
@@ -273,6 +292,8 @@ export class LspSession {
   /** サーバ起動完了・refresh要求時に発火（プロバイダ再取得用） */
   readonly onDidChangeSemanticTokens = this.semanticRefreshEmitter.event
   private openDocs = new Map<string, number>() // server uri -> version
+  /** onDocumentOpenの完了待ち（didOpen送信を遅らせる間） */
+  private pendingOpens = new Map<string, Promise<void>>()
   /** syncUnopenedFilesで疑似didOpenしたURI（エディタでは開いていない） */
   private syntheticDocs = new Set<string>()
   private restartTimer: ReturnType<typeof setTimeout> | null = null
@@ -318,6 +339,7 @@ export class LspSession {
         return
       }
       this.started = started
+      started.requestRestart = () => this.scheduleRestart()
       const client = new LspClient(started.transport)
       this.client = client
 
@@ -460,6 +482,7 @@ export class LspSession {
     this.started?.dispose()
     this.started = null
     this.openDocs.clear()
+    this.pendingOpens.clear()
     this.syntheticDocs.clear()
     if (this.restartTimer != null) {
       clearTimeout(this.restartTimer)
@@ -503,6 +526,15 @@ export class LspSession {
 
   // --- ドキュメント同期 ---
 
+  /** サーバへ送るテキスト（定義側の変換があれば適用）。 */
+  private serverText(document: vscode.TextDocument): string {
+    const text = document.getText()
+    return (
+      this.definition.transformText?.(toServerPath(document.uri.path), text) ??
+      text
+    )
+  }
+
   didOpen(document: vscode.TextDocument): void {
     if (this.client == null) return
     const uri = toServerUri(document.uri)
@@ -510,23 +542,58 @@ export class LspSession {
       // 疑似didOpen済みのファイルを実際に開いた場合は内容を同期し直す
       if (this.syntheticDocs.delete(uri)) {
         this.openDocs.set(uri, document.version)
-        this.client.notify('textDocument/didChange', {
-          textDocument: { uri, version: document.version },
-          contentChanges: [{ text: document.getText() }]
-        })
+        const sendChange = (): void => {
+          this.client?.notify('textDocument/didChange', {
+            textDocument: { uri, version: document.version },
+            contentChanges: [{ text: this.serverText(document) }]
+          })
+        }
+        const pending = this.pendingOpens.get(uri)
+        if (pending) void pending.then(sendChange)
+        else sendChange()
       }
       return
     }
     this.openDocs.set(uri, document.version)
-    this.started?.onDocumentOpen?.(toServerPath(document.uri.path), document.getText())
-    this.client.notify('textDocument/didOpen', {
-      textDocument: {
-        uri,
-        languageId: document.languageId,
-        version: document.version,
-        text: document.getText()
-      }
-    })
+    const sendOpen = (): void => {
+      if (this.client == null || !this.openDocs.has(uri)) return
+      this.client.notify('textDocument/didOpen', {
+        textDocument: {
+          uri,
+          languageId: document.languageId,
+          version: document.version,
+          text: this.serverText(document)
+        }
+      })
+    }
+    const preparing = this.started?.onDocumentOpen?.(
+      toServerPath(document.uri.path),
+      document.getText()
+    )
+    const notifyExtraWatched = (extra: string[] | void): void => {
+      if (!extra || extra.length === 0 || this.client == null) return
+      this.client.notify('workspace/didChangeWatchedFiles', {
+        changes: extra.map((path) => ({
+          uri: vscode.Uri.file(path).toString(),
+          type: 2
+        }))
+      })
+    }
+    if (preparing instanceof Promise) {
+      const pending = preparing
+        .catch(() => undefined)
+        .then((extra) => {
+          this.pendingOpens.delete(uri)
+          // compile_commands.jsonの再読込をdidOpenより先に知らせる
+          // （後だとフォールバックフラグで解析されたままになる）
+          notifyExtraWatched(extra)
+          sendOpen()
+        })
+      this.pendingOpens.set(uri, pending.then(() => undefined))
+    } else {
+      notifyExtraWatched(preparing)
+      sendOpen()
+    }
   }
 
   didChange(document: vscode.TextDocument): void {
@@ -555,10 +622,15 @@ export class LspSession {
     if (this.client == null || !this.openDocs.has(uri)) return
     if (this.openDocs.get(uri) === document.version) return
     this.openDocs.set(uri, document.version)
-    this.client.notify('textDocument/didChange', {
-      textDocument: { uri, version: document.version },
-      contentChanges: [{ text: document.getText() }]
-    })
+    const sendChange = (): void => {
+      this.client?.notify('textDocument/didChange', {
+        textDocument: { uri, version: document.version },
+        contentChanges: [{ text: this.serverText(document) }]
+      })
+    }
+    const pending = this.pendingOpens.get(uri)
+    if (pending) void pending.then(sendChange)
+    else sendChange()
   }
 
   didClose(document: vscode.TextDocument): void {
@@ -626,7 +698,9 @@ export class LspSession {
       (document) => toServerUri(document.uri) === uri
     )
     if (reallyOpen) return
-    await this.started?.onFileChanged?.(path, type).catch(() => {})
+    const extraWatched =
+      (await this.started?.onFileChanged?.(path, type).catch(() => undefined)) ??
+      []
     if (this.definition.syncUnopenedFiles) {
       // サーバ側FSへファイルを追加する手段が無いため、疑似didOpenで内容を渡す。
       // これが無いと起動後に作った同一dirの.pyがimport解決しない。
@@ -650,7 +724,12 @@ export class LspSession {
             this.openDocs.set(uri, 1)
             this.syntheticDocs.add(uri)
             this.client.notify('textDocument/didOpen', {
-              textDocument: { uri, languageId, version: 1, text }
+              textDocument: {
+                uri,
+                languageId,
+                version: 1,
+                text: this.definition.transformText?.(path, text) ?? text
+              }
             })
           }
         }
@@ -661,7 +740,11 @@ export class LspSession {
         {
           uri,
           type: type === 'created' ? 1 : type === 'changed' ? 2 : 3
-        }
+        },
+        ...extraWatched.map((extra) => ({
+          uri: vscode.Uri.file(extra).toString(),
+          type: 2
+        }))
       ]
     })
     if (
@@ -709,6 +792,7 @@ export class LspSession {
     }
     if (this.client == null) return null
     if (!this.openDocs.has(toServerUri(document.uri))) this.didOpen(document)
+    await this.pendingOpens.get(toServerUri(document.uri))?.catch(() => {})
     this.flushChange(document)
     try {
       return await this.client.request<T>(

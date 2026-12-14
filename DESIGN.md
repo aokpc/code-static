@@ -627,3 +627,32 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   無効化+リロードでアイコン消滅・再有効化+リロードで復帰を確認。
   実フォルダピッカーはヘッドレスで開けないため未検証。
   pageerrorは既知のterminal parent問題のみ。
+
+## Arduino向けclangd【2026-12-14】
+
+- .inoをC++言語として登録（arduino拡張とclangd拡張の両方に宣言し、
+  どちらが無効でもハイライトが効く）。clangdの対象拡張子に.inoを追加。
+- 判定: .inoは常にArduino向け。.cpp/.h等はArduino系ヘッダ
+  （Arduino/Wire/SPI/Servo等）のinclude、または同じフォルダに.inoが
+  ある場合にArduino向け。それ以外は従来どおりwasm32-wasip1フラグ。
+- ヘッダ供給: コンパイル用資産（@horang-corp/avr-gcc-wasm同梱の
+  Arduino core / avr-libc / Wire / SPI / Servo等）を、Arduinoファイルが
+  あるときだけ遅延取得してclangd FSへ投入する（配置はコンパイル時と
+  同じ /arduino/...、/libraries/...、/sysroot/avr|gcc/...）。
+  定義ジャンプ先はbuiltinファイル供給（builtin-files.ts）で同じパスから
+  読み取り専用に開ける。資産選択ロジックはsrc/arduino-assets.tsに共有化。
+- フラグ: compile_commands.jsonをファイルごとに生成し、Arduino向けには
+  --target=avr -mmcu=atmega328p とコンパイル時と同一の定義
+  （F_CPU=16000000L、ARDUINO=10819、ARDUINO_AVR_UNO、ARDUINO_ARCH_AVR、
+  __AVR_ATmega328P__等）・includeパス・-std=gnu++11を渡す。
+  .inoには -x c++ と -include Arduino.h（自動include相当）。
+- 前処理: プロトタイプ生成はbridgeのtransformTextで行数を変えずに
+  適用する（include群直後の行へ同一行で挿入。その行だけ列位置がずれる）。
+- 起動後に新規Arduinoファイルが現れた場合、clangd（wasm FS）が
+  compile_commands.jsonの変更を拾えないため、DB再生成に加えて
+  clangdを自動再起動する（StartedServer.requestRestart）。
+- 検証: ヘッドレスChrome（clangd/Arduino資産は同バージョンを
+  ローカル差し替え）で、Blink.ino（Wire/Serial/補助関数前方参照）の
+  診断エラーなし、digitalWrite補完、Serialホバー、Arduino.hへの
+  定義ジャンプと表示、通常main.cの診断・printf補完の回帰を確認。
+  実CDN取得は未検証。

@@ -9,8 +9,12 @@
 // プリコンパイル済み資産（Arduino AVR core、LGPL-2.1+）を使う。
 // 資産はSWのツールチェーンキャッシュ対象（初回のみダウンロード）。
 
-const CDN_BASE =
-  'https://cdn.jsdelivr.net/npm/@horang-corp/avr-gcc-wasm@0.2.0/'
+import {
+  ARDUINO_CDN_BASE as CDN_BASE,
+  fetchArduinoManifest,
+  selectArduinoHeaders,
+  type ArduinoManifest as Manifest
+} from '../arduino-assets'
 
 export interface ArduinoCompileRequest {
   type: 'compile'
@@ -49,69 +53,6 @@ async function fetchBytes(path: string): Promise<Uint8Array> {
   const res = await fetch(new URL(path, CDN_BASE))
   if (!res.ok) throw new Error(`資産取得失敗 ${path}: HTTP ${res.status}`)
   return new Uint8Array(await res.arrayBuffer())
-}
-
-interface Manifest {
-  headerFiles: string[]
-  objectGroups: Record<string, string[]>
-  libs: string[]
-}
-
-let manifestPromise: Promise<Manifest> | null = null
-function getManifest(): Promise<Manifest> {
-  manifestPromise ??= fetch(new URL('assets/manifest.json', CDN_BASE)).then(
-    async (res) => {
-      if (!res.ok) throw new Error(`manifest取得失敗: HTTP ${res.status}`)
-      return (await res.json()) as Manifest
-    }
-  )
-  return manifestPromise
-}
-
-/**
- * 取得するヘッダを絞る。全504ファイル約30MBの大半は他MCU用io*.hと
- * Adafruitフォント等で、ATmega328Pの通常スケッチには不要。
- * 対応ライブラリをincludeしている場合だけその分を追加する。
- */
-function selectHeaders(manifest: Manifest, includes: string[]): string[] {
-  const wantLib = (name: string): boolean =>
-    includes.some((inc) => inc.toLowerCase().includes(name))
-  return manifest.headerFiles.filter((path) => {
-    if (path.startsWith('/arduino/')) return true
-    if (path.startsWith('/sysroot/gcc/')) return true
-    if (path.startsWith('/sysroot/avr/include/avr/io')) {
-      // io.h と iom328p.h のみ（他MCU用は不要）
-      return path.endsWith('/io.h') || path.endsWith('/iom328p.h')
-    }
-    if (path.startsWith('/sysroot/')) return true
-    if (path.startsWith('/libraries/Servo/')) return true
-    if (path.startsWith('/libraries/Adafruit_GFX_Library/Fonts/')) {
-      return includes.some((inc) => inc.includes('Fonts/'))
-    }
-    if (path.startsWith('/libraries/Adafruit_GFX_Library/')) {
-      return wantLib('adafruit_gfx') || wantLib('adafruit_ssd1306')
-    }
-    if (path.startsWith('/libraries/Adafruit_SSD1306/')) {
-      return wantLib('adafruit_ssd1306')
-    }
-    if (path.startsWith('/libraries/Adafruit_BusIO/')) {
-      return (
-        wantLib('adafruit') || wantLib('dht') || wantLib('vl53l0x')
-      )
-    }
-    if (path.startsWith('/libraries/Adafruit_Unified_Sensor/')) {
-      return wantLib('adafruit') || wantLib('dht')
-    }
-    if (path.startsWith('/libraries/Adafruit_BMP085_Library/')) {
-      return wantLib('adafruit_bmp085')
-    }
-    if (path.startsWith('/libraries/DHT_sensor_library/')) {
-      return wantLib('dht')
-    }
-    if (path.startsWith('/libraries/VL53L0X/')) return wantLib('vl53l0x')
-    if (path.startsWith('/libraries/Firmata/')) return wantLib('firmata')
-    return false
-  })
 }
 
 function selectObjects(manifest: Manifest, includes: string[]): string[] {
@@ -328,8 +269,8 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       message:
         'avr-gcc（wasm）とArduino coreをロード中…（初回のみダウンロード）'
     })
-    const manifest = await getManifest()
-    const headers = selectHeaders(manifest, req.includes)
+    const manifest = await fetchArduinoManifest()
+    const headers = selectArduinoHeaders(manifest, req.includes)
     const headerData = await Promise.all(
       headers.map(async (path) => ({
         path,
