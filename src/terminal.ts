@@ -78,6 +78,31 @@ export function disposeAllShellSessions(): void {
   for (const session of [...activeSessions]) session.dispose()
 }
 
+/**
+ * 共有ターミナル（共同編集）用の出力タップと入力注入。
+ * 出力タップは全シェルセッションの書き込みを受ける（ANSI含む生データ）。
+ * 入力注入は最も最近に作られたセッションへ届ける。
+ */
+let outputTap: ((data: string) => void) | null = null
+const liveSessions: ShellSession[] = []
+
+export function setTerminalOutputTap(
+  tap: ((data: string) => void) | null
+): void {
+  outputTap = tap
+}
+
+export function injectTerminalInput(data: string): boolean {
+  const target = liveSessions[liveSessions.length - 1]
+  if (target == null) return false
+  target.input(data)
+  return true
+}
+
+export function hasLiveShellSession(): boolean {
+  return liveSessions.length > 0
+}
+
 /** 行編集つきのシェルセッション。疑似ターミナルとTerminalBackendで共有する。 */
 class ShellSession {
   private shell = new Shell(shellFileSystem, dispatchExternalCommand)
@@ -104,8 +129,14 @@ class ShellSession {
   /** type-aheadで先行入力された次のコマンド行 */
   private pendingCommands: string[] = []
 
-  constructor(private write: (data: string) => void) {
+  constructor(private writeRaw: (data: string) => void) {
     activeSessions.add(this)
+    liveSessions.push(this)
+  }
+
+  private write(data: string): void {
+    this.writeRaw(data)
+    outputTap?.(data)
   }
 
   start(): void {
@@ -165,6 +196,8 @@ class ShellSession {
   /** 拡張無効化時の後始末: 実行中プロセスを割り込み、入力待ちを解放する。 */
   dispose(): void {
     activeSessions.delete(this)
+    const index = liveSessions.indexOf(this)
+    if (index >= 0) liveSessions.splice(index, 1)
     this.process?.interrupt()
     if (this.pendingReadLine != null) {
       const pending = this.pendingReadLine

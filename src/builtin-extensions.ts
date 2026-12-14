@@ -846,6 +846,18 @@ const collabExtension: BuiltinExtension = {
         {
           command: 'browser-ide.collab.sendRange',
           title: 'Browser IDE: 共同編集チャットへ選択範囲を送る'
+        },
+        {
+          command: 'browser-ide.collab.shareTerminal',
+          title: 'Browser IDE: 共同編集でターミナルを共有'
+        },
+        {
+          command: 'browser-ide.collab.stopShareTerminal',
+          title: 'Browser IDE: 共同編集のターミナル共有を停止'
+        },
+        {
+          command: 'browser-ide.collab.openSharedTerminal',
+          title: 'Browser IDE: 共同編集の共有ターミナルを開く'
         }
       ],
       viewsContainers: {
@@ -936,6 +948,19 @@ const collabExtension: BuiltinExtension = {
       ),
       api.commands.registerCommand('browser-ide.collab.sendRange', async () =>
         (await load()).sendRangeToChatCommand()
+      ),
+      api.commands.registerCommand(
+        'browser-ide.collab.shareTerminal',
+        async (options?: { allowInput?: boolean }) =>
+          (await load()).shareTerminalCommand(options)
+      ),
+      api.commands.registerCommand(
+        'browser-ide.collab.stopShareTerminal',
+        async () => (await load()).stopShareTerminalCommand()
+      ),
+      api.commands.registerCommand(
+        'browser-ide.collab.openSharedTerminal',
+        async () => (await load()).openSharedTerminalCommand()
       ),
       {
         dispose: () => {

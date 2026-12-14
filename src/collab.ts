@@ -17,6 +17,11 @@ import type {
   Text as YText
 } from 'yjs'
 import { deletePath, onVfsChange, writeBytes, zenfsPromises } from './vfs'
+import {
+  hasLiveShellSession,
+  injectTerminalInput,
+  setTerminalOutputTap
+} from './terminal'
 
 const SHARE_ROOT = '/workspace'
 const MAX_TEXT_BYTES = 512 * 1024
@@ -75,6 +80,19 @@ interface Session {
   files: YMap<YText>
   binary: YMap<string>
   chat: YArray<ChatMessage>
+  /** 共有ターミナル出力（ANSI含む）。上限で先頭から切り捨てる */
+  terminalText: YText
+  /** 共有ターミナル状態 {host, allowInput, active} */
+  terminalMeta: YMap<unknown>
+  /** 参加者からの入力（入力許可時のみホストが注入する） */
+  terminalInput: YArray<{ from: string; data: string }>
+  /** 自分が共有ターミナルのホストか */
+  terminalHost: boolean
+  terminalBuffer: string
+  terminalTimer: ReturnType<typeof setTimeout> | null
+  terminalView: vscode.Terminal | null
+  terminalViewWrite: vscode.EventEmitter<string> | null
+  terminalViewShown: number
   disposables: vscode.Disposable[]
   applyingRemote: boolean
   knownPaths: Set<string>
@@ -832,6 +850,15 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
     files: doc.getMap('files'),
     binary: doc.getMap('binary'),
     chat: doc.getArray('chat'),
+    terminalText: doc.getText('terminal'),
+    terminalMeta: doc.getMap('terminalMeta'),
+    terminalInput: doc.getArray('terminalInput'),
+    terminalHost: false,
+    terminalBuffer: '',
+    terminalTimer: null,
+    terminalView: null,
+    terminalViewWrite: null,
+    terminalViewShown: 0,
     disposables: [],
     applyingRemote: false,
     knownPaths: new Set(),
@@ -860,6 +887,7 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
   })
   s.files.observe(() => syncKnownPaths(s))
   s.binary.observe(() => syncKnownPaths(s))
+  observeSharedTerminal(s)
   s.chat.observe((event) => {
     renderPanel(s)
     // パネルを閉じている間は新着を通知し、未読として数える（自分の送信は除く）
@@ -979,9 +1007,224 @@ export async function copyInviteLink(): Promise<void> {
   void vscode.window.showInformationMessage('招待リンクをコピーしました')
 }
 
+/** 共有ターミナルのスクロールバック上限（文字数）。超えたら先頭を切り捨てる。 */
+const MAX_TERMINAL_CHARS = 200_000
+
+function flushTerminalBuffer(s: Session): void {
+  s.terminalTimer = null
+  if (s.terminalBuffer === '' || session !== s) return
+  const data = s.terminalBuffer
+  s.terminalBuffer = ''
+  s.doc.transact(() => {
+    s.terminalText.insert(s.terminalText.length, data)
+    const overflow = s.terminalText.length - MAX_TERMINAL_CHARS
+    if (overflow > 0) s.terminalText.delete(0, overflow)
+  })
+}
+
+/**
+ * 共有ターミナルを開始する（ホスト側）。
+ * 自分のシェル出力をYjs経由で全参加者へ配信する。入力は既定で
+ * ホストのみ。開始時に参加者入力を許可するか選べる。
+ */
+export async function shareTerminalCommand(options?: {
+  allowInput?: boolean
+}): Promise<void> {
+  const s = session
+  if (s == null) {
+    void vscode.window.showWarningMessage(
+      '共同編集を開始していません。先に共同編集を開始してください'
+    )
+    return
+  }
+  if (s.terminalHost) {
+    void vscode.window.showInformationMessage('既にターミナルを共有中です')
+    return
+  }
+  if (!hasLiveShellSession()) {
+    void vscode.window.showWarningMessage(
+      'シェルターミナルが開いていません。ターミナルを開いてから共有してください'
+    )
+    return
+  }
+  const choice =
+    options?.allowInput != null
+      ? { allowInput: options.allowInput }
+      : await vscode.window.showQuickPick(
+          [
+            {
+              label: '閲覧のみ（推奨）',
+              description: '参加者は出力を見るだけ。入力はホストのみ',
+              allowInput: false
+            },
+            {
+              label: '参加者の入力も許可',
+              description:
+                '相手が自分のワークスペースでコマンドを実行できるようになる',
+              allowInput: true
+            }
+          ],
+          { title: '共有ターミナル: 参加者の入力権限' }
+        )
+  if (choice == null) return
+  s.terminalHost = true
+  s.doc.transact(() => {
+    if (s.terminalText.length > 0) {
+      s.terminalText.delete(0, s.terminalText.length)
+    }
+    if (s.terminalInput.length > 0) {
+      s.terminalInput.delete(0, s.terminalInput.length)
+    }
+    s.terminalMeta.set('host', s.name)
+    s.terminalMeta.set('allowInput', choice.allowInput)
+    s.terminalMeta.set('active', true)
+  })
+  setTerminalOutputTap((data) => {
+    if (session !== s || !s.terminalHost) return
+    s.terminalBuffer += data
+    // 巨大出力で同期が詰まらないよう100ms単位でまとめて送る
+    if (s.terminalTimer == null) {
+      s.terminalTimer = setTimeout(() => flushTerminalBuffer(s), 100)
+    }
+    if (s.terminalBuffer.length > 64 * 1024) flushTerminalBuffer(s)
+  })
+  notifyView()
+  void vscode.window.showInformationMessage(
+    `ターミナル共有を開始しました（${choice.allowInput ? '参加者入力可' : '閲覧のみ'}）。出力は全参加者に見えます`
+  )
+}
+
+export function stopShareTerminalCommand(): void {
+  const s = session
+  if (s == null || !s.terminalHost) {
+    void vscode.window.showWarningMessage('ターミナルを共有していません')
+    return
+  }
+  stopTerminalSharing(s)
+  void vscode.window.showInformationMessage('ターミナル共有を停止しました')
+}
+
+function stopTerminalSharing(s: Session): void {
+  if (!s.terminalHost) return
+  s.terminalHost = false
+  setTerminalOutputTap(null)
+  if (s.terminalTimer != null) {
+    clearTimeout(s.terminalTimer)
+    s.terminalTimer = null
+  }
+  flushTerminalBuffer(s)
+  s.terminalMeta.set('active', false)
+  notifyView()
+}
+
+/** 参加者側: 共有ターミナルを疑似ターミナルとして開く（ANSI保持）。 */
+export function openSharedTerminalCommand(): void {
+  const s = session
+  if (s == null) {
+    void vscode.window.showWarningMessage(
+      '共同編集を開始していません。先に共同編集を開始してください'
+    )
+    return
+  }
+  if (s.terminalMeta.get('active') !== true) {
+    void vscode.window.showWarningMessage(
+      '共有中のターミナルがありません。ホストが「ターミナルを共有」を開始すると見られます'
+    )
+    return
+  }
+  if (s.terminalView != null) {
+    s.terminalView.show()
+    return
+  }
+  const writeEmitter = new vscode.EventEmitter<string>()
+  const host = String(s.terminalMeta.get('host') ?? '')
+  const allowInput = s.terminalMeta.get('allowInput') === true
+  const pty: vscode.Pseudoterminal = {
+    onDidWrite: writeEmitter.event,
+    open: () => {
+      const text = s.terminalText.toString()
+      s.terminalViewShown = text.length
+      writeEmitter.fire(
+        `\x1b[36m— 共有ターミナル（ホスト: ${host}、${allowInput ? '入力可' : '閲覧のみ'}）—\x1b[0m\r\n`
+      )
+      if (text !== '') writeEmitter.fire(text)
+    },
+    close: () => {
+      s.terminalView = null
+      s.terminalViewWrite = null
+      writeEmitter.dispose()
+    },
+    handleInput: (data: string) => {
+      if (!allowInput || s.terminalHost) return
+      s.terminalInput.push([{ from: s.name, data }])
+    }
+  }
+  s.terminalViewWrite = writeEmitter
+  s.terminalView = vscode.window.createTerminal({
+    name: `共有ターミナル（${host}）`,
+    pty
+  })
+  s.terminalView.show()
+}
+
+function observeSharedTerminal(s: Session): void {
+  s.terminalText.observe(() => {
+    if (s.terminalViewWrite == null) return
+    const text = s.terminalText.toString()
+    if (text.length >= s.terminalViewShown) {
+      const suffix = text.slice(s.terminalViewShown)
+      if (suffix !== '') s.terminalViewWrite.fire(suffix)
+    } else {
+      // 先頭切り捨て等で縮んだ場合は画面を描き直す
+      s.terminalViewWrite.fire('\x1b[2J\x1b[H' + text)
+    }
+    s.terminalViewShown = text.length
+  })
+  s.terminalMeta.observe(() => {
+    notifyView()
+    if (
+      s.terminalMeta.get('active') === true &&
+      !s.terminalHost &&
+      s.terminalView == null
+    ) {
+      void vscode.window
+        .showInformationMessage(
+          `${String(s.terminalMeta.get('host') ?? '')} がターミナル共有を開始しました`,
+          '共有ターミナルを開く'
+        )
+        .then((action) => {
+          if (action === '共有ターミナルを開く') openSharedTerminalCommand()
+        })
+    }
+  })
+  // ホスト側: 参加者入力を自分のシェルへ注入する
+  s.terminalInput.observe((event) => {
+    if (!s.terminalHost) return
+    if (s.terminalMeta.get('allowInput') !== true) return
+    for (const change of event.changes.added) {
+      for (const item of change.content.getContent() as {
+        from: string
+        data: string
+      }[]) {
+        if (item.from !== s.name) injectTerminalInput(item.data)
+      }
+    }
+    // 処理済み入力は溜めない
+    if (s.terminalInput.length > 0) {
+      setTimeout(() => {
+        if (s.terminalInput.length > 0) {
+          s.terminalInput.delete(0, s.terminalInput.length)
+        }
+      }, 1000)
+    }
+  })
+}
+
 export function stopCollab(): void {
   const s = session
   if (s == null) return
+  stopTerminalSharing(s)
+  s.terminalView?.dispose()
   session = null
   notifyView()
   for (const disposable of s.disposables) disposable.dispose()
@@ -1111,6 +1354,37 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
           icon: 'debug-stop',
           command: 'browser-ide.collab.stop'
         },
+        ...(s.terminalHost
+          ? [
+              {
+                label: 'ターミナル共有を停止',
+                description:
+                  s.terminalMeta.get('allowInput') === true
+                    ? '参加者入力可で共有中'
+                    : '閲覧のみで共有中',
+                icon: 'terminal',
+                command: 'browser-ide.collab.stopShareTerminal'
+              }
+            ]
+          : s.terminalMeta.get('active') === true
+            ? [
+                {
+                  label: '共有ターミナルを開く',
+                  description: `ホスト: ${String(s.terminalMeta.get('host') ?? '')}`,
+                  icon: 'terminal',
+                  command: 'browser-ide.collab.openSharedTerminal'
+                }
+              ]
+            : [
+                {
+                  label: 'ターミナルを共有',
+                  description: '自分のシェル出力を全参加者へ',
+                  tooltip:
+                    'ターミナル出力が全参加者に見えます。入力を許可すると相手が自分のワークスペースでコマンドを実行できます',
+                  icon: 'terminal',
+                  command: 'browser-ide.collab.shareTerminal'
+                }
+              ]),
         {
           label: `参加者（${people.length}人）`,
           icon: 'organization',
