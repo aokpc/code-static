@@ -829,8 +829,43 @@ const collabExtension: BuiltinExtension = {
           command: 'browser-ide.collab.copyInvite',
           title: 'Browser IDE: 共同編集の招待リンクをコピー'
         },
-        { command: 'browser-ide.collab.menu', title: 'Browser IDE: 共同編集メニュー' }
+        { command: 'browser-ide.collab.menu', title: 'Browser IDE: 共同編集メニュー' },
+        {
+          command: 'browser-ide.collab.refreshView',
+          title: 'Browser IDE: 共同編集ビューを更新',
+          icon: '$(refresh)'
+        },
+        {
+          command: 'browser-ide.collab.setName',
+          title: 'Browser IDE: 共同編集の表示名を設定'
+        }
       ],
+      viewsContainers: {
+        activitybar: [
+          {
+            id: 'browser-ide-collab',
+            title: '共同編集',
+            icon: '$(broadcast)'
+          }
+        ]
+      },
+      views: {
+        'browser-ide-collab': [
+          {
+            id: 'browser-ide.collabView',
+            name: '共同編集（Yjs）'
+          }
+        ]
+      },
+      menus: {
+        'view/title': [
+          {
+            command: 'browser-ide.collab.refreshView',
+            when: 'view == browser-ide.collabView',
+            group: 'navigation'
+          }
+        ]
+      },
       configuration: {
         title: 'Browser IDE 共同編集',
         properties: {
@@ -854,6 +889,11 @@ const collabExtension: BuiltinExtension = {
     // yjs / y-webrtcは開始時に遅延ロードする
     const load = () => import('./collab')
     void load().then((collab) => collab.checkInviteHash())
+    // アクティビティバーの共同編集ビュー（無効化時はdisposeで消える）
+    const viewDisposables: vscode.Disposable[] = []
+    void load().then((collab) =>
+      viewDisposables.push(...collab.registerCollabView(api))
+    )
     return [
       api.commands.registerCommand(
         'browser-ide.collab.start',
@@ -878,6 +918,7 @@ const collabExtension: BuiltinExtension = {
       ),
       {
         dispose: () => {
+          for (const disposable of viewDisposables) disposable.dispose()
           void load().then((collab) => collab.stopCollab())
         }
       }

@@ -119,7 +119,14 @@ xterm.js + 自作シェル。プロセスは存在しないので
   読み書きできるため秘密情報の共有は禁止（README明記）。
   VM内はUDP遮断でICEが成立せず、実WebRTC接続は未検証
   （同一ブラウザ2タブのBroadcastChannel経由で編集・チャット・
-  参加者表示・停止を検証）
+  参加者表示・停止を検証）。
+  アクティビティバーに共同編集ビューを追加（Arduinoビューと同じ方式:
+  viewsContainers＋TreeDataProvider、無効化時は次回登録でアイコン除去）。
+  状態（未接続/接続中ルーム名・人数）、開始/参加、停止、招待リンクコピー、
+  チャット（パネルを閉じている間の未読件数を表示、開くとクリア）、
+  参加者一覧、表示名設定（browser-ide.collab.setName→設定
+  browser-ide.collab.name）への導線。既存コマンドID・設定キーは不変
+  （新規はrefreshView/setNameのみ）。検証は2タブ代替で6/6 PASS
 - python / python3 … Pyodide Worker。スクリプト実行とREPL。
   Ctrl+Cは割り込みバッファ + 猶予後Worker再生成（Phase 3）
 - git … isomorphic-git（下記）

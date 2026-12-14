@@ -74,12 +74,21 @@ interface Session {
   statusBar: vscode.StatusBarItem
   panel: vscode.WebviewPanel | null
   peers: number
+  /** チャットパネルを閉じている間の未読件数 */
+  unread: number
 }
 
 let session: Session | null = null
 
 export function collabActive(): boolean {
   return session != null
+}
+
+/** アクティビティバーの共同編集ビューへ状態変化を知らせるコールバック。 */
+let viewRefresh: (() => void) | null = null
+
+function notifyView(): void {
+  viewRefresh?.()
 }
 
 function escapeHtml(text: string): string {
@@ -362,6 +371,8 @@ export function openChatPanel(): void {
     )
     return
   }
+  s.unread = 0
+  notifyView()
   if (s.panel != null) {
     s.panel.reveal()
     return
@@ -506,34 +517,40 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
     decorations: new Map(),
     statusBar,
     panel: null,
-    peers: 0
+    peers: 0,
+    unread: 0
   }
   session = s
   provider.awareness.setLocalStateField('user', { name: displayName, color })
   updateStatusBar(s)
+  notifyView()
 
   provider.on('peers', ({ webrtcPeers, bcPeers }) => {
     s.peers = webrtcPeers.length + bcPeers.length
     updateStatusBar(s)
     renderPanel(s)
+    notifyView()
   })
   provider.awareness.on('change', () => {
     updateDecorations(s)
     renderPanel(s)
+    notifyView()
   })
   s.files.observe(() => syncKnownPaths(s))
   s.binary.observe(() => syncKnownPaths(s))
   s.chat.observe((event) => {
     renderPanel(s)
-    // パネルを閉じている間は新着を通知する（自分の送信は除く）
+    // パネルを閉じている間は新着を通知し、未読として数える（自分の送信は除く）
     if (s.panel == null && event.changes.added.size > 0) {
       const last = s.chat.get(s.chat.length - 1)
       if (last != null && last.name !== s.name) {
+        s.unread += event.changes.added.size
         void vscode.window.showInformationMessage(
           `共同編集チャット ${last.name}: ${last.text}`
         )
       }
     }
+    notifyView()
   })
 
   // ローカルのファイル変更を共有へ反映（デバウンス）
@@ -644,6 +661,7 @@ export function stopCollab(): void {
   const s = session
   if (s == null) return
   session = null
+  notifyView()
   for (const disposable of s.disposables) disposable.dispose()
   for (const unobserve of s.textObservers.values()) unobserve()
   for (const decoration of s.decorations.values()) decoration.dispose()
@@ -689,4 +707,158 @@ export function checkInviteHash(): void {
         void startCollab({ room, password })
       }
     })
+}
+
+// ---- アクティビティバーの共同編集ビュー ----
+
+interface CollabTreeItem {
+  label: string
+  description?: string
+  tooltip?: string
+  icon: string
+  command?: string
+}
+
+class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
+  private readonly emitter = new vscode.EventEmitter<
+    CollabTreeItem | undefined
+  >()
+  readonly onDidChangeTreeData = this.emitter.event
+
+  refresh(): void {
+    this.emitter.fire(undefined)
+  }
+
+  getTreeItem(item: CollabTreeItem): vscode.TreeItem {
+    const treeItem = new vscode.TreeItem(item.label)
+    treeItem.description = item.description
+    treeItem.tooltip = item.tooltip ?? item.label
+    treeItem.iconPath = new vscode.ThemeIcon(item.icon)
+    if (item.command) {
+      treeItem.command = { command: item.command, title: item.label }
+    }
+    return treeItem
+  }
+
+  getChildren(): CollabTreeItem[] {
+    const s = session
+    const configuredName = vscode.workspace
+      .getConfiguration('browser-ide.collab')
+      .get<string>('name', '')
+    const items: CollabTreeItem[] = []
+    if (s == null) {
+      items.push(
+        {
+          label: '状態',
+          description: '未接続',
+          tooltip: '共同編集は開始していません',
+          icon: 'circle-slash',
+          command: 'browser-ide.collab.start'
+        },
+        {
+          label: '共有を開始 / 参加',
+          description: 'ルーム名・パスワード入力',
+          icon: 'broadcast',
+          command: 'browser-ide.collab.start'
+        }
+      )
+    } else {
+      const people = participants(s)
+      items.push(
+        {
+          label: '状態',
+          description: `接続中: ${s.room}（${people.length}人）`,
+          tooltip:
+            'ルーム名を知る者は誰でも読み書きできます。秘密情報を含むフォルダを共有しないでください',
+          icon: 'broadcast',
+          command: 'browser-ide.collab.menu'
+        },
+        {
+          label: '招待リンクをコピー',
+          icon: 'link',
+          command: 'browser-ide.collab.copyInvite'
+        },
+        {
+          label: 'チャットを開く',
+          description: s.unread > 0 ? `未読 ${s.unread}件` : undefined,
+          icon: 'comment-discussion',
+          command: 'browser-ide.collab.chat'
+        },
+        {
+          label: '共同編集を停止',
+          icon: 'debug-stop',
+          command: 'browser-ide.collab.stop'
+        },
+        {
+          label: `参加者（${people.length}人）`,
+          icon: 'organization',
+          command: 'browser-ide.collab.refreshView'
+        }
+      )
+      for (const person of people) {
+        items.push({
+          label: person.name + (person.self ? '（自分）' : ''),
+          icon: 'account',
+          command: 'browser-ide.collab.refreshView'
+        })
+      }
+    }
+    items.push({
+      label: '表示名',
+      description:
+        s != null
+          ? s.name
+          : configuredName.trim() !== ''
+            ? configuredName
+            : '未設定（guest-xxxx）',
+      tooltip:
+        'クリックして表示名を変更（設定 browser-ide.collab.name。接続中の変更は次回開始時に反映）',
+      icon: 'edit',
+      command: 'browser-ide.collab.setName'
+    })
+    return items
+  }
+}
+
+/** 表示名を設定する（設定 browser-ide.collab.name へ保存）。 */
+export async function collabSetNameCommand(): Promise<void> {
+  const config = vscode.workspace.getConfiguration('browser-ide.collab')
+  const current = config.get<string>('name', '')
+  const name = await vscode.window.showInputBox({
+    prompt: '共同編集での表示名（空欄ならguest-xxxx）',
+    value: current
+  })
+  if (name == null) return
+  await config.update('name', name.trim(), vscode.ConfigurationTarget.Global)
+  notifyView()
+  void vscode.window.showInformationMessage(
+    session != null
+      ? '表示名を保存しました（次回の共同編集開始時に反映されます）'
+      : '表示名を保存しました'
+  )
+}
+
+/** 共同編集ビューを登録する。拡張無効化時はdisposeでビューごと消える。 */
+export function registerCollabView(api: typeof vscode): vscode.Disposable[] {
+  const provider = new CollabViewProvider()
+  viewRefresh = () => provider.refresh()
+  return [
+    api.window.registerTreeDataProvider('browser-ide.collabView', provider),
+    api.commands.registerCommand('browser-ide.collab.refreshView', () =>
+      provider.refresh()
+    ),
+    api.commands.registerCommand('browser-ide.collab.setName', () =>
+      collabSetNameCommand()
+    ),
+    api.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('browser-ide.collab')) {
+        provider.refresh()
+      }
+    }),
+    {
+      dispose: () => {
+        if (viewRefresh != null) viewRefresh = null
+      }
+    }
+  ]
 }
