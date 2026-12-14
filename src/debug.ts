@@ -521,6 +521,16 @@ async function collectDebugInfo(
     push(`Storage: 取得失敗 ${String(e)}`)
   }
 
+  // Gitトークン（有無のみ。値は出さない）
+  try {
+    const { gitTokenConfigured } = await import('./git')
+    push(
+      `Git HTTPSトークン: ${(await gitTokenConfigured()) ? '設定済み' : '未設定'}`
+    )
+  } catch {
+    push('Git HTTPSトークン: 取得失敗')
+  }
+
   // 拡張機能
   push('')
   push('[拡張機能]')

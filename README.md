@@ -259,9 +259,17 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     user.name / user.email
   - リモート: clone / fetch / pull / push は公共CORSプロキシ
     https://cors.isomorphic-git.org 経由。認証PATは入力ボックスで受け取り、
-    セッション内メモリのみに保持して永続保存しない
+    既定ではセッション内メモリのみに保持する
     （GITHUB_TOKEN / GIT_TOKEN 環境変数でも可）。
-    公共プロキシを経由する点に留意すること
+    コマンド「Browser IDE: Git HTTPSトークンを設定」で明示設定すると
+    ブラウザ内IndexedDB（ワークスペース外）に永続保存され、
+    clone/fetch/pull/pushで自動使用される。認証成功時にも保存するか
+    確認する。削除は「Browser IDE: Git HTTPSトークンを削除」。
+    ワークスペースのファイル・.git/config・settings.jsonには書かず、
+    ログ・デバッグ情報にも値は出さない（有無のみ）。
+    **保存したトークンはブラウザ内に平文相当で残るため、共有端末では
+    使わず、権限は最小限（Contents read/write等）にすること。**
+    公共プロキシを経由する点にも留意すること
   - SCMビュー: ステージ済み / 変更 / 未追跡のグループ表示、A/M/D/Uバッジ、
     コミットボックス（Ctrl+Enter）、ファイルクリックでdiff、
     ステージ / アンステージ / すべてステージ、ブランチ表示・切替（ステータスバー）。

@@ -28,7 +28,12 @@ import {
   reopenFolderCommand,
   unmountFolderCommand
 } from './folder'
-import { clearSessionTokens, runGitCommand } from './git'
+import {
+  clearSessionTokens,
+  deleteGitTokenCommand,
+  runGitCommand,
+  setGitTokenCommand
+} from './git'
 import { clangdDefinition, pyrightDefinition, registerLspServer } from './lsp'
 import { registerPreviewServer } from './preview-server'
 import { registerPreviewUi } from './preview-ui'
@@ -620,7 +625,15 @@ const gitExtension: BuiltinExtension = {
           command: 'browser-ide.git.checkoutBranch',
           title: 'Git: ブランチを切り替える'
         },
-        { command: 'browser-ide.git.openDiff', title: 'Git: 差分を開く' }
+        { command: 'browser-ide.git.openDiff', title: 'Git: 差分を開く' },
+        {
+          command: 'browser-ide.git.setToken',
+          title: 'Browser IDE: Git HTTPSトークンを設定'
+        },
+        {
+          command: 'browser-ide.git.deleteToken',
+          title: 'Browser IDE: Git HTTPSトークンを削除'
+        }
       ],
       menus: {
         'scm/resourceState/context': [
@@ -657,6 +670,12 @@ const gitExtension: BuiltinExtension = {
       helpLines: ['  git <command>        git（git --help で詳細）'],
       handler: (ctx) => runGitCommand(ctx)
     }),
+    api.commands.registerCommand('browser-ide.git.setToken', () =>
+      setGitTokenCommand()
+    ),
+    api.commands.registerCommand('browser-ide.git.deleteToken', () =>
+      deleteGitTokenCommand()
+    ),
     { dispose: clearSessionTokens }
   ]
 }

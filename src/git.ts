@@ -6,7 +6,8 @@
 //
 // ローカル操作は静的ページ内で完結する。clone/fetch/pull/push は
 // 公共CORSプロキシ（cors.isomorphic-git.org）経由。
-// PATはセッション内メモリのみに保持し、永続保存しない。
+// PATは既定でセッション内メモリのみ。コマンドで明示設定した場合だけ
+// ブラウザ内IndexedDB（ワークスペース外）に永続保存する。
 import * as vscode from 'vscode'
 import type { ExternalContext } from './shell'
 import { REAL_WORKSPACE_DIR, WORKSPACE_DIR, notifyChange, zenfsFs, zenfsPromises } from './vfs'
@@ -343,20 +344,129 @@ async function notifyTreeDiff(root: string, before: Set<string>): Promise<void> 
   notifyGitChange(root)
 }
 
-// --- 認証（PATはセッション内メモリのみ） ---
+// --- 認証 ---
+// PATは既定でセッション内メモリのみ。コマンド
+// 「Browser IDE: Git HTTPSトークンを設定」で明示設定した場合だけ、
+// ブラウザ内IndexedDB（browser-ide-secrets）に永続保存する。
+// ワークスペースのファイル・.git/config・settings.jsonには書かない
+// （共同編集・プレビュー・git pushで漏れないため）。
+// トークン値はログ・デバッグ情報へ一切出さない。
 const sessionTokens = new Map<string, string>()
+const TOKEN_DB = 'browser-ide-secrets'
+const TOKEN_STORE = 'kv'
+const TOKEN_KEY = 'git-https-token'
+
+function openTokenDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(TOKEN_DB, 1)
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(TOKEN_STORE)
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function tokenDbGet(): Promise<string | null> {
+  try {
+    const db = await openTokenDb()
+    return await new Promise((resolve, reject) => {
+      const request = db
+        .transaction(TOKEN_STORE, 'readonly')
+        .objectStore(TOKEN_STORE)
+        .get(TOKEN_KEY)
+      request.onsuccess = () =>
+        resolve(typeof request.result === 'string' ? request.result : null)
+      request.onerror = () => reject(request.error)
+    })
+  } catch {
+    return null
+  }
+}
+
+async function tokenDbSet(token: string | null): Promise<void> {
+  const db = await openTokenDb()
+  await new Promise<void>((resolve, reject) => {
+    const store = db
+      .transaction(TOKEN_STORE, 'readwrite')
+      .objectStore(TOKEN_STORE)
+    const request =
+      token == null ? store.delete(TOKEN_KEY) : store.put(token, TOKEN_KEY)
+    request.onsuccess = () => resolve()
+    request.onerror = () => reject(request.error)
+  })
+}
+
+/** 保存済みトークンの有無だけを返す（値は返さない）。デバッグ情報用。 */
+export async function gitTokenConfigured(): Promise<boolean> {
+  return (await tokenDbGet()) != null
+}
+
+const TOKEN_WARNING =
+  'トークンはブラウザ内（IndexedDB）に平文相当で保存されます。' +
+  '共有端末では使わないでください。権限は最小限（Contents read/write等）にしてください。'
+
+/** 「Browser IDE: Git HTTPSトークンを設定」コマンド本体。 */
+export async function setGitTokenCommand(): Promise<void> {
+  const token = await vscode.window.showInputBox({
+    title: 'Git HTTPSトークンを設定',
+    prompt:
+      'Personal Access Tokenを入力してください。' +
+      TOKEN_WARNING +
+      ' clone/fetch/pull/pushの認証で自動使用されます',
+    password: true,
+    ignoreFocusOut: true
+  })
+  if (token == null || token.trim() === '') return
+  await tokenDbSet(token.trim())
+  sessionTokens.clear()
+  void vscode.window.showInformationMessage(
+    'Git HTTPSトークンを保存しました（ブラウザ内IndexedDB）。' + TOKEN_WARNING
+  )
+}
+
+/** 「Browser IDE: Git HTTPSトークンを削除」コマンド本体。 */
+export async function deleteGitTokenCommand(): Promise<void> {
+  const configured = await gitTokenConfigured()
+  if (!configured) {
+    void vscode.window.showInformationMessage(
+      '保存済みのGit HTTPSトークンはありません'
+    )
+    return
+  }
+  const action = await vscode.window.showWarningMessage(
+    '保存済みのGit HTTPSトークンを削除しますか？',
+    { modal: true },
+    '削除する'
+  )
+  if (action !== '削除する') return
+  await tokenDbSet(null)
+  sessionTokens.clear()
+  void vscode.window.showInformationMessage(
+    'Git HTTPSトークンを削除しました'
+  )
+}
 
 function makeAuth(env: Record<string, string>) {
   let attempts = 0
+  let promptedToken: string | null = null
+  let promptedHost = ''
   return {
     onAuth: async (url: string) => {
       const host = new URL(url).host
       const fromEnv = env.GITHUB_TOKEN ?? env.GIT_TOKEN
       if (fromEnv) return { username: 'x-access-token', password: fromEnv }
-      const cached = sessionTokens.get(host)
-      if (cached && attempts === 0) {
-        attempts++
-        return { username: 'x-access-token', password: cached }
+      if (attempts === 0) {
+        const saved = await tokenDbGet()
+        if (saved != null) {
+          attempts++
+          return { username: 'x-access-token', password: saved }
+        }
+        const cached = sessionTokens.get(host)
+        if (cached) {
+          attempts++
+          return { username: 'x-access-token', password: cached }
+        }
       }
       if (attempts >= 3) return undefined
       attempts++
@@ -364,17 +474,33 @@ function makeAuth(env: Record<string, string>) {
         title: `git認証（${host}）`,
         prompt:
           'Personal Access Tokenを入力してください。' +
-          '公共CORSプロキシ（cors.isomorphic-git.org）経由で送信され、' +
-          'このセッション内メモリにのみ保持されます（保存されません）',
+          '公共CORSプロキシ（cors.isomorphic-git.org）経由で送信されます。' +
+          '認証成功後に保存するか確認します（保存先はブラウザ内IndexedDB）',
         password: true,
         ignoreFocusOut: true
       })
       if (!token) return undefined
       sessionTokens.set(host, token)
+      promptedToken = token
+      promptedHost = host
       return { username: 'x-access-token', password: token }
+    },
+    onAuthSuccess: async () => {
+      if (promptedToken == null) return
+      const token = promptedToken
+      promptedToken = null
+      if ((await tokenDbGet()) != null) return
+      const action = await vscode.window.showInformationMessage(
+        `git認証（${promptedHost}）に成功しました。トークンを保存して次回から自動使用しますか？` +
+          TOKEN_WARNING,
+        '保存する',
+        '保存しない'
+      )
+      if (action === '保存する') await tokenDbSet(token)
     },
     onAuthFailure: (url: string) => {
       sessionTokens.delete(new URL(url).host)
+      promptedToken = null
     }
   }
 }
