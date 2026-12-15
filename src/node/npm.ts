@@ -7,7 +7,10 @@
 // ホスト側（メインスレッド）で行い、ZenFSのワークスペースへ直接書く。
 // node実行時はPoCの収集・同期経路（node_modules込み）に乗る。
 //
-// 範囲: install（引数あり/なし）、uninstall、list。
+// 範囲: install（引数あり/なし）、uninstall、list、
+// run / test / start（package.json scripts、pre/post含む）、
+// exec（node_modules/.bin実行）。scriptsはIDEシェルエンジンで
+// 実行し、node_modules/.binをPATH先頭に置く。
 // - 依存解決は単純なフラットhoisting＋競合時ネスト
 // - installスクリプトは実行せず警告する（ネイティブビルド不可のため）
 // - ネイティブアドオン（.node）を含むパッケージは理由を表示する
@@ -19,7 +22,13 @@ import { FileChangeType } from '@codingame/monaco-vscode-files-service-override'
 import semver from 'semver'
 import { parseTar } from '../deb/deb'
 import { decompressCapped, fetchBytesCapped } from '../core/integrity'
-import type { ExternalContext } from '../shell/shell'
+import {
+  Shell,
+  dispatchExternalCommand,
+  type ExternalContext,
+  type ShellIO
+} from '../shell/shell'
+import { shellFileSystem } from '../core/vfs'
 import { deletePath, notifyChange, writeBytes, zenfsPromises } from '../core/vfs'
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
@@ -917,6 +926,164 @@ async function list(ctx: ExternalContext): Promise<number> {
   return 0
 }
 
+// --- package.json scripts / bin実行（第2段階） ---
+
+function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(arg)) return arg
+  return `'${arg.replace(/'/g, `'\\''`)}'`
+}
+
+/** scriptsをIDEシェルで1行実行する。入出力は呼び出し元へ直結する。 */
+async function runShellLine(
+  ctx: ExternalContext,
+  line: string,
+  env: Record<string, string>
+): Promise<number> {
+  const shell = new Shell(shellFileSystem, dispatchExternalCommand)
+  shell.cwd = ctx.cwd
+  shell.env = env
+  const io: ShellIO = {
+    write: (text) => ctx.write(text),
+    writeErr: (text) => ctx.writeErr(text),
+    clear: () => {},
+    attachProcess: (proc) => ctx.attachProcess(proc),
+    readLine: async () => null,
+    writeRaw: ctx.writeRaw,
+    setRawInput: ctx.setRawInput,
+    terminalSize: ctx.terminalSize
+  }
+  await shell.exec(line, io)
+  return shell.lastExit
+}
+
+function scriptEnv(
+  ctx: ExternalContext,
+  pkgJson: JsonRecord,
+  lifecycleEvent: string
+): Record<string, string> {
+  const binDir = `${ctx.cwd}/node_modules/.bin`
+  const env: Record<string, string> = {
+    ...ctx.env,
+    PATH:
+      ctx.env.PATH != null && ctx.env.PATH !== ''
+        ? `${binDir}:${ctx.env.PATH}`
+        : binDir,
+    INIT_CWD: ctx.cwd,
+    npm_lifecycle_event: lifecycleEvent,
+    npm_package_name:
+      typeof pkgJson.name === 'string' ? pkgJson.name : '',
+    npm_package_version:
+      typeof pkgJson.version === 'string' ? pkgJson.version : '',
+    npm_config_user_agent: 'npm/10.0.0 browser-ide',
+    npm_execpath: 'npm',
+    npm_node_execpath: 'node'
+  }
+  return env
+}
+
+async function runScript(
+  ctx: ExternalContext,
+  name: string,
+  extraArgs: string[]
+): Promise<number> {
+  const pkgJson = await readJson(`${ctx.cwd}/package.json`)
+  if (pkgJson == null) {
+    ctx.writeErr(t('npm.noPackageJson'))
+    return 1
+  }
+  const scripts = stringRecord(pkgJson.scripts)
+  let command = scripts[name]
+  if (command == null) {
+    if (name === 'start') {
+      // npm既定: server.jsがあればnode server.js
+      const stat = await zenfsPromises
+        .stat(`${ctx.cwd}/server.js`)
+        .catch(() => null)
+      if (stat != null && stat.isFile()) command = 'node server.js'
+    } else if (name === 'test') {
+      ctx.writeErr(t('npm.noTestScript'))
+      return 1
+    }
+  }
+  if (command == null) {
+    ctx.writeErr(t('npm.missingScript', { name }))
+    const available = Object.keys(scripts)
+    if (available.length > 0) {
+      ctx.writeErr(
+        t('npm.availableScripts', { names: available.join(', ') })
+      )
+    }
+    return 1
+  }
+  const runOne = async (
+    event: string,
+    scriptCommand: string,
+    args: string[]
+  ): Promise<number> => {
+    ctx.write(t('npm.scriptBanner', { event, command: scriptCommand }))
+    const line =
+      args.length > 0
+        ? `${scriptCommand} ${args.map(shellQuote).join(' ')}`
+        : scriptCommand
+    return runShellLine(ctx, line, scriptEnv(ctx, pkgJson, event))
+  }
+  const pre = scripts[`pre${name}`]
+  if (pre != null) {
+    const code = await runOne(`pre${name}`, pre, [])
+    if (code !== 0) return code
+  }
+  const code = await runOne(name, command, extraArgs)
+  if (code !== 0) return code
+  const post = scripts[`post${name}`]
+  if (post != null) {
+    return runOne(`post${name}`, post, [])
+  }
+  return code
+}
+
+async function listScripts(ctx: ExternalContext): Promise<number> {
+  const pkgJson = await readJson(`${ctx.cwd}/package.json`)
+  if (pkgJson == null) {
+    ctx.writeErr(t('npm.noPackageJson'))
+    return 1
+  }
+  const scripts = stringRecord(pkgJson.scripts)
+  const names = Object.keys(scripts)
+  if (names.length === 0) {
+    ctx.write(t('npm.noScripts'))
+    return 0
+  }
+  ctx.write(t('npm.scriptsHeader'))
+  for (const name of names) {
+    ctx.write(`  ${name}\n    ${scripts[name]}\n`)
+  }
+  return 0
+}
+
+/** npm exec <bin> [args]: node_modules/.binのシムを実行する。 */
+async function execBin(
+  ctx: ExternalContext,
+  args: string[]
+): Promise<number> {
+  const [binName, ...rest] = args
+  if (binName == null || binName.startsWith('-')) {
+    ctx.writeErr(t('npm.execNeedBin'))
+    return 1
+  }
+  const binPath = `${ctx.cwd}/node_modules/.bin/${binName}`
+  const stat = await zenfsPromises.stat(binPath).catch(() => null)
+  if (stat == null || !stat.isFile()) {
+    ctx.writeErr(t('npm.binNotFound', { name: binName }))
+    return 1
+  }
+  const pkgJson = (await readJson(`${ctx.cwd}/package.json`)) ?? {}
+  const line = [
+    `node_modules/.bin/${binName}`,
+    ...rest.map(shellQuote)
+  ].join(' ')
+  return runShellLine(ctx, line, scriptEnv(ctx, pkgJson, 'exec'))
+}
+
 const npmHelp = (): string => t('npm.help')
 
 export async function npmCommand(ctx: ExternalContext): Promise<number> {
@@ -970,6 +1137,36 @@ export async function npmCommand(ctx: ExternalContext): Promise<number> {
       case 'list':
       case 'ls':
         return await list(ctx)
+      case 'run':
+      case 'run-script': {
+        const [scriptName, ...scriptArgs] = rest
+        if (scriptName == null) return await listScripts(ctx)
+        const dashDash = scriptArgs.indexOf('--')
+        const extraArgs =
+          dashDash >= 0 ? scriptArgs.slice(dashDash + 1) : scriptArgs
+        return await runScript(ctx, scriptName, extraArgs)
+      }
+      case 'test':
+      case 'tst':
+      case 't': {
+        const dashDash = rest.indexOf('--')
+        const extraArgs = dashDash >= 0 ? rest.slice(dashDash + 1) : rest
+        return await runScript(ctx, 'test', extraArgs)
+      }
+      case 'start': {
+        const dashDash = rest.indexOf('--')
+        const extraArgs = dashDash >= 0 ? rest.slice(dashDash + 1) : rest
+        return await runScript(ctx, 'start', extraArgs)
+      }
+      case 'exec':
+      case 'x': {
+        const dashDash = rest.indexOf('--')
+        const binArgs =
+          dashDash >= 0
+            ? [...rest.slice(0, dashDash), ...rest.slice(dashDash + 1)]
+            : rest
+        return await execBin(ctx, binArgs)
+      }
       default:
         ctx.writeErr(t('npm.unsupportedCommand', { command }))
         ctx.writeErr(npmHelp())

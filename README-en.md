@@ -126,18 +126,29 @@ input becomes EOF while piped/redirected input still works).
   `node [script.js] [args...]` (REPL with no arguments, `-e`/`-p`,
   `--input-type=module`, piped scripts) and
   `npm install <pkg>[@version]` / `npm install` / `npm uninstall` /
-  `npm list`. V8 runs the JS directly in a dedicated Worker with a
+  `npm list` / `npm run <script>` / `npm test` / `npm start` /
+  `npm exec <bin>`. V8 runs the JS directly in a dedicated Worker with a
   Node API compatibility layer. CommonJS require resolution and ESM
   (.mjs, type:module, top-level await, import.meta, dynamic import,
   CJS interop) are supported. npm fetches from registry.npmjs.org and
   handles semver resolution, integrity (SHA-512) verification,
-  package.json / package-lock.json writing, and bin shims.
-  node_modules persists in the workspace.
+  package.json / package-lock.json writing, and bin shims. Scripts
+  (including pre/post) run in the IDE shell with node_modules/.bin
+  first on PATH. node_modules persists in the workspace.
+  An http / https pseudo-server is supported: an express server such as
+  `app.listen(3000)` is viewable in the browser at a preview-SW URL
+  printed in the terminal (same-origin preview only, responses are
+  buffered, no WebSocket). fetch / http.get to localhost reach your
+  own server. child_process (spawn / exec / execFile / fork, plus the
+  sync variants) delegates to the IDE shell, so shell builtins,
+  python, clang, npm, and node (in a separate Worker) run as children.
   Core modules are a subset: process / Buffer / console / timers /
   path / events / util / stream / assert / url / querystring /
-  string_decoder / os / tty / readline / crypto (partial) / module.
-  Not supported: network/process modules such as net / http / https /
-  child_process / worker_threads, native addons (.node), install
+  string_decoder / os / tty / readline / crypto (createHash /
+  createHmac / PBKDF2 / scrypt / HKDF, etc.) / http / https /
+  child_process / zlib (async) / module.
+  Not supported: real net sockets / worker_threads / dns / tls and
+  similar network/process modules, native addons (.node), install
   scripts, and require(ESM) from CJS. Unsupported features fail with
   an explanatory error
 - **Linux ELF**: `./prog.elf` / `elf <file> [args]`. @specy/x86 7.0.0,

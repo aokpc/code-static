@@ -1111,6 +1111,72 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   次段階: http疑似サーバ＋プレビュー連携、child_process委譲、
   package.json scripts実行。
 
+## Node.js実行: 第2段階（http疑似サーバ・child_process・scripts・crypto）【2026-12-15】
+
+- ホスト委譲プロトコル（src/node/host-protocol.ts）: 実行中の
+  node.workerからメインスレッドへ双方向メッセージを張る
+  （tools.tsのToolWorkerにnode-*メッセージの振り分けと
+  postMessage口を追加）。ホスト側実体はsrc/node/host-bridge.ts、
+  プレビュー登録はsrc/node/http-preview.ts。
+- http/https疑似サーバ（src/workers/node-http.ts）: listen()で
+  ホストが同一オリジンプレビューSW（coi-serviceworker.js）へ
+  乱数IDで登録し、preview/<id>/... への全メソッドのリクエストを
+  SW→IDEページ→WorkerへpostMessage中継する。応答は
+  バッファリングして一括返却（本文上限16MB、ストリーミング応答・
+  WebSocket upgradeは未対応）。プレビューURLはlisten時に
+  ターミナルへ表示する。別オリジンプレビューホスト経由は対象外。
+  SW未制御時はURLなしでローカルディスパッチのみ有効。
+  クライアント（http.get/request）はfetch委譲（CORS範囲内）、
+  localhostの自サーバ宛とfetch('http://localhost:<port>/...')は
+  Worker内で直接ディスパッチする。httpsサーバはTLSを配信側が
+  終端する前提でhttpとして扱う。netはisIP等の最小限のみで
+  実ソケットは理由付きエラー。zlibは非同期版のみ
+  （CompressionStream委譲、同期版・brotliは理由付きエラー。
+  express依存ツリーのrequire('zlib')を通すため追加）。
+- child_process（src/workers/node-child-process.ts）:
+  spawn / exec / execFile / forkをホストへ委譲し、IDEシェル
+  エンジンで実行する（組み込み・clang / python / npm等の外部
+  コマンドがそのまま子になる）。node実行とforkは専用Workerで
+  走らせ、親のツールロック・スナップショットと競合させない。
+  forkのprocess.send IPCはホスト中継。同期版
+  （spawnSync / execSync / execFileSync）はSABへ結果を書いて
+  Atomics.waitで待つ。存在しないコマンドはENOENTエラーイベント、
+  killは割り込み（Worker terminate / シェル中断）へ写すため
+  シグナル配送の粒度は粗い。子のファイル変更はZenFS経由で
+  反映されるが、親Workerのmemfsスナップショットには戻らない。
+- 並行実行: httpサーバ等の長時間実行や子nodeと競合しないよう、
+  node実行が既に走っている場合は専用Workerを追加生成して
+  並行実行する（従来の直列キューは単独実行時のみ）。
+  書き戻しは差分のみのため通常は競合しない。
+- package.json scripts/bin（src/node/npm.ts）: npm run
+  （一覧表示・pre/post・`--`引数）、npm test / npm start
+  （start既定はnode server.js）、npm exec <bin>を追加。
+  scriptsはIDEシェルで実行しnode_modules/.binをPATH先頭に置き、
+  npm_lifecycle_event / npm_package_name等の環境変数を渡す。
+- crypto拡充（src/workers/node-crypto.ts、自作・依存追加なし）:
+  createHash（md5 / sha1 / sha224 / sha256 / sha384 / sha512 /
+  sha512-224 / sha512-256 / sha3系）/ createHmac / PBKDF2 /
+  scrypt / HKDF / timingSafeEqual / randomInt等を純JS実装
+  （同期APIのためWebCryptoでは代替不可）。暗号化・署名・鍵生成は
+  理由付きエラー。実Nodeのcryptoと全アルゴリズムで突き合わせ検証。
+- 付随修正: stdinデータイベントの二重配送（購読時点で
+  データ＋EOFが揃うとポンプが再起動してSABを読み直していた）、
+  'end'二重発火、streamモジュールの既定exportをStream関数自体に
+  （sendのutil.inherits対策）、package.json exportsの配列形式解決、
+  CJSスタックへのsourceURL付与。
+- 検証: ヘッドレスChrome（dist配信、COOP/COEP付き、registryは
+  Node fetch中継で実物）で npm install express@4（71パッケージ）→
+  expressサーバ起動→プレビューURLでGET /・GET /api/hello（クエリ）・
+  POST /api/echo（JSON本文）・418・404・新規タブ表示・Ctrl+C後の
+  停止を確認（完了条件達成）。child_processはexecSync /
+  spawnSync / exec / spawn（stdin往復）/ fork（IPC往復）/
+  ENOENT / 終了コード、npm run（pre/post・一覧）/ npm exec /
+  bin直接実行・scripts内bin・child経由bin、crypto各値、
+  ESM・REPL・pipe stdin回帰、python / clang回帰
+  （CDNはNode fetch中継）、pageerrorなし。
+  次段階: worker_threads、stream互換の深掘り、TS実行
+  （esbuild-wasm遅延ロード）、互換性テスト拡充。
+
 ## セキュリティ監査修正（2026-12-15）
 
 - 共同編集: 受信チャット/awarenessは型検証を通してから描画する

@@ -56,6 +56,8 @@ export interface ToolRequest {
   rootfs?: FileTree
   /** rootfs内のシンボリックリンク（キー同上、値はリンク先） */
   rootfsLinks?: Record<string, string>
+  /** 独自Node: child_process.forkの子としてIPC（process.send）を有効化する */
+  nodeIpc?: boolean
 }
 
 /**

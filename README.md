@@ -117,16 +117,27 @@ NO_COLOR / 設定 `browser-ide.shell.color` で無効化可）。
 - **Node.js（独自互換実装）**: `node [script.js] [args...]`
   （引数なしでREPL、`-e`/`-p`、`--input-type=module`、パイプ入力）と
   `npm install <pkg>[@version]` / `npm install` / `npm uninstall` /
-  `npm list`。専用Worker上でV8が直接JSを実行しNode API互換層を被せる。
+  `npm list` / `npm run <script>` / `npm test` / `npm start` /
+  `npm exec <bin>`。専用Worker上でV8が直接JSを実行しNode API互換層を被せる。
   CommonJS require解決とESM（.mjs、type:module、top-level await、
   import.meta、動的import、CJS相互運用）に対応。
   npmはregistry.npmjs.orgから取得し、semver解決・integrity（SHA-512）
   照合・package.json / package-lock.json書き出し・binシム配置まで行う。
-  node_modulesはワークスペース内に永続化される。
+  scriptsはpre/post含めIDEシェルで実行し、node_modules/.binを
+  PATH先頭に置く。node_modulesはワークスペース内に永続化される。
+  http / https疑似サーバに対応し、`app.listen(3000)` のような
+  expressサーバはプレビューSW経由のURL（ターミナルに表示）で
+  ブラウザから表示できる（同一オリジン版のみ、応答はバッファリング、
+  WebSocketは未対応）。localhost宛のfetch / http.getは自サーバへ回る。
+  child_process（spawn / exec / execFile / fork＋同期版）は
+  IDEシェルへ委譲され、シェル組み込み・python・clang・npm・
+  node（別Worker）が子プロセスとして動く。
   標準モジュールは process / Buffer / console / timers / path / events /
   util / stream / assert / url / querystring / string_decoder / os /
-  tty / readline / crypto（一部）/ module のサブセット。
-  未対応: net / http / https / child_process / worker_threads等の
+  tty / readline / crypto（createHash / createHmac / PBKDF2 /
+  scrypt / HKDF等）/ http / https / child_process / zlib（非同期）/
+  module のサブセット。
+  未対応: netの実ソケット / worker_threads / dns / tls等の
   ネットワーク・プロセス系、ネイティブアドオン（.node）、
   installスクリプト実行、CJSからのrequire(ESM)。
   未対応は理由付きエラーになる

@@ -403,6 +403,9 @@ if (typeof window === 'undefined') {
   // ---- プレビュー配信 ----
   const PREVIEW_REGISTRY_CACHE = 'browser-ide-preview-registry'
   const previewSessions = new Map() // id -> root
+  // 独自Nodeのhttp疑似サーバ（id集合。永続化しない。SW再起動時は
+  // IDE側の実行も終わっているか、再listenで登録し直される）
+  const nodeHttpSessions = new Set()
   const livereloadWaiters = new Map() // id -> Set<resolve>
   let previewRegistryLoaded = false
 
@@ -470,7 +473,9 @@ if (typeof window === 'undefined') {
     if (
       (data.type === 'preview-register' ||
         data.type === 'preview-unregister' ||
-        data.type === 'preview-changed') &&
+        data.type === 'preview-changed' ||
+        data.type === 'node-http-register' ||
+        data.type === 'node-http-unregister') &&
       !isIdeClient(event)
     ) {
       return
@@ -508,6 +513,15 @@ if (typeof window === 'undefined') {
       ;/** @type {ExtendableMessageEvent} */ (event).waitUntil(
         savePreviewRegistry()
       )
+    } else if (data.type === 'node-http-register') {
+      if (
+        typeof data.id === 'string' &&
+        /^[A-Za-z0-9_-]{1,64}$/.test(data.id)
+      ) {
+        nodeHttpSessions.add(data.id)
+      }
+    } else if (data.type === 'node-http-unregister') {
+      nodeHttpSessions.delete(data.id)
     } else if (data.type === 'preview-changed') {
       const waiters = livereloadWaiters.get(data.id)
       if (waiters) {
@@ -560,7 +574,7 @@ if (typeof window === 'undefined') {
 
   // IDEページへファイル内容を問い合わせる。複数タブがあれば順に試す
   // （/mntマウントはタブごとに異なるため root-unavailable なら次へ）。
-  async function askIdePage(message) {
+  async function askIdePage(message, timeoutMs) {
     const clients = await swSelf.clients.matchAll({
       type: 'window',
       includeUncontrolled: true
@@ -585,7 +599,7 @@ if (typeof window === 'undefined') {
             const timer = setTimeout(() => {
               channel.port1.close()
               resolve(null)
-            }, 8000)
+            }, timeoutMs || 8000)
             channel.port1.onmessage = (event) => {
               clearTimeout(timer)
               channel.port1.close()
@@ -609,7 +623,102 @@ if (typeof window === 'undefined') {
     '}catch(e){await new Promise(function(res){setTimeout(res,1000)});}' +
     'poll();}poll();})();</' + 'script>'
 
+  async function serveNodeHttp(request, id, relPath) {
+    const url = new URL(request.url)
+    const headers = {}
+    request.headers.forEach((value, name) => {
+      headers[name] = value
+    })
+    let body = null
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      body = await request.arrayBuffer()
+      if (body.byteLength > 16 * 1024 * 1024) {
+        return previewErrorPage(
+          413,
+          'Payload Too Large',
+          'リクエスト本文が上限（16MB）を超えています。',
+          request
+        )
+      }
+    }
+    const result = await askIdePage(
+      {
+        type: 'node-http-request',
+        id,
+        method: request.method,
+        url: '/' + relPath + url.search,
+        headers,
+        body
+      },
+      65000
+    )
+    if (result == null || result.status === 503) {
+      return previewErrorPage(
+        503,
+        'Service Unavailable',
+        'Node.jsのhttpサーバが実行されていません。IDEのターミナルでサーバを起動したままにしてください。',
+        request
+      )
+    }
+    if (result.status === 413) {
+      return previewErrorPage(
+        413,
+        'Payload Too Large',
+        'リクエスト本文が上限（16MB）を超えています。',
+        request
+      )
+    }
+    const responseHeaders = {}
+    for (const [name, value] of result.headers || []) {
+      const key = name.toLowerCase()
+      // SWが付け直すヘッダと、本文長が変わり得るものは除外する
+      if (
+        key === 'content-length' ||
+        key === 'transfer-encoding' ||
+        key === 'connection' ||
+        key === 'cross-origin-embedder-policy' ||
+        key === 'cross-origin-resource-policy' ||
+        key === 'cross-origin-opener-policy'
+      ) {
+        continue
+      }
+      if (responseHeaders[name] != null) {
+        // set-cookie等の複数値は配列で保持する（Headersが結合する）
+        const current = responseHeaders[name]
+        responseHeaders[name] = Array.isArray(current)
+          ? [...current, value]
+          : [current, value]
+      } else {
+        responseHeaders[name] = value
+      }
+    }
+    const contentType =
+      responseHeaders['Content-Type'] ||
+      responseHeaders['content-type'] ||
+      'text/html; charset=utf-8'
+    const baseHeaders = previewHeaders(contentType, request)
+    const data = result.data || new ArrayBuffer(0)
+    return new Response(
+      request.method === 'HEAD' || result.status === 204 || result.status === 304
+        ? null
+        : data,
+      {
+        status: result.status,
+        statusText: result.statusMessage || undefined,
+        headers: {
+          ...baseHeaders,
+          ...responseHeaders,
+          'Content-Length': String(data.byteLength)
+        }
+      }
+    )
+  }
+
   async function servePreview(request, id, relPath) {
+    // 独自Nodeのhttp疑似サーバ: 全メソッドをIDEページ経由でWorkerへ転送
+    if (nodeHttpSessions.has(id)) {
+      return serveNodeHttp(request, id, relPath)
+    }
     // ライブリロードのロングポーリング
     if (relPath.endsWith('__browser_ide_livereload__')) {
       const changed = await new Promise((resolve) => {

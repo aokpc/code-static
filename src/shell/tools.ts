@@ -3,6 +3,11 @@
 import { currentLocale, t } from '../i18n'
 import { aptCommand, dpkgCommand, findRootfsCommand } from '../deb/deb'
 import { npmCommand } from '../node/npm'
+import { NodeHostBridge, type NestedNodeOptions } from '../node/host-bridge'
+import type {
+  NodeHostMessage,
+  NodeHostReply
+} from '../node/host-protocol'
 import type { ExternalContext } from './shell'
 import { StdinWriter, stdinChannelSupported } from './stdin-channel'
 import {
@@ -87,6 +92,8 @@ interface Pending {
   onStderr: (data: Uint8Array) => void
   onProgress: (message: string) => void
   onFsSync: (changes: FileSyncChange[]) => void
+  /** 独自Nodeのホスト委譲（child_process / http）。対象外ツールは未設定 */
+  onHostMessage?: (message: NodeHostMessage) => void
 }
 
 /**
@@ -104,7 +111,7 @@ class ToolWorker {
   private active: { id: number; pending: Pending } | null = null
   private queue: Array<{
     request: Omit<ToolRequest, 'type' | 'id'>
-    handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress' | 'onFsSync'>
+    handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress' | 'onFsSync' | 'onHostMessage'>
     resolve: Pending['resolve']
     reject: Pending['reject']
   }> = []
@@ -135,6 +142,10 @@ class ToolWorker {
         const msg = event.data
         if (this.active == null || this.active.id !== msg.id) return
         const pending = this.active.pending
+        if (msg.type.startsWith('node-')) {
+          pending.onHostMessage?.(msg as unknown as NodeHostMessage)
+          return
+        }
         switch (msg.type) {
           case 'stdout':
             pending.onStdout(msg.data)
@@ -178,9 +189,14 @@ class ToolWorker {
     return this.worker
   }
 
+  /** 実行中Workerへの追加メッセージ（独自Nodeのホスト委譲返信等）。 */
+  postMessage(message: NodeHostReply, transfer: Transferable[] = []): void {
+    this.worker?.postMessage(message, transfer)
+  }
+
   call(
     request: Omit<ToolRequest, 'type' | 'id'>,
-    handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress' | 'onFsSync'>
+    handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress' | 'onFsSync' | 'onHostMessage'>
   ): Promise<{ code: number; files?: FileTree; sitePackages?: FileTree }> {
     this.clearIdleTimer()
     return new Promise((resolve, reject) => {
@@ -892,6 +908,14 @@ interface RunOptions {
    * before（実行前ダイジェスト）を適用済み状態へ更新する。
    */
   fsSync?: { cwd: string; before: TreeDigest; allowNodeModules?: boolean }
+  /** 独自Nodeのホスト委譲メッセージ（child_process / http） */
+  onHostMessage?: (message: NodeHostMessage) => void
+  /**
+   * stdinをパイプとして開いたままにする（child_processの子node用）。
+   * ctx.stdinのbytesは初期入力として書き、EOFはattachProcess経由で送る。
+   * stdinIsTtyはfalseになる。
+   */
+  stdinStreaming?: boolean
 }
 
 /**
@@ -918,7 +942,7 @@ async function runTool(
     stdin = new StdinWriter()
     if (ctx.stdin.kind === 'bytes') {
       stdin.write(ctx.stdin.data)
-      stdin.eof()
+      if (options.stdinStreaming !== true) stdin.eof()
     }
   } else if (ctx.stdin.kind === 'terminal') {
     // SAB無し: 対話入力は不可（EOF）。パイプ/リダイレクト入力は
@@ -998,7 +1022,8 @@ async function runTool(
           stdin == null && ctx.stdin.kind === 'bytes'
             ? ctx.stdin.data
             : undefined,
-        stdinIsTty: ctx.stdin.kind === 'terminal',
+        stdinIsTty:
+          ctx.stdin.kind === 'terminal' && options.stdinStreaming !== true,
         interruptSab: options.interruptSab
       },
       {
@@ -1017,7 +1042,8 @@ async function runTool(
           ctx.writeErr(`\r\x1b[K${message}`)
           progressShown = true
         },
-        onFsSync
+        onFsSync,
+        onHostMessage: options.onHostMessage
       }
     )
     await fsSyncChain
@@ -1338,38 +1364,151 @@ export const pythonCommandHandler = (ctx: ExternalContext) => runPython(ctx)
  * 独自Node.js互換ランタイム（node.worker）で実行する。
  * node_modulesはワークスペース内に永続化されるため、収集・書き戻し・
  * 書き込み時同期のいずれでも除外せず、上限も緩める。
+ *
+ * http疑似サーバのような長時間実行やchild_processの子nodeと
+ * 競合しないよう、既にnode実行が走っている場合は専用Workerを
+ * 追加生成して並行実行する（スナップショットは実行ごとに独立し、
+ * 書き戻しは差分のみのため通常は競合しない）。
  */
+let activeNodeRuns = 0
+const ephemeralNodeWorkers = new Set<ToolWorker>()
+
 async function runNode(
   ctx: ExternalContext,
   args: string[] = ctx.args
 ): Promise<number> {
+  if (activeNodeRuns > 0) {
+    const worker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl))
+    ephemeralNodeWorkers.add(worker)
+    try {
+      return await runNodeExec(ctx, args, worker)
+    } finally {
+      ephemeralNodeWorkers.delete(worker)
+      worker.terminate()
+    }
+  }
   return withToolLock(nodeWorker, ctx, () => 130, (lockedCtx) =>
-    runNodeExec(lockedCtx, args)
+    runNodeExec(lockedCtx, args, nodeWorker)
   )
+}
+
+interface RunNodeExtra {
+  fork?: boolean
+  stdinStreaming?: boolean
+  onIpc?: (message: unknown) => void
+  onIpcDisconnect?: () => void
+  setIpcSender?: (send: (message: unknown) => void) => void
+  setIpcDisconnector?: (disconnect: () => void) => void
+  onRunId?: (runId: number) => void
 }
 
 async function runNodeExec(
   ctx: ExternalContext,
-  args: string[]
+  args: string[],
+  worker: ToolWorker,
+  extra: RunNodeExtra = {}
 ): Promise<number> {
-  const files = await collectTree(ctx.cwd, {
-    includeNodeModules: true,
-    relaxedLimits: true
+  activeNodeRuns++
+  const bridge = new NodeHostBridge(0, {
+    post: (message, transfer) => worker.postMessage(message, transfer),
+    write: (text) => ctx.write(text),
+    writeErr: (text) => ctx.writeErr(text),
+    runNestedNode: (options: NestedNodeOptions) => runNestedNode(options)
   })
-  const before = await digestTree(files)
-  const result = await runTool({
-    worker: nodeWorker,
-    ctx,
-    fsSync: { cwd: ctx.cwd, before, allowNodeModules: true },
-    request: {
-      args,
-      cwd: ctx.cwd,
-      env: ctx.env,
-      files
-    }
+  try {
+    const files = await collectTree(ctx.cwd, {
+      includeNodeModules: true,
+      relaxedLimits: true
+    })
+    const before = await digestTree(files)
+    const result = await runTool({
+      worker,
+      ctx,
+      fsSync: { cwd: ctx.cwd, before, allowNodeModules: true },
+      stdinStreaming: extra.stdinStreaming,
+      onHostMessage: (message) => {
+        extra.onRunId?.(message.id)
+        if (message.type === 'node-host-ipc' && extra.fork === true) {
+          // fork子からのprocess.sendは親Workerへ中継する
+          const payload = message.message as
+            | { __browserIdeDisconnect?: boolean }
+            | undefined
+          if (payload?.__browserIdeDisconnect === true) {
+            extra.onIpcDisconnect?.()
+          } else {
+            extra.onIpc?.(message.message)
+          }
+          return
+        }
+        bridge.setRunId(message.id)
+        bridge.handle(message)
+      },
+      request: {
+        args,
+        cwd: ctx.cwd,
+        env: ctx.env,
+        files,
+        nodeIpc: extra.fork === true || undefined
+      }
+    })
+    await writeBackTree(ctx.cwd, before, result.files, true, true)
+    return result.code
+  } finally {
+    bridge.dispose()
+    activeNodeRuns--
+  }
+}
+
+/**
+ * child_process委譲の子node実行。常に専用Workerで走らせ、
+ * 親nodeのロック・スナップショットと競合させない。
+ */
+async function runNestedNode(options: NestedNodeOptions): Promise<number> {
+  const worker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl))
+  ephemeralNodeWorkers.add(worker)
+  let runId = 0
+  options.setIpcSender?.((message) => {
+    worker.postMessage({
+      type: 'node-host-event',
+      id: runId,
+      seq: 0,
+      event: 'ipc',
+      message
+    })
   })
-  await writeBackTree(ctx.cwd, before, result.files, true, true)
-  return result.code
+  options.setIpcDisconnector?.(() => {
+    worker.postMessage({
+      type: 'node-host-event',
+      id: runId,
+      seq: 0,
+      event: 'disconnect'
+    })
+  })
+  const ctx: ExternalContext = {
+    command: 'node',
+    args: options.args,
+    cwd: options.cwd,
+    env: options.env,
+    stdin: { kind: 'bytes', data: new Uint8Array(0) },
+    color: false,
+    write: options.write,
+    writeErr: options.writeErr,
+    attachProcess: options.attachProcess
+  }
+  try {
+    return await runNodeExec(ctx, options.args, worker, {
+      fork: options.fork,
+      stdinStreaming: true,
+      onIpc: options.onIpc,
+      onIpcDisconnect: options.onIpcDisconnect,
+      onRunId: (id) => {
+        runId = id
+      }
+    })
+  } finally {
+    ephemeralNodeWorkers.delete(worker)
+    worker.terminate()
+  }
 }
 
 export const nodeCommandHandler = (ctx: ExternalContext) => runNode(ctx)
@@ -1420,4 +1559,6 @@ export function terminateElfWorker(): void {
 
 export function terminateNodeWorker(): void {
   nodeWorker.terminate()
+  for (const worker of [...ephemeralNodeWorkers]) worker.terminate()
+  ephemeralNodeWorkers.clear()
 }

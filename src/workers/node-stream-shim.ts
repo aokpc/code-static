@@ -51,7 +51,12 @@ Readable.prototype.push = function (chunk: unknown): boolean {
   if (chunk === null) {
     if (!state.ended) {
       state.ended = true
-      queueMicrotask(() => this.emit('end'))
+      queueMicrotask(() => {
+        if (!state.endEmitted) {
+          state.endEmitted = true
+          this.emit('end')
+        }
+      })
     }
     return false
   }
@@ -79,8 +84,14 @@ Readable.prototype.resume = function (): any {
   const buffered = state.buffer
   state.buffer = []
   for (const chunk of buffered) this.emit('data', chunk)
-  if (state.ended) queueMicrotask(() => this.emit('end'))
-  else this._read(16384)
+  if (state.ended) {
+    queueMicrotask(() => {
+      if (!state.endEmitted) {
+        state.endEmitted = true
+        this.emit('end')
+      }
+    })
+  } else this._read(16384)
   return this
 }
 Readable.prototype.pause = function (): any {
@@ -244,7 +255,10 @@ export function finished(
   stream.on('error', (err: Error) => cb(err))
 }
 
-export default {
+// Nodeのstreamモジュール自体がStreamコンストラクタ関数で、
+// send等が util.inherits(Sub, require('stream')) するため、
+// 既定exportは関数に各クラスをぶら下げた形にする
+const streamModule = Object.assign(Stream, {
   Stream,
   Readable,
   Writable,
@@ -253,4 +267,5 @@ export default {
   PassThrough,
   pipeline,
   finished
-}
+})
+export default streamModule

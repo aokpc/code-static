@@ -14,9 +14,13 @@
 // ESM（第1段階）: acornで解析し、import指定子をBlob URLへ書き換えて
 // ネイティブimportで実行する（top-level await可）。CJS/builtin/JSONは
 // 相互運用用Blobモジュールを生成する。循環参照はシムBlob経由で解決する。
-// 未対応（理由付きエラー）: net / http / https / dgram / cluster /
-// child_process / worker_threads / dns / tls / zlib / vm、
-// ネイティブアドオン（.node）、CJSからのrequire(ESM)。
+// 第2段階: http/https疑似サーバ（プレビューSW横取り→postMessage→
+// Workerハンドラ、応答はバッファリング）、child_processのシェル
+// 外部コマンド委譲（spawn/exec/execFile/fork＋同期版はSAB待機）、
+// crypto拡充（createHash/createHmac/PBKDF2/scrypt/HKDFを純JS実装）。
+// 未対応（理由付きエラー）: dgram / cluster / worker_threads / dns /
+// tls / zlib / vm、netの実ソケット、ネイティブアドオン（.node）、
+// CJSからのrequire(ESM)。
 import { setLocaleOverride, t } from '../i18n'
 import './node-globals'
 import * as acorn from 'acorn'
@@ -30,6 +34,15 @@ import { BufferedStdin, StdinReader, type StdinSource } from '../shell/stdin-cha
 import type { FileTree, ToolRequest, ToolResponse } from '../shell/tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
 import streamShim from './node-stream-shim'
+import { makeCryptoModule } from './node-crypto'
+import { makeHttpModules } from './node-http'
+import { makeChildProcessModule } from './node-child-process'
+import { makeZlibModule } from './node-zlib'
+import type {
+  NodeHostMessage,
+  NodeHostReply,
+  NodeHttpListenResult
+} from '../node/host-protocol'
 
 function post(message: ToolResponse, transfer?: Transferable[]): void {
   ;(self as unknown as Worker).postMessage(message, transfer ?? [])
@@ -194,7 +207,13 @@ class ShimReadable extends ShimStream {
   override readable = true
   private buffer: unknown[] = []
   private ended = false
+  private endEmitted = false
   private flowing = false
+  private emitEnd(): void {
+    if (this.endEmitted) return
+    this.endEmitted = true
+    this.emit('end')
+  }
   constructor(private readImpl?: (size: number) => void) {
     super()
   }
@@ -202,7 +221,7 @@ class ShimReadable extends ShimStream {
     if (chunk === null) {
       if (!this.ended) {
         this.ended = true
-        queueMicrotask(() => this.emit('end'))
+        queueMicrotask(() => this.emitEnd())
       }
       return false
     }
@@ -224,7 +243,7 @@ class ShimReadable extends ShimStream {
     const buffered = this.buffer
     this.buffer = []
     for (const chunk of buffered) this.emit('data', chunk)
-    if (this.ended) queueMicrotask(() => this.emit('end'))
+    if (this.ended) queueMicrotask(() => this.emitEnd())
     else this.readImpl?.(16384)
     return this
   }
@@ -331,6 +350,8 @@ function streamPipeline(
 interface RunContext {
   id: number
   cwd: string
+  /** 収集ルート（filesツリーの根）。書き込み時同期・回収の基準 */
+  root: string
   env: Record<string, string>
   stdin: StdinSource | null
   stdinSab?: SharedArrayBuffer
@@ -353,6 +374,15 @@ interface RunContext {
   esmTokenSeq: number
   mainModule: { exports: unknown } | null
   startedAt: number
+  httpModules: ReturnType<typeof makeHttpModules> | null
+  childProcess: ReturnType<typeof makeChildProcessModule> | null
+  hostSeq: number
+  hostPending: Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (e: Error) => void }
+  >
+  ipcEnabled: boolean
+  ipcConnected: boolean
 }
 
 let ctx: RunContext | null = null
@@ -406,6 +436,10 @@ function makeStdinStream(
   let pumping = false
   let counted = false
   let stopped = false
+  // EOF到達後に再開するとSABを先頭から読み直して二重配送になるため、
+  // ポンプは一度きりにする（購読時点でデータ＋EOFが揃っている場合に
+  // resume内のstartPumpが同期完了し、on側のstartPumpが再起動していた）
+  let finished = false
   const releaseKeepAlive = () => {
     if (counted && ctx != null) ctx.keepAlive--
     counted = false
@@ -415,7 +449,7 @@ function makeStdinStream(
     releaseKeepAlive()
   }
   const startPump = () => {
-    if (pumping || stopped) return
+    if (pumping || stopped || finished) return
     pumping = true
     if (!counted && ctx != null) {
       counted = true
@@ -469,6 +503,7 @@ function makeStdinStream(
         }
       } finally {
         pumping = false
+        finished = true
         if (!stopped) stream.push(null)
         releaseKeepAlive()
       }
@@ -490,12 +525,18 @@ function makeStdinStream(
 
 // --- fs（memfs）＋書き込み時同期フック ---
 
-function relToCwd(absPath: string): string | null {
+function relToRoot(absPath: string): string | null {
   if (ctx == null) return null
   const normalized = path.normalize(absPath)
-  if (normalized === ctx.cwd) return ''
-  if (normalized.startsWith(`${ctx.cwd}/`)) {
-    return normalized.slice(ctx.cwd.length + 1)
+  if (normalized === ctx.root) return ''
+  if (normalized.startsWith(`${ctx.root}/`)) {
+    const rel = normalized.slice(ctx.root.length + 1)
+    // ホーム全体が収集ルートの場合、.local配下はシステムデータのため
+    // 同期対象にしない
+    if (ctx.root === '/home/user' && (rel === '.local' || rel.startsWith('.local/'))) {
+      return null
+    }
+    return rel
   }
   return null
 }
@@ -507,7 +548,7 @@ function toAbs(p: unknown): string {
 
 /**
  * memfsのfsへ書き込み系メソッドのフックを被せる。
- * cwd配下の変更だけをWriteSyncReporterへ流す（cwd外は同期対象外）。
+ * 収集ルート配下の変更だけをWriteSyncReporterへ流す（範囲外は対象外）。
  */
 function hookFs(fs: RunContext['fs']): void {
   const anyFs = fs as unknown as Record<string, unknown>
@@ -521,17 +562,17 @@ function hookFs(fs: RunContext['fs']): void {
   }
   const notifyWrite = (p: unknown) => {
     const abs = toAbs(p)
-    const rel = relToCwd(abs)
+    const rel = relToRoot(abs)
     if (rel != null && rel !== '') reporter().write(rel, readBack(abs))
   }
   const notifyDelete = (p: unknown) => {
-    const rel = relToCwd(toAbs(p))
+    const rel = relToRoot(toAbs(p))
     if (rel != null && rel !== '') reporter().delete(rel)
   }
   const notifyRename = (from: unknown, to: unknown) => {
     const absTo = toAbs(to)
-    const relFrom = relToCwd(toAbs(from))
-    const relTo = relToCwd(absTo)
+    const relFrom = relToRoot(toAbs(from))
+    const relTo = relToRoot(absTo)
     if (relFrom != null && relTo != null && relTo !== '') {
       reporter().rename(relFrom, relTo, readBack(absTo))
     } else if (relTo != null && relTo !== '') {
@@ -570,7 +611,7 @@ function hookFs(fs: RunContext['fs']): void {
   for (const name of ['writeFileSync', 'appendFileSync', 'truncateSync']) {
     wrapSync(name, (p) => {
       notifyWrite(p)
-      const rel = relToCwd(toAbs(p))
+      const rel = relToRoot(toAbs(p))
       if (rel != null) reporter().flushPath(rel)
     })
   }
@@ -622,7 +663,7 @@ function hookFs(fs: RunContext['fs']): void {
     const abs = fdPaths.get(fd as number)
     if (abs != null) {
       notifyWrite(abs)
-      const rel = relToCwd(abs)
+      const rel = relToRoot(abs)
       if (rel != null) reporter().flushPath(rel)
       fdPaths.delete(fd as number)
     }
@@ -643,7 +684,7 @@ function hookFs(fs: RunContext['fs']): void {
     const stream = originalCreateWriteStream.call(fs, p, opts)
     stream.on('close', (() => {
       notifyWrite(p)
-      const rel = relToCwd(toAbs(p))
+      const rel = relToRoot(toAbs(p))
       if (rel != null) reporter().flushPath(rel)
     }) as AnyFn)
     return stream
@@ -675,20 +716,21 @@ function hookFs(fs: RunContext['fs']): void {
 
 /** スナップショットをmemfsへ投入する。 */
 function populateFs(files: FileTree): void {
-  const { vol, cwd } = ctx!
+  const { vol, cwd, root } = ctx!
+  vol.mkdirSync(root, { recursive: true })
   vol.mkdirSync(cwd, { recursive: true })
   vol.mkdirSync('/tmp', { recursive: true })
   vol.mkdirSync('/home/user', { recursive: true })
   for (const [rel, data] of Object.entries(files)) {
-    const abs = `${cwd}/${rel}`
+    const abs = `${root}/${rel}`
     vol.mkdirSync(path.dirname(abs), { recursive: true })
     vol.writeFileSync(abs, data)
   }
 }
 
-/** 終了時にcwd配下全体を回収する（書き戻しの保険）。 */
+/** 終了時に収集ルート配下全体を回収する（書き戻しの保険）。 */
 function collectFs(): FileTree {
-  const { vol, cwd } = ctx!
+  const { vol, root } = ctx!
   const out: FileTree = {}
   const walk = (dir: string, prefix: string) => {
     let entries: string[]
@@ -698,6 +740,8 @@ function collectFs(): FileTree {
       return
     }
     for (const name of entries) {
+      // ホーム全体が収集ルートの場合、.local配下は回収しない
+      if (root === '/home/user' && prefix === '' && name === '.local') continue
       const abs = `${dir}/${name}`
       const rel = prefix === '' ? name : `${prefix}/${name}`
       const stat = vol.lstatSync(abs)
@@ -707,7 +751,7 @@ function collectFs(): FileTree {
       }
     }
   }
-  walk(cwd, '')
+  walk(root, '')
   return out
 }
 
@@ -1112,47 +1156,82 @@ function makeReadline(): Record<string, unknown> {
   }
 }
 
-function makeCrypto(): Record<string, unknown> {
-  return {
-    randomBytes: (size: number, cb?: (err: unknown, buf: unknown) => void) => {
-      const buf = Buffer.alloc(size)
-      crypto.getRandomValues(buf as Uint8Array<ArrayBuffer>)
-      if (cb != null) {
-        queueMicrotask(() => cb(null, buf))
-        return undefined
-      }
-      return buf
-    },
-    randomFillSync: (buf: Uint8Array) => {
-      crypto.getRandomValues(buf as Uint8Array<ArrayBuffer>)
-      return buf
-    },
-    randomUUID: () => crypto.randomUUID(),
-    randomInt: (max: number) => Math.floor(Math.random() * max),
-    getRandomValues: (buf: Uint8Array) => crypto.getRandomValues(buf as Uint8Array<ArrayBuffer>),
-    createHash: () => {
-      throw unsupported('crypto.createHash')
-    },
-    createHmac: () => {
-      throw unsupported('crypto.createHmac')
-    },
-    subtle: crypto.subtle,
-    constants: {}
+// --- ホスト委譲（child_process / http疑似サーバ） ---
+
+function postHost(message: NodeHostMessage, transfer?: Transferable[]): void {
+  ;(self as unknown as Worker).postMessage(message, transfer ?? [])
+}
+
+function hostRequest(
+  request:
+    | { kind: 'http-listen'; serverId: string; port: number; host?: string }
+    | { kind: 'http-close'; serverId: string }
+): Promise<unknown> {
+  const c = ctx!
+  const seq = ++c.hostSeq
+  return new Promise((resolve, reject) => {
+    c.hostPending.set(seq, { resolve, reject })
+    postHost({
+      type: 'node-host-request',
+      id: c.id,
+      request: { ...request, seq }
+    })
+  })
+}
+
+/** node_modules/.bin/<command> をcwdから上へ探す。 */
+function resolveBin(command: string, cwd: string): string | null {
+  let dir = cwd
+  for (;;) {
+    const candidate = `${dir === '/' ? '' : dir}/node_modules/.bin/${command}`
+    if (isFile(candidate)) return candidate
+    if (dir === '/') return null
+    dir = path.dirname(dir)
   }
 }
 
+function makeHttpAndChild(): void {
+  const c = ctx!
+  c.httpModules = makeHttpModules({
+    Buffer,
+    keepAlive: (delta) => {
+      if (ctx != null) ctx.keepAlive += delta
+    },
+    listen: async (serverId, port, host) =>
+      (await hostRequest({
+        kind: 'http-listen',
+        serverId,
+        port,
+        host
+      })) as NodeHttpListenResult,
+    closeServer: async (serverId) => {
+      await hostRequest({ kind: 'http-close', serverId })
+    },
+    unsupported
+  })
+  c.childProcess = makeChildProcessModule({
+    Buffer,
+    keepAlive: (delta) => {
+      if (ctx != null) ctx.keepAlive += delta
+    },
+    post: (message, transfer) => postHost(message, transfer),
+    runId: () => ctx!.id,
+    cwd: () => ctx!.cwd,
+    env: () => ({ ...(ctx!.processObj.env as Record<string, string>) }),
+    resolveBin,
+    writeStdout: emitStdout,
+    writeStderr: emitStderr,
+    unsupported
+  })
+}
+
 const UNSUPPORTED_MODULES = new Set([
-  'net',
-  'http',
-  'https',
   'http2',
   'dgram',
   'cluster',
-  'child_process',
   'worker_threads',
   'dns',
   'tls',
-  'zlib',
   'vm',
   'inspector',
   'perf_hooks',
@@ -1240,16 +1319,47 @@ function builtinModule(name: string): unknown {
       }
     case 'string_decoder':
       return {
-        StringDecoder: class {
-          private decoder = new TextDecoder()
-          constructor(private encoding = 'utf8') {}
-          write(buf: Uint8Array): string {
-            return this.decoder.decode(buf, { stream: true })
+        // iconv-lite等がStringDecoder.call(this, enc)と旧式に呼ぶため
+        // ES classではなく関数コンストラクタにする
+        StringDecoder: (() => {
+          function StringDecoder(
+            this: any,
+            encoding = 'utf8'
+          ): void {
+            this.encoding = encoding
+            const label =
+              encoding === 'utf8' || encoding === 'utf-8'
+                ? 'utf-8'
+                : encoding === 'ucs2' || encoding === 'utf16le'
+                  ? 'utf-16le'
+                  : encoding === 'latin1' || encoding === 'binary'
+                    ? 'iso-8859-1'
+                    : encoding === 'ascii'
+                      ? 'iso-8859-1'
+                      : null
+            this._decoder =
+              label != null ? new TextDecoder(label) : null
           }
-          end(buf?: Uint8Array): string {
-            return buf != null ? this.decoder.decode(buf) : ''
+          StringDecoder.prototype.write = function (
+            buf: Uint8Array
+          ): string {
+            if (this._decoder != null) {
+              return this._decoder.decode(buf, { stream: true })
+            }
+            return Buffer.from(buf).toString(this.encoding)
           }
-        }
+          StringDecoder.prototype.end = function (
+            buf?: Uint8Array
+          ): string {
+            if (this._decoder != null) {
+              return buf != null ? this._decoder.decode(buf) : ''
+            }
+            return buf != null
+              ? Buffer.from(buf).toString(this.encoding)
+              : ''
+          }
+          return StringDecoder
+        })()
       }
     case 'os':
       return {
@@ -1310,7 +1420,17 @@ function builtinModule(name: string): unknown {
     case 'readline':
       return makeReadline()
     case 'crypto':
-      return makeCrypto()
+      return makeCryptoModule(Buffer, unsupported)
+    case 'http':
+      return c.httpModules!.http
+    case 'https':
+      return c.httpModules!.https
+    case 'net':
+      return c.httpModules!.net
+    case 'child_process':
+      return c.childProcess!.module
+    case 'zlib':
+      return makeZlibModule(Buffer, unsupported)
     case 'module':
       return {
         createRequire: (from: string) =>
@@ -1356,6 +1476,11 @@ const BUILTIN_NAMES = new Set([
   'timers/promises',
   'readline',
   'crypto',
+  'http',
+  'https',
+  'net',
+  'child_process',
+  'zlib',
   'module',
   'constants',
   ...UNSUPPORTED_MODULES
@@ -1418,6 +1543,14 @@ function resolveExports(
 ): string | null {
   const pick = (value: unknown): string | null => {
     if (typeof value === 'string') return value
+    if (Array.isArray(value)) {
+      // exportsの配列形式（フォールバック列）: 先頭から解決できたものを使う
+      for (const entry of value) {
+        const picked = pick(entry)
+        if (picked != null) return picked
+      }
+      return null
+    }
     if (value != null && typeof value === 'object') {
       const obj = value as Record<string, unknown>
       for (const condition of conditions) {
@@ -1611,7 +1744,7 @@ function loadModule(filename: string): unknown {
     'module',
     '__filename',
     '__dirname',
-    source
+    `${source}\n//# sourceURL=${filename}`
   ) as (...args: unknown[]) => void
   try {
     wrapper.call(
@@ -2280,6 +2413,7 @@ async function run(request: ToolRequest): Promise<void> {
   ctx = {
     id: request.id,
     cwd: request.cwd,
+    root: request.cwd,
     env: request.env,
     stdin,
     stdinSab: request.stdinSab,
@@ -2300,7 +2434,13 @@ async function run(request: ToolRequest): Promise<void> {
     esmRegistry: new Map(),
     esmTokenSeq: 0,
     mainModule: null,
-    startedAt: Date.now()
+    startedAt: Date.now(),
+    httpModules: null,
+    childProcess: null,
+    hostSeq: 1000000,
+    hostPending: new Map(),
+    ipcEnabled: request.nodeIpc === true,
+    ipcConnected: request.nodeIpc === true
   }
   const c = ctx
   c.stdout = makeOutputStream(emitStdout, request.stdinIsTty, 1)
@@ -2312,6 +2452,43 @@ async function run(request: ToolRequest): Promise<void> {
   )
   c.consoleObj = makeConsole()
   c.processObj = makeProcess(['node'])
+  makeHttpAndChild()
+  if (c.ipcEnabled) {
+    // fork子: IPCチャネルがプロセスを生かす（disconnectで解放）
+    c.keepAlive++
+    const proc = c.processObj as unknown as Record<string, unknown>
+    proc.connected = true
+    proc.send = (
+      message: unknown,
+      sendHandleOrCb?: unknown,
+      _optionsOrCb?: unknown,
+      maybeCb?: (err: unknown) => void
+    ): boolean => {
+      if (!c.ipcConnected) return false
+      postHost({ type: 'node-host-ipc', id: c.id, seq: 0, message })
+      const cb =
+        typeof sendHandleOrCb === 'function'
+          ? (sendHandleOrCb as (err: unknown) => void)
+          : typeof _optionsOrCb === 'function'
+            ? (_optionsOrCb as (err: unknown) => void)
+            : maybeCb
+      if (cb != null) queueMicrotask(() => cb(null))
+      return true
+    }
+    proc.disconnect = (): void => {
+      if (!c.ipcConnected) return
+      c.ipcConnected = false
+      proc.connected = false
+      c.keepAlive--
+      postHost({
+        type: 'node-host-ipc',
+        id: c.id,
+        seq: 0,
+        message: { __browserIdeDisconnect: true }
+      })
+      c.processObj.emit('disconnect')
+    }
+  }
 
   populateFs(request.files)
   hookFs(fs)
@@ -2325,6 +2502,31 @@ async function run(request: ToolRequest): Promise<void> {
   g.__nodeDynamicImport = dynamicImport
   g.__nodeImportMeta = importMeta
   g.__nodeEsmRegistry = c.esmRegistry
+  // fetch('http://localhost:<port>/...') は自プロセスの疑似サーバへ回す
+  const originalFetch = globalThis.fetch.bind(globalThis)
+  g.fetch = (input: unknown, init?: RequestInit): Promise<Response> => {
+    try {
+      const url = new URL(
+        typeof input === 'string' || input instanceof URL
+          ? String(input)
+          : (input as Request).url
+      )
+      const local = c.httpModules?.dispatchLocalFetch(
+        url,
+        init ??
+          (input instanceof Request
+            ? {
+                method: input.method,
+                headers: input.headers
+              }
+            : undefined)
+      )
+      if (local != null) return local
+    } catch {
+      // URL解析失敗は通常fetchへ任せる
+    }
+    return originalFetch(input as RequestInfo, init)
+  }
 
   const onUnhandled = (event: PromiseRejectionEvent) => {
     c.exitCode = 1
@@ -2360,6 +2562,8 @@ async function run(request: ToolRequest): Promise<void> {
   } finally {
     self.removeEventListener('unhandledrejection', onUnhandled)
   }
+  c.httpModules?.closeAll()
+  c.childProcess?.killAll()
   try {
     c.processObj.emit('exit', code)
   } catch {
@@ -2498,16 +2702,68 @@ async function executeArgs(args: string[]): Promise<number> {
   return c.exitCode
 }
 
-self.addEventListener('message', (event: MessageEvent<ToolRequest>) => {
-  const request = event.data
-  if (request.type !== 'run') return
-  setLocaleOverride(request.locale ?? null)
-  run(request).catch((e) => {
-    post({
-      type: 'error',
-      id: request.id,
-      message: e instanceof Error ? e.message : String(e)
+self.addEventListener(
+  'message',
+  (event: MessageEvent<ToolRequest | NodeHostReply>) => {
+    const request = event.data
+    if (request.type !== 'run') {
+      const reply = request as NodeHostReply
+      const c = ctx
+      if (c == null) return
+      if (reply.type === 'node-host-response') {
+        const pending = c.hostPending.get(reply.seq)
+        if (pending != null) {
+          c.hostPending.delete(reply.seq)
+          if (reply.ok) pending.resolve(reply.result)
+          else {
+            const err = new Error(reply.error ?? 'host request failed') as Error & {
+              code?: string
+            }
+            err.code = reply.code
+            pending.reject(err)
+          }
+        }
+      } else if (reply.type === 'node-host-event') {
+        if (reply.event === 'ipc' && c.ipcEnabled) {
+          c.processObj.emit('message', reply.message)
+        } else if (reply.event === 'disconnect' && c.ipcEnabled) {
+          if (c.ipcConnected) {
+            c.ipcConnected = false
+            ;(c.processObj as unknown as Record<string, unknown>).connected =
+              false
+            c.keepAlive--
+            c.processObj.emit('disconnect')
+          }
+        } else {
+          c.childProcess?.handleReply(reply)
+        }
+      } else if (reply.type === 'node-http-request') {
+        c.httpModules?.handleRequest(reply, (response) => {
+          const body = new Uint8Array(response.body)
+          postHost(
+            {
+              type: 'node-http-response',
+              id: c.id,
+              reqId: response.reqId,
+              status: response.status,
+              statusMessage: response.statusMessage,
+              headers: response.headers,
+              body
+            },
+            [body.buffer as ArrayBuffer]
+          )
+        })
+      }
+      return
+    }
+    setLocaleOverride(request.locale ?? null)
+    run(request).catch((e) => {
+      post({
+        type: 'error',
+        id: request.id,
+        message: e instanceof Error ? e.message : String(e)
+      })
+      ctx = null
     })
-    ctx = null
-  })
-})
+  }
+)
