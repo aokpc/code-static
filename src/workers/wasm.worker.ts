@@ -8,6 +8,7 @@ import {
   Fd,
   File,
   OpenDirectory,
+  OpenFile,
   PreopenDirectory,
   WASI,
   WASIProcExit,
@@ -17,6 +18,7 @@ import {
 import { BufferedStdin, StdinReader, type StdinSource } from '../shell/stdin-channel'
 import type { FileTree, ToolRequest, ToolResponse } from '../shell/tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
+import { LazyFsClient } from '../shell/lazy-fs-channel'
 
 const post = postToMain<ToolResponse>
 
@@ -124,11 +126,15 @@ class SyncPreopenDirectory extends PreopenDirectory {
   /** cwdの収集ルートからの相対パス（''ならcwd=ルート） */
   private offset: string
 
+  private lazyFiles = new Map<string, File>()
+  private lazyNegative = new Set<string>()
+
   constructor(
     contents: Map<string, Inode>,
     private sync: WriteSyncReporter,
     private root: string,
-    cwd: string
+    private cwd: string,
+    private lazy: LazyFsClient | null = null
   ) {
     super('.', contents)
     this.offset =
@@ -160,6 +166,162 @@ class SyncPreopenDirectory extends PreopenDirectory {
     return guestToRootRel(path, this.root, this.offset)
   }
 
+  /** ゲストパスを絶対パスへ解決する（..でルート外へ出る場合も含む）。 */
+  private guestAbs(path: string): string {
+    const base = path.startsWith('/') ? [] : this.cwd.split('/').filter(Boolean)
+    const parts = [...base]
+    for (const part of path.split('/')) {
+      if (part === '' || part === '.') continue
+      if (part === '..') parts.pop()
+      else parts.push(part)
+    }
+    return `/${parts.join('/')}`
+  }
+
+  /** 遅延取得対象か（ルート外、または除外ディレクトリ配下）。 */
+  private isLazyAbs(abs: string): boolean {
+    if (this.lazy == null) return false
+    if (
+      abs !== '/home/user' &&
+      !abs.startsWith('/home/user/') &&
+      abs !== '/mnt' &&
+      !abs.startsWith('/mnt/')
+    ) {
+      return false
+    }
+    if (abs === this.root || abs.startsWith(`${this.root}/`)) {
+      const rel = abs.slice(this.root.length + 1)
+      return rel
+        .split('/')
+        .some((part) => part === '.git' || part === '__pycache__')
+    }
+    return true
+  }
+
+  /** 範囲外ファイルを遅延取得してFileとして返す（キャッシュ付き）。 */
+  private lazyFile(abs: string, create: boolean): File | null {
+    const cached = this.lazyFiles.get(abs)
+    if (cached != null) return cached
+    if (this.lazy == null || this.lazyNegative.has(abs)) {
+      if (!create || this.lazy == null) return null
+    }
+    const data = this.lazy!.readFile(abs)
+    if (data == null) {
+      if (!create) {
+        this.lazyNegative.add(abs)
+        return null
+      }
+      const file = new File(new Uint8Array(0))
+      this.lazyFiles.set(abs, file)
+      this.lazyNegative.delete(abs)
+      return file
+    }
+    const file = new File(data)
+    this.lazyFiles.set(abs, file)
+    return file
+  }
+
+  /** 範囲外ディレクトリの一覧から合成Directoryを作る。 */
+  private lazyDirectory(abs: string): Directory | null {
+    if (this.lazy == null) return null
+    const entries = this.lazy.readdir(abs)
+    if (entries == null) return null
+    const contents = new Map<string, Inode>()
+    for (const entry of entries) {
+      contents.set(
+        entry.name,
+        entry.kind === 'directory'
+          ? new Directory(new Map())
+          : (this.lazyFiles.get(`${abs}/${entry.name}`) ??
+            new File(new Uint8Array(0)))
+      )
+    }
+    return new Directory(contents)
+  }
+
+  /** 範囲外パスのopen。書き込みはclose/syncでホストへ書き戻す。 */
+  lazyOpen(
+    abs: string,
+    oflags: number,
+    fdFlags: number
+  ): { ret: number; fd_obj: Fd | null } {
+    if (this.lazy == null) return { ret: wasiDefs.ERRNO_NOENT, fd_obj: null }
+    const stat = this.lazy.stat(abs)
+    if (stat?.kind === 'directory') {
+      const dir = this.lazyDirectory(abs)
+      if (dir == null) return { ret: wasiDefs.ERRNO_NOENT, fd_obj: null }
+      return {
+        ret: 0,
+        fd_obj: new LazyOpenDirectory(dir, abs, this)
+      }
+    }
+    const create = (oflags & wasiDefs.OFLAGS_CREAT) !== 0
+    if (stat == null && !create) {
+      return { ret: wasiDefs.ERRNO_NOENT, fd_obj: null }
+    }
+    if (stat != null && (oflags & wasiDefs.OFLAGS_EXCL) !== 0 && create) {
+      return { ret: wasiDefs.ERRNO_EXIST, fd_obj: null }
+    }
+    const file = this.lazyFile(abs, create)
+    if (file == null) return { ret: wasiDefs.ERRNO_NOENT, fd_obj: null }
+    if ((oflags & wasiDefs.OFLAGS_TRUNC) !== 0) {
+      file.data = new Uint8Array(0)
+    }
+    const fd = new OpenFile(file)
+    if ((fdFlags & wasiDefs.FDFLAGS_APPEND) !== 0) {
+      fd.fd_seek(0n, wasiDefs.WHENCE_END)
+    }
+    let dirty =
+      create || (oflags & wasiDefs.OFLAGS_TRUNC) !== 0
+    const flush = () => {
+      if (!dirty) return
+      if (this.lazy!.writeFile(abs, new Uint8Array(file.data))) {
+        dirty = false
+      }
+    }
+    const origWrite = fd.fd_write.bind(fd)
+    fd.fd_write = (data: Uint8Array) => {
+      const result = origWrite(data)
+      if (result.ret === 0 && result.nwritten > 0) dirty = true
+      return result
+    }
+    const origPwrite = fd.fd_pwrite.bind(fd)
+    fd.fd_pwrite = (data: Uint8Array, offset: bigint) => {
+      const result = origPwrite(data, offset)
+      if (result.ret === 0 && result.nwritten > 0) dirty = true
+      return result
+    }
+    const origSync = fd.fd_sync.bind(fd)
+    fd.fd_sync = () => {
+      flush()
+      return origSync()
+    }
+    const origClose = fd.fd_close.bind(fd)
+    fd.fd_close = () => {
+      flush()
+      return origClose()
+    }
+    return { ret: 0, fd_obj: fd }
+  }
+
+  lazyStat(abs: string): { ret: number; filestat: wasiDefs.Filestat | null } {
+    if (this.lazy == null) return { ret: wasiDefs.ERRNO_NOENT, filestat: null }
+    const cached = this.lazyFiles.get(abs)
+    if (cached != null) return { ret: 0, filestat: cached.stat() }
+    const stat = this.lazy.stat(abs)
+    if (stat == null) return { ret: wasiDefs.ERRNO_NOENT, filestat: null }
+    return {
+      ret: 0,
+      filestat: new wasiDefs.Filestat(
+        0n,
+        stat.kind === 'directory'
+          ? wasiDefs.FILETYPE_DIRECTORY
+          : wasiDefs.FILETYPE_REGULAR_FILE,
+        BigInt(stat.size)
+      )
+    }
+  }
+
   override fd_readdir_single(cookie: bigint) {
     if (this.offset === '') return super.fd_readdir_single(cookie)
     const node = this.resolve(this.offset)
@@ -170,14 +332,26 @@ class SyncPreopenDirectory extends PreopenDirectory {
   }
 
   override path_filestat_get(flags: number, path_str: string) {
-    return super.path_filestat_get(flags, this.transform(path_str))
+    const abs = this.guestAbs(path_str)
+    if (this.isLazyAbs(abs)) return this.lazyStat(abs)
+    const result = super.path_filestat_get(flags, this.transform(path_str))
+    if (result.ret !== 0 && this.isLazyAbs(abs)) return this.lazyStat(abs)
+    return result
   }
 
   override path_create_directory(path: string) {
+    const abs = this.guestAbs(path)
+    if (this.isLazyAbs(abs)) {
+      return this.lazy!.mkdir(abs) ? 0 : wasiDefs.ERRNO_IO
+    }
     return super.path_create_directory(this.transform(path))
   }
 
   override path_remove_directory(path_str: string) {
+    const abs = this.guestAbs(path_str)
+    if (this.isLazyAbs(abs)) {
+      return this.lazy!.rmdir(abs) ? 0 : wasiDefs.ERRNO_IO
+    }
     return super.path_remove_directory(this.transform(path_str))
   }
 
@@ -207,6 +381,10 @@ class SyncPreopenDirectory extends PreopenDirectory {
     fs_rights_inheriting: bigint,
     fd_flags: number
   ) {
+    const abs = this.guestAbs(path_str)
+    if (this.isLazyAbs(abs)) {
+      return this.lazyOpen(abs, oflags, fd_flags)
+    }
     const result = super.path_open(
       dirflags,
       this.transform(path_str),
@@ -268,6 +446,12 @@ class SyncPreopenDirectory extends PreopenDirectory {
   }
 
   override path_unlink_file(path_str: string): number {
+    const abs = this.guestAbs(path_str)
+    if (this.isLazyAbs(abs)) {
+      this.lazyFiles.delete(abs)
+      this.lazyNegative.add(abs)
+      return this.lazy!.unlink(abs) ? 0 : wasiDefs.ERRNO_NOENT
+    }
     const ret = super.path_unlink_file(this.transform(path_str))
     const rel = this.rootRel(path_str)
     if (ret === 0 && rel != null && rel !== '') this.sync.delete(rel)
@@ -336,6 +520,38 @@ class SyncPreopenDirectory extends PreopenDirectory {
   }
 }
 
+/** 遅延取得した範囲外ディレクトリ。相対openも遅延経路へ回す。 */
+class LazyOpenDirectory extends OpenDirectory {
+  constructor(
+    dir: Directory,
+    private abs: string,
+    private preopen: SyncPreopenDirectory
+  ) {
+    super(dir)
+  }
+
+  override path_open(
+    _dirflags: number,
+    path_str: string,
+    oflags: number,
+    _fs_rights_base: bigint,
+    _fs_rights_inheriting: bigint,
+    fd_flags: number
+  ) {
+    const child = path_str.startsWith('/')
+      ? path_str
+      : `${this.abs}/${path_str}`
+    return this.preopen.lazyOpen(child, oflags, fd_flags)
+  }
+
+  override path_filestat_get(_flags: number, path_str: string) {
+    const child = path_str.startsWith('/')
+      ? path_str
+      : `${this.abs}/${path_str}`
+    return this.preopen.lazyStat(child)
+  }
+}
+
 function flattenDirectory(contents: Map<string, Inode>, prefix: string, out: FileTree): void {
   for (const [name, inode] of contents) {
     const path = prefix === '' ? name : `${prefix}/${name}`
@@ -358,7 +574,8 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
       buildDirectory(req.files),
       sync,
       req.filesRoot ?? req.cwd,
-      req.cwd
+      req.cwd,
+      req.lazyFsSab != null ? new LazyFsClient(req.lazyFsSab) : null
     )
     const env = Object.entries(req.env).map(([k, v]) => `${k}=${v}`)
     const wasi = new WASI(req.args, env, [

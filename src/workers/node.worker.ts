@@ -35,6 +35,8 @@ import path from 'path-browserify'
 import { BufferedStdin, StdinReader, type StdinSource } from '../shell/stdin-channel'
 import type { FileTree, ToolRequest, ToolResponse } from '../shell/tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
+import { LazyFsClient } from '../shell/lazy-fs-channel'
+import { NodeLazyFs } from './node-lazy-fs'
 import streamShim from './node-stream-shim'
 import { makeCryptoModule } from './node-crypto'
 import { makeHttpModules } from './node-http'
@@ -208,6 +210,8 @@ interface RunContext {
   stdinSab?: SharedArrayBuffer
   stdinIsTty: boolean
   reporter: WriteSyncReporter
+  /** SAB遅延FS（コピー範囲外アクセス）。SAB不可時はnull */
+  lazy: NodeLazyFs | null
   vol: Volume
   fs: ReturnType<typeof memfs>['fs']
   exitCode: number
@@ -447,14 +451,17 @@ function hookFs(fs: RunContext['fs']): void {
       return null
     }
   }
-  const notifyWrite = (p: unknown) => {
+  const notifyWrite = (p: unknown, flush = false) => {
     const abs = toAbs(p)
     const rel = relToRoot(abs)
     if (rel != null && rel !== '') reporter().write(rel, readBack(abs))
+    else if (flush) ctx!.lazy?.writeBack(abs)
   }
   const notifyDelete = (p: unknown) => {
-    const rel = relToRoot(toAbs(p))
+    const abs = toAbs(p)
+    const rel = relToRoot(abs)
     if (rel != null && rel !== '') reporter().delete(rel)
+    else ctx!.lazy?.unlink(abs)
   }
   const notifyRename = (from: unknown, to: unknown) => {
     const absTo = toAbs(to)
@@ -466,6 +473,9 @@ function hookFs(fs: RunContext['fs']): void {
       notifyWrite(to)
     } else if (relFrom != null && relFrom !== '') {
       notifyDelete(from)
+    }
+    if (relFrom == null || relTo == null) {
+      ctx!.lazy?.rename(toAbs(from), absTo)
     }
   }
 
@@ -568,10 +578,11 @@ function hookFs(fs: RunContext['fs']): void {
     opts?: unknown
   ) => EventEmitter
   anyFs.createWriteStream = (p: unknown, opts?: unknown) => {
+    if (typeof p === 'string') ctx!.lazy?.ensureParent(toAbs(p))
     const stream = originalCreateWriteStream.call(fs, p, opts)
     trackStream(stream)
     stream.on('close', (() => {
-      notifyWrite(p)
+      notifyWrite(p, true)
       const rel = relToRoot(toAbs(p))
       if (rel != null) reporter().flushPath(rel)
     }) as AnyFn)
@@ -583,11 +594,70 @@ function hookFs(fs: RunContext['fs']): void {
   ) => EventEmitter
   if (typeof originalCreateReadStream === 'function') {
     anyFs.createReadStream = (p: unknown, opts?: unknown) => {
+      if (typeof p === 'string') ctx!.lazy?.ensure(toAbs(p))
       const stream = originalCreateReadStream.call(fs, p, opts)
       trackStream(stream)
       return stream
     }
   }
+
+
+  // --- SAB遅延FS: コピー範囲外アクセスの取り込み ---
+  const lazy = () => ctx!.lazy
+  const ensurePath = (p: unknown, listing = false): void => {
+    const l = lazy()
+    if (l == null || typeof p !== 'string') return
+    const abs = toAbs(p)
+    if (!l.isLazyPath(abs)) return
+    if (listing) l.ensureListing(abs)
+    else l.ensure(abs)
+  }
+  const wrapEnsureSync = (name: string, listing = false) => {
+    const original = anyFs[name] as ((...args: unknown[]) => unknown) | undefined
+    if (typeof original !== 'function') return
+    anyFs[name] = (...args: unknown[]) => {
+      ensurePath(args[0], listing)
+      return original.apply(fs, args)
+    }
+  }
+  for (const name of [
+    'readFileSync', 'statSync', 'lstatSync', 'existsSync', 'accessSync',
+    'openSync', 'realpathSync'
+  ]) {
+    // openSyncは既に上で包まれているため、ここで包むと取り込みが先に走る
+    wrapEnsureSync(name)
+  }
+  wrapEnsureSync('readdirSync', true)
+  const wrapEnsureAsync = (name: string, listing = false) => {
+    const original = anyFs[name] as ((...args: unknown[]) => unknown) | undefined
+    if (typeof original !== 'function') return
+    anyFs[name] = (...args: unknown[]) => {
+      ensurePath(args[0], listing)
+      return original.apply(fs, args)
+    }
+  }
+  for (const name of ['readFile', 'stat', 'lstat', 'access', 'open', 'exists']) {
+    wrapEnsureAsync(name)
+  }
+  wrapEnsureAsync('readdir', true)
+  // 書き込み系: 範囲外でも親ディレクトリを用意して書けるようにする
+  const wrapEnsureParentSync = (name: string) => {
+    const original = anyFs[name] as ((...args: unknown[]) => unknown) | undefined
+    if (typeof original !== 'function') return
+    anyFs[name] = (...args: unknown[]) => {
+      const l = lazy()
+      if (l != null && typeof args[0] === 'string') {
+        l.ensureParent(toAbs(args[0]))
+      }
+      return original.apply(fs, args)
+    }
+  }
+  for (const name of ['writeFileSync', 'appendFileSync']) {
+    wrapEnsureParentSync(name)
+  }
+  wrapSync('mkdirSync', (p) => {
+    if (typeof p === 'string') lazy()?.mkdir(toAbs(p))
+  })
 
   // fs.promises
   const promises = anyFs.promises as Record<string, unknown> | undefined
@@ -701,6 +771,7 @@ function collectFs(): FileTree {
       if (root === '/home/user' && prefix === '' && name === '.local') continue
       const abs = `${dir}/${name}`
       const rel = prefix === '' ? name : `${prefix}/${name}`
+      if (ctx!.lazy?.fetched.has(abs)) continue
       const stat = vol.lstatSync(abs)
       if (stat.isDirectory()) walk(abs, rel)
       else if (stat.isFile()) {
@@ -1527,6 +1598,7 @@ const BUILTIN_NAMES = new Set([
 
 function isFile(p: string): boolean {
   try {
+    ctx!.lazy?.ensure(p)
     return ctx!.vol.statSync(p).isFile()
   } catch {
     return false
@@ -1534,6 +1606,7 @@ function isFile(p: string): boolean {
 }
 
 function isDirectory(p: string): boolean {
+    ctx!.lazy?.ensureListing(p)
   try {
     return ctx!.vol.statSync(p).isDirectory()
   } catch {
@@ -1543,6 +1616,7 @@ function isDirectory(p: string): boolean {
 
 function readJsonFile(p: string): Record<string, unknown> | null {
   try {
+    ctx!.lazy?.ensure(p)
     return JSON.parse(
       decoder.decode(ctx!.vol.readFileSync(p) as Uint8Array)
     ) as Record<string, unknown>
@@ -2506,6 +2580,14 @@ async function run(request: ToolRequest): Promise<void> {
     stdinSab: request.stdinSab,
     stdinIsTty: request.stdinIsTty,
     reporter,
+    lazy:
+      request.lazyFsSab != null
+        ? new NodeLazyFs(
+            new LazyFsClient(request.lazyFsSab),
+            vol as never,
+            request.filesRoot ?? request.cwd
+          )
+        : null,
     vol,
     fs,
     exitCode: 0,

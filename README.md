@@ -116,6 +116,18 @@ cwdが範囲外（/mnt配下等）の場合はcwd配下のみになる。
 設定 `browser-ide.fs.collectMaxFiles` / `collectMaxTotalMB` /
 `nodeCollectMaxFiles` / `nodeCollectMaxTotalMB` で変更できる。
 上限は広げた収集範囲全体に適用される。
+Node・wasm（./a.out）・ELFでは、コピー範囲外（収集ルート外や
+`.git` 等の除外ディレクトリ）へのアクセスもSAB遅延読み込みで
+サポートする: アクセス時にホストへ同期依頼してZenFSから取得し、
+Worker側にキャッシュする（再アクセスは往復なし）。範囲外への
+書き込み・削除・リネームもホストへ直接反映される。許可範囲は
+`/home/user` と `/mnt` 配下で、`.git` と `~/.local` 配下への
+書き込みは拒否する。SABが使えない環境では従来どおり範囲外は
+見えない。競合は最終書き込み優先で、実行中のエディタ編集は
+ゲストのキャッシュへ反映されない。collectRootと収集上限は
+「開始時にコピーする範囲」の設定として引き続き有効で、遅延
+読み込みはその外側を補う。Python・clangは未対応（範囲外は
+従来どおり見えない）。
 対話stdinはSharedArrayBuffer + Atomics.waitのブロッキングチャネル
 （cross-origin isolation前提。使えない環境では対話入力のみEOFになり、
 パイプ/リダイレクト入力はそのまま渡る）。

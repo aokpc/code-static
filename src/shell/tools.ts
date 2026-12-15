@@ -10,6 +10,8 @@ import type {
 } from '../node/host-protocol'
 import type { ExternalContext } from './shell'
 import { StdinWriter, stdinChannelSupported } from './stdin-channel'
+import { createLazyFsHost } from './lazy-fs-host'
+import type { LazyFsHost } from './lazy-fs-channel'
 import {
   ROOTFS_DIR,
   SITE_PACKAGES_DIR,
@@ -967,6 +969,8 @@ interface RunOptions {
    * stdinIsTtyはfalseになる。
    */
   stdinStreaming?: boolean
+  /** SAB遅延FSを有効化する（コピー範囲外アクセスをホストへ依頼） */
+  lazyFs?: boolean
 }
 
 /**
@@ -1002,6 +1006,11 @@ async function runTool(
       t('tools.noInteractive')
     )
   }
+
+  const lazyHost: LazyFsHost | null =
+    options.lazyFs === true && stdinChannelSupported()
+      ? createLazyFsHost()
+      : null
 
   // TUI検出: 代替画面の出入り（DECSET/DECRST 1049・1047・47）を見る。
   // チャンク境界でシーケンスが割れても拾えるよう末尾を持ち越す
@@ -1075,7 +1084,8 @@ async function runTool(
             : undefined,
         stdinIsTty:
           ctx.stdin.kind === 'terminal' && options.stdinStreaming !== true,
-        interruptSab: options.interruptSab
+        interruptSab: options.interruptSab,
+        lazyFsSab: lazyHost?.sab
       },
       {
         onStdout: (data) => {
@@ -1116,6 +1126,7 @@ async function runTool(
       ctx.setRawInput?.(false)
     }
     ctx.attachProcess(null)
+    lazyHost?.dispose()
     // 64KB超入力の未供給キュー・再開待ちを残さない
     stdin?.dispose()
   }
@@ -1211,6 +1222,7 @@ async function runWasmExec(
   const result = await runTool({
     worker: wasmWorker,
     ctx,
+    lazyFs: true,
     fsSync: { base: root, before },
     request: {
       args: [ctx.command, ...ctx.args],
@@ -1317,6 +1329,7 @@ async function runElfExec(
   const result = await runTool({
     worker: elfWorker,
     ctx,
+    lazyFs: true,
     tui: true,
     fsSync: { base: root, before },
     request: {
@@ -1515,6 +1528,7 @@ async function runNodeExec(
     const result = await runTool({
       worker,
       ctx,
+      lazyFs: true,
       fsSync: { base: root, before, allowNodeModules: true },
       stdinStreaming: extra.stdinStreaming,
       onHostMessage: (message) => {

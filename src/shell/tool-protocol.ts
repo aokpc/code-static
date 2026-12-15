@@ -50,6 +50,12 @@ export interface ToolRequest {
   stdinBytes?: Uint8Array
   /** stdinがターミナル対話かどうか（isatty判定用） */
   stdinIsTty: boolean
+  /**
+   * SAB遅延FSチャネル。コピー範囲外（collectRoot外・除外ディレクトリ）
+   * へのアクセスをホストへ同期依頼してZenFSから読む。SAB不可環境では
+   * 渡されず、従来どおり範囲外は見えない。
+   */
+  lazyFsSab?: SharedArrayBuffer
   /** Python割り込みバッファ（Ctrl+CでSIGINT=2を書く） */
   interruptSab?: SharedArrayBuffer
   /**

@@ -22,6 +22,7 @@ import {
 } from '../core/integrity'
 import type { FileTree, ToolRequest, ToolResponse } from '../shell/tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
+import { LazyFsClient } from '../shell/lazy-fs-channel'
 import { ELF_BUNDLE_URL as ELF_CDN, ELF_DIST_BASE } from '../core/toolchain'
 
 const post = postToMain<ToolResponse>
@@ -149,11 +150,16 @@ class TreeFileSystem implements ProjectFileSystemCapability {
   /** cwdの収集ルートからの相対パス（''ならcwd=ルート） */
   private offset: string
 
+  /** 遅延取得した除外ディレクトリ配下（書き戻し対象から外す） */
+  readonly lazyFetched = new Set<string>()
+  private lazyNegative = new Set<string>()
+
   constructor(
     readonly files: FileTree,
     private sync: WriteSyncReporter,
     private root: string,
-    cwd: string
+    cwd: string,
+    private lazy: LazyFsClient | null = null
   ) {
     this.offset =
       cwd === root
@@ -177,6 +183,51 @@ class TreeFileSystem implements ProjectFileSystemCapability {
 
   private normalizePath(path: string): string {
     return normalize(path, this.root, this.offset)
+  }
+
+  /**
+   * 除外ディレクトリ（.git / node_modules / __pycache__）配下は
+   * スナップショットに含まれないため、アクセス時にSAB遅延取得する。
+   * ゲストが /project の外へ出るパスはblink側で処理されここへ届かない
+   * ため、ELFの遅延対象は収集ルート内の除外範囲に限られる。
+   */
+  private isLazyName(name: string): boolean {
+    return (
+      this.lazy != null &&
+      name
+        .split('/')
+        .some(
+          (part) =>
+            part === '.git' || part === 'node_modules' || part === '__pycache__'
+        )
+    )
+  }
+
+  private ensureLazy(name: string): void {
+    if (!this.isLazyName(name)) return
+    if (name in this.files || this.dirs.has(name)) return
+    if (this.lazyNegative.has(name)) return
+    const abs = `${this.root}/${name}`
+    const stat = this.lazy!.stat(abs)
+    if (stat == null) {
+      this.lazyNegative.add(name)
+      return
+    }
+    if (stat.kind === 'directory') {
+      this.dirs.add(name)
+      return
+    }
+    const data = this.lazy!.readFile(abs)
+    if (data == null) {
+      this.lazyNegative.add(name)
+      return
+    }
+    this.files[name] = data
+    this.lazyFetched.add(name)
+    const parts = name.split('/')
+    for (let i = 1; i < parts.length; i++) {
+      this.dirs.add(parts.slice(0, i).join('/'))
+    }
   }
 
   performInstruction<T>(_serial: string, operation: () => T): T {
@@ -205,6 +256,7 @@ class TreeFileSystem implements ProjectFileSystemCapability {
     }
   ): number {
     const name = this.normalizePath(path)
+    this.ensureLazy(name)
     if (this.isDir(name) && !(name in this.files)) throw fsError('EISDIR')
     if (!(name in this.files)) {
       if (!flags.create) throw fsError('ENOENT')
@@ -288,6 +340,7 @@ class TreeFileSystem implements ProjectFileSystemCapability {
     } catch {
       return undefined
     }
+    this.ensureLazy(name)
     if (name in this.files) {
       return { kind: 'file', size: this.files[name].length }
     }
@@ -310,6 +363,25 @@ class TreeFileSystem implements ProjectFileSystemCapability {
     }
     const prefix = name === '' ? '' : `${name}/`
     const seen = new Map<string, 'file' | 'directory'>()
+    if (this.isLazyName(name) || name === '') {
+      const entries = this.lazy?.readdir(
+        name === '' ? this.root : `${this.root}/${name}`
+      )
+      for (const entry of entries ?? []) {
+        if (
+          name === '' &&
+          entry.name !== '.git' &&
+          entry.name !== 'node_modules' &&
+          entry.name !== '__pycache__'
+        ) {
+          continue
+        }
+        seen.set(entry.name, entry.kind)
+        if (entry.kind === 'directory') {
+          this.dirs.add(name === '' ? entry.name : `${name}/${entry.name}`)
+        }
+      }
+    }
     for (const filePath of Object.keys(this.files)) {
       if (!filePath.startsWith(prefix)) continue
       const rest = filePath.slice(prefix.length)
@@ -357,6 +429,7 @@ class TreeFileSystem implements ProjectFileSystemCapability {
 
   remove(path: string): void {
     const name = this.normalizePath(path)
+    this.ensureLazy(name)
     if (name in this.files) {
       delete this.files[name]
       this.sync.delete(name)
@@ -747,7 +820,8 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
       req.files,
       sync,
       req.filesRoot ?? req.cwd,
-      req.cwd
+      req.cwd,
+      req.lazyFsSab != null ? new LazyFsClient(req.lazyFsSab) : null
     )
     current = {
       id,
@@ -839,7 +913,8 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
         post({ type: 'stderr', id, data }, [data.buffer as ArrayBuffer])
       }
       sync.flushNow()
-      const files = treeFs.files
+      const files = { ...treeFs.files }
+      for (const name of treeFs.lazyFetched) delete files[name]
       post(
         { type: 'done', id, code, files },
         Object.values(files).map((data) => data.buffer as ArrayBuffer)
