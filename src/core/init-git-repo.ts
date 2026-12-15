@@ -1,10 +1,12 @@
 // ?initgitrepo=<https URL> による初回clone。
 //
-// - 初回起動（ワークスペース未作成）: サンプルを投入せず、リポジトリを
-//   ワークスペース実体（/home/user/workspace）へcloneしてから起動する。
+// - clone先は初回・起動済みを問わず常にワークスペース内のサブフォルダ
+//   /workspace/<repo>（repo名はURL末尾から導出、.git除去。同名の
+//   非空フォルダ・ファイルがあれば連番で回避し、上書きしない）。
+// - 初回起動（ワークスペース未作成）: サンプルを投入せずcloneしてから
+//   起動する（直下にrepoフォルダだけが並び、seedと混ざらない）。
 //   clone失敗時はサンプルを投入して通常起動し、理由を起動後に表示する。
 // - 起動済み: 起動後にcloneするかモーダルダイアログで確認し、承認時のみ
-//   ワークスペース内のサブフォルダ（リポジトリ名、同名衝突時は連番）へ
 //   cloneする。
 // - URLはhttpsのみ許可（認証情報埋め込み・平文http・その他スキーム拒否）。
 //   認証は既存の保存トークン経路（ホスト紐付け）を使う。
@@ -12,7 +14,7 @@
 import * as vscode from 'vscode'
 import { t } from '../i18n'
 import { cloneRepository, repoNameFromUrl } from '../git/git'
-import { REAL_WORKSPACE_DIR, zenfsPromises } from './vfs'
+import { REAL_WORKSPACE_DIR, WORKSPACE_DIR, zenfsPromises } from './vfs'
 import { seedSampleWorkspace } from './workspace'
 
 export const INIT_GIT_REPO_PARAM = 'initgitrepo'
@@ -101,7 +103,7 @@ export async function prepareInitGitRepo(
   try {
     await cloneRepository(
       url,
-      REAL_WORKSPACE_DIR,
+      await uniqueCloneDir(url),
       (progress) =>
         setLoadingMessage(t('initRepo.cloningProgress', { url, progress })),
       // workbench初期化前はトークン入力を出せない（保存トークンのみ）
@@ -109,8 +111,7 @@ export async function prepareInitGitRepo(
     )
   } catch (e) {
     // clone失敗時はサンプル投入で通常起動し、理由は起動後に表示する。
-    // 中途半端なclone残骸がある場合はseedが空でないため投入されない
-    // （残骸はユーザーが確認・削除できるよう残す）
+    // 中途半端なclone残骸フォルダは残し、seedは存在しない分だけ投入する
     await seedSampleWorkspace().catch(() => {})
     pending = {
       kind: 'error',
@@ -122,10 +123,29 @@ export async function prepareInitGitRepo(
   }
 }
 
-/** clone先サブフォルダを決める（同名の非空フォルダがあれば連番）。 */
+/** 表示用パス（実体 /home/user/workspace/<repo> → /workspace/<repo>）。 */
+function displayDir(dir: string): string {
+  return dir.startsWith(`${REAL_WORKSPACE_DIR}/`)
+    ? WORKSPACE_DIR + dir.slice(REAL_WORKSPACE_DIR.length)
+    : dir
+}
+
+/**
+ * clone先サブフォルダ /workspace/<repo> の実体パスを決める
+ * （同名の非空フォルダ・ファイルがあれば連番で回避し、上書きしない）。
+ */
 async function uniqueCloneDir(url: string): Promise<string> {
+  let rawName = repoNameFromUrl(url)
+  try {
+    rawName = decodeURIComponent(rawName)
+  } catch {
+    // 不正な%エスケープはそのまま使う
+  }
+  const sanitized = rawName.replace(/[\\/:*?"<>|]/g, '_')
   const base =
-    repoNameFromUrl(url).replace(/[\\/:*?"<>|]/g, '_') || 'repository'
+    sanitized === '' || sanitized === '.' || sanitized === '..'
+      ? 'repository'
+      : sanitized
   for (let i = 1; ; i++) {
     const name = i === 1 ? base : `${base}-${i}`
     const dir = `${REAL_WORKSPACE_DIR}/${name}`
@@ -153,7 +173,7 @@ export async function promptPendingInitGitRepo(): Promise<void> {
   const url = current.url
   const dir = await uniqueCloneDir(url)
   const action = await vscode.window.showInformationMessage(
-    t('initRepo.confirm', { url, dir }),
+    t('initRepo.confirm', { url, dir: displayDir(dir) }),
     { modal: true },
     t('initRepo.clone')
   )
@@ -172,7 +192,7 @@ export async function promptPendingInitGitRepo(): Promise<void> {
       }
     )
     await vscode.window.showInformationMessage(
-      t('initRepo.cloned', { dir })
+      t('initRepo.cloned', { dir: displayDir(dir) })
     )
   } catch (e) {
     await vscode.window.showErrorMessage(

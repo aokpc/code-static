@@ -597,9 +597,9 @@ export async function copyPath(from: string, to: string): Promise<void> {
 // --- 初期化 ---
 export interface InitVfsOptions {
   /**
-   * 初回起動の場合だけサンプル投入を止める（?initgitrepo= のclone先を
-   * 空のワークスペースにするため）。起動済みでワークスペースが空の
-   * 場合は従来どおり投入する。
+   * 初回起動の場合だけサンプル投入を止める（?initgitrepo= のclone先
+   * /workspace/<repo> とseedがワークスペース直下で混ざらないため）。
+   * 起動済みでワークスペースが空の場合は従来どおり投入する。
    */
   skipSeedIfFirstLaunch?: boolean
   /** 起動済みマーカー（localStorage）があるか。初回判定に使う */
@@ -625,14 +625,26 @@ export function initVfs(
   return initPromise
 }
 
-/** ワークスペースが空ならサンプルを投入する（clone失敗時のフォールバック用）。 */
+/** ワークスペースが空ならサンプルを投入する。 */
 export async function seedWorkspaceIfEmpty(
   sampleFiles: Record<string, string>
 ): Promise<void> {
   const existing = await pfs.readdir(REAL_WORKSPACE_DIR).catch(() => [])
   if (existing.length > 0) return
+  await seedWorkspaceMissingFiles(sampleFiles)
+}
+
+/**
+ * サンプルのうち存在しないファイルだけを投入する（既存は上書きしない）。
+ * ?initgitrepo= 初回clone失敗時、clone残骸フォルダが残っていても
+ * seedで通常起動できるようにするためのフォールバック用。
+ */
+export async function seedWorkspaceMissingFiles(
+  sampleFiles: Record<string, string>
+): Promise<void> {
   for (const [name, content] of Object.entries(sampleFiles)) {
     const path = `${REAL_WORKSPACE_DIR}/${name}`
+    if (await pathExists(path)) continue
     await pfs.mkdir(parentOf(path), { recursive: true })
     await pfs.writeFile(path, content)
   }
@@ -662,7 +674,7 @@ async function initVfsInner(
     options.knownInitialized !== true
   await pfs.mkdir(REAL_WORKSPACE_DIR, { recursive: true })
   // サンプルはワークスペース実体が空のときだけ投入（編集内容を上書きしない）。
-  // ?initgitrepo= 初回clone時は投入せず、clone結果をワークスペースにする
+  // ?initgitrepo= 初回clone時は投入せず、直下はclone先フォルダのみにする
   if (!(firstLaunch && options.skipSeedIfFirstLaunch === true)) {
     await seedWorkspaceIfEmpty(sampleFiles)
   }

@@ -1,4 +1,9 @@
-import { initVfs, seedWorkspaceIfEmpty, type InitVfsOptions, type InitVfsResult } from './vfs'
+import {
+  initVfs,
+  seedWorkspaceMissingFiles,
+  type InitVfsOptions,
+  type InitVfsResult
+} from './vfs'
 
 export {
   BASHRC_PATH,
@@ -31,7 +36,10 @@ export async function initWorkspace(
   return initVfs(SAMPLE_FILES, options)
 }
 
-/** ワークスペースが空ならサンプルを投入する（初回clone失敗時のフォールバック）。 */
+/**
+ * サンプルのうち存在しないファイルだけを投入する（既存は上書きしない）。
+ * 初回clone失敗時のフォールバック用で、clone残骸フォルダがあっても投入する。
+ */
 export async function seedSampleWorkspace(): Promise<void> {
-  await seedWorkspaceIfEmpty(SAMPLE_FILES)
+  await seedWorkspaceMissingFiles(SAMPLE_FILES)
 }

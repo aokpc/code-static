@@ -286,6 +286,16 @@ integration.
   in the path**
 - SCM view: staged / changed / untracked groups, badges, commit box,
   diff display, staging actions, branch display and switching
+- Initial clone: adding `?initgitrepo=https://example.com/foo/bar.git`
+  clones that repository into `/workspace/bar` (repository name from the
+  URL tail, `.git` stripped; name collisions get a numeric suffix and
+  never overwrite). On first launch no samples are seeded and the IDE
+  starts after cloning (only the repository folder at the top level).
+  If already initialized, a dialog asks first and cloning happens only
+  on approval. Only https URLs are allowed (no embedded credentials);
+  authentication uses the stored host-bound token. On clone failure the
+  reason is shown and the IDE starts normally. The parameter is removed
+  from the URL after processing
 
 ### Preview serving
 
