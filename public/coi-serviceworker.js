@@ -42,16 +42,21 @@ const TOOLCHAIN_PREFIXES =
 
 if (typeof window === 'undefined') {
   // ---- Service Worker側 ----
+  // checkJs用にServiceWorkerGlobalScopeとして扱う
+  const swSelf =
+    /** @type {ServiceWorkerGlobalScope} */ (
+      /** @type {unknown} */ (self)
+    )
   // Safari（WebKit）はCOEP credentialless未対応で、付けても無視されて
   // cross-origin isolationが成立しない。WebKit系UAではrequire-corpにする
   // （iOSのChrome/FirefoxもエンジンはWebKitのため同じ扱い）。
   // Chromium/Firefoxはクロスオリジンno-cors資源（Open VSXアイコン等）を
   // そのまま通せるcredentiallessを維持する
   const IS_WEBKIT =
-    /AppleWebKit/.test(self.navigator.userAgent) &&
-    !/Chrome|Chromium|Edg\//.test(self.navigator.userAgent)
+    /AppleWebKit/.test(swSelf.navigator.userAgent) &&
+    !/Chrome|Chromium|Edg\//.test(swSelf.navigator.userAgent)
   const COEP_VALUE = IS_WEBKIT ? 'require-corp' : 'credentialless'
-  self.addEventListener('install', (event) => {
+  swSelf.addEventListener('install', (event) => {
     event.waitUntil(
       (async () => {
         const cache = await caches.open(APP_CACHE)
@@ -82,12 +87,12 @@ if (typeof window === 'undefined') {
             'precache failed, install aborted: ' + failures.join(', ')
           )
         }
-        await self.skipWaiting()
+        await swSelf.skipWaiting()
       })()
     )
   })
 
-  self.addEventListener('activate', (event) => {
+  swSelf.addEventListener('activate', (event) => {
     event.waitUntil(
       (async () => {
         // 旧ビルドのアプリキャッシュを整理する（ツールチェーンは残す）。
@@ -129,7 +134,7 @@ if (typeof window === 'undefined') {
         } catch (e) {
           console.warn('toolchain cache prune failed', e)
         }
-        await self.clients.claim()
+        await swSelf.clients.claim()
         // 旧ページコード救済: 旧SW制御下で読み込まれた文書はCOEPヘッダが
         // 付いておらず隔離未成立だが、ページ側の自己修復コードも旧版
         // （リロード試行を使い切っている等）だと自力でリロードできない。
@@ -137,15 +142,15 @@ if (typeof window === 'undefined') {
         // （旧コード）だけをnavigateして新SW下で読み直させる。
         // 隔離済みタブや新コードのタブは触らない（作業状態を失わない）
         try {
-          const scopePath = new URL(self.registration.scope).pathname
-          const clients = await self.clients.matchAll({
+          const scopePath = new URL(swSelf.registration.scope).pathname
+          const clients = await swSelf.clients.matchAll({
             type: 'window',
             includeUncontrolled: true
           })
           for (const client of clients) {
             const url = new URL(client.url)
             if (
-              url.origin !== self.location.origin ||
+              url.origin !== swSelf.location.origin ||
               (url.pathname !== scopePath &&
                 url.pathname !== scopePath + 'index.html')
             ) {
@@ -293,7 +298,7 @@ if (typeof window === 'undefined') {
     } catch (e) {
       /* ignore */
     }
-    const clients = await self.clients.matchAll({
+    const clients = await swSelf.clients.matchAll({
       type: 'window',
       includeUncontrolled: true
     })
@@ -313,7 +318,7 @@ if (typeof window === 'undefined') {
     if (cacheName === APP_CACHE) {
       const url = new URL(request.url)
       if (
-        url.origin === self.location.origin &&
+        url.origin === swSelf.location.origin &&
         url.pathname.includes('/assets/')
       ) {
         for (const name of await caches.keys()) {
@@ -340,7 +345,7 @@ if (typeof window === 'undefined') {
       const url = new URL(request.url)
       if (
         response.status === 404 &&
-        url.origin === self.location.origin &&
+        url.origin === swSelf.location.origin &&
         url.pathname.includes('/assets/')
       ) {
         await notifyAssetMissing(request.url)
@@ -450,9 +455,9 @@ if (typeof window === 'undefined') {
     if (!source || typeof source.url !== 'string') return false
     try {
       const url = new URL(source.url)
-      const scopePath = new URL(self.registration.scope).pathname
+      const scopePath = new URL(swSelf.registration.scope).pathname
       return (
-        url.origin === self.location.origin &&
+        url.origin === swSelf.location.origin &&
         (url.pathname === scopePath || url.pathname === scopePath + 'index.html')
       )
     } catch (e) {
@@ -460,7 +465,7 @@ if (typeof window === 'undefined') {
     }
   }
 
-  self.addEventListener('message', (event) => {
+  swSelf.addEventListener('message', (event) => {
     const data = event.data || {}
     if (
       (data.type === 'preview-register' ||
@@ -481,7 +486,7 @@ if (typeof window === 'undefined') {
           buildVersion: BUILD_VERSION,
           coep: COEP_VALUE,
           isWebKit: IS_WEBKIT,
-          scope: self.registration.scope
+          scope: swSelf.registration.scope
         })
       }
     } else if (data.type === 'preview-register') {
@@ -495,10 +500,14 @@ if (typeof window === 'undefined') {
       }
       previewSessions.set(data.id, data.root)
       previewRegistryLoaded = true
-      event.waitUntil(savePreviewRegistry())
+      ;/** @type {ExtendableMessageEvent} */ (event).waitUntil(
+        savePreviewRegistry()
+      )
     } else if (data.type === 'preview-unregister') {
       previewSessions.delete(data.id)
-      event.waitUntil(savePreviewRegistry())
+      ;/** @type {ExtendableMessageEvent} */ (event).waitUntil(
+        savePreviewRegistry()
+      )
     } else if (data.type === 'preview-changed') {
       const waiters = livereloadWaiters.get(data.id)
       if (waiters) {
@@ -537,7 +546,7 @@ if (typeof window === 'undefined') {
   }
 
   function previewErrorPage(status, title, detail, request) {
-    const scope = self.registration.scope
+    const scope = swSelf.registration.scope
     const body =
       '<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">' +
       '<title>' + status + ' ' + escapeHtml(title) + '</title></head><body>' +
@@ -552,17 +561,17 @@ if (typeof window === 'undefined') {
   // IDEページへファイル内容を問い合わせる。複数タブがあれば順に試す
   // （/mntマウントはタブごとに異なるため root-unavailable なら次へ）。
   async function askIdePage(message) {
-    const clients = await self.clients.matchAll({
+    const clients = await swSelf.clients.matchAll({
       type: 'window',
       includeUncontrolled: true
     })
     // IDEトップページだけに問い合わせる（Webview/拡張ホストのiframeに
     // 送ると応答が無くタイムアウト待ちになる）
-    const scopePath = new URL(self.registration.scope).pathname
+    const scopePath = new URL(swSelf.registration.scope).pathname
     const ideClients = clients.filter((client) => {
       const url = new URL(client.url)
       return (
-        url.origin === self.location.origin &&
+        url.origin === swSelf.location.origin &&
         (url.pathname === scopePath || url.pathname === scopePath + 'index.html')
       )
     })
@@ -630,7 +639,7 @@ if (typeof window === 'undefined') {
       )
     }
     if (result.status === 301) {
-      const scopePath = new URL(self.registration.scope).pathname
+      const scopePath = new URL(swSelf.registration.scope).pathname
       return new Response(null, {
         status: 301,
         headers: {
@@ -700,12 +709,12 @@ if (typeof window === 'undefined') {
     })
   }
 
-  self.addEventListener('fetch', (event) => {
+  swSelf.addEventListener('fetch', (event) => {
     const request = event.request
     const url = new URL(request.url)
     // プレビュー配信（同一スコープ配下の preview/<id>/...）
-    if (url.origin === self.location.origin) {
-      const scopePath = new URL(self.registration.scope).pathname
+    if (url.origin === swSelf.location.origin) {
+      const scopePath = new URL(swSelf.registration.scope).pathname
       if (url.pathname.startsWith(scopePath + 'preview/')) {
         const rest = url.pathname.slice(scopePath.length + 'preview/'.length)
         const slash = rest.indexOf('/')
@@ -740,7 +749,7 @@ if (typeof window === 'undefined') {
     if (request.method !== 'GET') return
     if (
       request.cache === 'only-if-cached' &&
-      url.origin !== self.location.origin
+      url.origin !== swSelf.location.origin
     ) {
       return
     }
@@ -748,7 +757,7 @@ if (typeof window === 'undefined') {
     // Rangeリクエストはキャッシュできない。同一オリジンだけCOIヘッダを付け、
     // クロスオリジンは素通しする（下記の理由）
     if (request.headers.has('range')) {
-      if (url.origin === self.location.origin) {
+      if (url.origin === swSelf.location.origin) {
         safeRespond(event, networkOnly(request), request)
       }
       return
@@ -756,12 +765,12 @@ if (typeof window === 'undefined') {
     if (request.mode === 'navigate') {
       // クロスオリジンiframe（プレビューホスト等）はcredentialless属性で
       // 埋め込む前提なので横取りしない。SWがfetchして返すとCORP判定で弾かれる
-      if (url.origin === self.location.origin) {
+      if (url.origin === swSelf.location.origin) {
         safeRespond(event, navigate(request), request)
       }
       return
     }
-    if (url.origin === self.location.origin) {
+    if (url.origin === swSelf.location.origin) {
       // 開発サーバ（Vite）のモジュールはキャッシュしない
       if (
         url.pathname.includes('/src/') ||
@@ -852,7 +861,8 @@ if (typeof window === 'undefined') {
       console.warn('coi-serviceworker: secure context / serviceWorker が必要です')
       return
     }
-    const scriptUrl = document.currentScript?.src
+    const scriptUrl =
+      /** @type {HTMLScriptElement | null} */ (document.currentScript)?.src
     if (!scriptUrl) return
     const RELOAD_FLAG = 'browser-ide-coi-reloaded'
     // 制御中SWへ世代・COEPモードを問い合わせる。旧SW（応答ハンドラが
@@ -1078,7 +1088,8 @@ if (typeof window === 'undefined') {
         // リロード回数はSW世代別に上限を付ける（reloadOnce参照）
         let healing = false
         const waitForActivation = (worker) =>
-          new Promise((resolve) => {
+          /** @type {Promise<void>} */ (
+            new Promise((resolve) => {
             if (!worker || worker.state === 'activated') {
               resolve()
               return
@@ -1090,7 +1101,8 @@ if (typeof window === 'undefined') {
                 resolve()
               }
             })
-          })
+            })
+          )
         const healIsolation = async () => {
           if (window.crossOriginIsolated || healing) return
           healing = true

@@ -1,0 +1,29 @@
+{
+  // Service Worker / preview-host / apt-proxy-worker の素JS型検査。
+  // 実行: npx tsc -p tsconfig.checkjs.json
+  // strictは付けない（JSDoc未整備の既存コードでimplicit anyが大量に
+  // 出るため）。未定義名・存在しないプロパティ等の実バグ検出が目的。
+  // 新規コードではJSDoc型を付けて検査範囲を広げること。
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "noImplicitAny": false,
+    "target": "ESNext",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ESNext", "DOM", "DOM.Iterable", "WebWorker"],
+    "skipLibCheck": true
+  },
+  "include": [
+    "public/coi-serviceworker.js",
+    "preview-host/sw.js",
+    "preview-host/controller.js",
+    "preview-host/mime.js",
+    "preview-host/config.js",
+    "preview-host/worker.js",
+    "apt-proxy-worker/worker.js",
+    "types/checkjs-globals.d.ts"
+  ]
+}
