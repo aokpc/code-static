@@ -5,6 +5,7 @@
 // 遅延取得し、Cache Storageに24時間キャッシュする。インストール先は
 // ZenFS永続領域 /home/user/.local/arduino/libraries/<名前>。
 // 依存ライブラリ（dependencies）も解決して入れる。
+import { decompressCapped, fetchBytesCapped, sha256Hex } from './integrity'
 import { extractZip } from './vsix'
 import { deletePath, writeBytes, zenfsPromises } from './vfs'
 
@@ -50,10 +51,7 @@ type Registry = Record<string, InstalledLibrary>
 let indexPromise: Promise<LibraryIndexEntry[]> | null = null
 
 async function gunzip(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data as BlobPart])
-    .stream()
-    .pipeThrough(new DecompressionStream('gzip'))
-  return new Uint8Array(await new Response(stream).arrayBuffer())
+  return decompressCapped(data, 'gzip', 64 * 1024 * 1024, 'ライブラリ索引展開')
 }
 
 async function fetchWithRetry(url: string): Promise<Response> {
@@ -87,11 +85,20 @@ async function fetchIndexBytes(): Promise<Uint8Array> {
   } catch {
     // Cache Storage不可でもネットワーク取得へ進む
   }
-  const response = await fetchWithRetry(INDEX_URL)
-  if (!response.ok) {
-    throw new Error(`ライブラリ索引の取得に失敗: HTTP ${response.status}`)
+  let bytes: Uint8Array
+  try {
+    bytes = await fetchBytesCapped(INDEX_URL, 32 * 1024 * 1024, 'ライブラリ索引')
+  } catch {
+    // リトライ付き取得へフォールバック（上限は同じ）
+    const response = await fetchWithRetry(INDEX_URL)
+    if (!response.ok) {
+      throw new Error(`ライブラリ索引の取得に失敗: HTTP ${response.status}`)
+    }
+    bytes = new Uint8Array(await response.arrayBuffer())
+    if (bytes.length > 32 * 1024 * 1024) {
+      throw new Error('ライブラリ索引が大きすぎます')
+    }
   }
-  const bytes = new Uint8Array(await response.arrayBuffer())
   try {
     const cache = await caches.open(INDEX_CACHE)
     await cache.put(
@@ -197,7 +204,29 @@ export async function installedLibraries(): Promise<InstalledLibrary[]> {
 }
 
 function sanitizeDirName(name: string): string {
-  return name.replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, '_') || 'library'
+  // '.' / '..' だけの名前は親ディレクトリを指してしまう（削除事故）。
+  // 先頭・末尾のドットと空白を落とし、空なら固定名にする
+  const sanitized = name
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, '_')
+    .replace(/^\.+/, '')
+    .replace(/\.+$/, '')
+  return sanitized === '' || sanitized === '.' || sanitized === '..'
+    ? 'library'
+    : sanitized
+}
+
+/** レジストリ記録のdirがライブラリ置き場直下の名前として安全か。 */
+function isSafeLibraryDir(dir: unknown): dir is string {
+  return (
+    typeof dir === 'string' &&
+    dir !== '' &&
+    dir !== '.' &&
+    dir !== '..' &&
+    !dir.includes('/') &&
+    !dir.includes('\\') &&
+    !dir.includes('\0')
+  )
 }
 
 // --- library.properties ---
@@ -219,12 +248,12 @@ async function verifyChecksum(
   bytes: Uint8Array,
   checksum: string | undefined
 ): Promise<void> {
-  if (!checksum?.startsWith('SHA-256:')) return
-  const digest = await crypto.subtle.digest('SHA-256', bytes as BufferSource)
-  const hex = [...new Uint8Array(digest)]
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
-  if (hex !== checksum.slice('SHA-256:'.length).toLowerCase()) {
+  // 索引経由ではチェックサム必須（無い・形式不正は素通りさせない）
+  const match = /^SHA-256:([0-9a-fA-F]{64})$/.exec(checksum ?? '')
+  if (match == null) {
+    throw new Error('索引にSHA-256チェックサムが無いためインストールを中止しました')
+  }
+  if ((await sha256Hex(bytes)) !== match[1].toLowerCase()) {
     throw new Error('ダウンロードしたzipのSHA-256が索引と一致しません')
   }
 }
@@ -236,7 +265,10 @@ async function installFromZipBytes(
   source: 'index' | 'zip',
   log: (message: string) => void
 ): Promise<InstalledLibrary> {
-  const extracted = await extractZip(bytes)
+  const extracted = await extractZip(bytes, {
+    maxFiles: MAX_LIB_FILES,
+    maxTotalBytes: MAX_LIB_BYTES
+  })
   if (extracted.size > MAX_LIB_FILES) {
     throw new Error(`ファイル数が上限（${MAX_LIB_FILES}）を超えています`)
   }
@@ -255,7 +287,14 @@ async function installFromZipBytes(
   const files = new Map<string, Uint8Array>()
   for (const [name, data] of extracted) {
     const rel = name.slice(stripPrefix.length)
-    if (rel === '' || rel.split('/').includes('..')) continue
+    if (
+      rel === '' ||
+      rel.startsWith('/') ||
+      rel.includes('\\') ||
+      rel.split('/').some((part) => part === '..' || part === '')
+    ) {
+      continue
+    }
     files.set(rel, data)
   }
   const propsText = files.get('library.properties')
@@ -263,6 +302,9 @@ async function installFromZipBytes(
     ? parseLibraryProperties(new TextDecoder().decode(propsText))
     : {}
   const name = props.name || fallbackName
+  if (name === '__proto__' || name === 'constructor' || name === 'prototype') {
+    throw new Error(`ライブラリ名が不正です: ${name}`)
+  }
   const dir = sanitizeDirName(name)
   const destDir = `${ARDUINO_LIBRARIES_DIR}/${dir}`
   // 旧版を消してから配置する
@@ -327,11 +369,38 @@ export async function installLibraryByName(
     await installLibraryByName(dep.name, log, seen)
   }
   log(`ダウンロード中: ${entry.name} ${entry.version}（${entry.size ?? '?'}バイト）`)
-  const response = await fetchWithRetry(entry.url)
-  if (!response.ok) {
-    throw new Error(`ダウンロード失敗: HTTP ${response.status} ${entry.url}`)
+  // 索引のURLはhttpsのみ（チェックサム照合と併せて差し替えを防ぐ）
+  let downloadUrl: URL
+  try {
+    downloadUrl = new URL(entry.url)
+  } catch {
+    throw new Error(`索引のダウンロードURLが不正です: ${entry.url}`)
   }
-  const bytes = new Uint8Array(await response.arrayBuffer())
+  if (downloadUrl.protocol !== 'https:') {
+    throw new Error(`索引のダウンロードURLがhttpsではありません: ${entry.url}`)
+  }
+  let bytes: Uint8Array | null = null
+  let lastError: unknown = null
+  for (let attempt = 0; attempt < 3 && bytes == null; attempt++) {
+    try {
+      bytes = await fetchBytesCapped(
+        downloadUrl.href,
+        MAX_LIB_BYTES,
+        `${entry.name} のzip`
+      )
+    } catch (error) {
+      lastError = error
+      await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)))
+    }
+  }
+  if (bytes == null) {
+    throw new Error(
+      `ダウンロード失敗: ${entry.url}（${lastError instanceof Error ? lastError.message : String(lastError)}）`
+    )
+  }
+  if (entry.size != null && entry.size > 0 && bytes.length !== entry.size) {
+    throw new Error('ダウンロードしたzipのサイズが索引と一致しません')
+  }
   await verifyChecksum(bytes, entry.checksum)
   return installFromZipBytes(bytes, entry.name, 'index', log)
 }
@@ -371,9 +440,11 @@ export async function removeLibrary(name: string): Promise<boolean> {
     (k) => k.toLowerCase() === name.toLowerCase()
   )
   if (!key) return false
-  await deletePath(`${ARDUINO_LIBRARIES_DIR}/${registry[key].dir}`).catch(
-    () => {}
-  )
+  if (isSafeLibraryDir(registry[key].dir)) {
+    await deletePath(`${ARDUINO_LIBRARIES_DIR}/${registry[key].dir}`).catch(
+      () => {}
+    )
+  }
   delete registry[key]
   await writeRegistry(registry)
   return true
@@ -444,6 +515,7 @@ export async function collectUserLibraries(
   }
   const infos: LibInfo[] = []
   for (const lib of installed) {
+    if (!isSafeLibraryDir(lib.dir)) continue
     const base = `${ARDUINO_LIBRARIES_DIR}/${lib.dir}`
     const entries: { rel: string; path: string }[] = []
     await walkLibrary(base, base, entries)
@@ -526,6 +598,7 @@ export async function collectAllUserLibraryHeaders(): Promise<UserLibraryFiles> 
   // 全ヘッダ名をinclude扱いにして全ライブラリをマッチさせる
   const allIncludes: string[] = []
   for (const lib of installed) {
+    if (!isSafeLibraryDir(lib.dir)) continue
     const base = `${ARDUINO_LIBRARIES_DIR}/${lib.dir}`
     const entries: { rel: string; path: string }[] = []
     await walkLibrary(base, base, entries)

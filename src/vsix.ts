@@ -15,10 +15,13 @@
 // 3. リロード時はextensions.json（ユーザーデータ）の記録から
 //    スキャナが自動で読み込む。旧方式で保存済みの分は起動後に移行する
 import * as vscode from 'vscode'
+import { decompressCapped, fetchBytesCapped } from './integrity'
 
 const DB_NAME = 'browser-ide-extensions'
 const STORE_NAME = 'vsix'
 const MAX_VSIX_BYTES = 64 * 1024 * 1024
+/** 展開後合計の上限（zip bomb対策） */
+const MAX_EXTRACTED_BYTES = 256 * 1024 * 1024
 const MAX_FILES = 5000
 
 interface StoredFile {
@@ -52,6 +55,16 @@ function installSwReadHandler(): void {
   if (swHandlerInstalled || !('serviceWorker' in navigator)) return
   swHandlerInstalled = true
   navigator.serviceWorker.addEventListener('message', (event) => {
+    // 送信元がこのオリジンのSWであることを確認する（同一オリジンの
+    // プレビューコンテンツ等からの偽装メッセージに応答しない）
+    const source = event.source as ServiceWorker | null
+    if (
+      source == null ||
+      typeof source.scriptURL !== 'string' ||
+      !source.scriptURL.startsWith(`${window.location.origin}/`)
+    ) {
+      return
+    }
     const data = event.data as
       | { type?: string; id?: string; path?: string }
       | undefined
@@ -109,17 +122,18 @@ async function idb<T>(
 
 // --- zip展開（vsixはzip。DecompressionStreamでdeflateを解く） ---
 
-async function inflate(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data as BlobPart])
-    .stream()
-    .pipeThrough(new DecompressionStream('deflate-raw'))
-  return new Uint8Array(await new Response(stream).arrayBuffer())
+async function inflate(
+  data: Uint8Array,
+  maxBytes: number
+): Promise<Uint8Array> {
+  return decompressCapped(data, 'deflate-raw', maxBytes, 'zip展開')
 }
 
 interface ZipEntry {
   name: string
   method: number
   compressedSize: number
+  uncompressedSize: number
   localHeaderOffset: number
 }
 
@@ -139,45 +153,78 @@ function parseZipEntries(bytes: Uint8Array): ZipEntry[] {
   const entries: ZipEntry[] = []
   const decoder = new TextDecoder()
   for (let n = 0; n < count; n++) {
-    if (view.getUint32(offset, true) !== 0x02014b50) {
+    if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) {
       throw new Error('zipの中央ディレクトリが壊れています')
     }
     const method = view.getUint16(offset + 10, true)
     const compressedSize = view.getUint32(offset + 20, true)
+    const uncompressedSize = view.getUint32(offset + 24, true)
     const nameLength = view.getUint16(offset + 28, true)
     const extraLength = view.getUint16(offset + 30, true)
     const commentLength = view.getUint16(offset + 32, true)
     const localHeaderOffset = view.getUint32(offset + 42, true)
     const name = decoder.decode(bytes.subarray(offset + 46, offset + 46 + nameLength))
-    entries.push({ name, method, compressedSize, localHeaderOffset })
+    entries.push({ name, method, compressedSize, uncompressedSize, localHeaderOffset })
     offset += 46 + nameLength + extraLength + commentLength
   }
   return entries
 }
 
-export async function extractZip(bytes: Uint8Array): Promise<Map<string, Uint8Array>> {
+export interface ExtractZipOptions {
+  maxFiles?: number
+  /** 展開後合計バイト上限（ストリーム累計で打ち切る） */
+  maxTotalBytes?: number
+}
+
+export async function extractZip(
+  bytes: Uint8Array,
+  options: ExtractZipOptions = {}
+): Promise<Map<string, Uint8Array>> {
+  const maxFiles = options.maxFiles ?? MAX_FILES
+  const maxTotalBytes = options.maxTotalBytes ?? MAX_EXTRACTED_BYTES
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   const files = new Map<string, Uint8Array>()
+  let total = 0
   for (const entry of parseZipEntries(bytes)) {
     if (entry.name.endsWith('/')) continue
-    if (files.size >= MAX_FILES) {
-      throw new Error(`ファイル数が上限（${MAX_FILES}）を超えています`)
+    if (files.size >= maxFiles) {
+      throw new Error(`ファイル数が上限（${maxFiles}）を超えています`)
+    }
+    if (files.has(entry.name)) {
+      throw new Error(`zip内に同名ファイルが重複しています: ${entry.name}`)
+    }
+    // 宣言サイズの時点で上限を超えるものは展開前に拒否する
+    // （宣言が嘘の場合も下のストリーム累計で打ち切る）
+    if (
+      entry.uncompressedSize !== 0xffffffff &&
+      total + entry.uncompressedSize > maxTotalBytes
+    ) {
+      throw new Error(`展開後サイズが上限（${maxTotalBytes}バイト）を超えています`)
     }
     const offset = entry.localHeaderOffset
-    if (view.getUint32(offset, true) !== 0x04034b50) {
+    if (offset + 30 > bytes.length || view.getUint32(offset, true) !== 0x04034b50) {
       throw new Error(`zipのローカルヘッダが壊れています: ${entry.name}`)
     }
     const nameLength = view.getUint16(offset + 26, true)
     const extraLength = view.getUint16(offset + 28, true)
     const dataStart = offset + 30 + nameLength + extraLength
+    if (dataStart + entry.compressedSize > bytes.length) {
+      throw new Error(`zipのデータが壊れています: ${entry.name}`)
+    }
     const compressed = bytes.subarray(dataStart, dataStart + entry.compressedSize)
+    let data: Uint8Array
     if (entry.method === 0) {
-      files.set(entry.name, new Uint8Array(compressed))
+      data = new Uint8Array(compressed)
     } else if (entry.method === 8) {
-      files.set(entry.name, await inflate(compressed))
+      data = await inflate(compressed, maxTotalBytes - total)
     } else {
       throw new Error(`未対応の圧縮方式です（method=${entry.method}）: ${entry.name}`)
     }
+    total += data.length
+    if (total > maxTotalBytes) {
+      throw new Error(`展開後サイズが上限（${maxTotalBytes}バイト）を超えています`)
+    }
+    files.set(entry.name, data)
   }
   return files
 }
@@ -207,6 +254,13 @@ function validateManifest(manifest: Record<string, unknown>): string {
     typeof version !== 'string'
   ) {
     throw new Error('package.jsonにname / publisher / versionがありません')
+  }
+  if (
+    !/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(publisher) ||
+    !/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(name) ||
+    !/^[0-9]+\.[0-9]+\.[0-9]+/.test(version)
+  ) {
+    throw new Error('package.jsonのpublisher / name / version形式が不正です')
   }
   const browser = manifest.browser
   const main = manifest.main
@@ -255,7 +309,8 @@ export async function syncInstalledVsixExtensions(): Promise<void> {
 async function installFromBytes(
   api: typeof vscode,
   bytes: Uint8Array,
-  sourceName: string
+  sourceName: string,
+  options: { confirmTrust?: boolean } = {}
 ): Promise<void> {
   if (bytes.length > MAX_VSIX_BYTES) {
     throw new Error(`vsixが大きすぎます（上限${MAX_VSIX_BYTES / 1024 / 1024}MB）`)
@@ -270,11 +325,45 @@ async function installFromBytes(
     unknown
   >
   const id = validateManifest(manifest)
+  // ID衝突: 内蔵・ギャラリー由来の同ID拡張をVSIXで上書きしない。
+  // 既にVSIXで入れた同IDの再インストール（更新）のみ許可する
+  const existing = await idb<StoredExtension | undefined>('readonly', (store) =>
+    store.get(id)
+  ).catch(() => undefined)
+  if (existing == null && api.extensions.getExtension(id) != null) {
+    throw new Error(
+      `拡張機能 ${id} は既に別の経路（内蔵/ギャラリー）でインストールされているため、VSIXで上書きできません`
+    )
+  }
+  if (options.confirmTrust !== false) {
+    const displayName =
+      typeof manifest.displayName === 'string' ? manifest.displayName : id
+    const choice = await api.window.showWarningMessage(
+      `拡張機能「${displayName}」(${id}@${String(manifest.version)}) をインストールしますか？` +
+        `入手元: ${sourceName}。` +
+        (existing != null
+          ? `既存のVSIX版（${String(existing.manifest.version)}）を上書きします。`
+          : '') +
+        '拡張機能のコードはIDE内で実行され、ワークスペースや設定へアクセスできます。信頼できる入手元の場合のみ続行してください。',
+      { modal: true },
+      'インストール'
+    )
+    if (choice !== 'インストール') {
+      throw new Error('インストールを取り消しました')
+    }
+  }
   const files: StoredFile[] = []
   for (const [name, data] of extracted) {
     if (!name.startsWith('extension/')) continue
     const path = name.slice('extension/'.length)
-    if (path === '' || path.split('/').includes('..')) continue
+    if (
+      path === '' ||
+      path.startsWith('/') ||
+      path.includes('\\') ||
+      path.split('/').some((part) => part === '..' || part === '')
+    ) {
+      continue
+    }
     files.push({
       path,
       data: data.buffer.slice(
@@ -312,7 +401,7 @@ export async function installVsixBytes(
   api: typeof vscode,
   bytes: Uint8Array
 ): Promise<void> {
-  await installFromBytes(api, bytes, 'test')
+  await installFromBytes(api, bytes, 'test', { confirmTrust: false })
 }
 
 /**
@@ -337,6 +426,9 @@ export async function installVsixCommand(api: typeof vscode): Promise<void> {
   })
   if (file == null) return
   try {
+    if (file.size > MAX_VSIX_BYTES) {
+      throw new Error(`vsixが大きすぎます（上限${MAX_VSIX_BYTES / 1024 / 1024}MB）`)
+    }
     await installFromBytes(api, new Uint8Array(await file.arrayBuffer()), file.name)
   } catch (e) {
     await api.window.showErrorMessage(
@@ -353,9 +445,18 @@ export async function installVsixFromUrlCommand(api: typeof vscode): Promise<voi
   })
   if (!url) return
   try {
-    const response = await fetch(url)
-    if (!response.ok) throw new Error(`取得に失敗しました（HTTP ${response.status}）`)
-    await installFromBytes(api, new Uint8Array(await response.arrayBuffer()), url)
+    const parsed = new URL(url)
+    const isLocalhost = ['localhost', '127.0.0.1', '[::1]'].includes(
+      parsed.hostname
+    )
+    if (
+      parsed.protocol !== 'https:' &&
+      !(parsed.protocol === 'http:' && isLocalhost)
+    ) {
+      throw new Error('VSIXのURLはhttps（localhostのみhttp可）で指定してください')
+    }
+    const bytes = await fetchBytesCapped(url, MAX_VSIX_BYTES, 'VSIX')
+    await installFromBytes(api, bytes, url)
   } catch (e) {
     await api.window.showErrorMessage(
       `VSIXのインストールに失敗しました: ${e instanceof Error ? e.message : String(e)}`

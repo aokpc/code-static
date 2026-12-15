@@ -10,6 +10,13 @@
 // （/home/user/.local/rootfs）へ重ねてインストールする。ELF実行時に
 // rootfsがゲストFSへマウントされ、/usr/bin等がPATHから実行できる
 // （tools.ts / elf.worker.ts参照）。maintainer scriptは実行しない。
+import {
+  decompressCapped,
+  fetchBytesCapped,
+  importVerifiedModule,
+  readStreamCapped,
+  sha256Hex
+} from './integrity'
 import type { ExternalContext } from './shell'
 import { ROOTFS_DIR } from './tool-protocol'
 import { deletePath, writeBytes, zenfsPromises } from './vfs'
@@ -18,6 +25,11 @@ const REGISTRY_PATH = `${ROOTFS_DIR}/.browser-ide/packages.json`
 const MAX_DEB_BYTES = 256 * 1024 * 1024
 const MAX_FILES = 20000
 const MAX_TOTAL_BYTES = 1024 * 1024 * 1024
+/** 展開後tarの上限（zip bomb対策。ストリーム累計で打ち切る） */
+const MAX_DATA_TAR_BYTES = MAX_TOTAL_BYTES
+const MAX_CONTROL_TAR_BYTES = 32 * 1024 * 1024
+const MAX_INDEX_GZ_BYTES = 64 * 1024 * 1024
+const MAX_INDEX_BYTES = 256 * 1024 * 1024
 
 /** 同梱glibc資産で満たされるため依存不足として警告しないパッケージ */
 const BUNDLED_PACKAGES = new Set(['libc6', 'libstdc++6', 'libgcc-s1'])
@@ -105,6 +117,9 @@ function parseTar(data: Uint8Array): TarEntry[] {
     }
     const type = String.fromCharCode(data[offset + 156] || 48)
     const linkname = readString(offset + 157, 100)
+    if (size < 0 || offset + 512 + size > data.length) {
+      throw new Error('tarエントリのサイズが不正です')
+    }
     const body = data.slice(offset + 512, offset + 512 + size)
     offset += 512 + Math.ceil(size / 512) * 512
     if (type === 'L') {
@@ -136,6 +151,9 @@ function parseTar(data: Uint8Array): TarEntry[] {
       }
       continue
     }
+    if (entries.length >= MAX_FILES + 1000) {
+      throw new Error(`tarエントリ数が上限を超えています`)
+    }
     entries.push({
       path: paxPath ?? longName ?? name,
       type,
@@ -150,47 +168,86 @@ function parseTar(data: Uint8Array): TarEntry[] {
   return entries
 }
 
-async function gunzip(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([data as BlobPart])
-    .stream()
-    .pipeThrough(new DecompressionStream('gzip'))
-  return new Uint8Array(await new Response(stream).arrayBuffer())
+async function gunzip(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
+  return decompressCapped(data, 'gzip', maxBytes, 'gzip展開')
 }
 
-/** xz展開（xz-decompress、wasm同梱・遅延ロード） */
-async function unxz(data: Uint8Array): Promise<Uint8Array> {
-  const url = 'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/+esm'
-  const mod = (await import(/* @vite-ignore */ url)) as {
-    XzReadableStream: new (stream: ReadableStream) => ReadableStream
-    default?: { XzReadableStream: new (stream: ReadableStream) => ReadableStream }
-  }
+/** xz展開（xz-decompress、wasm同梱・遅延ロード。SHA-256照合済みバイト列をimport） */
+async function unxz(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
+  const mod = await importVerifiedModule<{
+    XzReadableStream?: new (stream: ReadableStream) => ReadableStream<Uint8Array>
+    default?: {
+      XzReadableStream: new (stream: ReadableStream) => ReadableStream<Uint8Array>
+    }
+  }>(
+    'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/+esm',
+    'bfdc62ba4cc8fb39ee69371d8ac2a8af79a5f1f73dc40f199a81dc57d0948203',
+    { blob: true, label: 'xz-decompress' }
+  )
   const XzReadableStream = mod.XzReadableStream ?? mod.default?.XzReadableStream
   if (XzReadableStream == null) throw new Error('xz展開ライブラリを読み込めません')
   const stream = new XzReadableStream(new Blob([data as BlobPart]).stream())
-  return new Uint8Array(await new Response(stream).arrayBuffer())
+  return readStreamCapped(stream, maxBytes, 'xz展開')
 }
 
-/** zstd展開（fzstd、pure JS・遅延ロード） */
-async function unzstd(data: Uint8Array): Promise<Uint8Array> {
-  const url = 'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/esm/index.mjs'
-  const mod = (await import(/* @vite-ignore */ url)) as {
-    decompress: (data: Uint8Array) => Uint8Array
+/** zstd展開（fzstd、pure JS・遅延ロード。ストリーム累計で上限打ち切り） */
+async function unzstd(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
+  const mod = await importVerifiedModule<{
+    Decompress: new (
+      ondata: (chunk: Uint8Array, final: boolean) => void
+    ) => { push: (chunk: Uint8Array, final?: boolean) => void }
+  }>(
+    'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/esm/index.mjs',
+    '1a901fc5a58c349bbdb4f2aa1e688637ef56891ec58243a9f0cd863166b0d2a4',
+    { blob: true, label: 'fzstd' }
+  )
+  const chunks: Uint8Array[] = []
+  let total = 0
+  const decompressor = new mod.Decompress((chunk) => {
+    total += chunk.length
+    if (total > maxBytes) {
+      throw new Error(`zstd展開が上限（${maxBytes}バイト）を超えています`)
+    }
+    chunks.push(new Uint8Array(chunk))
+  })
+  const CHUNK = 64 * 1024
+  for (let offset = 0; offset < data.length; offset += CHUNK) {
+    decompressor.push(
+      data.subarray(offset, offset + CHUNK),
+      offset + CHUNK >= data.length
+    )
   }
-  return mod.decompress(data)
+  if (data.length === 0) decompressor.push(new Uint8Array(0), true)
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out
 }
 
 async function decompressTar(
   members: Map<string, Uint8Array>,
-  base: string
+  base: string,
+  maxBytes: number
 ): Promise<TarEntry[]> {
   for (const [suffix, fn] of [
     ['.tar.xz', unxz],
     ['.tar.zst', unzstd],
     ['.tar.gz', gunzip],
-    ['.tar', async (d: Uint8Array) => d]
+    [
+      '.tar',
+      async (d: Uint8Array, max: number) => {
+        if (d.length > max) {
+          throw new Error(`tarが上限（${max}バイト）を超えています`)
+        }
+        return d
+      }
+    ]
   ] as const) {
     const data = members.get(base + suffix)
-    if (data != null) return parseTar(await fn(data))
+    if (data != null) return parseTar(await fn(data, maxBytes))
   }
   const found = [...members.keys()].filter((k) => k.startsWith(base + '.tar'))
   throw new Error(
@@ -309,13 +366,107 @@ function normalizeEntryPath(path: string): string | null {
   return parts.join('/')
 }
 
+
+/**
+ * rootfs相対パスとして安全か。.browser-ide（レジストリ置き場）への
+ * 書き込みも拒否する（パッケージがレジストリを偽造できないように）。
+ */
+function isSafeRootfsRel(rel: string): boolean {
+  return (
+    rel !== '' &&
+    !rel.startsWith('/') &&
+    !rel.includes('\\') &&
+    !rel.includes('\0') &&
+    rel.split('/').every((part) => part !== '' && part !== '.' && part !== '..') &&
+    rel !== '.browser-ide' &&
+    !rel.startsWith('.browser-ide/')
+  )
+}
+
+/**
+ * シンボリックリンク先をrootfs相対へ解決する。絶対パスはゲストルート
+ * （=rootfs）基準として解釈し、相対パスはリンクのあるディレクトリ基準。
+ * rootfsの外へ出る場合はnull。
+ */
+function resolveLinkTarget(linkRel: string, target: string): string | null {
+  if (target === '' || target.includes('\0')) return null
+  const baseParts = target.startsWith('/')
+    ? []
+    : linkRel.split('/').slice(0, -1)
+  const parts = [...baseParts]
+  for (const part of target.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (parts.length === 0) return null
+      parts.pop()
+      continue
+    }
+    parts.push(part)
+  }
+  const rel = parts.join('/')
+  return rel === '' || isSafeRootfsRel(rel) ? rel : null
+}
+
+/** fromDir（rootfs相対）からtoRelへの相対パス（ZenFSリンク用）。 */
+function relativeLinkTarget(fromDirRel: string, toRel: string): string {
+  const from = fromDirRel === '' ? [] : fromDirRel.split('/')
+  const to = toRel === '' ? [] : toRel.split('/')
+  let common = 0
+  while (common < from.length && common < to.length && from[common] === to[common]) {
+    common++
+  }
+  const parts = [
+    ...Array.from({ length: from.length - common }, () => '..'),
+    ...to.slice(common)
+  ]
+  return parts.join('/') || '.'
+}
+
+/**
+ * 既存の祖先シンボリックリンクを辿って実効的なrootfs相対パスを返す
+ * （tar slip対策: 先行エントリや既存パッケージが張ったリンク配下へ
+ * 書く場合に、rootfs外へ抜けないことを保証する）。解決できない・
+ * 外へ出る場合はnull。
+ */
+async function resolveWithinRootfs(rel: string): Promise<string | null> {
+  let current = rel
+  for (let hops = 0; hops < 40; hops++) {
+    const parts = current.split('/')
+    let prefix = ''
+    let restarted = false
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix === '' ? parts[i] : `${prefix}/${parts[i]}`
+      const lst = await zenfsPromises
+        .lstat(`${ROOTFS_DIR}/${prefix}`)
+        .catch(() => null)
+      if (lst?.isSymbolicLink()) {
+        const target = (await zenfsPromises
+          .readlink(`${ROOTFS_DIR}/${prefix}`)
+          .catch(() => null)) as unknown as string | null
+        if (target == null) return null
+        // ZenFS上のリンクは相対化して張ってあるが、旧版が張った絶対
+        // リンクもあり得る。絶対はrootfs基準として読み替える
+        const resolved = resolveLinkTarget(prefix, target)
+        if (resolved == null) return null
+        const rest = parts.slice(i + 1).join('/')
+        current = resolved === '' ? rest : `${resolved}/${rest}`
+        if (!isSafeRootfsRel(current)) return null
+        restarted = true
+        break
+      }
+    }
+    if (!restarted) return current
+  }
+  return null
+}
+
 /** .debのcontrolだけ読む（同時インストール分の依存判定用） */
 export async function readDebControl(
   bytes: Uint8Array
 ): Promise<DebControl | null> {
   try {
     const members = parseAr(bytes)
-    const controlEntries = await decompressTar(members, 'control')
+    const controlEntries = await decompressTar(members, 'control', MAX_CONTROL_TAR_BYTES)
     const controlFile = controlEntries.find(
       (e) => normalizeEntryPath(e.path) === 'control'
     )
@@ -349,49 +500,96 @@ export async function installDebBytes(
     throw new Error(`${sourceName}: .debが大きすぎます（上限${MAX_DEB_BYTES / 1024 / 1024}MB）`)
   }
   const members = parseAr(bytes)
-  const controlEntries = await decompressTar(members, 'control')
+  const controlEntries = await decompressTar(members, 'control', MAX_CONTROL_TAR_BYTES)
   const controlFile = controlEntries.find(
     (e) => normalizeEntryPath(e.path) === 'control'
   )
   if (controlFile == null) throw new Error(`${sourceName}: controlが見つかりません`)
   const control = parseControl(new TextDecoder().decode(controlFile.data))
-  if (control.package === '') throw new Error(`${sourceName}: Package名がありません`)
+  if (!/^[a-z0-9][a-z0-9+.-]{1,}$/.test(control.package)) {
+    throw new Error(`${sourceName}: Package名が不正です: ${control.package}`)
+  }
   if (control.architecture !== 'amd64' && control.architecture !== 'all') {
     throw new Error(
       `${control.package}: Architecture ${control.architecture} は実行できません（amd64 / all のみ対応）`
     )
   }
-  const dataEntries = await decompressTar(members, 'data')
+  const dataEntries = await decompressTar(members, 'data', MAX_DATA_TAR_BYTES)
   const registry = await readRegistry()
   const files: string[] = []
   const links: Record<string, string> = {}
   let total = 0
   const extracted = new Map<string, Uint8Array>()
+  // 書き込み前に全エントリを検証する（途中で拒否して中途半端な
+  // インストール状態を残さない。リンク配下書き込みのtar slip対策）
+  interface Planned {
+    rel: string
+    entry: TarEntry
+  }
+  const planned: Planned[] = []
   for (const entry of dataEntries) {
     const rel = normalizeEntryPath(entry.path)
-    if (rel == null || rel === '') continue
-    if (entry.type === '5') continue // ディレクトリ
-    if (files.length + Object.keys(links).length >= MAX_FILES) {
-      throw new Error(`${control.package}: ファイル数が上限（${MAX_FILES}）を超えています`)
+    if (rel == null || rel === '') {
+      if (entry.path.replace(/^\.\//, '') !== '') {
+        throw new Error(`${control.package}: 不正なパスを含むため中止: ${entry.path}`)
+      }
+      continue
     }
-    const dest = `${ROOTFS_DIR}/${rel}`
+    if (!isSafeRootfsRel(rel)) {
+      throw new Error(`${control.package}: 不正なパスを含むため中止: ${entry.path}`)
+    }
+    if (entry.type === '5') continue // ディレクトリ
+    if (entry.type === '2') {
+      if (entry.linkname == null || resolveLinkTarget(rel, entry.linkname) == null) {
+        throw new Error(
+          `${control.package}: rootfs外を指すシンボリックリンクを含むため中止: ${rel} -> ${entry.linkname ?? ''}`
+        )
+      }
+    } else if (entry.type === '1') {
+      const targetRel =
+        entry.linkname != null ? normalizeEntryPath(entry.linkname) : null
+      if (targetRel == null || !isSafeRootfsRel(targetRel)) continue
+    } else if (entry.type !== '0' && entry.type !== '\0' && entry.type !== '') {
+      continue // デバイスファイル等は無視する
+    }
+    planned.push({ rel, entry })
+  }
+  if (planned.length > MAX_FILES) {
+    throw new Error(`${control.package}: ファイル数が上限（${MAX_FILES}）を超えています`)
+  }
+  for (const { rel, entry } of planned) {
+    // 祖先リンクを解決した実効パスへ書く（リンク自体は解決しない）
+    const effectiveRel = await resolveWithinRootfs(rel)
+    if (effectiveRel == null) {
+      throw new Error(`${control.package}: リンク配下への書き込みを拒否: ${rel}`)
+    }
+    const dest = `${ROOTFS_DIR}/${effectiveRel}`
     if (entry.type === '2' && entry.linkname != null) {
-      // シンボリックリンク
+      const targetRel = resolveLinkTarget(rel, entry.linkname)!
       await zenfsPromises.mkdir(dest.slice(0, dest.lastIndexOf('/')), {
         recursive: true
       })
       await deletePath(dest)
-      await zenfsPromises.symlink(entry.linkname, dest)
-      links[rel] = entry.linkname
+      // ZenFS上はrootfs内に収まる相対リンクとして張る（絶対リンクは
+      // IDE側FSのルートを指してしまうため）。レジストリにはゲスト用の
+      // 元のリンク先を記録する
+      const dirRel = effectiveRel.split('/').slice(0, -1).join('/')
+      await zenfsPromises.symlink(relativeLinkTarget(dirRel, targetRel), dest)
+      links[effectiveRel] = entry.linkname
     } else if (entry.type === '1' && entry.linkname != null) {
       // ハードリンク: 実体をコピーする
       const targetRel = normalizeEntryPath(entry.linkname)
       const data = targetRel != null ? extracted.get(targetRel) : undefined
       if (data == null) continue
+      total += data.length
+      if (total > MAX_TOTAL_BYTES) {
+        throw new Error(`${control.package}: 展開サイズが上限を超えています`)
+      }
+      await deletePath(dest)
       await writeBytes(dest, data)
       extracted.set(rel, data)
-      files.push(rel)
-    } else if (entry.type === '0' || entry.type === '\0' || entry.type === '') {
+      files.push(effectiveRel)
+    } else {
       total += entry.data.length
       if (total > MAX_TOTAL_BYTES) {
         throw new Error(`${control.package}: 展開サイズが上限を超えています`)
@@ -399,9 +597,8 @@ export async function installDebBytes(
       await deletePath(dest)
       await writeBytes(dest, entry.data)
       extracted.set(rel, entry.data)
-      files.push(rel)
+      files.push(effectiveRel)
     }
-    // デバイスファイル等は無視する
   }
   registry[control.package] = {
     version: control.version,
@@ -458,6 +655,8 @@ async function removePackage(
   let removed = 0
   for (const rel of [...pkg.files, ...Object.keys(pkg.links)]) {
     if (ownedByOthers.has(rel)) continue
+    // レジストリが改変されていてもrootfs外は消さない
+    if (!isSafeRootfsRel(rel)) continue
     await deletePath(`${ROOTFS_DIR}/${rel}`)
     removed++
   }
@@ -488,37 +687,99 @@ async function listPackages(ctx: ExternalContext): Promise<number> {
 let aptMirrorUrl = 'https://apt-proxy.staticode.f5.si/deb.debian.org/debian'
 export function setAptMirrorUrl(url: string): void {
   const normalized = url.trim().replace(/\/+$/, '')
-  if (normalized !== '' && normalized !== aptMirrorUrl) {
-    aptMirrorUrl = normalized
-    indexCache = null
+  if (normalized === '' || normalized === aptMirrorUrl) return
+  // https（localhostのみhttp可）以外は受け付けない。索引SHA256照合は
+  // するが、平文・任意スキームの取得先を既定にしない
+  let parsed: URL
+  try {
+    parsed = new URL(normalized)
+  } catch {
+    return
   }
+  const isLocalhost = ['localhost', '127.0.0.1', '[::1]'].includes(
+    parsed.hostname
+  )
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocalhost)) {
+    return
+  }
+  aptMirrorUrl = normalized
+  indexCache = null
 }
 
 interface PackageIndexEntry {
   filename: string
   version: string
   depends: string[]
+  sha256: string
+  size: number
+}
+
+/**
+ * Releaseファイルから対象ファイルのSHA256を取り出す。
+ * 形式: "SHA256:" 節に " <hash> <size> <path>" の行が並ぶ。
+ * 署名（InReleaseのPGP）までは検証しないが、索引とReleaseの
+ * 不整合・片方だけの差し替えは検出できる。
+ */
+function releaseSha256For(releaseText: string, path: string): string | null {
+  let inSha256 = false
+  for (const line of releaseText.split('\n')) {
+    if (/^[A-Za-z0-9-]+:/.test(line)) {
+      inSha256 = line.startsWith('SHA256:')
+      continue
+    }
+    if (!inSha256) continue
+    const match = /^\s+([0-9a-f]{64})\s+\d+\s+(\S+)\s*$/.exec(line)
+    if (match && match[2] === path) return match[1]
+  }
+  return null
 }
 
 let indexCache: Map<string, PackageIndexEntry> | null = null
 
 async function fetchPackageIndex(): Promise<Map<string, PackageIndexEntry>> {
   if (indexCache != null) return indexCache
-  const url = `${aptMirrorUrl}/dists/stable/main/binary-amd64/Packages.gz`
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`Packages索引の取得に失敗: HTTP ${response.status}`)
-  const text = new TextDecoder().decode(
-    await gunzip(new Uint8Array(await response.arrayBuffer()))
+  // 索引の真正性: Release記載のSHA256とPackages.gzを照合してから使う
+  const releaseBytes = await fetchBytesCapped(
+    `${aptMirrorUrl}/dists/stable/Release`,
+    4 * 1024 * 1024,
+    'Releaseファイル'
   )
+  const expected = releaseSha256For(
+    new TextDecoder().decode(releaseBytes),
+    'main/binary-amd64/Packages.gz'
+  )
+  if (expected == null) {
+    throw new Error('ReleaseにPackages.gzのSHA256がありません（索引を信頼できません）')
+  }
+  const gzBytes = await fetchBytesCapped(
+    `${aptMirrorUrl}/dists/stable/main/binary-amd64/Packages.gz`,
+    MAX_INDEX_GZ_BYTES,
+    'Packages索引'
+  )
+  if ((await sha256Hex(gzBytes)) !== expected) {
+    throw new Error('Packages索引のSHA256がReleaseと一致しません（取得物が差し替えられた可能性があります）')
+  }
+  const text = new TextDecoder().decode(await gunzip(gzBytes, MAX_INDEX_BYTES))
   const index = new Map<string, PackageIndexEntry>()
   for (const stanza of text.split('\n\n')) {
     const name = /^Package: (.+)$/m.exec(stanza)?.[1]
     const filename = /^Filename: (.+)$/m.exec(stanza)?.[1]
-    if (name == null || filename == null) continue
+    const sha256 = /^SHA256: ([0-9a-f]{64})$/m.exec(stanza)?.[1]
+    if (name == null || filename == null || sha256 == null) continue
+    // Filenameはミラー配下の相対パスだけ（絶対URL・トラバーサル拒否）
+    if (
+      filename.startsWith('/') ||
+      filename.includes('://') ||
+      filename.split('/').includes('..')
+    ) {
+      continue
+    }
     index.set(name, {
       filename,
       version: /^Version: (.+)$/m.exec(stanza)?.[1] ?? '',
-      depends: parseDepends(/^Depends: (.+)$/m.exec(stanza)?.[1])
+      depends: parseDepends(/^Depends: (.+)$/m.exec(stanza)?.[1]),
+      sha256,
+      size: Number(/^Size: (\d+)$/m.exec(stanza)?.[1] ?? 0)
     })
   }
   indexCache = index
@@ -559,9 +820,20 @@ async function aptInstallRemote(
       const entry = index.get(name)
       if (entry == null) throw new Error(`パッケージ ${name} が索引にありません`)
       ctx.write(`${name} ${entry.version} を取得中…\n`)
-      const response = await fetch(`${aptMirrorUrl}/${entry.filename}`)
-      if (!response.ok) throw new Error(`取得に失敗: HTTP ${response.status}`)
-      const bytes = new Uint8Array(await response.arrayBuffer())
+      const bytes = await fetchBytesCapped(
+        `${aptMirrorUrl}/${entry.filename}`,
+        MAX_DEB_BYTES,
+        entry.filename
+      )
+      // 索引（Release照合済み）記載のSHA256・サイズと照合してから入れる
+      if (entry.size > 0 && bytes.length !== entry.size) {
+        throw new Error(`${entry.filename}: サイズが索引と一致しません`)
+      }
+      if ((await sha256Hex(bytes)) !== entry.sha256) {
+        throw new Error(
+          `${entry.filename}: SHA256が索引と一致しません（取得物が差し替えられた可能性があります）`
+        )
+      }
       installed.push(
         await installDebBytes(ctx, bytes, entry.filename, new Set(), false)
       )
