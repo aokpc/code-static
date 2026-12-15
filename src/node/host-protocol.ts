@@ -29,6 +29,8 @@ export interface NodeExecRequest {
   syncSab?: SharedArrayBuffer
   /** 同期実行のstdout/stderr各上限（SAB容量の算定にも使う） */
   maxBuffer?: number
+  /** stderrをstdoutへ合流する（Python subprocessのstderr=STDOUT） */
+  mergeStderr?: boolean
 }
 
 export type NodeHostRequest =
@@ -100,7 +102,9 @@ export interface NodeHttpListenResult {
 
 /**
  * 同期実行SABのレイアウト:
- * header Int32[4] = [done, metaLen, stdoutLen, stderrLen]（先頭64バイト）
+ * header Int32 = [done, metaLen, stdoutLen, stderrLen, started]
+ * （先頭64バイト内。startedはコマンド存在確認後に立つ。Python
+ * subprocessがPopenコンストラクタで不在を検出するために使う）
  * 以降に meta JSON / stdout / stderr の順でバイト列を置く。
  */
 export const SYNC_HEADER_BYTES = 64

@@ -644,6 +644,22 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 
 ## pip永続化・bash/sh【2026-12-14】
 
+- Python subprocess（src/workers/python-subprocess.ts）: Pyodideの
+  subprocessモジュールを差し替え、Node child_processと同じ
+  NodeHostBridge / NodeExecRequest / 同期SABレイアウトでホストの
+  シェル外部コマンドレジストリへ委譲する（ELF/wasm/clang/node/git/
+  python/シェル組み込み等）。run（capture_output/input/text/check/
+  timeout/shell/cwd/env）とPopen（communicate/poll/wait/returncode/
+  kill/terminate、stdin PIPE書き込み）に対応。起動確認フラグ
+  （SAB header[4]）でコマンド不在をPopenコンストラクタの
+  FileNotFoundErrorにする。子pythonは専用Workerで並行実行し
+  デッドロックを避ける（site-packagesは全体同期）。
+  制約: 標準入出力はホスト側バッファリングで終了時にまとめて返る
+  （inheritでもリアルタイムでない。各8MBで切り捨て）、対話stdinは
+  input一括投入のみ、親の書き込みは起動前flushで子から見えるが
+  子の書き込みは親FSスナップショットへ反映されず次回実行時に見える。
+  並行起動した子同士はホスト側で並行するが、Pythonスレッドは1つのため
+  待ち合わせは直列。SAB不可環境ではOSError
 - pipはmicropip強化方式（本物のpipはsubprocess/ソケット前提で
   Pyodide上では動かない）。シェルに pip / pip3 コマンドを追加し、
   install（-r requirements.txt、--no-deps、-U）/ uninstall / list /

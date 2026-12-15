@@ -1378,13 +1378,30 @@ async function runElfCommand(ctx: ExternalContext): Promise<number> {
   return (await runElf(ctx, ctx.args[0], ctx.args.slice(1), true)) ?? 126
 }
 
-async function runPythonInner(ctx: ExternalContext): Promise<number> {
+async function runPythonInner(
+  ctx: ExternalContext,
+  worker: ToolWorker = pythonWorker
+): Promise<number> {
+  activePythonRuns++
+  try {
+    return await runPythonExec(ctx, worker)
+  } finally {
+    activePythonRuns--
+  }
+}
+
+async function runPythonExec(
+  ctx: ExternalContext,
+  worker: ToolWorker
+): Promise<number> {
   const { root, cwd } = resolveCollect(ctx.cwd)
   const files = await collectTree(root)
   const before = await digestTree(files)
-  // site-packagesはWorker再生成後・pip更新後の初回だけ全体を同期する
-  const generation = pythonWorker.peekGeneration()
+  // site-packagesはWorker再生成後・pip更新後の初回だけ全体を同期する。
+  // 専用Worker（subprocessの子python等）は常に全体を同期する
+  const generation = worker.peekGeneration()
   const needSiteSync =
+    worker !== pythonWorker ||
     syncedSitePackages == null ||
     syncedSitePackages.generation !== generation ||
     syncedSitePackages.version !== sitePackagesVersion
@@ -1400,11 +1417,25 @@ async function runPythonInner(ctx: ExternalContext): Promise<number> {
   let lastInterruptAt = 0
   let finished = false
   let graceTimer: ReturnType<typeof setTimeout> | null = null
+  // Python subprocessのホスト委譲。Node child_processと同じ
+  // NodeHostBridgeでシェル外部コマンドレジストリへ実行依頼する。
+  // 返信は同期SAB経由のためpostは不要（http等の応答は使わない）
+  const bridge = new NodeHostBridge(0, {
+    post: () => {},
+    write: (text) => ctx.write(text),
+    writeErr: (text) => ctx.writeErr(text),
+    runNestedNode: (options: NestedNodeOptions) => runNestedNode(options)
+  })
   const result = await runTool({
-    worker: pythonWorker,
+    worker,
     ctx,
     interruptSab,
     fsSync: { base: root, before },
+    onHostMessage: (message) => {
+      if (message.type === 'notebook-input') return
+      bridge.setRunId(message.id)
+      bridge.handle(message)
+    },
     request: {
       args: ctx.args,
       cwd,
@@ -1422,18 +1453,19 @@ async function runPythonInner(ctx: ExternalContext): Promise<number> {
       if (interruptView != null) Atomics.store(interruptView, 0, 2)
       stdin?.interrupt()
       if (isRepl) {
-        if (interruptCount >= 2 && now - lastInterruptAt < 2000) pythonWorker.cancelActive()
+        if (interruptCount >= 2 && now - lastInterruptAt < 2000) worker.cancelActive()
       } else {
         if (graceTimer != null) clearTimeout(graceTimer)
         graceTimer = setTimeout(() => {
           graceTimer = null
-          if (!finished) pythonWorker.cancelActive()
+          if (!finished) worker.cancelActive()
         }, 1000)
       }
       lastInterruptAt = now
     }
   })
   finished = true
+  bridge.dispose()
   if (graceTimer != null) clearTimeout(graceTimer)
   graceTimer = null
   await writeBackTree(root, before, result.files, true)
@@ -1443,8 +1475,10 @@ async function runPythonInner(ctx: ExternalContext): Promise<number> {
       sitePackagesDigest ?? (await digestTree(await collectSitePackages()))
     await writeBackSitePackages(digest, result.sitePackages)
     sitePackagesVersion++
-    syncedSitePackages = { generation, version: sitePackagesVersion }
-  } else if (sitePackagesBefore != null) {
+    if (worker === pythonWorker) {
+      syncedSitePackages = { generation, version: sitePackagesVersion }
+    }
+  } else if (sitePackagesBefore != null && worker === pythonWorker) {
     syncedSitePackages = { generation, version: sitePackagesVersion }
   }
   return result.code
@@ -1459,8 +1493,24 @@ function runClang(ctx: ExternalContext): Promise<number> {
   return withToolLock(clangWorker, ctx, () => 130, runClangInner)
 }
 
+let activePythonRuns = 0
+const ephemeralPythonWorkers = new Set<ToolWorker>()
+
 function runPython(ctx: ExternalContext): Promise<number> {
-  return withToolLock(pythonWorker, ctx, () => 130, runPythonInner)
+  // subprocessの子python等、既にpython実行が走っている場合は専用
+  // Workerで並行実行する（同じWorkerの直列キューへ入れると、親が
+  // SABで子完了を待ち、子は親の終了を待つデッドロックになる）
+  if (activePythonRuns > 0) {
+    const worker = new ToolWorker(() => createModuleWorker(pythonWorkerUrl))
+    ephemeralPythonWorkers.add(worker)
+    return runPythonInner(ctx, worker).finally(() => {
+      ephemeralPythonWorkers.delete(worker)
+      worker.terminate()
+    })
+  }
+  return withToolLock(pythonWorker, ctx, () => 130, (lockedCtx) =>
+    runPythonInner(lockedCtx, pythonWorker)
+  )
 }
 
 export interface NotebookCellOptions {
@@ -1518,6 +1568,8 @@ export async function runNotebookCell(
     ctx,
     () => ({ code: 130 }) as { code: number; notebook?: NotebookCellResult },
     async (lockedCtx) => {
+      activePythonRuns++
+      try {
       const { root, cwd } = resolveCollect(options.cwd)
       const files = await collectTree(root)
       const before = await digestTree(files)
@@ -1539,6 +1591,12 @@ export async function runNotebookCell(
         : null
       let finished = false
       let graceTimer: ReturnType<typeof setTimeout> | null = null
+      const bridge = new NodeHostBridge(0, {
+        post: () => {},
+        write: (text) => lockedCtx.write(text),
+        writeErr: (text) => lockedCtx.writeErr(text),
+        runNestedNode: (nested: NestedNodeOptions) => runNestedNode(nested)
+      })
       const runResult = await runTool({
         worker: pythonWorker,
         ctx: lockedCtx,
@@ -1569,7 +1627,12 @@ export async function runNotebookCell(
           }, 1000)
         },
         onHostMessage: (message) => {
-          if (message.type !== 'notebook-input') return
+          if (message.type !== 'notebook-input') {
+            // Python subprocessのホスト委譲（ターミナル実行と同じ経路）
+            bridge.setRunId(message.id)
+            bridge.handle(message)
+            return
+          }
           void options
             .onInputRequest(message.prompt)
             .then((text) => inputWriter?.respond(text))
@@ -1577,12 +1640,16 @@ export async function runNotebookCell(
         }
       })
       finished = true
+      bridge.dispose()
       if (graceTimer != null) clearTimeout(graceTimer)
       await writeBackTree(root, before, runResult.files, true)
       if (sitePackagesBefore != null) {
         syncedSitePackages = { generation, version: sitePackagesVersion }
       }
       return runResult
+      } finally {
+        activePythonRuns--
+      }
     }
   )
   return (

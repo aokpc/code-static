@@ -159,6 +159,14 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   （micropip経由、`python -m pip` も可）で入れたパッケージは
   `~/.local/lib/python3.14/site-packages` に永続化される
   （pure Python wheelとPyodide公式パッケージのみ）。
+  `subprocess.run` / `Popen`（capture_output・input・text・check・
+  timeout・communicate・poll・wait対応）はホスト側へ委譲され、
+  シェルで実行できるもの（ELF・wasm・clang・node・git・python等）が
+  子プロセスとして動く。制約: 標準入出力は終了時にまとめて返る
+  （inheritでもリアルタイム表示にならない。各8MBまで）、対話的stdinは
+  input= の一括投入のみ、子が書いたファイルは親PythonのFSには
+  反映されず次回Python実行時に見える（親の書き込みは起動前に
+  同期され子から見える）
   **セキュリティ注意: `import js` の直接ブリッジは無効化してあるが
   完全なサンドボックスではない。信頼できないPythonコードは実行しないこと**
 - **Node.js（独自互換実装）**: `node [script.js] [args...]`

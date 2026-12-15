@@ -20,6 +20,7 @@ import {
 } from '../shell/tool-protocol'
 import { importVerifiedModule } from '../core/integrity'
 import { WriteSyncReporter } from './fs-sync'
+import { SUBPROCESS_PY, makeSubprocessHost } from './python-subprocess'
 import type { NodeHostMessage } from '../node/host-protocol'
 import { PYODIDE_CDN_BASE as PYODIDE_CDN } from '../core/toolchain'
 
@@ -1076,6 +1077,18 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
       py.setInterruptBuffer(new Int32Array(req.interruptSab))
     }
 
+    // subprocess差し替え（ホスト委譲）。currentIdは実行ごとに変わるため
+    // ホストオブジェクトは都度作り、shimも毎回入れ直す
+    py.globals.set(
+      '__browser_ide_subprocess_host',
+      makeSubprocessHost({
+        post: (message: NodeHostMessage) =>
+          post(message as unknown as ToolResponse),
+        runId: () => currentId,
+        flushSync: () => activeSync?.flushNow()
+      })
+    )
+    py.runPython(SUBPROCESS_PY)
 
     const filesRoot = req.filesRoot ?? req.cwd
     syncIn(py, filesRoot, req.files)

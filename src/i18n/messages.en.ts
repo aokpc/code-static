@@ -54,6 +54,7 @@ export const en: Messages = {
   'initRepo.confirm': 'Clone {url} into {dir}?',
   'initRepo.clone': 'Clone',
   'initRepo.cloned': 'Cloned into {dir}',
+  'worker.python.subprocessNoSab': 'subprocess requires SharedArrayBuffer (cross-origin isolation)',
   'ext.python.description': 'Shell python / python3 / pip (Pyodide, in a Worker)',
   'help.python': '  python [script.py]   Run Python (REPL with no args; python3 also works)',
   'help.pip': '  pip install <pkg>    Install packages (persisted; list/uninstall etc. also work)',

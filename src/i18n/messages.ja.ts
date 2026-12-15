@@ -53,6 +53,7 @@ export const ja = {
   'initRepo.confirm': '{url} を {dir} へcloneしますか？',
   'initRepo.clone': 'cloneする',
   'initRepo.cloned': '{dir} へcloneしました',
+  'worker.python.subprocessNoSab': 'subprocessはSharedArrayBuffer（cross-origin isolation）が必要です',
   'ext.python.description': 'シェルのpython / python3 / pip（Pyodide、Worker内）',
   'help.python': '  python [script.py]   Python実行（引数なしでREPL、python3も可）',
   'help.pip': '  pip install <pkg>    パッケージ導入（永続化、list/uninstall等も可）',

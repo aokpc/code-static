@@ -219,6 +219,10 @@ export class NodeHostBridge {
     event: 'stdout' | 'stderr',
     data: Uint8Array
   ): void {
+    // Python subprocessのstderr=STDOUT: 合流してstdout側へ積む
+    if (event === 'stderr' && state.request.mergeStderr === true) {
+      event = 'stdout'
+    }
     if (state.request.syncSab != null) {
       const maxBuffer = state.request.maxBuffer ?? 1024 * 1024
       if (event === 'stdout') {
@@ -356,12 +360,20 @@ export class NodeHostBridge {
         ? `${binDir}:${env.PATH}`
         : binDir
 
+      const markStarted = () => {
+        if (request.syncSab != null) {
+          const header = new Int32Array(request.syncSab, 0, 8)
+          Atomics.store(header, 4, 1)
+          Atomics.notify(header, 4)
+        }
+      }
       const isNodeCommand =
         request.fork === true ||
         request.command === 'node' ||
         request.command === 'nodejs' ||
         request.command.endsWith('/node')
       if (isNodeCommand && request.shellCommand == null) {
+        markStarted()
         const code = await this.deps.runNestedNode({
           args: request.args,
           cwd: request.cwd,
@@ -411,6 +423,7 @@ export class NodeHostBridge {
           return
         }
       }
+      markStarted()
       const shell = new Shell(shellFileSystem, dispatchExternalCommand)
       shell.cwd = request.cwd
       shell.env = env
