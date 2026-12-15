@@ -9,7 +9,11 @@ import type {
   NodeHostReply
 } from '../node/host-protocol'
 import type { ExternalContext } from './shell'
-import { StdinWriter, stdinChannelSupported } from './stdin-channel'
+import {
+  NotebookInputWriter,
+  StdinWriter,
+  stdinChannelSupported
+} from './stdin-channel'
 import { createLazyFsHost } from './lazy-fs-host'
 import type { LazyFsHost } from './lazy-fs-channel'
 import {
@@ -17,6 +21,7 @@ import {
   SITE_PACKAGES_DIR,
   type FileSyncChange,
   type FileTree,
+  type NotebookCellResult,
   type ToolRequest,
   type ToolResponse
 } from './tool-protocol'
@@ -120,11 +125,17 @@ class Interrupted extends Error {
   }
 }
 
+/** Workerからホストへの委譲メッセージ（独自Node / ノートブックinput）。 */
+export type HostMessage =
+  | NodeHostMessage
+  | { type: 'notebook-input'; id: number; prompt: string }
+
 interface Pending {
   resolve: (result: {
     code: number
     files?: FileTree
     sitePackages?: FileTree
+    notebook?: NotebookCellResult
   }) => void
   reject: (e: Error) => void
   onStdout: (data: Uint8Array) => void
@@ -132,7 +143,7 @@ interface Pending {
   onProgress: (message: string) => void
   onFsSync: (changes: FileSyncChange[]) => void
   /** 独自Nodeのホスト委譲（child_process / http）。対象外ツールは未設定 */
-  onHostMessage?: (message: NodeHostMessage) => void
+  onHostMessage?: (message: HostMessage) => void
 }
 
 /**
@@ -181,8 +192,8 @@ class ToolWorker {
         const msg = event.data
         if (this.active == null || this.active.id !== msg.id) return
         const pending = this.active.pending
-        if (msg.type.startsWith('node-')) {
-          pending.onHostMessage?.(msg as unknown as NodeHostMessage)
+        if (msg.type.startsWith('node-') || msg.type === 'notebook-input') {
+          pending.onHostMessage?.(msg as unknown as HostMessage)
           return
         }
         switch (msg.type) {
@@ -203,7 +214,8 @@ class ToolWorker {
             pending.resolve({
               code: msg.code,
               files: msg.files,
-              sitePackages: msg.sitePackages
+              sitePackages: msg.sitePackages,
+              notebook: msg.notebook
             })
             this.pump()
             break
@@ -236,7 +248,12 @@ class ToolWorker {
   call(
     request: Omit<ToolRequest, 'type' | 'id'>,
     handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress' | 'onFsSync' | 'onHostMessage'>
-  ): Promise<{ code: number; files?: FileTree; sitePackages?: FileTree }> {
+  ): Promise<{
+    code: number
+    files?: FileTree
+    sitePackages?: FileTree
+    notebook?: NotebookCellResult
+  }> {
     this.clearIdleTimer()
     return new Promise((resolve, reject) => {
       this.queue.push({
@@ -962,7 +979,7 @@ interface RunOptions {
    */
   fsSync?: { base: string; before: TreeDigest; allowNodeModules?: boolean }
   /** 独自Nodeのホスト委譲メッセージ（child_process / http） */
-  onHostMessage?: (message: NodeHostMessage) => void
+  onHostMessage?: (message: HostMessage) => void
   /**
    * stdinをパイプとして開いたままにする（child_processの子node用）。
    * ctx.stdinのbytesは初期入力として書き、EOFはattachProcess経由で送る。
@@ -979,7 +996,12 @@ interface RunOptions {
  */
 async function runTool(
   options: RunOptions
-): Promise<{ code: number; files?: FileTree; sitePackages?: FileTree }> {
+): Promise<{
+  code: number
+  files?: FileTree
+  sitePackages?: FileTree
+  notebook?: NotebookCellResult
+}> {
   const { ctx } = options
   const stdoutDecoder = new TextDecoder()
   const stderrDecoder = new TextDecoder()
@@ -1441,6 +1463,143 @@ function runPython(ctx: ExternalContext): Promise<number> {
   return withToolLock(pythonWorker, ctx, () => 130, runPythonInner)
 }
 
+export interface NotebookCellOptions {
+  /** ノートブックファイルのあるディレクトリ（作業ディレクトリ） */
+  cwd: string
+  code: string
+  /** カーネル再起動（変数リセット）を先に行う */
+  restart?: boolean
+  onStdout: (text: string) => void
+  onStderr: (text: string) => void
+  /** input()要求。nullを返すとEOFErrorになる */
+  onInputRequest: (prompt: string) => Promise<string | null>
+  /** 実行中断関数の登録先（NotebookCellExecutionのtoken連携用） */
+  registerCancel?: (cancel: () => void) => void
+}
+
+/**
+ * Jupyterノートブックのセルを既存Python Worker（Pyodide）で実行する。
+ * ターミナルのpython実行と同じWorker・同じ直列化ロック・同じ
+ * ファイル収集/書き戻し/site-packages同期を使うため、Pyodideは
+ * 二重に常駐せず、pipで入れたパッケージもそのまま使える。
+ * 変数はWorker内のノートブック用グローバルに保持される
+ * （アイドル停止・Worker再生成で失われる）。
+ */
+export async function runNotebookCell(
+  options: NotebookCellOptions
+): Promise<NotebookCellResult> {
+  let attached: { interrupt(): void } | null = null
+  let cancelled = false
+  const ctx: ExternalContext = {
+    command: 'python',
+    args: [],
+    cwd: options.cwd,
+    env: {},
+    stdin: { kind: 'bytes', data: new Uint8Array(0) },
+    color: false,
+    write: options.onStdout,
+    // runToolの進捗表示（Pyodideロード中等）はターミナル向けの
+    // 行消去シーケンス付きでwriteErrへ来る。セル出力には混ぜない
+    writeErr: (text) => {
+      if (text.startsWith('\r\x1b[K')) return
+      options.onStderr(text)
+    },
+    attachProcess: (proc) => {
+      attached = proc
+    },
+    interrupted: () => cancelled
+  }
+  options.registerCancel?.(() => {
+    cancelled = true
+    attached?.interrupt()
+  })
+  const result = await withToolLock(
+    pythonWorker,
+    ctx,
+    () => ({ code: 130 }) as { code: number; notebook?: NotebookCellResult },
+    async (lockedCtx) => {
+      const { root, cwd } = resolveCollect(options.cwd)
+      const files = await collectTree(root)
+      const before = await digestTree(files)
+      const generation = pythonWorker.peekGeneration()
+      const needSiteSync =
+        syncedSitePackages == null ||
+        syncedSitePackages.generation !== generation ||
+        syncedSitePackages.version !== sitePackagesVersion
+      const sitePackagesBefore = needSiteSync
+        ? await collectSitePackages()
+        : null
+      const interruptSab = stdinChannelSupported()
+        ? new SharedArrayBuffer(4)
+        : undefined
+      const interruptView =
+        interruptSab != null ? new Int32Array(interruptSab) : null
+      const inputWriter = stdinChannelSupported()
+        ? new NotebookInputWriter()
+        : null
+      let finished = false
+      let graceTimer: ReturnType<typeof setTimeout> | null = null
+      const runResult = await runTool({
+        worker: pythonWorker,
+        ctx: lockedCtx,
+        interruptSab,
+        fsSync: { base: root, before },
+        request: {
+          args: [],
+          cwd,
+          env: {},
+          files,
+          filesRoot: root,
+          sitePackages: sitePackagesBefore ?? undefined,
+          notebook: {
+            code: options.code,
+            restart: options.restart === true,
+            inputSab: inputWriter?.sab
+          }
+        },
+        onInterrupt: (stdin) => {
+          if (interruptView != null) Atomics.store(interruptView, 0, 2)
+          stdin?.interrupt()
+          // input()待ちで止まっている場合に備えて取消も送る
+          inputWriter?.respond(null)
+          if (graceTimer != null) clearTimeout(graceTimer)
+          graceTimer = setTimeout(() => {
+            graceTimer = null
+            if (!finished) pythonWorker.cancelActive()
+          }, 1000)
+        },
+        onHostMessage: (message) => {
+          if (message.type !== 'notebook-input') return
+          void options
+            .onInputRequest(message.prompt)
+            .then((text) => inputWriter?.respond(text))
+            .catch(() => inputWriter?.respond(null))
+        }
+      })
+      finished = true
+      if (graceTimer != null) clearTimeout(graceTimer)
+      await writeBackTree(root, before, runResult.files, true)
+      if (sitePackagesBefore != null) {
+        syncedSitePackages = { generation, version: sitePackagesVersion }
+      }
+      return runResult
+    }
+  )
+  return (
+    result.notebook ?? {
+      displays: [],
+      error:
+        result.code === 130
+          ? {
+              name: 'KeyboardInterrupt',
+              message: '',
+              traceback: ['KeyboardInterrupt']
+            }
+          : undefined
+    }
+  )
+}
+
 /**
  * 内蔵拡張がシェルの外部コマンドレジストリへ登録するハンドラ群。
  * 無効化時は対応するWorkerをterminateする（次回有効化・実行で再生成）。
@@ -1532,6 +1691,7 @@ async function runNodeExec(
       fsSync: { base: root, before, allowNodeModules: true },
       stdinStreaming: extra.stdinStreaming,
       onHostMessage: (message) => {
+        if (message.type === 'notebook-input') return
         extra.onRunId?.(message.id)
         if (message.type === 'node-host-ipc' && extra.fork === true) {
           // fork子からのprocess.sendは親Workerへ中継する

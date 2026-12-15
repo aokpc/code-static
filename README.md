@@ -57,6 +57,15 @@ https://staticode.f5.si/ ）。
   遅延取得、ページ画像描画・ズーム・ファイル変更時の再描画）で表示する。
   Open VSXのvscode-pdf（tomoki1207.pdf）はnode-main拡張のため
   このIDEでは動かない（下記DESIGN参照）
+- Jupyterノートブック: .ipynbファイルを開くとVSCode標準の
+  ノートブックUIでセル（code/markdown）の表示・編集・保存ができ、
+  codeセルは既存Python（Pyodide）Workerで実行できる
+  （変数はセル間で保持、最後の式・display()・matplotlib図・input()対応、
+  カーネル再起動・出力クリア・新規作成コマンド付き）。
+  公式Jupyter拡張はカーネルを同梱せずリモートサーバ前提のため
+  改造せず、Notebook APIで内蔵拡張として実装した（DESIGN参照）。
+  開くときに信頼確認ダイアログが出る。ipywidgets・デバッグ・
+  Python以外のカーネルは未対応
 - 軽量設定プリセット（描画・メモリ負荷を下げる設定一式の適用/復元）、
   デバッグ情報表示（SW状態・拡張記録・各Worker状態）、
   キャッシュ全削除コマンド、PWAインストール対応

@@ -23,6 +23,7 @@ import getLogServiceOverride from '@codingame/monaco-vscode-log-service-override
 import getMarkersServiceOverride from '@codingame/monaco-vscode-markers-service-override'
 import getModelServiceOverride from '@codingame/monaco-vscode-model-service-override'
 import getNotificationServiceOverride from '@codingame/monaco-vscode-notifications-service-override'
+import getNotebookServiceOverride from '@codingame/monaco-vscode-notebook-service-override'
 import getOutlineServiceOverride from '@codingame/monaco-vscode-outline-service-override'
 import getOutputServiceOverride from '@codingame/monaco-vscode-output-service-override'
 import getPreferencesServiceOverride from '@codingame/monaco-vscode-preferences-service-override'
@@ -54,6 +55,7 @@ import '@codingame/monaco-vscode-html-language-features-default-extension'
 import '@codingame/monaco-vscode-javascript-default-extension'
 import '@codingame/monaco-vscode-json-default-extension'
 import '@codingame/monaco-vscode-markdown-basics-default-extension'
+import '@codingame/monaco-vscode-notebook-renderers-default-extension'
 import '@codingame/monaco-vscode-python-default-extension'
 import '@codingame/monaco-vscode-typescript-basics-default-extension'
 import '@codingame/monaco-vscode-typescript-language-features-default-extension'
@@ -85,13 +87,15 @@ import extensionHostWorkerUrl from '@codingame/monaco-vscode-api/workers/extensi
 import TextMateWorker from '@codingame/monaco-vscode-textmate-service-override/worker?worker'
 import OutputLinkDetectionWorker from '@codingame/monaco-vscode-output-service-override/worker?worker'
 import LocalFileSearchWorker from '@codingame/monaco-vscode-search-service-override/worker?worker'
+import NotebookWorker from '@codingame/monaco-vscode-notebook-service-override/worker?worker'
 
 const workerConstructors: Record<string, new () => Worker> = {
   editorWorkerService: EditorWorker,
   extensionHostWorkerMain: ExtensionHostWorker,
   TextMateWorker,
   OutputLinkDetectionWorker,
-  LocalFileSearchWorker
+  LocalFileSearchWorker,
+  NotebookEditorWorker: NotebookWorker
 }
 
 window.MonacoEnvironment = {
@@ -205,6 +209,9 @@ export const services: IEditorOverrideServices = {
   ...getKeybindingsServiceOverride(),
   ...getModelServiceOverride(),
   ...getNotificationServiceOverride(),
+  // Jupyterノートブック（Notebook API）。serializer/controllerは
+  // 内蔵拡張browser-ide.jupyterが登録する
+  ...getNotebookServiceOverride(),
   ...getTextmateServiceOverride(),
   ...getThemeServiceOverride(),
   ...getLanguagesServiceOverride(),

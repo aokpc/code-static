@@ -52,6 +52,7 @@ import {
   setRootfsCommandPathFinder
 } from '../shell/shell'
 import { registerPdfViewer } from '../pdf/pdf-viewer'
+import { registerJupyter } from '../jupyter/notebook'
 import { uploadFolderCommand } from './upload'
 import {
   ShellPseudoterminal,
@@ -1341,10 +1342,56 @@ const pdfExtension: BuiltinExtension = {
   activate: (api) => registerPdfViewer(api)
 }
 
+const jupyterExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'jupyter',
+    displayName: 'Browser IDE Jupyter Notebook',
+    description: t('ext.jupyter.description'),
+    activationEvents: ['onStartupFinished', 'onNotebook:jupyter-notebook'],
+    contributes: {
+      notebooks: [
+        {
+          type: 'jupyter-notebook',
+          displayName: 'Jupyter Notebook',
+          selector: [{ filenamePattern: '*.ipynb' }]
+        }
+      ],
+      commands: [
+        {
+          command: 'browser-ide.jupyter.newNotebook',
+          title: t('cmd.jupyterNewNotebook')
+        },
+        {
+          command: 'browser-ide.jupyter.restartKernel',
+          title: t('cmd.jupyterRestartKernel')
+        },
+        {
+          command: 'browser-ide.jupyter.clearOutputs',
+          title: t('cmd.jupyterClearOutputs')
+        }
+      ],
+      menus: {
+        'notebook/toolbar': [
+          {
+            command: 'browser-ide.jupyter.restartKernel',
+            group: 'navigation'
+          },
+          {
+            command: 'browser-ide.jupyter.clearOutputs',
+            group: 'navigation'
+          }
+        ]
+      }
+    }
+  }),
+  activate: (api) => registerJupyter(api)
+}
+
 const builtinExtensions: BuiltinExtension[] = [
   coreExtension,
   shellExtension,
   pdfExtension,
+  jupyterExtension,
   clangExtension,
   elfExtension,
   pythonExtension,

@@ -2078,3 +2078,81 @@ fastly.jsdelivr.net は素通しで200になる。
 書かない。ローカル同版置換・Node中継は、オフライン検証や
 特定バージョン固定の再現用として残す。Safari実機・実ドメイン等の
 未検証は従来どおり個別に明記する。
+
+## Jupyterノートブック【2026-12-15】
+
+### 方式判断（公式拡張の改造可否と他候補の比較）
+
+ユーザー指示は「jupyter拡張機能を改造して実装」。公式拡張と
+Jupyter関連の既存部品を実物で確認した（2026-12-15、Open VSX / npm）。
+
+| 候補 | 実物確認 | 判定 |
+|---|---|---|
+| ms-toolsai.jupyter 2025.9.1 | MIT。`browser: ./dist/extension.web.bundle.js`（1.47MB）あり、extensionKindはworkspace、engines ^1.105.0。vsix 12.6MB・展開31.9MB。拡張パックでjupyter-keymap / jupyter-renderers / vscode-jupyter-slideshow / vscode-jupyter-cell-tagsの4件を同梱要求 | **改造不可（現実的でない）**。Web版バンドルにPyodide等のローカルカーネルは無く（文字列検索でpyodide出現0）、カーネルはリモートJupyterサーバへのWebSocket接続か、Python拡張（ms-python.python、Node前提）経由のローカルカーネル起動が前提。このIDE単体ではセルを実行できない。改造するならJupyterカーネルプロトコル（ZMQ/WebSocket相当）の実装が別途必要で、巨大なTSコードベースのフォーク維持コストに見合わない |
+| sunnyyangyangyang.vscodium-jupyter 2026.6.3 | MIT、公式のフォーク。browserエントリ・拡張パック構成とも公式と同型、vsix 12.5MB | 同上。カーネル前提が変わらない |
+| ms-toolsai.jupyter-renderers 1.3.0 | MIT、browserエントリあり、vsix 7.7MB。notebookRenderer / notebookPreloadのみ | 部品流用は可能だが出力レンダラ専用（Plotly等）。同梱すると7.7MB増えるため見送り。必要なユーザーはOpen VSXから自分で入れられる（Web拡張として動作する想定。実機未検証） |
+| ms-toolsai.jupyter-hub 2024.5.100 | MIT。JupyterHubリモートカーネル接続用 | リモートサーバ前提のため不可 |
+| zovo.zovo-ipynb-notebook-viewer 0.1.5 | MIT、mainのみ（browser無し）、customEditorsのビューア、120KB | Node前提で実行機能も無いため不可 |
+| JupyterLite @jupyterlite/pyodide-kernel 0.9.0 | BSD-3-Clause、展開1.56MB。JupyterLab向けにJupyterカーネルプロトコルをPyodideで実装 | 部品流用不可に近い。JupyterLabのservices層一式と組で使う設計で、Pyodideも別インスタンスになり、既存Python Worker・pip永続site-packages・ファイル収集/書き戻しと統合できない。プロトコル層自体もNotebook API直結では不要 |
+| xeus / xeus-python | C++カーネルフレームワークのwasm版 | 別Python実行系を持ち込む形になり、既存Pyodide基盤と二重化するため不可 |
+| VSCode Notebook API + 自前serializer/controller | @codingame/monaco-vscode-notebook-service-override 41.0.0（展開1.26MB、MIT）+ notebook-renderers-default-extension 41.0.0（44KB、MIT）が存在 | **採用**。VSCode標準のノートブックUI（セル追加/削除/移動、markdownレンダリング、実行順序、出力クリア）がそのまま使え、カーネルは既存Pyodide Workerを共有できる |
+
+### 実装
+
+- 内蔵拡張 `browser-ide.jupyter`（無効化可能）。notebook typeは
+  標準の `jupyter-notebook`（*.ipynbに関連付け。jupyter-renderers等の
+  既存レンダラ拡張とも互換になる）
+- serializer（src/jupyter/notebook.ts）: nbformat 4の読み書き。
+  未知フィールド（トップレベル・セル・出力の生データ、metadata）は
+  メタデータへ退避して保存時に復元するため壊さない。stream /
+  execute_result / display_data / error出力、execution_count、
+  image/png等のバイナリMIMEに対応。rawセルはcell_typeを保持する
+  （表示はmarkdown扱い）
+- controller: カーネル名「Python 3 (Pyodide)」。実行は既存Python
+  Workerへ `notebook` リクエストとして送る（tools.tsの
+  runNotebookCell）。ターミナルのpython実行と同じ直列化ロック・
+  ファイル収集/書き戻し・書き込み時同期・site-packages同期を通るため、
+  Pyodideは二重に常駐せず、pipで入れたパッケージも使える。
+  作業ディレクトリはノートブックのあるフォルダ
+- セル実行セマンティクス（python.worker）: 変数はノートブック専用
+  グローバルに保持されセル間で引き継がれる（スクリプト/REPLとは独立）。
+  最後の式はexecute_resultとして表示（末尾セミコロンで抑制）、
+  display()は _repr_html_ / _repr_png_ / _repr_svg_ 等のMIMEバンドル
+  対応、トップレベルawait対応、例外はename/evalue/tracebackで表示
+- input(): SAB同期チャネル＋入力ボックスで対応（プロンプト表示、
+  入力はstdoutへエコー）。SAB不可環境（非隔離）ではEOFError
+- matplotlib: セル内のimportからPyodide公式パッケージを自動取得
+  （loadPackagesFromImports、JupyterLiteと同じ方式。numpy/pandas等も
+  同様）。Aggバックエンドで描画し、セル終了時に開いている図を
+  image/png出力として回収する（plt.show()の有無によらない。
+  %matplotlib inlineは受け付けて無視する。他のマジック・!シェル
+  エスケープは未対応エラー）
+- カーネル再起動コマンド（ツールバー/パレット）: 変数と、ノート
+  ブック実行中にimportしたモジュールをリセットし、実行順序カウンタも
+  戻す。Worker自体は落とさないためターミナル側のPythonには影響しない
+- 新規ノートブック作成・出力全クリアのコマンドも追加。
+  セルの追加/削除/移動・出力クリア（個別）はVSCode標準UI
+- ノートブック信頼ダイアログはVSCode標準のまま（開くときに
+  「作成者を信頼しますか?」が出る。コード実行を伴うため維持する）
+- NotebookEditorWorkerの登録が必須（未登録だとノートブックを
+  開く処理が完了しない。setup.tsのMonacoEnvironmentへ追加済み）
+
+### 制約・未検証
+
+- カーネル状態はWorker常駐に依存する。アイドル停止（既定10分）や
+  Python拡張の無効化でWorkerが落ちると変数は失われる
+  （実行順序カウンタはUI側に残る）
+- ウィジェット（ipywidgets）、デバッグ、変数ビューア、補完の
+  カーネル連携は未対応。補完・診断はbasedpyrightの通常の
+  Python言語機能がセルにも効く範囲のみ
+- Python以外のカーネル（kernelspecが他言語）は開けるが実行できない
+- loadPackagesFromImportsで取得したパッケージはpip永続化の対象外
+  （Worker再生成後は再取得。SWキャッシュから読むため再ダウンロードは
+  無い）。pip installしたものは従来どおり永続化される
+- 検証: ヘッドレスChrome＋実CDN（中継プロキシ＋証明書エラー無視）で
+  .ipynb作成→信頼ダイアログ承認→全セル実行（stdout・式結果・変数保持・
+  エラー・実行順序）→保存（未知フィールド保持・execution_count・
+  stream/execute_result/error出力）→input()→matplotlib図（image/png）→
+  カーネル再起動で変数リセット→ターミナルpython回帰、まで確認
+- 未検証: Safari実機、jupyter-renderers拡張との併用、
+  大きなノートブック（画像出力多数）での性能

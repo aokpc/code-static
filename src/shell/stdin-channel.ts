@@ -362,3 +362,59 @@ export class StdinReader implements StdinSource {
     }
   }
 }
+
+/**
+ * ノートブックのinput()用同期チャネル。
+ * Workerがプロンプトをホストへ送ってブロックし、ホストが入力ボックスの
+ * 結果をSABへ書いて起こす。1回分の応答専用（セル実行ごとに作る）。
+ * レイアウト: header[0]=状態(0待ち/1応答/2取消), header[1]=バイト数,
+ * 以降がUTF-8本文（上限64KB。超えた分は切り捨てる）。
+ */
+const NOTEBOOK_INPUT_CAPACITY = 64 * 1024
+
+export class NotebookInputWriter {
+  readonly sab: SharedArrayBuffer
+  private header: Int32Array
+  private data: Uint8Array
+
+  constructor() {
+    this.sab = new SharedArrayBuffer(8 + NOTEBOOK_INPUT_CAPACITY)
+    this.header = new Int32Array(this.sab, 0, 2)
+    this.data = new Uint8Array(this.sab, 8, NOTEBOOK_INPUT_CAPACITY)
+  }
+
+  /** 入力結果を書く。nullは取消（Worker側でEOFError）。 */
+  respond(text: string | null): void {
+    if (text == null) {
+      Atomics.store(this.header, 0, 2)
+    } else {
+      const bytes = new TextEncoder().encode(text)
+      const n = Math.min(bytes.length, NOTEBOOK_INPUT_CAPACITY)
+      this.data.set(bytes.subarray(0, n))
+      Atomics.store(this.header, 1, n)
+      Atomics.store(this.header, 0, 1)
+    }
+    Atomics.notify(this.header, 0)
+  }
+}
+
+/** Worker側: input()の応答をブロックして待つ。取消ならnull。 */
+export function waitNotebookInput(sab: SharedArrayBuffer): string | null {
+  const header = new Int32Array(sab, 0, 2)
+  const data = new Uint8Array(sab, 8, NOTEBOOK_INPUT_CAPACITY)
+  for (;;) {
+    const state = Atomics.load(header, 0)
+    if (state === 1) {
+      const n = Atomics.load(header, 1)
+      const text = new TextDecoder().decode(data.slice(0, n))
+      Atomics.store(header, 0, 0)
+      Atomics.store(header, 1, 0)
+      return text
+    }
+    if (state === 2) {
+      Atomics.store(header, 0, 0)
+      return null
+    }
+    Atomics.wait(header, 0, 0)
+  }
+}

@@ -71,6 +71,19 @@ export interface ToolRequest {
   rootfs?: FileTree
   /** rootfs内のシンボリックリンク（キー同上、値はリンク先） */
   rootfsLinks?: Record<string, string>
+  /**
+   * Jupyterノートブックのセル実行（python Worker）。
+   * codeを永続グローバルで実行し、結果・display・エラーは
+   * done応答のnotebookフィールドで返す。restartで変数と
+   * ノートブック内でimportしたモジュールをリセットする。
+   * inputSabはinput()用の同期チャネル（SAB不可環境では渡さず、
+   * input()はEOFErrorになる）。
+   */
+  notebook?: {
+    code: string
+    restart?: boolean
+    inputSab?: SharedArrayBuffer
+  }
   /** 独自Node: child_process.forkの子としてIPC（process.send）を有効化する */
   nodeIpc?: boolean
   /** 独自Node: worker_threadsの入れ子Workerとして実行する（親Workerが送る） */
@@ -95,11 +108,25 @@ export type FileSyncChange =
   | { kind: 'delete'; path: string }
   | { kind: 'rename'; from: string; to: string; data?: Uint8Array }
 
+/** ノートブック出力のMIMEバンドル（値はテキスト、image/png等はbase64）。 */
+export type NotebookMimeBundle = Record<string, string>
+
+export interface NotebookCellResult {
+  /** 最後の式の結果（execute_result相当）。無ければundefined */
+  result?: NotebookMimeBundle
+  /** display()・matplotlib図などの表示出力（順序保持） */
+  displays: NotebookMimeBundle[]
+  /** 例外（ename / evalue / traceback行） */
+  error?: { name: string; message: string; traceback: string[] }
+}
+
 export type ToolResponse =
   | { type: 'stdout'; id: number; data: Uint8Array }
   | { type: 'stderr'; id: number; data: Uint8Array }
   | { type: 'progress'; id: number; message: string }
   | { type: 'fsync'; id: number; changes: FileSyncChange[] }
+  /** ノートブックのinput()要求。ホストは入力をnotebook.inputSabへ書く */
+  | { type: 'notebook-input'; id: number; prompt: string }
   | {
       type: 'done'
       id: number
@@ -107,5 +134,7 @@ export type ToolResponse =
       files?: FileTree
       /** pip install/uninstall後のsite-packages全体（永続化用） */
       sitePackages?: FileTree
+      /** ノートブックセル実行の結果 */
+      notebook?: NotebookCellResult
     }
   | { type: 'error'; id: number; message: string }

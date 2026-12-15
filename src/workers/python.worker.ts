@@ -7,16 +7,20 @@ import {
   BufferedStdin,
   StdinInterrupted,
   StdinReader,
+  waitNotebookInput,
   type StdinSource
 } from '../shell/stdin-channel'
 import {
   SITE_PACKAGES_DIR,
   type FileTree,
+  type NotebookCellResult,
+  type NotebookMimeBundle,
   type ToolRequest,
   type ToolResponse
 } from '../shell/tool-protocol'
 import { importVerifiedModule } from '../core/integrity'
 import { WriteSyncReporter } from './fs-sync'
+import type { NodeHostMessage } from '../node/host-protocol'
 import { PYODIDE_CDN_BASE as PYODIDE_CDN } from '../core/toolchain'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -357,7 +361,7 @@ __browser_ide_main()
 `
 
 interface PythonJob {
-  mode: 'script' | 'code' | 'module' | 'repl' | 'version' | 'pip'
+  mode: 'script' | 'code' | 'module' | 'repl' | 'version' | 'pip' | 'notebook'
   argv: string[]
   code?: string
 }
@@ -790,6 +794,234 @@ async function runPip(
   return { code: 2 }
 }
 
+
+// --- Jupyterノートブックのセル実行 ---
+// ターミナルのpython実行と同じWorker・同じPyodideを使う。
+// 変数はノートブック専用グローバルに保持され、セル間で引き継がれる
+// （スクリプト/REPLの変数とは独立）。カーネル再起動でリセットする。
+
+/** ノートブック用グローバル（PyProxyのdict）。nullなら未起動/再起動直後。 */
+let nbGlobals: Pyodide = null
+/** ノートブック実行中にimportされたモジュール名（再起動で捨てる）。 */
+const nbModules = new Set<string>()
+let nbHelperReady = false
+
+const NB_PY = `
+import ast, base64, inspect, io, os, sys, traceback, warnings
+
+# Aggバックエンドのplt.show()警告はノイズなので消す（図はセル後に回収する）
+warnings.filterwarnings('ignore', message='.*non-interactive.*')
+os.environ.setdefault('MPLBACKEND', 'Agg')
+
+def __nb_bundle(obj):
+    bundle = {}
+    for mime, attr in (
+        ('image/png', '_repr_png_'),
+        ('image/jpeg', '_repr_jpeg_'),
+        ('image/svg+xml', '_repr_svg_'),
+        ('text/html', '_repr_html_'),
+        ('text/markdown', '_repr_markdown_'),
+    ):
+        fn = getattr(obj, attr, None)
+        if callable(fn):
+            try:
+                value = fn()
+            except Exception:
+                value = None
+            if value is not None:
+                if isinstance(value, tuple):
+                    value = value[0]
+                if isinstance(value, bytes):
+                    value = base64.b64encode(value).decode('ascii')
+                bundle[mime] = value if isinstance(value, str) else str(value)
+    try:
+        bundle['text/plain'] = repr(obj)
+    except Exception:
+        bundle['text/plain'] = object.__repr__(obj)
+    return bundle
+
+def __nb_make_input(fn):
+    def __nb_input(prompt=''):
+        result = fn(str(prompt))
+        if result is None:
+            raise EOFError('EOF when reading a line')
+        return result
+    return __nb_input
+
+def __nb_collect_figures(displays):
+    plt = sys.modules.get('matplotlib.pyplot')
+    if plt is None:
+        return
+    try:
+        for num in list(plt.get_fignums()):
+            fig = plt.figure(num)
+            buf = io.BytesIO()
+            fig.savefig(buf, format='png', bbox_inches='tight')
+            displays.append({
+                'image/png': base64.b64encode(buf.getvalue()).decode('ascii'),
+                'text/plain': '<Figure>',
+            })
+        plt.close('all')
+    except Exception:
+        pass
+
+async def __nb_exec(code, g, displays):
+    try:
+        # マジックは %matplotlib inline のみ受け付ける（図は自動回収するため不要）
+        kept = []
+        for line in code.splitlines():
+            stripped = line.strip()
+            if stripped.startswith('%matplotlib'):
+                continue
+            if stripped.startswith('%') or stripped.startswith('!'):
+                raise NotImplementedError(
+                    'unsupported magic/shell escape: ' + stripped.split()[0]
+                )
+            kept.append(line)
+        code = '\\n'.join(kept)
+        tree = ast.parse(code, '<cell>', 'exec')
+        flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+        result = None
+        last_expr = None
+        if tree.body and isinstance(tree.body[-1], ast.Expr):
+            if not code.rstrip().endswith(';'):
+                last_expr = tree.body.pop().value
+            else:
+                tree.body.pop()
+        if tree.body:
+            module = ast.Module(body=tree.body, type_ignores=[])
+            compiled = compile(module, '<cell>', 'exec', flags=flags, dont_inherit=True)
+            outcome = eval(compiled, g)
+            if inspect.iscoroutine(outcome):
+                await outcome
+        if last_expr is not None:
+            expression = ast.Expression(last_expr)
+            compiled = compile(expression, '<cell>', 'eval', flags=flags, dont_inherit=True)
+            value = eval(compiled, g)
+            if inspect.iscoroutine(value):
+                value = await value
+            if value is not None:
+                result = __nb_bundle(value)
+        return [result, None]
+    except BaseException as e:
+        tb = traceback.format_exception(type(e), e, e.__traceback__)
+        # ヘルパー自身のフレーム（__nb_exec内）は落としてセル起点にする
+        lines = []
+        for chunk in tb:
+            for line in chunk.splitlines():
+                if '__nb_exec' in line or 'NB_PY' in line:
+                    continue
+                lines.append(line)
+        return [None, {
+            'name': type(e).__name__,
+            'message': str(e),
+            'traceback': lines,
+        }]
+    finally:
+        __nb_collect_figures(displays)
+`
+
+function ensureNbHelper(py: Pyodide): void {
+  if (nbHelperReady) return
+  py.runPython(NB_PY)
+  nbHelperReady = true
+}
+
+function resetNotebookKernel(py: Pyodide): void {
+  nbGlobals = null
+  if (nbModules.size > 0) {
+    py.globals.set('__nb_drop_modules', py.toPy([...nbModules]))
+    py.runPython(
+      'import sys\nfor _n in list(__nb_drop_modules):\n    sys.modules.pop(_n, None)'
+    )
+    nbModules.clear()
+  }
+}
+
+async function runNotebook(
+  py: Pyodide,
+  req: ToolRequest,
+  sync: WriteSyncReporter
+): Promise<NotebookCellResult> {
+  const notebook = req.notebook as NonNullable<ToolRequest['notebook']>
+  ensureNbHelper(py)
+  if (notebook.restart === true) resetNotebookKernel(py)
+  if (nbGlobals == null) {
+    nbGlobals = py.runPython("dict(__name__='__main__')")
+  }
+  // 作業ディレクトリとimportパスをノートブックの場所に合わせる
+  py.globals.set('__nb_cwd', req.cwd)
+  py.runPython(
+    'import os, sys\n' +
+      'os.chdir(__nb_cwd)\n' +
+      'if __nb_cwd not in sys.path:\n    sys.path.insert(0, __nb_cwd)\n' +
+      "os.environ.setdefault('HOME', '/home/user')"
+  )
+  const displays = py.toPy([] as unknown[])
+  const bundleOf = py.globals.get('__nb_bundle')
+  nbGlobals.set('display', (obj: unknown) => {
+    displays.append(bundleOf(obj))
+  })
+  const inputSab = notebook.inputSab
+  const makeInput = py.globals.get('__nb_make_input')
+  nbGlobals.set(
+    'input',
+    makeInput((prompt: string) => {
+      if (inputSab == null) return null
+      sync.flushNow()
+      post({ type: 'notebook-input', id: req.id, prompt })
+      const text = waitNotebookInput(inputSab)
+      if (text != null) {
+        emit('stdout', new TextEncoder().encode(`${prompt}${text}\\n`))
+      }
+      return text
+    })
+  )
+  if (notebook.code.trim() === '') {
+    return { displays: [] }
+  }
+  // import文からPyodide公式パッケージ（numpy / matplotlib等）を
+  // 自動で取得する（JupyterLiteと同じ方式。pip永続化とは別で、
+  // Worker再生成後は再取得になるがSWキャッシュから読む）
+  try {
+    await py.loadPackagesFromImports(notebook.code, {
+      messageCallback: (message: string) =>
+        emit('stderr', new TextEncoder().encode(message + '\\n'))
+    })
+  } catch (e) {
+    console.warn('[browser-ide] loadPackagesFromImports failed', e)
+  }
+  const modulesBefore = new Set<string>(
+    py.runPython('import sys; list(sys.modules)').toJs() as string[]
+  )
+  py.globals.set('__nb_code', notebook.code)
+  py.globals.set('__nb_globals', nbGlobals)
+  py.globals.set('__nb_displays', displays)
+  const outcome = await py.runPythonAsync(
+    'await __nb_exec(__nb_code, __nb_globals, __nb_displays)'
+  )
+  const modulesAfter = py
+    .runPython('import sys; list(sys.modules)')
+    .toJs() as string[]
+  for (const name of modulesAfter) {
+    if (!modulesBefore.has(name)) nbModules.add(name)
+  }
+  const [result, error] = outcome.toJs({
+    dict_converter: Object.fromEntries
+  }) as [
+    NotebookMimeBundle | null,
+    NotebookCellResult['error'] | null
+  ]
+  const displayList = displays.toJs({
+    dict_converter: Object.fromEntries
+  }) as NotebookMimeBundle[]
+  return {
+    result: result ?? undefined,
+    displays: displayList,
+    error: error ?? undefined
+  }
+}
+
 self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
   const req = event.data
   if (req.type !== 'run') return
@@ -797,7 +1029,10 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
   const { id } = req
   currentId = id
   try {
-    const job = parseArgs(req.args)
+    const job =
+      req.notebook != null
+        ? ({ mode: 'notebook', argv: [] } as PythonJob)
+        : parseArgs(req.args)
     if ('error' in job) {
       emit('stderr', new TextEncoder().encode(job.error + '\n'))
       post({ type: 'done', id, code: 2, files: {} })
@@ -841,6 +1076,7 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
       py.setInterruptBuffer(new Int32Array(req.interruptSab))
     }
 
+
     const filesRoot = req.filesRoot ?? req.cwd
     syncIn(py, filesRoot, req.files)
     syncSitePackagesIn(py, req.sitePackages)
@@ -852,8 +1088,12 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
     activeSync = sync
     let code = 0
     let sitePackages: FileTree | undefined
+    let notebookResult: NotebookCellResult | undefined
     try {
-      if (job.mode === 'repl') {
+      if (job.mode === 'notebook') {
+        notebookResult = await runNotebook(py, req, sync)
+        code = notebookResult.error != null ? 1 : 0
+      } else if (job.mode === 'repl') {
         code = await runRepl(py, sync)
       } else if (job.mode === 'pip') {
         const result = await runPip(py, job.argv, req.cwd)
@@ -880,7 +1120,7 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
     }
     const files = syncOut(py, filesRoot)
     post(
-      { type: 'done', id, code, files, sitePackages },
+      { type: 'done', id, code, files, sitePackages, notebook: notebookResult },
       [
         ...Object.values(files),
         ...Object.values(sitePackages ?? {})

@@ -61,6 +61,16 @@ workbench, embedded). Static hosting is all it needs
   (pdf.js loaded lazily from CDN, page rendering, zoom, re-render on
   file change). The Open VSX vscode-pdf (tomoki1207.pdf) extension is a
   node-main extension and does not run in this IDE (see DESIGN)
+- Jupyter notebooks: opening an .ipynb file shows the standard VSCode
+  notebook UI for viewing, editing, and saving cells (code/markdown),
+  and code cells run in the shared Python (Pyodide) worker
+  (variables persist across cells; last-expression results, display(),
+  matplotlib figures, and input() are supported, with kernel restart,
+  clear-outputs, and new-notebook commands). The official Jupyter
+  extension ships no kernel and assumes a remote server, so this is a
+  built-in extension on the Notebook API instead of a fork (see DESIGN).
+  A trust confirmation dialog appears when opening a notebook.
+  ipywidgets, debugging, and non-Python kernels are not supported
 - Lightweight settings preset (apply/restore a set of settings that
   reduce rendering and memory load), debug info display (service worker
   state, extension records, worker states), clear-cache command,
