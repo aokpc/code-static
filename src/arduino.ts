@@ -4,7 +4,11 @@
 // CDNから遅延ロードして行う。書き込みはWebSerial + STK500v1
 // （Uno optiboot 115200bps / Nano旧ブートローダ 57600bps）。
 import * as vscode from 'vscode'
-import { extractPrototypes, sketchIncludes } from './arduino-assets'
+import {
+  ARDUINO_CDN_BASE,
+  extractPrototypes,
+  sketchIncludes
+} from './arduino-assets'
 import {
   ARDUINO_EXAMPLES,
   copyExampleToWorkspace,
@@ -411,58 +415,138 @@ export interface CompileResult {
 let nextCompileId = 1
 
 // ライブラリオブジェクトキャッシュ（IndexedDB）。
-// キーはライブラリ全ファイル内容＋ソースパスのSHA-256。ライブラリ更新で
-// 内容が変われば自動で無効化される。ボードはUno/NanoともATmega328Pで
-// コンパイル条件が同一のため、ボード設定変更では無効化しない。
+// キーは「コンパイラ資産バージョン＋include順序＋スケッチ同フォルダの
+// ローカルファイル＋ライブラリ全ファイル内容＋ソースパス」のSHA-256。
+// 以前はライブラリ内容とソースパスだけだったため、avr-gcc/core資産の
+// 更新後も古いオブジェクトを再利用し、また -I/build が優先される関係で
+// ローカルヘッダ（config.h等）をincludeするライブラリソースが
+// ローカルファイル変更に追従しなかった。
+// ボードはUno/NanoともATmega328Pでコンパイル条件が同一のため、
+// ボード設定変更では無効化しない。
 const OBJECT_CACHE_DB = 'browser-ide-arduino-cache'
 const OBJECT_CACHE_STORE = 'objects'
+/** キャッシュ総量の上限（base64文字列長ベース）。超過分は古い順に削除 */
+const OBJECT_CACHE_MAX_BYTES = 32 * 1024 * 1024
+/** コンパイル条件（フラグ等）を変えたら上げる */
+const OBJECT_CACHE_KEY_VERSION = 'v2'
 
+interface CachedObjectEntry {
+  data: string
+  at: number
+}
+
+// 接続は1つだけ保持する（開くたびに閉じ忘れて接続が溜まるのを防ぐ）
+let objectCacheDbPromise: Promise<IDBDatabase> | null = null
 function openObjectCacheDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  objectCacheDbPromise ??= new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(OBJECT_CACHE_DB, 1)
     request.onupgradeneeded = () => {
       request.result.createObjectStore(OBJECT_CACHE_STORE)
     }
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      db.onversionchange = () => {
+        db.close()
+        objectCacheDbPromise = null
+      }
+      resolve(db)
+    }
+    request.onerror = () => {
+      objectCacheDbPromise = null
+      reject(request.error)
+    }
   })
+  return objectCacheDbPromise
 }
 
-async function libraryCacheKey(
-  files: Record<string, string>,
-  sourcePath: string
-): Promise<string> {
-  const parts = Object.keys(files)
-    .sort()
-    .map((path) => `${path}\0${files[path]}`)
-    .join('\0')
+async function sha256HexText(text: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     'SHA-256',
-    new TextEncoder().encode(`atmega328p\0${sourcePath}\0${parts}`)
+    new TextEncoder().encode(text)
   )
   return [...new Uint8Array(digest)]
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('')
 }
 
+interface ObjectCacheContext {
+  files: Record<string, string>
+  includeDirs: string[]
+  localFiles: Record<string, string>
+}
+
+/**
+ * ソースパス→キャッシュキーの対応を作る。ファイル群のダイジェストは
+ * 1回だけ計算する（以前はソースごとに全ファイル分ハッシュしていた）。
+ */
+async function libraryCacheKeys(
+  context: ObjectCacheContext,
+  sourcePaths: string[]
+): Promise<Map<string, string>> {
+  const filesPart = Object.keys(context.files)
+    .sort()
+    .map((path) => `${path}\0${context.files[path]}`)
+    .join('\0')
+  const localPart = Object.keys(context.localFiles)
+    .sort()
+    .map((path) => `${path}\0${context.localFiles[path]}`)
+    .join('\0')
+  const contextDigest = await sha256HexText(
+    [
+      OBJECT_CACHE_KEY_VERSION,
+      'atmega328p',
+      ARDUINO_CDN_BASE,
+      context.includeDirs.join('\0'),
+      filesPart,
+      localPart
+    ].join('\0')
+  )
+  const keys = new Map<string, string>()
+  for (const sourcePath of sourcePaths) {
+    keys.set(
+      sourcePath,
+      await sha256HexText(`${contextDigest}\0${sourcePath}`)
+    )
+  }
+  return keys
+}
+
+function idbRequest<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+
 async function readCachedObjects(
-  userLibraries: { files: Record<string, string>; sources: string[] } | undefined
+  userLibraries:
+    | { files: Record<string, string>; includeDirs: string[]; sources: string[] }
+    | undefined,
+  localFiles: Record<string, string>
 ): Promise<Record<string, string>> {
   const out: Record<string, string> = {}
   if (userLibraries == null || userLibraries.sources.length === 0) return out
   try {
     const db = await openObjectCacheDb()
-    for (const sourcePath of userLibraries.sources) {
-      const key = await libraryCacheKey(userLibraries.files, sourcePath)
-      const value = await new Promise<unknown>((resolve) => {
-        const request = db
-          .transaction(OBJECT_CACHE_STORE, 'readonly')
+    const keys = await libraryCacheKeys(
+      { files: userLibraries.files, includeDirs: userLibraries.includeDirs, localFiles },
+      userLibraries.sources
+    )
+    for (const [sourcePath, key] of keys) {
+      const value: unknown = await idbRequest(
+        db.transaction(OBJECT_CACHE_STORE, 'readonly')
           .objectStore(OBJECT_CACHE_STORE)
           .get(key)
-        request.onsuccess = () => resolve(request.result)
-        request.onerror = () => resolve(undefined)
-      })
+      ).catch(() => undefined)
+      // 旧形式（base64文字列そのまま）も読めるようにする
       if (typeof value === 'string') out[sourcePath] = value
+      else if (
+        value != null &&
+        typeof value === 'object' &&
+        typeof (value as CachedObjectEntry).data === 'string'
+      ) {
+        out[sourcePath] = (value as CachedObjectEntry).data
+      }
     }
   } catch {
     // キャッシュが読めなくてもコンパイルは続行する
@@ -471,7 +555,10 @@ async function readCachedObjects(
 }
 
 async function storeCompiledObjects(
-  userLibraries: { files: Record<string, string>; sources: string[] } | undefined,
+  userLibraries:
+    | { files: Record<string, string>; includeDirs: string[]; sources: string[] }
+    | undefined,
+  localFiles: Record<string, string>,
   compiled: Record<string, string>
 ): Promise<void> {
   if (userLibraries == null) return
@@ -479,19 +566,59 @@ async function storeCompiledObjects(
   if (entries.length === 0) return
   try {
     const db = await openObjectCacheDb()
+    const keys = await libraryCacheKeys(
+      { files: userLibraries.files, includeDirs: userLibraries.includeDirs, localFiles },
+      entries.map(([sourcePath]) => sourcePath)
+    )
+    const now = Date.now()
     for (const [sourcePath, data] of entries) {
-      const key = await libraryCacheKey(userLibraries.files, sourcePath)
-      await new Promise<void>((resolve) => {
-        const request = db
-          .transaction(OBJECT_CACHE_STORE, 'readwrite')
+      const key = keys.get(sourcePath)
+      if (key == null) continue
+      const entry: CachedObjectEntry = { data, at: now }
+      await idbRequest(
+        db.transaction(OBJECT_CACHE_STORE, 'readwrite')
           .objectStore(OBJECT_CACHE_STORE)
-          .put(data, key)
-        request.onsuccess = () => resolve()
-        request.onerror = () => resolve()
-      })
+          .put(entry, key)
+      ).catch(() => {})
     }
+    await pruneObjectCache(db)
   } catch {
     // 保存失敗は無視する
+  }
+}
+
+/** 総量が上限を超えたら古い順（旧形式は最古扱い）に削除する。 */
+async function pruneObjectCache(db: IDBDatabase): Promise<void> {
+  const store = db
+    .transaction(OBJECT_CACHE_STORE, 'readonly')
+    .objectStore(OBJECT_CACHE_STORE)
+  const [keys, values] = await Promise.all([
+    idbRequest(store.getAllKeys()),
+    idbRequest(store.getAll())
+  ])
+  const sized = keys.map((key, i) => {
+    const value: unknown = values[i]
+    if (typeof value === 'string') return { key, size: value.length, at: 0 }
+    if (value != null && typeof value === 'object') {
+      const entry = value as Partial<CachedObjectEntry>
+      return {
+        key,
+        size: typeof entry.data === 'string' ? entry.data.length : 0,
+        at: typeof entry.at === 'number' ? entry.at : 0
+      }
+    }
+    return { key, size: 0, at: 0 }
+  })
+  let total = sized.reduce((sum, entry) => sum + entry.size, 0)
+  if (total <= OBJECT_CACHE_MAX_BYTES) return
+  sized.sort((a, b) => a.at - b.at)
+  const writeStore = db
+    .transaction(OBJECT_CACHE_STORE, 'readwrite')
+    .objectStore(OBJECT_CACHE_STORE)
+  for (const entry of sized) {
+    if (total <= OBJECT_CACHE_MAX_BYTES) break
+    writeStore.delete(entry.key)
+    total -= entry.size
   }
 }
 
@@ -510,7 +637,7 @@ export async function compileSketch(
       `ユーザーライブラリを使用: ${userLibraries.names.join(', ')}`
     )
   }
-  const cachedObjects = await readCachedObjects(userLibraries)
+  const cachedObjects = await readCachedObjects(userLibraries, localFiles)
   const worker = createModuleWorker(arduinoWorkerUrl)
   const id = nextCompileId++
   return new Promise((resolve, reject) => {
@@ -521,7 +648,7 @@ export async function compileSketch(
         onProgress(res.message, res.percent)
       } else if (res.type === 'done') {
         worker.terminate()
-        void storeCompiledObjects(userLibraries, res.compiledObjects)
+        void storeCompiledObjects(userLibraries, localFiles, res.compiledObjects)
         resolve({
           hex: res.hex,
           flashBytes: res.flashBytes,

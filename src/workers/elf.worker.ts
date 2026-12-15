@@ -11,6 +11,7 @@
 // TCSETSは無視されるためraw切替はゲストから検知できない。TUI対応は
 // 代替画面シーケンス検出によるホスト側raw入力切替（tools.ts/terminal.ts）と、
 // ここでのバイト単位入力送出で成立させる。
+import { base64ToBytes } from '../bytes'
 import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
 import {
   fetchBytesCapped,
@@ -511,7 +512,7 @@ function stageGuestBasics(emulator: X86Emulator): void {
   ] as const) {
     const guestPath = `/usr/share/terminfo/x/${name}`
     if (!systemFiles.has(guestPath)) {
-      systemFiles.set(guestPath, decodeBase64(encoded))
+      systemFiles.set(guestPath, base64ToBytes(encoded))
     }
   }
 }
@@ -635,12 +636,6 @@ const TERMINFO_XTERM_256COLOR =
   'VVA3AGthMgBrYjEAa2IzAGtjMgBrcDUAa3BBREQAa3BDTUEAa3BESVYAa3BET1QAa3BNVUwAa3BTVUIAa3BaUk8Aa3hJTgBreE9V' +
   'VABybXh4AHJ2AHNteHgAeG0AeHIA'
 
-function decodeBase64(text: string): Uint8Array {
-  const binary = atob(text)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return bytes
-}
 
 function normalizePath(path: string): string | null {
   const parts: string[] = []

@@ -94,6 +94,12 @@ const baudSelect = document.getElementById('baud')
 baudSelect.value = '9600'
 let connected = false
 let partial = ''
+let outputLength = 0
+let pendingText = ''
+let flushScheduled = false
+// 受信チャンクごとにtextContentへ追記すると、既存全文のコピーと
+// scrollHeight取得（強制レイアウト）が毎回走りO(n^2)になる。
+// rAFでまとめてテキストノードとして追記する
 function appendText(text) {
   if (document.getElementById('timestamp').checked) {
     partial += text
@@ -102,14 +108,26 @@ function appendText(text) {
     for (const line of lines) {
       const now = new Date()
       const ts = now.toTimeString().slice(0, 8) + '.' + String(now.getMilliseconds()).padStart(3, '0')
-      output.textContent += ts + ' -> ' + line + '\\n'
+      pendingText += ts + ' -> ' + line + '\\n'
     }
   } else {
-    output.textContent += text
+    pendingText += text
   }
-  // 出力欄が際限なく伸びないよう上限を設ける
-  if (output.textContent.length > 500000) {
+  if (!flushScheduled) {
+    flushScheduled = true
+    requestAnimationFrame(flushText)
+  }
+}
+function flushText() {
+  flushScheduled = false
+  if (pendingText === '') return
+  output.appendChild(document.createTextNode(pendingText))
+  outputLength += pendingText.length
+  pendingText = ''
+  // 出力欄が際限なく伸びないよう上限を設ける（切り捨て時のみ全文再設定）
+  if (outputLength > 500000) {
     output.textContent = output.textContent.slice(-400000)
+    outputLength = output.textContent.length
   }
   if (document.getElementById('autoscroll').checked) {
     output.scrollTop = output.scrollHeight
@@ -122,7 +140,7 @@ baudSelect.addEventListener('change', () => {
   vscode.postMessage({ type: 'baud', baud: Number(baudSelect.value) })
 })
 document.getElementById('clear').addEventListener('click', () => {
-  output.textContent = ''; partial = ''
+  output.textContent = ''; partial = ''; pendingText = ''; outputLength = 0
 })
 document.getElementById('openPlotter').addEventListener('click', () => {
   vscode.postMessage({ type: 'openPlotter' })
@@ -223,7 +241,16 @@ function addSample(points) {
     if (s.values.length > MAX_POINTS) s.values.splice(0, s.values.length - MAX_POINTS)
   }
   sampleCount++
-  draw()
+  scheduleDraw()
+}
+let drawScheduled = false
+function scheduleDraw() {
+  if (drawScheduled) return
+  drawScheduled = true
+  requestAnimationFrame(() => {
+    drawScheduled = false
+    draw()
+  })
 }
 function draw() {
   const canvas = document.getElementById('plot')
@@ -281,7 +308,7 @@ function draw() {
     ctx.stroke()
   }
 }
-new ResizeObserver(draw).observe(document.getElementById('wrap'))
+new ResizeObserver(scheduleDraw).observe(document.getElementById('wrap'))
 connectBtn.addEventListener('click', () => {
   vscode.postMessage({ type: connected ? 'disconnect' : 'connect', baud: Number(baudSelect.value) })
 })

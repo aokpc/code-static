@@ -9,6 +9,7 @@
 // プリコンパイル済み資産（Arduino AVR core、LGPL-2.1+）を使う。
 // 資産はSWのツールチェーンキャッシュ対象（初回のみダウンロード）。
 
+import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from '../bytes'
 import { fetchBytesCapped, importVerifiedModule } from '../integrity'
 import {
   ARDUINO_CDN_BASE as CDN_BASE,
@@ -306,21 +307,6 @@ function flashBytesOfHex(hex: string): number {
   return total
 }
 
-function toBase64(data: Uint8Array): string {
-  let binary = ''
-  const chunk = 0x8000
-  for (let i = 0; i < data.length; i += chunk) {
-    binary += String.fromCharCode(...data.subarray(i, i + chunk))
-  }
-  return btoa(binary)
-}
-
-function fromBase64(text: string): Uint8Array {
-  const binary = atob(text)
-  const data = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) data[i] = binary.charCodeAt(i)
-  return data
-}
 
 async function compile(req: ArduinoCompileRequest): Promise<void> {
   const stderr: string[] = []

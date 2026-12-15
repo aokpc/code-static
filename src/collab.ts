@@ -9,6 +9,7 @@
 //
 // 注意: ルーム名を知る者は誰でも読み書きできる。秘密情報を含む
 // フォルダを共有しないこと。
+import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from './bytes'
 import * as vscode from 'vscode'
 import type {
   Array as YArray,
@@ -233,21 +234,6 @@ function isTextData(data: Uint8Array): boolean {
   }
 }
 
-function toBase64(data: Uint8Array): string {
-  let binary = ''
-  const chunk = 0x8000
-  for (let i = 0; i < data.length; i += chunk) {
-    binary += String.fromCharCode(...data.subarray(i, i + chunk))
-  }
-  return btoa(binary)
-}
-
-function fromBase64(text: string): Uint8Array {
-  const binary = atob(text)
-  const data = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) data[i] = binary.charCodeAt(i)
-  return data
-}
 
 /** 前方・後方一致を除いた差分だけY.Textへ適用する */
 function applyTextDiff(ytext: YText, next: string): void {
@@ -537,7 +523,39 @@ function formatBytes(size: number): string {
   return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 
+// パネル描画状態。awarenessのchangeはカーソル移動でも発火するため、
+// 参加者・チャットが実際に変わったときだけ差分更新を送る
+interface PanelState {
+  initialized: boolean
+  peopleSignature: string
+  chatLength: number
+  chatTail: unknown
+  timer: ReturnType<typeof setTimeout> | null
+}
+const panelStates = new WeakMap<Session, PanelState>()
+
 function renderPanel(s: Session): void {
+  if (s.panel == null) return
+  let state = panelStates.get(s)
+  if (state == null) {
+    state = {
+      initialized: false,
+      peopleSignature: '',
+      chatLength: -1,
+      chatTail: null,
+      timer: null
+    }
+    panelStates.set(s, state)
+  }
+  // 連続発火（カーソル移動・複数メッセージ）をまとめる
+  if (state.timer != null) return
+  state.timer = setTimeout(() => {
+    state.timer = null
+    renderPanelNow(s, state)
+  }, 50)
+}
+
+function renderPanelNow(s: Session, state: PanelState): void {
   if (s.panel == null) return
   const peopleList = participants(s)
   const people = peopleList
@@ -583,7 +601,22 @@ function renderPanel(s: Session): void {
       )
     })
     .join('')
-  s.panel.webview.html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+  const peopleSignature = people
+  const chatTail = allMessages[allMessages.length - 1] ?? null
+  if (
+    state.initialized &&
+    state.peopleSignature === peopleSignature &&
+    state.chatLength === allMessages.length &&
+    state.chatTail === chatTail
+  ) {
+    return
+  }
+  state.peopleSignature = peopleSignature
+  state.chatLength = allMessages.length
+  state.chatTail = chatTail
+  if (!state.initialized) {
+    state.initialized = true
+    s.panel.webview.html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
@@ -622,8 +655,8 @@ function renderPanel(s: Session): void {
   body.dragover { outline: 2px dashed var(--vscode-focusBorder, #007fd4); outline-offset: -6px; }
 </style></head><body>
 <h3>共同編集: ${escapeHtml(s.room)}</h3>
-<ul class="people">${people}</ul>
-<div id="messages">${messages || '<p>まだメッセージはありません</p>'}</div>
+<ul class="people" id="people"></ul>
+<div id="messages"></div>
 <div id="composer">
   <button id="attach" class="secondary" title="ファイルを添付（512KBまで）">📎</button>
   <textarea id="msg" placeholder="メッセージ（Enterで送信、Shift+Enterで改行）" rows="1"></textarea>
@@ -661,14 +694,34 @@ document.body.addEventListener('drop', e => {
   e.preventDefault(); document.body.classList.remove('dragover')
   sendFile(e.dataTransfer.files[0])
 })
-document.querySelectorAll('[data-save]').forEach(b =>
-  b.addEventListener('click', () => vscode.postMessage({ type: 'saveFile', index: Number(b.dataset.save) })))
-document.querySelectorAll('[data-download]').forEach(b =>
-  b.addEventListener('click', () => vscode.postMessage({ type: 'downloadFile', index: Number(b.dataset.download) })))
-document.querySelectorAll('[data-range]').forEach(el =>
-  el.addEventListener('click', () => vscode.postMessage({ type: 'openRange', index: Number(el.dataset.range) })))
-window.scrollTo(0, document.body.scrollHeight)
+document.getElementById('messages').addEventListener('click', (e) => {
+  const save = e.target.closest('[data-save]')
+  if (save) { vscode.postMessage({ type: 'saveFile', index: Number(save.dataset.save) }); return }
+  const download = e.target.closest('[data-download]')
+  if (download) { vscode.postMessage({ type: 'downloadFile', index: Number(download.dataset.download) }); return }
+  const range = e.target.closest('[data-range]')
+  if (range) vscode.postMessage({ type: 'openRange', index: Number(range.dataset.range) })
+})
+// 差分更新: HTML全体を差し替えると入力中の下書き・フォーカス・
+// スクロール位置が失われるため、参加者とメッセージだけを更新する
+let firstRender = true
+window.addEventListener('message', (event) => {
+  const msg = event.data
+  if (msg.type !== 'render') return
+  const nearBottom =
+    window.innerHeight + window.scrollY >= document.body.scrollHeight - 80
+  document.getElementById('people').innerHTML = msg.people
+  document.getElementById('messages').innerHTML =
+    msg.messages || '<p>まだメッセージはありません</p>'
+  if (firstRender || nearBottom) window.scrollTo(0, document.body.scrollHeight)
+  firstRender = false
+})
+vscode.postMessage({ type: 'ready' })
 </script></body></html>`
+
+    return
+  }
+  void s.panel.webview.postMessage({ type: 'render', people, messages })
 }
 
 export function openChatPanel(): void {
@@ -694,6 +747,9 @@ export function openChatPanel(): void {
   s.panel = panel
   panel.onDidDispose(() => {
     s.panel = null
+    const state = panelStates.get(s)
+    if (state?.timer != null) clearTimeout(state.timer)
+    panelStates.delete(s)
   })
   panel.webview.onDidReceiveMessage(
     (message: {
@@ -704,7 +760,14 @@ export function openChatPanel(): void {
       data?: string
       index?: number
     }) => {
-      if (message.type === 'chat' && typeof message.text === 'string') {
+      if (message.type === 'ready') {
+        const state = panelStates.get(s)
+        if (state != null) {
+          // 初期HTML設定直後に送った分が届いていない場合に備え再送する
+          state.chatLength = -1
+          renderPanel(s)
+        }
+      } else if (message.type === 'chat' && typeof message.text === 'string') {
         s.chat.push([{ name: s.name, text: message.text, at: Date.now() }])
       } else if (
         message.type === 'file' &&

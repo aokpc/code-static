@@ -21,6 +21,7 @@
 // 変更だけをデバウンスして反映する。別オリジン版はスナップショット
 // （path -> size/mtime）との差分だけを再同期し、新規作成・削除も反映する。
 // 同一オリジン版は読み取りが都度ZenFS直結なので、ライブリロード通知のみ。
+import { bytesToBase64 } from './bytes'
 import * as vscode from 'vscode'
 import { onVfsChange, zenfsPromises } from './vfs'
 
@@ -674,21 +675,13 @@ async function prepareExternal(
   }
   const payload = {
     id: session.id,
-    files: files.map((f) => {
-      let binary = ''
-      const bytes = new Uint8Array(f.data)
-      for (let i = 0; i < bytes.length; i += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-      }
-      return { path: f.path, b64: btoa(binary) }
-    })
+    files: files.map((f) => ({
+      path: f.path,
+      b64: bytesToBase64(new Uint8Array(f.data))
+    }))
   }
   const payloadBytes = new TextEncoder().encode(JSON.stringify(payload))
-  let payloadBinary = ''
-  for (let i = 0; i < payloadBytes.length; i += 0x8000) {
-    payloadBinary += String.fromCharCode(...payloadBytes.subarray(i, i + 0x8000))
-  }
-  const encoded = btoa(payloadBinary)
+  const encoded = bytesToBase64(payloadBytes)
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '')
