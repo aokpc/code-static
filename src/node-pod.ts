@@ -29,6 +29,9 @@ import { registerExternalCommand, type ExternalContext } from './shell'
 import { stdinChannelSupported } from './stdin-channel'
 import { deletePath, writeBytes, zenfsPromises } from './vfs'
 
+// BrowserPodはCommunity Licence上自己ホスト不可で、CDNがバージョン配下の
+// 資産を動的に配信するため、他CDNモジュールのようなSHA-256固定はできない
+// （integrity.ts参照）。バージョン固定URL+httpsのみで取得する
 const BROWSERPOD_VERSION = '4.3.1'
 const BROWSERPOD_CDN = `https://rt.browserpod.io/${BROWSERPOD_VERSION}/browserpod.js`
 const STORAGE_KEY = 'browser-ide-node-v1'
@@ -305,6 +308,43 @@ async function syncIn(pod: Pod, cwd: string, podDir: string): Promise<void> {
   }
 }
 
+
+/** Podから回収する相対パスとして安全か（改行含む名前は許容、脱出は拒否）。 */
+function isSafePodRel(rel: string): boolean {
+  if (rel === '' || rel.startsWith('/') || rel.includes('\0')) return false
+  return rel
+    .split('/')
+    .every(
+      (part) => part !== '' && part !== '.' && part !== '..' && !EXCLUDE_DIRS.has(part)
+    )
+}
+
+async function hasSymlinkAncestor(cwd: string, rel: string): Promise<boolean> {
+  const parts = rel.split('/')
+  let prefix = cwd
+  for (let i = 0; i < parts.length - 1; i++) {
+    prefix = `${prefix}/${parts[i]}`
+    const lst = await zenfsPromises.lstat(prefix).catch(() => null)
+    if (lst?.isSymbolicLink()) return true
+  }
+  return false
+}
+
+async function writePodBack(cwd: string, rel: string, data: Uint8Array): Promise<boolean> {
+  if (!isSafePodRel(rel) || (await hasSymlinkAncestor(cwd, rel))) return false
+  const dest = `${cwd}/${rel}`
+  const lst = await zenfsPromises.lstat(dest).catch(() => null)
+  if (lst?.isSymbolicLink()) await deletePath(dest)
+  await writeBytes(dest, data)
+  return true
+}
+
+async function deletePodBack(cwd: string, rel: string): Promise<boolean> {
+  if (!isSafePodRel(rel) || (await hasSymlinkAncestor(cwd, rel))) return false
+  await deletePath(`${cwd}/${rel}`)
+  return true
+}
+
 /** Pod内の1ファイルをZenFSへ反映する（無ければ削除）。 */
 async function syncOneOut(
   pod: Pod,
@@ -312,40 +352,39 @@ async function syncOneOut(
   podDir: string,
   rel: string
 ): Promise<void> {
-  if (rel.split('/').some((part) => EXCLUDE_DIRS.has(part))) return
+  if (!isSafePodRel(rel)) return
   const manifest = manifestFor(podDir)
   let data: Uint8Array
   try {
     data = await readPodFile(pod, `${podDir}/${rel}`)
   } catch {
-    if (manifest.delete(rel)) await deletePath(`${cwd}/${rel}`)
+    if (manifest.delete(rel)) await deletePodBack(cwd, rel)
     return
   }
   const digest = digestBytes(data)
   if (manifest.get(rel) === digest) return
-  manifest.set(rel, digest)
-  await writeBytes(`${cwd}/${rel}`, data)
+  if (await writePodBack(cwd, rel, data)) manifest.set(rel, digest)
 }
 
 /** Pod内cwd配下の全ファイル（node_modules/.git除く）をZenFSへ回収する。 */
 async function syncOut(pod: Pod, cwd: string, podDir: string): Promise<void> {
   const { out } = await podBash(
     pod,
-    'find . -path ./node_modules -prune -o -path ./.git -prune -o -type f -print',
+    // 改行・タブを含むファイル名でも壊れないようNUL区切りで列挙する
+    'find . -path ./node_modules -prune -o -path ./.git -prune -o -type f -print0',
     podDir
   )
   const rels = out
-    .split('\n')
-    .map((line) => line.trim())
+    .split('\0')
     .filter((line) => line.startsWith('./'))
     .map((line) => line.slice(2))
-    .filter((rel) => rel !== '')
+    .filter((rel) => isSafePodRel(rel))
   const manifest = manifestFor(podDir)
   const seen = new Set(rels)
   for (const rel of [...manifest.keys()]) {
     if (!seen.has(rel)) {
       manifest.delete(rel)
-      await deletePath(`${cwd}/${rel}`)
+      await deletePodBack(cwd, rel)
     }
   }
   let total = 0
@@ -356,8 +395,7 @@ async function syncOut(pod: Pod, cwd: string, podDir: string): Promise<void> {
       if (total > MAX_TOTAL_BYTES) break
       const digest = digestBytes(data)
       if (manifest.get(rel) === digest) continue
-      manifest.set(rel, digest)
-      await writeBytes(`${cwd}/${rel}`, data)
+      if (await writePodBack(cwd, rel, data)) manifest.set(rel, digest)
     } catch {
       // 読めないファイルは飛ばす
     }
@@ -389,8 +427,9 @@ function tick() {
   const cur = new Map()
   scan(root, '', cur)
   if (!first) {
-    for (const [k, v] of cur) if (prev.get(k) !== v) console.log('CHG\\t' + k)
-    for (const k of prev.keys()) if (!cur.has(k)) console.log('DEL\\t' + k)
+    // 改行・タブ含む名前でも壊れないようJSON 1行で送る
+    for (const [k, v] of cur) if (prev.get(k) !== v) console.log(JSON.stringify(['CHG', k]))
+    for (const k of prev.keys()) if (!cur.has(k)) console.log(JSON.stringify(['DEL', k]))
   }
   first = false
   prev = cur
@@ -456,8 +495,19 @@ async function ensureWatcher(
       while ((index = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, index).trim()
         buffer = buffer.slice(index + 1)
-        const match = /^(CHG|DEL)\t(.+)$/.exec(line)
-        if (match) schedule(match[2])
+        try {
+          const parsed = JSON.parse(line) as unknown
+          if (
+            Array.isArray(parsed) &&
+            (parsed[0] === 'CHG' || parsed[0] === 'DEL') &&
+            typeof parsed[1] === 'string' &&
+            isSafePodRel(parsed[1])
+          ) {
+            schedule(parsed[1])
+          }
+        } catch {
+          // READY等の非JSON行は無視
+        }
       }
     }
   })

@@ -13,6 +13,7 @@ import {
   type ToolRequest,
   type ToolResponse
 } from '../tool-protocol'
+import { importVerifiedModule } from '../integrity'
 import { WriteSyncReporter } from './fs-sync'
 
 const PYODIDE_VERSION = '314.0.8'
@@ -23,6 +24,16 @@ type Pyodide = any
 
 let pyodide: Pyodide = null
 let loading: Promise<Pyodide> | null = null
+/**
+ * Python側 `import js` が見るオブジェクト。既定はWorkerのglobalThisで、
+ * ユーザーコードからfetch / IndexedDB（gitトークン等）/ postMessageへ
+ * 直接届いてしまうため、空オブジェクト（プロトタイプ無し）に差し替える。
+ * pip（micropip）実行中だけ必要なJSグローバルを一時的に戻す。
+ * 注意: pyodide.ffi.to_js等で作ったJSオブジェクトのconstructor経由の
+ * 脱出までは塞げない（PyodideのFFI自体が相互運用前提）。Python実行は
+ * 信頼できるコード前提である旨をREADMEにも明記する。
+ */
+const jsGlobals: Record<string, unknown> = Object.create(null)
 let currentId = 0
 let stdinReader: StdinSource | null = null
 let stdoutIsTty = false
@@ -45,16 +56,70 @@ async function loadPyodideOnce(id: number): Promise<Pyodide> {
     post({ type: 'progress', id, message: 'Python（Pyodide）をロード中…（初回のみ）' })
     const started = performance.now()
     loading = (async () => {
-      const mod = (await import(/* @vite-ignore */ `${PYODIDE_CDN}pyodide.mjs`)) as {
+      const mod = await importVerifiedModule<{
         loadPyodide: (options: Record<string, unknown>) => Promise<Pyodide>
-      }
-      const py = await mod.loadPyodide({ indexURL: PYODIDE_CDN })
+      }>(
+        `${PYODIDE_CDN}pyodide.mjs`,
+        '1bb8cc14f9405aaa7cd4e00c12edd0a8539de9cc026618d6ee5a9663f367dc70',
+        { label: 'pyodide.mjs' }
+      )
+      const py = await mod.loadPyodide({
+        indexURL: PYODIDE_CDN,
+        jsglobals: jsGlobals
+      })
+      disableJsBridge(py)
       console.info(`[browser-ide] pyodide load=${Math.round(performance.now() - started)}ms`)
       pyodide = py
       return py
     })()
   }
   return loading
+}
+
+/** JSブリッジを無効化する（jsモジュール空化＋pyodide_js登録解除）。 */
+function disableJsBridge(py: Pyodide): void {
+  for (const key of Object.keys(jsGlobals)) delete jsGlobals[key]
+  try {
+    py.unregisterJsModule('pyodide_js')
+  } catch {
+    // 既に解除済み
+  }
+  try {
+    py.runPython(
+      'import sys\n' +
+        'for _n in [m for m in list(sys.modules) if m == "pyodide_js" or m == "micropip" or m.startswith("micropip.") or m == "pyodide.http"]:\n' +
+        '    del sys.modules[_n]\n'
+    )
+  } catch {
+    // 無視
+  }
+}
+
+/**
+ * pip（micropip）実行中だけJSブリッジを一時復元する。
+ * micropip/pyodide.httpは js.fetch 等とpyodide_jsを必要とするため。
+ * ユーザーコードはこの間実行されない（単一スレッド）ので、終了後に
+ * 必ず無効化へ戻す。
+ */
+async function withJsBridge<T>(py: Pyodide, fn: () => Promise<T>): Promise<T> {
+  Object.assign(jsGlobals, {
+    fetch: globalThis.fetch.bind(globalThis),
+    Object,
+    AbortController,
+    AbortSignal,
+    Request,
+    XMLHttpRequest: (globalThis as Record<string, unknown>).XMLHttpRequest
+  })
+  try {
+    py.registerJsModule('pyodide_js', py)
+  } catch {
+    // 既に登録済み
+  }
+  try {
+    return await fn()
+  } finally {
+    disableJsBridge(py)
+  }
 }
 
 /** 前回syncInで投入した絶対パス（cwdごと）。削除済みファイルの掃除用。 */
@@ -606,8 +671,10 @@ async function runPip(
       py.globals.set('__pip_specs', py.toPy(specs))
       py.globals.set('__pip_deps', deps)
       py.globals.set('__pip_reinstall', reinstall)
-      await py.runPythonAsync(
-        'import micropip\nawait micropip.install(__pip_specs, deps=__pip_deps, reinstall=__pip_reinstall)'
+      await withJsBridge(py, () =>
+        py.runPythonAsync(
+          'import micropip\nawait micropip.install(__pip_specs, deps=__pip_deps, reinstall=__pip_reinstall)'
+        )
       )
     } catch (e) {
       // 失敗時は既定site-packagesへ増えた分を掃除する（永続側は未変更）

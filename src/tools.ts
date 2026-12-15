@@ -278,6 +278,56 @@ function digestTree(tree: FileTree): TreeDigest {
   return out
 }
 
+
+/**
+ * 書き戻し相対パスとして安全か（cwd外・絶対・除外ディレクトリを弾く）。
+ * ゲスト（ELF/Python/wasm）が作ったパスは信頼しない。
+ */
+function isSafeWriteBackRel(rel: string): boolean {
+  if (rel === '' || rel.startsWith('/') || rel.includes('\0')) return false
+  return rel
+    .split('/')
+    .every(
+      (part) => part !== '' && part !== '.' && part !== '..' && !EXCLUDE_DIRS.has(part)
+    )
+}
+
+/**
+ * 祖先にシンボリックリンクがあるか（リンク配下へ書くとcwd外へ抜ける）。
+ * 末尾自体がリンクの場合は書き込み前にリンクを外して通常ファイル化する。
+ */
+async function hasSymlinkAncestor(base: string, rel: string): Promise<boolean> {
+  const parts = rel.split('/')
+  let prefix = base
+  for (let i = 0; i < parts.length - 1; i++) {
+    prefix = `${prefix}/${parts[i]}`
+    const lst = await zenfsPromises.lstat(prefix).catch(() => null)
+    if (lst?.isSymbolicLink()) return true
+  }
+  return false
+}
+
+async function writeBackFile(
+  base: string,
+  rel: string,
+  data: Uint8Array
+): Promise<boolean> {
+  if (!isSafeWriteBackRel(rel)) return false
+  if (await hasSymlinkAncestor(base, rel)) return false
+  const dest = `${base}/${rel}`
+  const lst = await zenfsPromises.lstat(dest).catch(() => null)
+  if (lst?.isSymbolicLink()) await deletePath(dest)
+  await writeBytes(dest, data)
+  return true
+}
+
+async function deleteBackFile(base: string, rel: string): Promise<boolean> {
+  if (!isSafeWriteBackRel(rel)) return false
+  if (await hasSymlinkAncestor(base, rel)) return false
+  await deletePath(`${base}/${rel}`)
+  return true
+}
+
 /**
  * 実行前ダイジェストと比較して、新規・変更ファイルだけZenFSへ書き戻す。
  * deleteMissing時は、実行前にあって実行後に無いファイルも削除する
@@ -292,15 +342,14 @@ async function writeBackTree(
 ): Promise<void> {
   if (after == null) return
   for (const [rel, data] of Object.entries(after)) {
-    if (rel.split('/').some((part) => EXCLUDE_DIRS.has(part))) continue
+    if (!isSafeWriteBackRel(rel)) continue
     if (before.get(rel) === digestBytes(data)) continue
-    await writeBytes(`${cwd}/${rel}`, data)
+    await writeBackFile(cwd, rel, data)
   }
   if (deleteMissing) {
     for (const rel of before.keys()) {
       if (rel in after) continue
-      if (rel.split('/').some((part) => EXCLUDE_DIRS.has(part))) continue
-      await deletePath(`${cwd}/${rel}`)
+      await deleteBackFile(cwd, rel)
     }
   }
 }
@@ -330,24 +379,30 @@ async function applyFsSync(
       if (!isSyncableRelPath(change.path)) continue
       const digest = digestBytes(change.data)
       if (before.get(change.path) === digest) continue
-      await writeBytes(`${cwd}/${change.path}`, change.data)
-      before.set(change.path, digest)
+      if (await writeBackFile(cwd, change.path, change.data)) {
+        before.set(change.path, digest)
+      }
     } else if (change.kind === 'delete') {
       if (!isSyncableRelPath(change.path)) continue
       // 既知のファイルだけ消す（ディレクトリ削除通知で、ゲストに見えて
       // いない除外ファイルまで再帰削除しないため）
       if (!before.has(change.path)) continue
-      await deletePath(`${cwd}/${change.path}`)
-      before.delete(change.path)
+      if (await deleteBackFile(cwd, change.path)) {
+        before.delete(change.path)
+      }
     } else {
       if (!isSyncableRelPath(change.to)) continue
       if (change.data != null) {
         const digest = digestBytes(change.data)
         if (before.get(change.to) !== digest) {
-          await writeBytes(`${cwd}/${change.to}`, change.data)
+          await writeBackFile(cwd, change.to, change.data)
         }
         before.set(change.to, digest)
-      } else if (isSyncableRelPath(change.from)) {
+      } else if (
+        isSyncableRelPath(change.from) &&
+        !(await hasSymlinkAncestor(cwd, change.from)) &&
+        !(await hasSymlinkAncestor(cwd, change.to))
+      ) {
         // 内容が送られていない場合はZenFS上のリネームで済ませる
         const digest = before.get(change.from)
         try {
@@ -362,8 +417,9 @@ async function applyFsSync(
         isSyncableRelPath(change.from) &&
         before.has(change.from)
       ) {
-        await deletePath(`${cwd}/${change.from}`)
-        before.delete(change.from)
+        if (await deleteBackFile(cwd, change.from)) {
+          before.delete(change.from)
+        }
       }
     }
   }
@@ -417,12 +473,27 @@ async function writeBackSitePackages(
   after: FileTree | undefined
 ): Promise<void> {
   if (after == null) return
+  // site-packages配下でも ../ 等で外へ書かせない（__pycache__は許容）
+  const isSafeSiteRel = (rel: string): boolean =>
+    rel !== '' &&
+    !rel.startsWith('/') &&
+    !rel.includes('\0') &&
+    rel.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
   for (const rel of before.keys()) {
-    if (!(rel in after)) await deletePath(`${SITE_PACKAGES_DIR}/${rel}`)
+    if (!(rel in after) && isSafeSiteRel(rel)) {
+      if (!(await hasSymlinkAncestor(SITE_PACKAGES_DIR, rel))) {
+        await deletePath(`${SITE_PACKAGES_DIR}/${rel}`)
+      }
+    }
   }
   for (const [rel, data] of Object.entries(after)) {
+    if (!isSafeSiteRel(rel)) continue
     if (before.get(rel) === digestBytes(data)) continue
-    await writeBytes(`${SITE_PACKAGES_DIR}/${rel}`, data)
+    if (await hasSymlinkAncestor(SITE_PACKAGES_DIR, rel)) continue
+    const dest = `${SITE_PACKAGES_DIR}/${rel}`
+    const lst = await zenfsPromises.lstat(dest).catch(() => null)
+    if (lst?.isSymbolicLink()) await deletePath(dest)
+    await writeBytes(dest, data)
   }
 }
 

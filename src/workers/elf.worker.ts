@@ -99,8 +99,26 @@ function fsError(code: string): Error & { code: string } {
   return error
 }
 
+/**
+ * ゲストパスをプロジェクト相対へ正規化する。../ でプロジェクト外へ
+ * 出るパスは拒否する（書き戻しでcwd外へ書かせない）。先頭の / や
+ * はマウント相対として剥がす（従来動作。プロジェクト外の
+ * 実ファイルへは届かず、cwd配下の同名パスに写るだけ）。
+ */
 function normalize(path: string): string {
-  return path.replace(/^\.?\//, '').replace(/\/$/, '')
+  const rel = path.replace(/^\/+/, '')
+  const parts: string[] = []
+  for (const part of rel.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (parts.length === 0) throw fsError('EACCES')
+      parts.pop()
+      continue
+    }
+    if (part.includes('\0')) throw fsError('EINVAL')
+    parts.push(part)
+  }
+  return parts.join('/')
 }
 
 /**
@@ -222,7 +240,12 @@ class TreeFileSystem implements ProjectFileSystemCapability {
   }
 
   stat(path: string): { kind: 'file' | 'directory'; size: number } | undefined {
-    const name = normalize(path)
+    let name: string
+    try {
+      name = normalize(path)
+    } catch {
+      return undefined
+    }
     if (name in this.files) {
       return { kind: 'file', size: this.files[name].length }
     }
@@ -237,7 +260,12 @@ class TreeFileSystem implements ProjectFileSystemCapability {
   }
 
   list(path: string): { name: string; kind: 'file' | 'directory' }[] {
-    const name = normalize(path)
+    let name: string
+    try {
+      name = normalize(path)
+    } catch {
+      return []
+    }
     const prefix = name === '' ? '' : `${name}/`
     const seen = new Map<string, 'file' | 'directory'>()
     for (const filePath of Object.keys(this.files)) {
@@ -268,6 +296,7 @@ class TreeFileSystem implements ProjectFileSystemCapability {
       return
     }
     if (this.isDir(src)) {
+      if (dst === src || dst.startsWith(`${src}/`)) throw fsError('EINVAL')
       const prefix = `${src}/`
       for (const filePath of Object.keys(this.files)) {
         if (filePath.startsWith(prefix)) {
