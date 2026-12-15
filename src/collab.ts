@@ -127,6 +127,99 @@ function escapeHtml(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+// --- リモート由来データの型検証 ---
+// 共有ドキュメント・awarenessは参加者が任意の型の値を入れられるため、
+// 文字列前提のescapeHtmlや数値前提の演算へそのまま渡すと、型混同で
+// 例外や未エスケープのHTML/CSS注入（例: range.startLineに文字列を入れ
+// `startLine + 1` の連結結果をそのまま埋め込む）になる。表示・操作の
+// 前に必ずここを通す。
+
+/** 文字列でなければ空文字。長さも上限で切る（巨大文字列の描画防止）。 */
+function asText(value: unknown, maxLength: number): string {
+  return typeof value === 'string' ? value.slice(0, maxLength) : ''
+}
+
+/** 有限数でなければnull。行番号等は非負整数へ丸める。 */
+function asLineNumber(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return null
+  }
+  return Math.min(Math.floor(value), 10_000_000)
+}
+
+function asFiniteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+/** #rrggbb形式のみ許可（style属性へのCSS注入防止）。 */
+function asColor(value: unknown): string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{6}$/.test(value)
+    ? value
+    : '#888888'
+}
+
+const MAX_CHAT_TEXT_CHARS = 16 * 1024
+const MAX_CHAT_NAME_CHARS = 100
+/** 受信側で描画する直近メッセージ数（巨大履歴での描画固まり防止） */
+const MAX_RENDERED_MESSAGES = 500
+
+interface ValidatedChatMessage {
+  name: string
+  text: string
+  at: number
+  kind: 'text' | 'file' | 'range'
+  file?: { name: string; size: number; data: string; tooLarge: boolean }
+  range?: { path: string; startLine: number; endLine: number; text: string }
+}
+
+/** チャット1件を検証する。形が壊れていればnull（描画・操作対象外）。 */
+function validateChatMessage(raw: unknown): ValidatedChatMessage | null {
+  if (raw == null || typeof raw !== 'object') return null
+  const m = raw as Record<string, unknown>
+  const name = asText(m.name, MAX_CHAT_NAME_CHARS) || '(不明)'
+  const text = asText(m.text, MAX_CHAT_TEXT_CHARS)
+  const at = asFiniteNumber(m.at) ?? 0
+  if (m.kind === 'file' && m.file != null && typeof m.file === 'object') {
+    const file = m.file as Record<string, unknown>
+    const data = typeof file.data === 'string' ? file.data : ''
+    // base64長から実サイズを概算し、送信側上限を超える添付は受け付けない
+    const approxBytes = Math.floor((data.length * 3) / 4)
+    const declared = asFiniteNumber(file.size)
+    return {
+      name,
+      text,
+      at,
+      kind: 'file',
+      file: {
+        name: asText(file.name, 255) || 'file',
+        size: declared != null && declared >= 0 ? declared : approxBytes,
+        data,
+        tooLarge: approxBytes > MAX_CHAT_FILE_BYTES
+      }
+    }
+  }
+  if (m.kind === 'range' && m.range != null && typeof m.range === 'object') {
+    const range = m.range as Record<string, unknown>
+    const startLine = asLineNumber(range.startLine)
+    const endLine = asLineNumber(range.endLine)
+    if (startLine == null || endLine == null) return null
+    return {
+      name,
+      text,
+      at,
+      kind: 'range',
+      range: {
+        path: asText(range.path, 1024),
+        startLine,
+        endLine,
+        text: asText(range.text, MAX_CHAT_RANGE_CHARS)
+      }
+    }
+  }
+  return { name, text, at, kind: 'text' }
 }
 
 function isTextData(data: Uint8Array): boolean {
@@ -272,8 +365,9 @@ async function applyRemoteText(s: Session, rel: string): Promise<void> {
     return
   }
   const ytext = s.files.get(rel)
-  if (ytext == null) return
+  if (!(ytext instanceof s.Y.Text)) return
   const content = ytext.toString()
+  if (content.length > MAX_TEXT_BYTES) return
   const uri = vscode.Uri.file(`${SHARE_ROOT}/${safeRel}`)
   const open = vscode.workspace.textDocuments.find(
     (doc) => doc.uri.toString() === uri.toString()
@@ -323,7 +417,8 @@ async function applyRemoteBinary(s: Session, rel: string): Promise<void> {
     return
   }
   const encoded = s.binary.get(rel)
-  if (encoded == null) return
+  if (typeof encoded !== 'string') return
+  if (encoded.length > Math.ceil((MAX_BINARY_BYTES * 4) / 3) + 4) return
   s.applyingRemote = true
   try {
     await writeBytes(`${SHARE_ROOT}/${safeRel}`, fromBase64(encoded))
@@ -337,7 +432,7 @@ async function applyRemoteBinary(s: Session, rel: string): Promise<void> {
 function observeText(s: Session, rel: string): void {
   if (s.textObservers.has(rel)) return
   const ytext = s.files.get(rel)
-  if (ytext == null) return
+  if (!(ytext instanceof s.Y.Text)) return
   const observer = () => {
     if (!s.applyingRemote) void applyRemoteText(s, rel)
   }
@@ -389,7 +484,8 @@ async function pushLocalFile(s: Session, rel: string): Promise<void> {
   }
   if (isTextData(data) && data.length <= MAX_TEXT_BYTES) {
     const content = new TextDecoder().decode(data)
-    const ytext = s.files.get(rel)
+    const existing = s.files.get(rel)
+    const ytext = existing instanceof s.Y.Text ? existing : null
     if (s.binary.has(rel)) s.binary.delete(rel)
     if (ytext == null) {
       // 空のY.Textを先に公開すると相手側が空ファイルで上書きしてしまうため、
@@ -416,11 +512,12 @@ function updateStatusBar(s: Session): void {
 function participants(s: Session): { name: string; color: string; self: boolean }[] {
   const out: { name: string; color: string; self: boolean }[] = []
   for (const [clientId, state] of s.provider.awareness.getStates()) {
-    const user = state.user as { name?: string; color?: string } | undefined
-    if (user?.name == null) continue
+    const user = state?.user as { name?: unknown; color?: unknown } | undefined
+    const name = asText(user?.name, MAX_CHAT_NAME_CHARS)
+    if (name === '') continue
     out.push({
-      name: user.name,
-      color: user.color ?? '#888',
+      name,
+      color: asColor(user?.color),
       self: clientId === s.provider.awareness.clientID
     })
   }
@@ -449,9 +546,14 @@ function renderPanel(s: Session): void {
         `<li><span style="color:${escapeHtml(p.color)}">●</span> ${escapeHtml(p.name)}${p.self ? '（自分）' : ''}</li>`
     )
     .join('')
-  const messages = s.chat
-    .toArray()
-    .map((m, index) => {
+  const allMessages = s.chat.toArray()
+  const firstIndex = Math.max(0, allMessages.length - MAX_RENDERED_MESSAGES)
+  const messages = allMessages
+    .slice(firstIndex)
+    .map((raw, offset) => {
+      const index = firstIndex + offset
+      const m = validateChatMessage(raw)
+      if (m == null) return ''
       const own = m.name === s.name
       const time = new Date(m.at).toLocaleTimeString([], {
         hour: '2-digit',
@@ -459,11 +561,13 @@ function renderPanel(s: Session): void {
       })
       let body = ''
       if (m.kind === 'file' && m.file != null) {
-        body =
-          `<div class="card">📎 <b>${escapeHtml(m.file.name)}</b> ` +
-          `<small>${formatBytes(m.file.size)}</small><br>` +
-          `<button data-save="${index}">ワークスペースへ保存</button> ` +
-          `<button data-download="${index}">ダウンロード</button></div>`
+        body = m.file.tooLarge
+          ? `<div class="card">📎 <b>${escapeHtml(m.file.name)}</b> ` +
+            `<small>上限（${formatBytes(MAX_CHAT_FILE_BYTES)}）を超える添付のため受け付けません</small></div>`
+          : `<div class="card">📎 <b>${escapeHtml(m.file.name)}</b> ` +
+            `<small>${formatBytes(m.file.size)}</small><br>` +
+            `<button data-save="${index}">ワークスペースへ保存</button> ` +
+            `<button data-download="${index}">ダウンロード</button></div>`
       } else if (m.kind === 'range' && m.range != null) {
         body =
           `<div class="card range" data-range="${index}" title="クリックで該当行を開く">` +
@@ -480,6 +584,7 @@ function renderPanel(s: Session): void {
     })
     .join('')
   s.panel.webview.html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   body { font-family: var(--vscode-font-family, sans-serif); color: var(--vscode-foreground, #ccc);
@@ -731,8 +836,8 @@ export function sendRangeToChatCommand(): void {
 
 /** 添付ファイルをワークスペースへ保存する（同名は連番）。 */
 async function saveChatFile(s: Session, index: number): Promise<void> {
-  const message = s.chat.get(index)
-  if (message?.kind !== 'file' || message.file == null) return
+  const message = validateChatMessage(s.chat.get(index))
+  if (message?.kind !== 'file' || message.file == null || message.file.tooLarge) return
   // 添付名はリモート由来。basename化したうえで保護対象名（.git等）は避ける
   const rawBase = message.file.name.split('/').pop() ?? 'file'
   const base = normalizeRemoteRel(rawBase) ?? 'file'
@@ -750,7 +855,9 @@ async function saveChatFile(s: Session, index: number): Promise<void> {
       .catch(() => false)
     if (exists) continue
     try {
-      await writeBytes(target, fromBase64(message.file.data))
+      const bytes = fromBase64(message.file.data)
+      if (bytes.length > MAX_CHAT_FILE_BYTES) return
+      await writeBytes(target, bytes)
     } catch (e) {
       // 同名が同時に作られた場合は次の候補へ
       if (String(e).includes('EEXIST')) continue
@@ -769,9 +876,16 @@ async function saveChatFile(s: Session, index: number): Promise<void> {
 
 /** 添付ファイルをブラウザのダウンロードとして保存する。 */
 function downloadChatFile(s: Session, index: number): void {
-  const message = s.chat.get(index)
-  if (message?.kind !== 'file' || message.file == null) return
-  const blob = new Blob([fromBase64(message.file.data) as BlobPart], {
+  const message = validateChatMessage(s.chat.get(index))
+  if (message?.kind !== 'file' || message.file == null || message.file.tooLarge) return
+  let bytes: Uint8Array
+  try {
+    bytes = fromBase64(message.file.data)
+  } catch {
+    return
+  }
+  if (bytes.length > MAX_CHAT_FILE_BYTES) return
+  const blob = new Blob([bytes as BlobPart], {
     type: 'application/octet-stream'
   })
   const url = URL.createObjectURL(blob)
@@ -784,7 +898,7 @@ function downloadChatFile(s: Session, index: number): void {
 
 /** 範囲メッセージの該当ファイル・該当行を開く。 */
 async function openChatRange(s: Session, index: number): Promise<void> {
-  const message = s.chat.get(index)
+  const message = validateChatMessage(s.chat.get(index))
   if (message?.kind !== 'range' || message.range == null) return
   // 範囲パスもリモート由来。ワークスペース外は開かない（読み取りのみ）
   const safeRel = normalizeRemoteRel(message.range.path, { forWrite: false })
@@ -821,13 +935,15 @@ function updateDecorations(s: Session): void {
     if (rel != null) {
       for (const [clientId, state] of states) {
         if (clientId === s.provider.awareness.clientID) continue
-        const cursor = state.cursor as
-          | { path?: string; line?: number; character?: number }
+        const cursor = state?.cursor as
+          | { path?: unknown; line?: unknown; character?: unknown }
           | undefined
-        if (cursor?.path !== rel || cursor.line == null) continue
+        const line = asLineNumber(cursor?.line)
+        const character = asLineNumber(cursor?.character) ?? 0
+        if (cursor?.path !== rel || line == null) continue
         const pos = new vscode.Position(
-          Math.min(cursor.line, editor.document.lineCount - 1),
-          cursor.character ?? 0
+          Math.min(line, editor.document.lineCount - 1),
+          Math.min(character, 100_000)
         )
         const range = new vscode.Range(pos, pos.translate(0, 1))
         byClient.set(clientId, [...(byClient.get(clientId) ?? []), range])
@@ -839,16 +955,16 @@ function updateDecorations(s: Session): void {
     for (const [clientId, ranges] of byClient) {
       if (!s.decorations.has(clientId)) {
         const user = states.get(clientId)?.user as
-          | { color?: string; name?: string }
+          | { color?: unknown; name?: unknown }
           | undefined
-        const color = user?.color ?? '#888'
+        const color = asColor(user?.color)
         s.decorations.set(
           clientId,
           vscode.window.createTextEditorDecorationType({
             backgroundColor: `${color}55`,
             border: `1px solid ${color}`,
             after: {
-              contentText: ` ${user?.name ?? ''} `,
+              contentText: ` ${asText(user?.name, MAX_CHAT_NAME_CHARS)} `,
               color: '#fff',
               backgroundColor: color
             }
@@ -971,7 +1087,7 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
     renderPanel(s)
     // パネルを閉じている間は新着を通知し、未読として数える（自分の送信は除く）
     if (s.panel == null && event.changes.added.size > 0) {
-      const last = s.chat.get(s.chat.length - 1)
+      const last = validateChatMessage(s.chat.get(s.chat.length - 1))
       if (last != null && last.name !== s.name) {
         s.unread += event.changes.added.size
         void vscode.window.showInformationMessage(
@@ -1016,7 +1132,7 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
       // ローカル内容をそこへ流し込まない）
       if (rel == null || !isShareableRel(rel)) return
       const ytext = s.files.get(rel)
-      if (ytext == null) return
+      if (!(ytext instanceof s.Y.Text)) return
       const content = event.document.getText()
       if (content.length > MAX_TEXT_BYTES) return
       s.doc.transact(() => applyTextDiff(ytext, content), 'local')
@@ -1223,7 +1339,7 @@ export function openSharedTerminalCommand(): void {
     return
   }
   const writeEmitter = new vscode.EventEmitter<string>()
-  const host = String(s.terminalMeta.get('host') ?? '')
+  const host = asText(s.terminalMeta.get('host'), MAX_CHAT_NAME_CHARS)
   const allowInput = s.terminalMeta.get('allowInput') === true
   const pty: vscode.Pseudoterminal = {
     onDidWrite: writeEmitter.event,
@@ -1275,7 +1391,7 @@ function observeSharedTerminal(s: Session): void {
     ) {
       void vscode.window
         .showInformationMessage(
-          `${String(s.terminalMeta.get('host') ?? '')} がターミナル共有を開始しました`,
+          `${asText(s.terminalMeta.get('host'), MAX_CHAT_NAME_CHARS)} がターミナル共有を開始しました`,
           '共有ターミナルを開く'
         )
         .then((action) => {
@@ -1460,7 +1576,7 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
             ? [
                 {
                   label: '共有ターミナルを開く',
-                  description: `ホスト: ${String(s.terminalMeta.get('host') ?? '')}`,
+                  description: `ホスト: ${asText(s.terminalMeta.get('host'), MAX_CHAT_NAME_CHARS)}`,
                   icon: 'terminal',
                   command: 'browser-ide.collab.openSharedTerminal'
                 }

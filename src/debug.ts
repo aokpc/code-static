@@ -21,6 +21,38 @@ const MAX_LOG_LINES = 500
 let channel: vscode.OutputChannel | null = null
 const logLines: string[] = []
 
+/**
+ * デバッグ情報はクリップボードへコピーされ共有される前提のため、
+ * 能力を持つURL要素を伏せる: 招待リンクのルーム名・パスワード
+ * （#collab=...&pwd=...）とプレビューセッションID（知る者は閲覧可能）。
+ */
+function redactUrl(raw: string): string {
+  try {
+    const url = new URL(raw)
+    if (url.hash) {
+      const params = new URLSearchParams(url.hash.replace(/^#/, ''))
+      let changed = false
+      for (const key of ['pwd', 'password', 'collab', 'import']) {
+        if (params.has(key)) {
+          params.set(key, '(伏字)')
+          changed = true
+        }
+      }
+      url.hash = changed ? params.toString() : '(伏字)'
+    }
+    url.pathname = url.pathname.replace(
+      /(\/preview\/)[A-Za-z0-9_-]+/g,
+      '$1(伏字)'
+    )
+    for (const key of ['pwd', 'password', 'token']) {
+      if (url.searchParams.has(key)) url.searchParams.set(key, '(伏字)')
+    }
+    return url.href
+  } catch {
+    return '(URL解析不可)'
+  }
+}
+
 function isDebugEnabled(): boolean {
   return vscode.workspace
     .getConfiguration('browser-ide.debug')
@@ -488,7 +520,7 @@ async function collectDebugInfo(
     lines.push(line)
   }
   push(`browser-ide デバッグ情報 (${new Date().toISOString()})`)
-  push(`URL: ${window.location.href}`)
+  push(`URL: ${redactUrl(window.location.href)}`)
   push(`UA: ${navigator.userAgent}`)
   push(
     `viewport: ${window.innerWidth}x${window.innerHeight} (devicePixelRatio=${window.devicePixelRatio})`
@@ -627,7 +659,7 @@ async function collectDebugInfo(
     `プレビュー配信: ${
       previewApi == null
         ? '(preview-server拡張が無効)'
-        : JSON.stringify(previewApi.list().map((s) => `${s.root} -> ${s.url}`))
+        : JSON.stringify(previewApi.list().map((s) => `${s.root} -> ${redactUrl(s.url)}`))
     }`
   )
   try {
