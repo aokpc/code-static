@@ -57,6 +57,10 @@ workbench, embedded). Static hosting is all it needs
   individually disable-able (takes effect on reload). The activity bar
   has icons for collaborative editing, Arduino, and an extensions list
   including built-ins
+- PDF viewing: opening a .pdf file shows it in the built-in PDF viewer
+  (pdf.js loaded lazily from CDN, page rendering, zoom, re-render on
+  file change). The Open VSX vscode-pdf (tomoki1207.pdf) extension is a
+  node-main extension and does not run in this IDE (see DESIGN)
 - Lightweight settings preset (apply/restore a set of settings that
   reduce rendering and memory load), debug info display (service worker
   state, extension records, worker states), clear-cache command,
@@ -86,7 +90,15 @@ shell operations act on the same FS directly.
 A pseudo-terminal, "Browser IDE Shell": help / echo / printf / ls / cat /
 pwd / cd / mkdir / touch / rm / cp / mv / ln / tree / grep / wc / head /
 tail / env / export / alias / source / bash / sh (scripts, -c, piped
-input, subshell isolation) / which / clear / whoami / date, and more.
+input, subshell isolation) / which / chmod / test / clear / whoami /
+date, and more. `chmod [-R] <mode> <path>` accepts octal (755) and
+symbolic (u+x) modes; permission bits are stored in ZenFS inodes and
+persisted (`ls -l` shows them as `-rwxr-xr-x`). Shebang scripts run
+directly via `./script.sh` (execute permission required; without it the
+shell reports permission denied with exit code 126.
+`#!/usr/bin/env python3` and similar delegate to the matching runtime;
+sh scripts on rootfs/PATH also run by name). Clang link output,
+.deb-extracted files, and npm bin shims get the execute bit.
 Pipes, redirection (`>` `>>` `<` `2>` `2>&1`), `&&` `||` `;`, `$?`,
 line editing (Ctrl+A/E/K/U/W, Alt+B/F/D, history, full-width character
 support), and coloring (prompt, ls file types, grep matches, input-line
@@ -553,6 +565,7 @@ complete).
 | @horang-corp/avr-gcc-wasm 0.2.0 (jsDelivr) | avr-gcc / binutils | GPL-3.0 |
 | Arduino core / avr-libc / Wire / SPI / Servo / LiquidCrystal / examples | Arduino assets | LGPL-2.1+ / BSD-style, etc. |
 | xz-decompress 0.2.3 / fzstd 0.1.1 (jsDelivr) | .deb extraction | MIT |
+| pdfjs-dist 6.5.438 (jsDelivr) | PDF viewing (pdf.js) | Apache-2.0 |
 | Open VSX (open-vsx.org) | Extension gallery | Per-extension licenses |
 | cors.isomorphic-git.org | Public CORS proxy for git remotes | — |
 

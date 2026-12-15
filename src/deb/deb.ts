@@ -88,6 +88,8 @@ export interface TarEntry {
   type: string
   data: Uint8Array
   linkname?: string
+  /** tarヘッダのmode（0o7777。読めなければundefined） */
+  mode?: number
 }
 
 export function parseTar(data: Uint8Array): TarEntry[] {
@@ -120,6 +122,9 @@ export function parseTar(data: Uint8Array): TarEntry[] {
     }
     const type = String.fromCharCode(data[offset + 156] || 48)
     const linkname = readString(offset + 157, 100)
+    const modeText = readString(offset + 100, 8).trim()
+    const modeValue = parseInt(modeText, 8)
+    const mode = Number.isNaN(modeValue) ? undefined : modeValue & 0o7777
     if (size < 0 || offset + 512 + size > data.length) {
       throw new Error(t('deb.badTarSize'))
     }
@@ -161,7 +166,8 @@ export function parseTar(data: Uint8Array): TarEntry[] {
       path: paxPath ?? longName ?? name,
       type,
       data: body,
-      linkname: paxLink ?? longLink ?? (linkname !== '' ? linkname : undefined)
+      linkname: paxLink ?? longLink ?? (linkname !== '' ? linkname : undefined),
+      mode
     })
     longName = null
     longLink = null
@@ -617,6 +623,9 @@ export async function installDebBytes(
       }
       await deletePath(dest)
       await writeBytes(dest, data)
+      if (entry.mode != null) {
+        await zenfsPromises.chmod(dest, entry.mode).catch(() => {})
+      }
       extracted.set(rel, data)
       files.push(effectiveRel)
     } else {
@@ -626,6 +635,11 @@ export async function installDebBytes(
       }
       await deletePath(dest)
       await writeBytes(dest, entry.data)
+      // tarのmodeを反映する（/usr/bin配下の実行ビット等。
+      // これが無いとps2pdf等のスクリプトが実行不可判定になる）
+      if (entry.mode != null) {
+        await zenfsPromises.chmod(dest, entry.mode).catch(() => {})
+      }
       extracted.set(rel, entry.data)
       files.push(effectiveRel)
     }

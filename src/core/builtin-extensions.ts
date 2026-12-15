@@ -48,8 +48,10 @@ import { registerGitScm } from '../git/scm'
 import {
   registerExternalCommand,
   setRootfsCommandFinder,
-  setRootfsCommandLister
+  setRootfsCommandLister,
+  setRootfsCommandPathFinder
 } from '../shell/shell'
+import { registerPdfViewer } from '../pdf/pdf-viewer'
 import { uploadFolderCommand } from './upload'
 import {
   ShellPseudoterminal,
@@ -592,11 +594,14 @@ const elfExtension: BuiltinExtension = {
     })
     // 入力行ハイライト用: rootfsのbinにあるコマンド名一覧
     setRootfsCommandLister(listRootfsCommands)
+    // shebangスクリプト（ps2pdf等）実行用: rootfsコマンドの実FSパス
+    setRootfsCommandPathFinder(findRootfsCommand)
     return [
       {
         dispose: () => {
           setRootfsCommandFinder(null)
           setRootfsCommandLister(null)
+          setRootfsCommandPathFinder(null)
         }
       },
       api.workspace.onDidChangeConfiguration((event) => {
@@ -1316,9 +1321,30 @@ const arduinoExtension: BuiltinExtension = {
   ]
 }
 
+const pdfExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'pdf',
+    displayName: 'Browser IDE PDF Viewer',
+    description: t('ext.pdf.description'),
+    activationEvents: ['onStartupFinished', 'onCustomEditor:browser-ide.pdfPreview'],
+    contributes: {
+      customEditors: [
+        {
+          viewType: 'browser-ide.pdfPreview',
+          displayName: 'PDF Preview',
+          selector: [{ filenamePattern: '*.pdf' }],
+          priority: 'default'
+        }
+      ]
+    }
+  }),
+  activate: (api) => registerPdfViewer(api)
+}
+
 const builtinExtensions: BuiltinExtension[] = [
   coreExtension,
   shellExtension,
+  pdfExtension,
   clangExtension,
   elfExtension,
   pythonExtension,

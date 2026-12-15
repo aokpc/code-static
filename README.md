@@ -53,6 +53,10 @@ https://staticode.f5.si/ ）。
   拡張機能ビューの@builtinに一覧表示され個別に無効化できる
   （反映はリロード時）。アクティビティバーには共同編集・Arduino・
   拡張機能一覧（内蔵含む）のアイコンがある
+- PDF表示: .pdfファイルを開くと内蔵PDFビューア（pdf.jsをCDNから
+  遅延取得、ページ画像描画・ズーム・ファイル変更時の再描画）で表示する。
+  Open VSXのvscode-pdf（tomoki1207.pdf）はnode-main拡張のため
+  このIDEでは動かない（下記DESIGN参照）
 - 軽量設定プリセット（描画・メモリ負荷を下げる設定一式の適用/復元）、
   デバッグ情報表示（SW状態・拡張記録・各Worker状態）、
   キャッシュ全削除コマンド、PWAインストール対応
@@ -80,7 +84,14 @@ https://staticode.f5.si/ ）。
 疑似ターミナル「Browser IDE Shell」。help / echo / printf / ls / cat /
 pwd / cd / mkdir / touch / rm / cp / mv / ln / tree / grep / wc / head /
 tail / env / export / alias / source / bash / sh（スクリプト・-c・
-パイプ入力・サブシェル分離）/ which / clear / whoami / date 等。
+パイプ入力・サブシェル分離）/ which / chmod / test / clear / whoami /
+date 等。`chmod [-R] <mode> <path>` は8進数（755等）とシンボリック形式
+（u+x等）に対応し、権限ビットはZenFSのinodeに保持され永続化される
+（`ls -l` に `-rwxr-xr-x` 形式で表示）。shebang付きスクリプトは
+`./script.sh` で直接実行できる（実行権限が必要。無い場合は126で
+Permission denied相当のエラー。`#!/usr/bin/env python3` 等は
+対応する実行系へ委譲。rootfs/PATH上のshスクリプトも名前だけで実行可）。
+clangのリンク出力・.deb展開ファイル・npm binシムには実行ビットが付く。
 パイプ・リダイレクト（`>` `>>` `<` `2>` `2>&1`）・`&&` `||` `;`・`$?`、
 行編集（Ctrl+A/E/K/U/W、Alt+B/F/D、履歴、全角文字対応）、
 色付け（プロンプト・ls種別・grepマッチ・入力行ハイライト。
@@ -527,6 +538,7 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
 | @horang-corp/avr-gcc-wasm 0.2.0（jsDelivr） | avr-gcc / binutils | GPL-3.0 |
 | Arduino core / avr-libc / Wire / SPI / Servo / LiquidCrystal / examples | Arduino資産 | LGPL-2.1+ / BSD系等 |
 | xz-decompress 0.2.3 / fzstd 0.1.1（jsDelivr） | .deb展開 | MIT |
+| pdfjs-dist 6.5.438（jsDelivr） | PDF表示（pdf.js） | Apache-2.0 |
 | Open VSX（open-vsx.org） | 拡張機能ギャラリー | 各拡張のライセンス |
 | cors.isomorphic-git.org | gitリモート用公共CORSプロキシ | — |
 

@@ -43,6 +43,12 @@ export const FZSTD_URL = 'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/esm/index.mjs
 export const ARDUINO_CDN_BASE =
   'https://cdn.jsdelivr.net/npm/@horang-corp/avr-gcc-wasm@0.2.0/'
 
+/** PDF表示（pdf.js。内蔵PDFビューアが遅延取得する）。 */
+export const PDFJS_VERSION = '6.5.438'
+export const PDFJS_CDN_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/`
+export const PDFJS_MODULE_URL = `${PDFJS_CDN_BASE}build/pdf.min.mjs`
+export const PDFJS_WORKER_URL = `${PDFJS_CDN_BASE}build/pdf.worker.min.mjs`
+
 /** Arduino example 取得元（SWキャッシュ対象外。都度取得する）。 */
 export const ARDUINO_EXAMPLES_BASE =
   'https://cdn.jsdelivr.net/gh/arduino/arduino-examples@1.10.2/examples'
@@ -72,5 +78,6 @@ export const TOOLCHAIN_CACHE_PREFIXES: readonly string[] = [
   'https://files.pythonhosted.org/',
   'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/',
   'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/',
-  ARDUINO_CDN_BASE
+  ARDUINO_CDN_BASE,
+  PDFJS_CDN_BASE
 ]

@@ -1888,3 +1888,66 @@ Emscripten互換サイドモジュール（Pyodideの `ctypes.CDLL` で読める
   - Pyodide更新時はdylink ABI互換の再確認が必要
     （YoWASP clang 22.1.6 × Pyodide 314.0.8 emscripten-5.0.3で実測成功。
     malloc/printf/stdio/C++ STL/CPython拡張モジュールまで動作）
+
+## PDF表示・sh直接実行・chmod管理【2026-12-15】
+
+### vscode-pdfが動かない理由
+
+Open VSXのvscode-pdf（tomoki1207.pdf 1.2.2、実物.vsixで確認）は
+`main: ./out/src/extension` のみで `browser` エントリが無い
+node-main拡張（extensionKind: ["ui"]）。本体も `require("path")`、
+`context.extensionPath`、`resource.fsPath` のファイル監視など
+Node/デスクトップ前提の実装。このIDEはWeb拡張のみ許可するため
+（ギャラリーwebOnly、vsix.tsのvalidateManifestがnode-mainを拒否）、
+インストールしても動かない。mathematic/vscode-pdfもextensionKindが
+workspaceで同様に対象外。修正は拡張側にbrowserエントリと
+Web対応実装が要るため、こちら側では直せない。
+
+### 内蔵PDFビューア（代替案として採用）
+
+内蔵拡張 browser-ide.pdf がカスタムエディタ（*.pdf、既定）を提供する。
+pdf.js（pdfjs-dist 6.5.438、Apache-2.0）をjsDelivrから遅延取得し、
+本体・WorkerともSHA-256照合済みバイト列をblob URLで読み込む
+（Workerはクロスオリジン直接指定ができないため）。
+描画は拡張ホスト側で行いページ画像（PNG data URL）をWebviewへ送る
+（Webview内CDN読み込みのCSP/COEP制約回避）。cmaps/standard_fonts/wasmは
+CDNから取得し、SWツールチェーンキャッシュ対象。
+ズーム、ファイル変更時の再描画に対応。テキストレイヤー（選択・検索）は
+未対応。検証: ヘッドレスChrome＋CDN中継（MITM）で実PDF描画を確認。
+実CDN直接取得とSafari実機は未検証。
+
+### sh直接実行とchmod管理
+
+- 権限ビットはZenFSのinodeが保持する（/homeはIndexedDBへ永続化。
+  実測: 既定644、chmod 755、再書き込みで保持）。独自メタデータは不要だった
+- シェルに `chmod [-R]`（8進数・シンボリック形式 u+x/go-w/a=rx/+x等）、
+  `test` / `[`（-e -f -d -x -r -w -s、文字列・数値比較、!、-a/-o）、
+  `exec`（スクリプト内では実行して終了）を追加
+- `ls -l` は `-rwxr-xr-x 1 user user <size> <日時> <名前>` 形式。
+  実行ビットのあるファイルは緑表示
+- パス指定の直接実行（./script.sh等）は実行権限を判定する
+  （無ければ126、chmod +xの案内付き）。shebangを解釈し
+  sh/bashはシェルエンジン、python/node等は対応実行系へ委譲
+  （#!/usr/bin/env 形式対応）。shebang無しの.sh/.bashもshで実行。
+  名前だけのコマンドは、外部コマンドで解決できなかった場合に
+  rootfs/PATH上のshebangスクリプトを探して実行する
+- 生成側で実行ビットを付ける: clangのリンク出力（-o/a.out。
+  -c/-shared/-E/-Sは対象外）、.deb展開（tarヘッダのmodeを反映。
+  従来は捨てていた）、npm binシム（755）
+- 既存ファイル（従来のa.out等、644のまま）は直接実行が126になる。
+  chmod +xで付与すること
+
+### ps2pdf / Ghostscriptの可否
+
+ghostscript 10.05.1（Debian stable、aptプロキシ経由で実物確認）:
+ps2pdf/ps2pdfwr等は#!/bin/shスクリプト（mode 755）で、上記の
+sh直接実行・名前解決の経路自体は用意できた。ただし現状は動かない。
+
+- ps2pdfスクリプトはコマンド置換（`dirname "$0"`）、while/case/shift等の
+  シェル言語機能を使うが、IDEのシェルエンジンは複数行if/for・関数・
+  コマンド置換未対応のため、そのままでは実行できない
+- gs本体はlibgs.so.10（約22MB）＋libXt/libX11/libcups/libfontconfig等
+  多数の依存ライブラリを要する。aptの依存解決で入れること自体は
+  可能だが、blink上での動作（スレッド使用等）は未検証
+- 動かすには、シェルエンジンの言語拡張（コマンド置換・while/case等）と
+  gsのblink動作検証が別途必要

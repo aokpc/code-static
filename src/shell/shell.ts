@@ -8,6 +8,8 @@ export interface ShellFileEntry {
   directory: boolean
   symlink?: boolean
   linkTarget?: string
+  /** 権限ビット（0o7777。取得できないFSではundefined） */
+  mode?: number
 }
 
 export interface ShellFileStat {
@@ -16,6 +18,8 @@ export interface ShellFileStat {
   mtime: number
   symlink?: boolean
   linkTarget?: string
+  /** 権限ビット（0o7777。取得できないFSではundefined） */
+  mode?: number
 }
 
 /** シェルが使うファイルシステムの抽象。実体は呼び出し側が注入する。 */
@@ -32,6 +36,10 @@ export interface ShellFileSystem {
   symlink(target: string, path: string): Promise<void>
   hardlink(target: string, path: string): Promise<void>
   readlink(path: string): Promise<string>
+  /** 権限ビット変更（chmod）。未対応FSでは省略可。 */
+  chmod?(path: string, mode: number): Promise<void>
+  /** 先頭maxBytesバイトだけ読む（shebang判定用）。未対応ならreadで代用する。 */
+  readHead?(path: string, maxBytes: number): Promise<Uint8Array>
 }
 
 /** 実行中プロセスへの入力・割り込み口。ターミナルがCtrl+C/Dや入力行を届ける。 */
@@ -120,6 +128,9 @@ function lsColorCode(entry: ShellFileEntry): string | null {
   if (/\.(tar|tgz|gz|bz2|xz|zip|7z|rar|zst)$/.test(name)) return ANSI.boldRed
   if (/\.(png|jpe?g|gif|webp|svg|ico|bmp)$/.test(name)) return ANSI.boldMagenta
   if (/\.(mp3|wav|ogg|flac|mp4|webm|mov)$/.test(name)) return ANSI.cyan
+  if (entry.mode != null && (entry.mode & 0o111) !== 0) {
+    return ANSI.boldGreen
+  }
   if (/\.(wasm|sh|bash|out|exe|com|bat)$/.test(name) || name === 'a.out') {
     return ANSI.boldGreen
   }
@@ -131,7 +142,7 @@ const BUILTIN_COMMANDS = new Set([
   'help', 'echo', 'printf', 'pwd', 'whoami', 'date', 'true', 'false',
   'clear', 'env', 'export', 'ls', 'cat', 'grep', 'wc', 'head', 'tail',
   'cd', 'mkdir', 'touch', 'rm', 'cp', 'mv', 'ln', 'tree', 'alias', 'unalias',
-  'source', '.', 'bash', 'sh', 'exit', 'which'
+  'source', '.', 'bash', 'sh', 'exit', 'which', 'chmod', 'test', '[', 'exec'
 ])
 
 /** 入力行のシンタックスハイライト（ターミナル表示用。元の行は変えない）。 */
@@ -284,6 +295,19 @@ export function setRootfsCommandLister(
   lister: (() => Promise<string[]>) | null
 ): void {
   rootfsCommandLister = lister
+}
+
+/**
+ * rootfsのbinにあるコマンドの実FSパス（shebangスクリプト実行用）。
+ * ELFでないrootfsコマンド（ps2pdf等のshスクリプト）をシェル側で
+ * 実行するために使う。elf拡張が登録する。
+ */
+let rootfsCommandPathFinder: ((name: string) => Promise<string | null>) | null =
+  null
+export function setRootfsCommandPathFinder(
+  finder: ((name: string) => Promise<string | null>) | null
+): void {
+  rootfsCommandPathFinder = finder
 }
 
 function externalHelpLines(): string[] {
@@ -1068,8 +1092,25 @@ export class Shell {
           }
           if (!st.directory) {
             const name = operands[0] ?? dir
-            const code = lsColorCode({ name: name.split('/').pop() ?? name, directory: false })
-            line(code != null ? paint(color, code, name) : name)
+            const code = lsColorCode({
+              name: name.split('/').pop() ?? name,
+              directory: false,
+              mode: st.mode
+            })
+            const display = code != null ? paint(color, code, name) : name
+            if (flags.has('l')) {
+              const perms = permissionString(st.symlink ? 'l' : '-', st.mode ?? 0o644)
+              const size = String(st.size).padStart(8)
+              const link =
+                st.symlink && st.linkTarget != null
+                  ? ` -> ${st.linkTarget}`
+                  : ''
+              line(
+                `${perms} 1 user user ${size} ${formatLsDate(st.mtime)} ${display}${link}`
+              )
+            } else {
+              line(display)
+            }
             return 0
           }
           let entries = await this.fs.list(dir)
@@ -1087,9 +1128,14 @@ export class Shell {
           if (flags.has('l')) {
             for (const entry of entries) {
               const child = await this.fs.stat(`${dir}/${entry.name}`)
-              const kind = entry.symlink ? 'l' : entry.directory ? 'd' : '-'
+              const mode = child?.mode ?? entry.mode
+              const perms = permissionString(
+                entry.symlink ? 'l' : entry.directory ? 'd' : '-',
+                mode ?? (entry.directory ? 0o755 : 0o644)
+              )
               const size = String(child?.size ?? 0).padStart(8)
-              line(`${kind} ${size} ${displayName(entry)}`)
+              const date = formatLsDate(child?.mtime ?? 0)
+              line(`${perms} 1 user user ${size} ${date} ${displayName(entry)}`)
             }
           } else if (entries.length > 0) {
             line(entries.map(displayName).join('  '))
@@ -1261,7 +1307,49 @@ export class Shell {
           else await this.fs.move(from, to)
           return 0
         }
+        case 'chmod': {
+          return await this.execChmod(rest, writeErr)
+        }
+        case 'test':
+        case '[': {
+          const args = cmd === '[' && rest[rest.length - 1] === ']'
+            ? rest.slice(0, -1)
+            : rest
+          return (await this.evalTest(args)) ? 0 : 1
+        }
+        case 'exec': {
+          // スクリプト内では「以降を実行して終了」として扱う。
+          // 対話シェルでは単にコマンドを実行する（シェルは終わらない）
+          if (rest.length === 0) return 0
+          const code = await this.execCommand(
+            rest,
+            stdinBytes,
+            write,
+            writeErrRaw,
+            io,
+            color,
+            errColor,
+            tty
+          )
+          if (this.scriptDepth > 0) throw new ShellExit(code)
+          return code
+        }
         default: {
+          // パス指定の直接実行（./script.sh 等）: 実行権限とshebangを
+          // 外部コマンド（ELF/wasm/node）より先に判定する
+          if (cmd.includes('/')) {
+            const direct = await this.execPathCommand(
+              cmd,
+              rest,
+              stdinBytes,
+              write,
+              writeErr,
+              writeErrRaw,
+              io,
+              color
+            )
+            if (direct != null) return direct
+          }
           if (this.external != null) {
             if (stdinBytes != null && stdinBytes === this.stdinOverride) {
               this.stdinOverride = null
@@ -1283,6 +1371,21 @@ export class Shell {
             })
             if (code != null) return code
           }
+          // 名前だけのコマンド: rootfs/PATH上のshebangスクリプト
+          // （ps2pdf等のshスクリプト。ELFは外部側で処理済み）
+          if (!cmd.includes('/')) {
+            const scripted = await this.execNamedScript(
+              cmd,
+              rest,
+              stdinBytes,
+              write,
+              writeErr,
+              writeErrRaw,
+              io,
+              color
+            )
+            if (scripted != null) return scripted
+          }
           writeErr(t('shell.commandNotFound', { cmd }))
           return 127
         }
@@ -1293,6 +1396,285 @@ export class Shell {
       writeErr(`${cmd}: ${errorMessage(e)}\n`)
       return 1
     }
+  }
+
+  /** chmod [-R] <mode> <path>...（8進数と u+x 等のシンボリック形式）。 */
+  private async execChmod(
+    rest: string[],
+    writeErr: (text: string) => void
+  ): Promise<number> {
+    const { flags, operands } = splitFlags(rest)
+    if (operands.length < 2) {
+      writeErr(t('shell.chmodUsage'))
+      return 1
+    }
+    if (this.fs.chmod == null) {
+      writeErr(t('shell.chmodUnsupported'))
+      return 1
+    }
+    const [modeSpec, ...targets] = operands
+    let code = 0
+    for (const target of targets) {
+      const path = this.resolve(target)
+      const st = await this.fs.stat(path)
+      if (st == null) {
+        writeErr(t('shell.chmodNotExist', { path: target }))
+        code = 1
+        continue
+      }
+      const apply = async (p: string, current: ShellFileStat): Promise<void> => {
+        const mode = parseChmodMode(modeSpec, current.mode ?? 0o644, current.directory)
+        if (mode == null) throw new Error(t('shell.chmodBadMode', { mode: modeSpec }))
+        await this.fs.chmod?.(p, mode)
+      }
+      try {
+        await apply(path, st)
+        if (flags.has('R') && st.directory && !st.symlink) {
+          const walk = async (dir: string): Promise<void> => {
+            for (const entry of await this.fs.list(dir)) {
+              const child = `${dir}/${entry.name}`.replace('//', '/')
+              const childStat = await this.fs.stat(child)
+              if (childStat == null || childStat.symlink) continue
+              await apply(child, childStat)
+              if (childStat.directory) await walk(child)
+            }
+          }
+          await walk(path)
+        }
+      } catch (e) {
+        writeErr(`chmod: ${errorMessage(e)}\n`)
+        code = 1
+      }
+    }
+    return code
+  }
+
+  /** test / [ の最小実装（-e -f -d -x -r -w -s、文字列・数値比較、! ）。 */
+  private async evalTest(args: string[]): Promise<boolean> {
+    if (args.length === 0) return false
+    if (args[0] === '!') return !(await this.evalTest(args.slice(1)))
+    if (args.length === 1) return args[0] !== ''
+    if (args.length === 2) {
+      const [op, operand] = args
+      if (op === '-z') return operand === ''
+      if (op === '-n') return operand !== ''
+      if (['-e', '-f', '-d', '-x', '-r', '-w', '-s', '-L', '-h'].includes(op)) {
+        const st = await this.fs.stat(this.resolve(operand))
+        if (op === '-e') return st != null
+        if (st == null) return false
+        if (op === '-f') return !st.directory
+        if (op === '-d') return st.directory
+        if (op === '-L' || op === '-h') return st.symlink === true
+        if (op === '-s') return st.size > 0
+        const mode = st.mode ?? 0o644
+        if (op === '-x') return (mode & 0o111) !== 0
+        if (op === '-r') return (mode & 0o444) !== 0
+        if (op === '-w') return (mode & 0o222) !== 0
+      }
+      return false
+    }
+    if (args.length === 3) {
+      const [left, op, right] = args
+      if (op === '=' || op === '==') return left === right
+      if (op === '!=') return left !== right
+      const a = Number(left)
+      const b = Number(right)
+      if (Number.isNaN(a) || Number.isNaN(b)) return false
+      switch (op) {
+        case '-eq': return a === b
+        case '-ne': return a !== b
+        case '-lt': return a < b
+        case '-le': return a <= b
+        case '-gt': return a > b
+        case '-ge': return a >= b
+        default: return false
+      }
+    }
+    // -a / -o の連結（左結合の最小対応）
+    const andIndex = args.indexOf('-a')
+    if (andIndex > 0) {
+      return (
+        (await this.evalTest(args.slice(0, andIndex))) &&
+        (await this.evalTest(args.slice(andIndex + 1)))
+      )
+    }
+    const orIndex = args.indexOf('-o')
+    if (orIndex > 0) {
+      return (
+        (await this.evalTest(args.slice(0, orIndex))) ||
+        (await this.evalTest(args.slice(orIndex + 1)))
+      )
+    }
+    return false
+  }
+
+  /** ファイル先頭をテキストで読む（shebang判定用）。 */
+  private async readHeadText(path: string): Promise<string | null> {
+    try {
+      if (this.fs.readHead != null) {
+        return new TextDecoder().decode(await this.fs.readHead(path, 512))
+      }
+      return (await this.fs.read(path)).slice(0, 512)
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * パス指定の直接実行。担当外（ELF/wasm/node等のバイナリ）ならnullで
+   * 外部コマンドへ回す。実行権限が無ければ126、shebang/.shなら
+   * インタプリタ経由で実行する。
+   */
+  private async execPathCommand(
+    cmd: string,
+    rest: string[],
+    stdinBytes: Uint8Array | null,
+    write: (text: string) => void,
+    writeErr: (text: string) => void,
+    writeErrRaw: (text: string) => void,
+    io: ShellIO,
+    color: boolean
+  ): Promise<number | null> {
+    const path = this.resolve(cmd)
+    const st = await this.fs.stat(path)
+    if (st == null) return null // 外部側の「ファイルがありません」に任せる
+    if (st.directory) {
+      writeErr(t('shell.isDir', { cmd, file: cmd }))
+      return 126
+    }
+    if (st.mode != null && (st.mode & 0o111) === 0) {
+      writeErr(t('shell.permissionDenied', { cmd }))
+      return 126
+    }
+    const head = await this.readHeadText(path)
+    if (head == null) return null
+    if (head.startsWith('#!')) {
+      return await this.execShebang(
+        cmd,
+        path,
+        head,
+        rest,
+        stdinBytes,
+        write,
+        writeErr,
+        writeErrRaw,
+        io,
+        color
+      )
+    }
+    if (/\.(sh|bash)$/.test(cmd)) {
+      return await this.execBash(
+        'sh',
+        [cmd, ...rest],
+        stdinBytes,
+        write,
+        writeErrRaw,
+        io,
+        color
+      )
+    }
+    return null
+  }
+
+  /**
+   * 名前だけのコマンドがrootfs/PATH上のshebangスクリプトだった場合に実行する。
+   * ELF・node bin等は外部コマンド側で処理済みのため、ここへ来るのは
+   * 未解決のものだけ。担当外ならnull。
+   */
+  private async execNamedScript(
+    cmd: string,
+    rest: string[],
+    stdinBytes: Uint8Array | null,
+    write: (text: string) => void,
+    writeErr: (text: string) => void,
+    writeErrRaw: (text: string) => void,
+    io: ShellIO,
+    color: boolean
+  ): Promise<number | null> {
+    const candidates: string[] = []
+    const rootfsPath = await rootfsCommandPathFinder?.(cmd).catch(() => null)
+    if (rootfsPath != null) candidates.push(rootfsPath)
+    for (const dir of (this.env.PATH ?? '').split(':')) {
+      if (dir === '') continue
+      candidates.push(`${this.resolve(dir)}/${cmd}`)
+    }
+    for (const path of candidates) {
+      const st = await this.fs.stat(path)
+      if (st == null || st.directory) continue
+      if (st.mode != null && (st.mode & 0o111) === 0) continue
+      const head = await this.readHeadText(path)
+      if (head == null || !head.startsWith('#!')) continue
+      return await this.execShebang(
+        cmd,
+        path,
+        head,
+        rest,
+        stdinBytes,
+        write,
+        writeErr,
+        writeErrRaw,
+        io,
+        color
+      )
+    }
+    return null
+  }
+
+  /** shebang行のインタプリタでスクリプトを実行する。 */
+  private async execShebang(
+    cmd: string,
+    path: string,
+    head: string,
+    rest: string[],
+    stdinBytes: Uint8Array | null,
+    write: (text: string) => void,
+    writeErr: (text: string) => void,
+    writeErrRaw: (text: string) => void,
+    io: ShellIO,
+    color: boolean
+  ): Promise<number> {
+    const firstLine = head.split('\n', 1)[0].slice(2).trim()
+    const parts = firstLine.split(/\s+/).filter(Boolean)
+    let interpreter = parts[0] ?? ''
+    let interpreterArgs = parts.slice(1)
+    // #!/usr/bin/env python3 / #!/usr/bin/env -S node --flag 形式
+    if (interpreter.split('/').pop() === 'env') {
+      const args = interpreterArgs.filter((a) => a !== '-S')
+      interpreter = args[0] ?? ''
+      interpreterArgs = args.slice(1)
+    }
+    const name = interpreter.split('/').pop() ?? ''
+    if (name === 'sh' || name === 'bash' || name === 'dash') {
+      return await this.execBash(
+        name === 'bash' ? 'bash' : 'sh',
+        [...interpreterArgs, path, ...rest],
+        stdinBytes,
+        write,
+        writeErrRaw,
+        io,
+        color
+      )
+    }
+    // python / node 等は外部コマンドへ委譲する（$0相当はスクリプトパス）
+    if (this.external != null && name !== '') {
+      const code = await this.external({
+        command: name,
+        args: [...interpreterArgs, path, ...rest],
+        cwd: this.cwd,
+        env: { ...this.env },
+        stdin:
+          stdinBytes != null
+            ? { kind: 'bytes', data: stdinBytes }
+            : { kind: 'terminal' },
+        color,
+        write,
+        writeErr: writeErrRaw,
+        attachProcess: (proc) => io.attachProcess(proc)
+      })
+      if (code != null) return code
+    }
+    writeErr(t('shell.badInterpreter', { cmd, interpreter }))
+    return 127
   }
 
   /**
@@ -1483,6 +1865,74 @@ export class Shell {
     }
     return '/' + parts.join('/')
   }
+}
+
+/** ls -l の権限文字列（-rwxr-xr-x 形式）。 */
+function permissionString(kind: string, mode: number): string {
+  const bits = 'rwxrwxrwx'
+  let out = kind
+  for (let i = 0; i < 9; i++) {
+    out += (mode & (1 << (8 - i))) !== 0 ? bits[i] : '-'
+  }
+  // setuid/setgid/sticky
+  if ((mode & 0o4000) !== 0) out = out.slice(0, 3) + ((mode & 0o100) !== 0 ? 's' : 'S') + out.slice(4)
+  if ((mode & 0o2000) !== 0) out = out.slice(0, 6) + ((mode & 0o010) !== 0 ? 's' : 'S') + out.slice(7)
+  if ((mode & 0o1000) !== 0) out = out.slice(0, 9) + ((mode & 0o001) !== 0 ? 't' : 'T')
+  return out
+}
+
+function formatLsDate(mtime: number): string {
+  if (!mtime) return '            '
+  const d = new Date(mtime)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/**
+ * chmodのmode指定を解釈する。8進数（755 / 0755 / 4755）と
+ * シンボリック形式（u+x、go-w、a=rx、+x 等、カンマ区切り）に対応。
+ * 解釈できなければnull。
+ */
+function parseChmodMode(
+  spec: string,
+  current: number,
+  directory: boolean
+): number | null {
+  if (/^[0-7]{3,4}$/.test(spec)) return parseInt(spec, 8)
+  let mode = current & 0o7777
+  for (const clause of spec.split(',')) {
+    const match = /^([ugoa]*)([+-=])([rwxXst]*)$/.exec(clause)
+    if (match == null) return null
+    const [, who, op, perms] = match
+    const targets = who === '' || who.includes('a') ? 'ugo' : who
+    let bits = 0
+    for (const target of targets) {
+      const shift = target === 'u' ? 6 : target === 'g' ? 3 : 0
+      if (perms.includes('r')) bits |= 0o4 << shift
+      if (perms.includes('w')) bits |= 0o2 << shift
+      if (perms.includes('x')) bits |= 0o1 << shift
+      // X: ディレクトリ、または既にいずれかの実行ビットがある場合のみ
+      if (perms.includes('X') && (directory || (current & 0o111) !== 0)) {
+        bits |= 0o1 << shift
+      }
+    }
+    if (perms.includes('s')) {
+      if (targets.includes('u')) bits |= 0o4000
+      if (targets.includes('g')) bits |= 0o2000
+    }
+    if (perms.includes('t') && targets.includes('o')) bits |= 0o1000
+    if (op === '+') mode |= bits
+    else if (op === '-') mode &= ~bits
+    else {
+      // = : 対象範囲のビットを置き換える（特殊ビットは対象に応じて）
+      let mask = 0
+      for (const target of targets) {
+        mask |= target === 'u' ? 0o4700 : target === 'g' ? 0o2070 : 0o1007
+      }
+      mode = (mode & ~mask) | (bits & mask)
+    }
+  }
+  return mode & 0o7777
 }
 
 /** printfの最小実装（%s / %d / %% と書式中の \n \t \\ に対応、引数が余れば繰り返す）。 */

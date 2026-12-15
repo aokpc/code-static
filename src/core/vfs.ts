@@ -572,10 +572,15 @@ export const shellFileSystem: ShellFileSystem = {
     const entries = await pfs.readdir(dir, { withFileTypes: true })
     return Promise.all(
       entries.map(async (entry) => {
-        if (!entry.isSymbolicLink()) {
-          return { name: entry.name, directory: entry.isDirectory() }
-        }
         const child = `${dir}/${entry.name}`.replace('//', '/')
+        if (!entry.isSymbolicLink()) {
+          const st = await pfs.stat(child).catch(() => null)
+          return {
+            name: entry.name,
+            directory: entry.isDirectory(),
+            mode: st != null ? st.mode & 0o7777 : undefined
+          }
+        }
         const [target, linkTarget] = await Promise.all([
           pfs.stat(child).catch(() => null),
           pfs.readlink(child).catch(() => undefined)
@@ -584,7 +589,8 @@ export const shellFileSystem: ShellFileSystem = {
           name: entry.name,
           directory: target?.isDirectory() ?? false,
           symlink: true,
-          linkTarget
+          linkTarget,
+          mode: target != null ? target.mode & 0o7777 : undefined
         }
       })
     )
@@ -627,7 +633,8 @@ export const shellFileSystem: ShellFileSystem = {
         symlink,
         linkTarget: symlink
           ? await pfs.readlink(path).catch(() => undefined)
-          : undefined
+          : undefined,
+        mode: st.mode & 0o7777
       }
     } catch {
       // リンク切れでも lstat が取れればリンクとして返す（ls / rm 用）
@@ -638,10 +645,27 @@ export const shellFileSystem: ShellFileSystem = {
           size: lst.size,
           mtime: lst.mtimeMs,
           symlink: true,
-          linkTarget: await pfs.readlink(path).catch(() => undefined)
+          linkTarget: await pfs.readlink(path).catch(() => undefined),
+          mode: lst.mode & 0o7777
         }
       }
       return null
+    }
+  },
+  async chmod(path, mode) {
+    // ZenFSのinodeがmodeを保持する（/homeはIndexedDBへ永続化される。
+    // /mntの実フォルダはWebAccess側の扱いに従う）
+    await pfs.chmod(path, mode)
+    notifyChange(path, FileChangeType.UPDATED)
+  },
+  async readHead(path, maxBytes) {
+    const handle = await pfs.open(path, 'r')
+    try {
+      const buffer = new Uint8Array(maxBytes)
+      const { bytesRead } = await handle.read(buffer, 0, maxBytes, 0)
+      return buffer.slice(0, bytesRead)
+    } finally {
+      await handle.close()
     }
   },
   async symlink(target, path) {

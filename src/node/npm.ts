@@ -638,6 +638,7 @@ async function writeTree(
       ].join('\n')
       await mkdir(binDir)
       await zenfsPromises.writeFile(`${binDir}/${binName}`, encoder.encode(shim))
+      await zenfsPromises.chmod(`${binDir}/${binName}`, 0o755).catch(() => {})
     }
   }
   notifyChange(nodeModules, FileChangeType.UPDATED)

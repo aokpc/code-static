@@ -1140,6 +1140,31 @@ async function runClangInner(ctx: ExternalContext): Promise<number> {
     }
   })
   await writeBackTree(root, before, result.files)
+  if (result.code === 0) {
+    // リンク出力（-o 指定、無ければa.out）に実行ビットを付ける。
+    // ./a.out の直接実行は実行権限を判定するため、生成側で+xが要る。
+    // -c（オブジェクト生成）や -shared（.so）の出力は対象外
+    const isCompileOnly = ctx.args.some(
+      (a) => a === '-c' || a === '-shared' || a === '-E' || a === '-S'
+    )
+    if (!isCompileOnly) {
+      const outIndex = ctx.args.findIndex(
+        (a) => a === '-o' || a.startsWith('-o')
+      )
+      const outName =
+        outIndex >= 0
+          ? ctx.args[outIndex] === '-o'
+            ? ctx.args[outIndex + 1]
+            : ctx.args[outIndex].slice(2)
+          : 'a.out'
+      if (outName != null && outName !== '') {
+        const outPath = outName.startsWith('/')
+          ? outName
+          : `${ctx.cwd}/${outName.replace(/^\.\//, '')}`
+        await zenfsPromises.chmod(outPath, 0o755).catch(() => {})
+      }
+    }
+  }
   return result.code
 }
 
