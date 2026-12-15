@@ -36,9 +36,12 @@ export async function collectWorkspaceFiles(
       if (!matched) continue
       if (++count > SYNC_MAX_FILES) return { files, roots }
       try {
+        // 巨大ファイルは読む前にstatで弾く（リンク切れもここで飛ばす）
+        const stat = await zenfsPromises.stat(entry.path).catch(() => null)
+        if (stat == null || !stat.isFile()) continue
+        if (total + stat.size > MAX_TOTAL_BYTES) continue
         const data = await zenfsPromises.readFile(entry.path)
         total += data.length
-        if (total > MAX_TOTAL_BYTES) return { files, roots }
         files[entry.path] = decoder.decode(data)
       } catch {
         // 読めないファイルは飛ばす

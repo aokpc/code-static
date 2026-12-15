@@ -292,8 +292,19 @@ async function scanWorkspace(): Promise<
   for await (const entry of walkZenfs(SHARE_ROOT, SKIP_DIRS)) {
     if (out.length >= SYNC_MAX_FILES) break
     if (!entry.file) continue
-    const data = new Uint8Array(await zenfsPromises.readFile(entry.path))
-    out.push({ rel: entry.rel, data })
+    try {
+      // 上限超えは読まずに除外対象として数える（dataは空で印を付ける）
+      const stat = await zenfsPromises.stat(entry.path).catch(() => null)
+      if (stat == null) continue
+      if (stat.size > MAX_TEXT_BYTES) {
+        out.push({ rel: entry.rel, data: new Uint8Array(MAX_TEXT_BYTES + 1) })
+        continue
+      }
+      const data = new Uint8Array(await zenfsPromises.readFile(entry.path))
+      out.push({ rel: entry.rel, data })
+    } catch {
+      // 走査中に消えた・読めないファイル1つで全体を失敗させない
+    }
   }
   return out
 }

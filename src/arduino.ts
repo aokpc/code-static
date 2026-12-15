@@ -737,10 +737,14 @@ async function readSketchWithLocalFiles(
       if (!entry.isFile()) continue
       if (!/\.(h|hpp|hh|cpp|c|ino)$/.test(entry.name)) continue
       if (`${dir}/${entry.name}` === path) continue
-      localFiles[entry.name] = await zenfsPromises.readFile(
-        `${dir}/${entry.name}`,
-        'utf8'
-      )
+      try {
+        localFiles[entry.name] = await zenfsPromises.readFile(
+          `${dir}/${entry.name}`,
+          'utf8'
+        )
+      } catch {
+        // 読めないファイル1つで他のローカルファイルを失わない
+      }
     }
   } catch {
     // 同フォルダが読めなくてもスケッチ単体で続行
