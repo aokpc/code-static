@@ -1448,14 +1448,20 @@ function formatPrintf(format: string, args: string[]): string {
     )
   let out = ''
   let argIndex = 0
+  // 引数を消費する書式（%s / %d）が無い書式で引数が余ると、従来は
+  // argIndexが進まず無限ループになった。消費が無い回で打ち切る。
+  // 出力も上限で切る（巨大な繰り返しで固まらないため）
+  const MAX_PRINTF_CHARS = 1024 * 1024
   do {
+    const before = argIndex
     out += unescape(format).replace(/%([sd%])/g, (_m, spec: string) => {
       if (spec === '%') return '%'
       const arg = args[argIndex++] ?? ''
       return spec === 'd' ? String(Number.parseInt(arg, 10) || 0) : arg
     })
-  } while (argIndex < args.length)
-  return out
+    if (argIndex === before) break
+  } while (argIndex < args.length && out.length <= MAX_PRINTF_CHARS)
+  return out.slice(0, MAX_PRINTF_CHARS)
 }
 
 function errorMessage(e: unknown): string {

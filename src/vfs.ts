@@ -414,16 +414,94 @@ export async function movePath(from: string, to: string): Promise<void> {
   }
 }
 
-export async function copyPath(from: string, to: string): Promise<void> {
-  const st = await pfs.stat(from)
-  if (st.isDirectory()) {
-    await pfs.mkdir(to, { recursive: true })
-    for (const name of await pfs.readdir(from)) {
-      await copyPath(`${from}/${name}`, `${to}/${name}`)
-    }
-  } else {
-    await pfs.writeFile(to, await pfs.readFile(from))
+/** 絶対パスの字句正規化（. / .. を解決。ルートより上へは出ない）。 */
+function normalizeAbsolute(path: string): string {
+  const parts: string[] = []
+  for (const part of path.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') parts.pop()
+    else parts.push(part)
   }
+  return '/' + parts.join('/')
+}
+
+/**
+ * シンボリックリンクを解決した実パス（存在しない末尾は字句のまま）。
+ * cp -r の自己包含・循環リンク判定用。リンク解決は上限回数で打ち切る。
+ */
+async function canonicalPath(path: string): Promise<string> {
+  let current = normalizeAbsolute(path)
+  for (let hops = 0; hops < 40; hops++) {
+    const parts = current.split('/').filter(Boolean)
+    let resolved = ''
+    let restarted = false
+    for (let i = 0; i < parts.length; i++) {
+      const candidate = `${resolved}/${parts[i]}`
+      const lst = await pfs.lstat(candidate).catch(() => null)
+      if (lst?.isSymbolicLink()) {
+        const target = (await pfs.readlink(candidate).catch(
+          () => null
+        )) as unknown as string | null
+        if (target == null) return current
+        const base = target.startsWith('/')
+          ? target
+          : `${resolved}/${target}`
+        const rest = parts.slice(i + 1).join('/')
+        current = normalizeAbsolute(rest ? `${base}/${rest}` : base)
+        restarted = true
+        break
+      }
+      resolved = candidate
+    }
+    if (!restarted) return current
+  }
+  return current
+}
+
+const MAX_COPY_FILES = 20000
+const MAX_COPY_DEPTH = 64
+
+export async function copyPath(from: string, to: string): Promise<void> {
+  const state = { files: 0 }
+  const copyInner = async (
+    src: string,
+    dst: string,
+    depth: number,
+    ancestors: ReadonlySet<string>
+  ): Promise<void> => {
+    if (depth > MAX_COPY_DEPTH) {
+      throw new Error(`cp: ディレクトリが深すぎます（上限${MAX_COPY_DEPTH}）: ${src}`)
+    }
+    const st = await pfs.stat(src)
+    if (!st.isDirectory()) {
+      if (++state.files > MAX_COPY_FILES) {
+        throw new Error(`cp: ファイル数が上限（${MAX_COPY_FILES}）を超えています`)
+      }
+      await pfs.mkdir(parentOf(dst), { recursive: true })
+      await pfs.writeFile(dst, await pfs.readFile(src))
+      return
+    }
+    // 自己包含（cp -r dir dir/sub 等）は、コピー先を作った瞬間に
+    // コピー元配下へ現れて無限再帰になるため、実パスで判定して拒否する
+    const [srcReal, dstReal] = await Promise.all([
+      canonicalPath(src),
+      canonicalPath(dst)
+    ])
+    if (dstReal === srcReal || dstReal.startsWith(`${srcReal}/`)) {
+      throw new Error(`cp: '${src}' を自分自身（${dst}）へコピーできません`)
+    }
+    // シンボリックリンクで祖先へ戻る循環も拒否する
+    if (ancestors.has(srcReal)) {
+      throw new Error(`cp: 循環するシンボリックリンクです: ${src}`)
+    }
+    const nextAncestors = new Set(ancestors)
+    nextAncestors.add(srcReal)
+    await pfs.mkdir(dst, { recursive: true })
+    for (const name of await pfs.readdir(src)) {
+      await copyInner(`${src}/${name}`, `${dst}/${name}`, depth + 1, nextAncestors)
+    }
+  }
+  await copyInner(from, to, 0, new Set())
 }
 
 // --- 初期化 ---
