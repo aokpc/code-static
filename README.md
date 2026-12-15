@@ -219,10 +219,28 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   シリアルプロッタはArduino IDE仕様（空白/タブ/カンマ区切りの複数系列、
   `ラベル:値` のラベル付き系列、凡例・自動スケール・スクロール表示、
   500点上限）で、モニタとポートを共有して同時表示できる。
+  「エミュレーターで実行」（Arduinoビュー／コマンド
+  「Arduino: エミュレーターで実行」／シェル `arduino emulate`）は、
+  コンパイル済み.hexとスケッチ同フォルダの回路データ
+  `circuit.txt`（CircuitJS1回路テキスト、無ければ既定回路
+  pin13→LED）を、別オリジン配信の回路エミュレーター
+  avr-circuit-emu（CircuitJS1 + avr8js、GPL-2.0はそちらに閉じる）
+  のiframeへpostMessageで送って実行する。URLは設定
+  `browser-ide.arduino.emulatorUrl`（既定
+  `https://circuit.staticode.f5.si/`、ローカル検証では
+  `http://localhost:8080/` 等へ差し替え）。パネルから実行／停止／
+  リセット／再コンパイル投入ができ、シリアル出力は既存の
+  シリアルモニタ／プロッタへ中継される（物理ポート未接続時は
+  モニタからの入力もエミュレーターへ送る）。Safari
+  （COEP require-corp）でも埋め込めるよう、エミュレーター配信は
+  プレビューホストと同じ前段WorkerでCORP/COEPヘッダを付ける構成
+  （手順はavr-circuit-emuのREADME。DNS/Workerデプロイは未実施）。
   コマンド「Arduino: 新規スケッチ」「新規example」「スケッチをコンパイル」
-  「ボードへ書き込み」「シリアルモニタ」「シリアルプロッタ」と、シェルの
+  「ボードへ書き込み」「エミュレーターで実行」「シリアルモニタ」
+  「シリアルプロッタ」と、シェルの
   `arduino compile [sketch.ino] [-o out.hex]` /
   `arduino upload [sketch.ino|file.hex] [--board uno|nano|nano-old]` /
+  `arduino emulate [sketch.ino]` /
   `arduino monitor [baud]` / `arduino new [名前]` に対応。
   コンパイル・書き込みの対象は、アクティブな.ino → 開いているタブの.ino →
   ワークスペース内の.inoの順で推測し、複数候補がある場合だけ選択させる

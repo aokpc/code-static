@@ -77,6 +77,7 @@ import {
   EMPTY_SKETCH,
   arduinoCommandHandler,
   arduinoCompileCommand,
+  arduinoEmulateCommand,
   compileSketch,
   arduinoMonitorCommand,
   arduinoNewExampleCommand,
@@ -87,6 +88,7 @@ import {
   registerArduinoView,
   preprocessSketch,
   stk500Upload,
+  stopEmulator,
   stopSerialMonitor
 } from '../arduino/arduino'
 import { clearCacheAndReloadCommand } from './cache'
@@ -1173,6 +1175,10 @@ const arduinoExtension: BuiltinExtension = {
           title: t('cmd.arduinoUpload')
         },
         {
+          command: 'browser-ide.arduino.emulate',
+          title: t('cmd.arduinoEmulate')
+        },
+        {
           command: 'browser-ide.arduino.monitor',
           title: t('cmd.arduinoMonitor')
         },
@@ -1243,6 +1249,12 @@ const arduinoExtension: BuiltinExtension = {
             default: 'uno',
             description:
               t('config.arduinoBoard')
+          },
+          'browser-ide.arduino.emulatorUrl': {
+            type: 'string',
+            default: 'https://circuit.staticode.f5.si/',
+            description:
+              t('config.arduinoEmulatorUrl')
           }
         }
       }
@@ -1254,6 +1266,9 @@ const arduinoExtension: BuiltinExtension = {
     ),
     api.commands.registerCommand('browser-ide.arduino.upload', () =>
       arduinoUploadCommand()
+    ),
+    api.commands.registerCommand('browser-ide.arduino.emulate', () =>
+      arduinoEmulateCommand()
     ),
     api.commands.registerCommand('browser-ide.arduino.monitor', () =>
       arduinoMonitorCommand()
@@ -1272,12 +1287,14 @@ const arduinoExtension: BuiltinExtension = {
       names: ['arduino'],
       helpLines: [
         t('help.arduinoCompile'),
-        t('help.arduinoUpload')
+        t('help.arduinoUpload'),
+        t('help.arduinoEmulate')
       ],
       handler: arduinoCommandHandler
     }),
     {
       dispose: () => {
+        stopEmulator()
         void stopSerialMonitor()
       }
     }

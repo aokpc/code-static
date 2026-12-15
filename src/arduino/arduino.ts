@@ -29,6 +29,7 @@ import {
   serialMonitorHtml,
   serialPlotterHtml
 } from './arduino-serial-ui'
+import { emulatorPanelHtml } from './arduino-emulator-ui'
 import type { ExternalContext } from '../shell/shell'
 import { writeBytes, zenfsPromises } from '../core/vfs'
 import arduinoWorkerUrl from '../workers/arduino.worker?worker&url'
@@ -912,10 +913,14 @@ export async function stopSerialMonitor(): Promise<void> {
 }
 
 async function sendSerialText(text: string): Promise<void> {
-  if (serialSession == null) {
-    throw new Error(t('arduino.portNotConnected'))
+  if (serialSession != null) {
+    await serialSession.transport.write(new TextEncoder().encode(text))
+    return
   }
-  await serialSession.transport.write(new TextEncoder().encode(text))
+  // 物理ポートが無い場合はエミュレーターへ送る（モニタ／プロッタ／
+  // シェルの入力をそのままスケッチのSerial入力にできる）
+  if (sendEmulatorSerial(text)) return
+  throw new Error(t('arduino.portNotConnected'))
 }
 
 /** シェル版モニタ: 共有セッションへ相乗りし、行入力を送信する。 */
@@ -925,11 +930,14 @@ async function startSerialMonitor(
   sendLine: () => Promise<string | null>
 ): Promise<void> {
   const wasConnected = serialSession != null
-  await connectSerial(baudRate)
+  const viaEmulator = serialSession == null && emulatorReady()
+  if (!viaEmulator) await connectSerial(baudRate)
   serialListeners.add(onData)
   try {
     onData(
-      t('arduino.monitorStart', { baud: serialSession?.baudRate ?? '' })
+      viaEmulator
+        ? t('arduino.emulator.monitorStart')
+        : t('arduino.monitorStart', { baud: serialSession?.baudRate ?? '' })
     )
     for (;;) {
       const line = await sendLine()
@@ -938,8 +946,9 @@ async function startSerialMonitor(
     }
   } finally {
     serialListeners.delete(onData)
-    // 自分で接続した場合だけ切断する（パネル側の接続は残す）
-    if (!wasConnected) await disconnectSerial()
+    // 自分で接続した場合だけ切断する（パネル側の接続は残す。
+    // エミュレーター経由の場合もエミュレーターは止めない）
+    if (!wasConnected && !viaEmulator) await disconnectSerial()
     onData(t('arduino.monitorEnd'))
   }
 }
@@ -950,16 +959,19 @@ let monitorPanel: vscode.WebviewPanel | null = null
 let plotterPanel: vscode.WebviewPanel | null = null
 
 function postSerialStatus(panel: vscode.WebviewPanel): void {
+  const viaEmulator = serialSession == null && emulatorReady()
   void panel.webview.postMessage({
     type: 'status',
-    connected: serialSession != null,
+    connected: serialSession != null || viaEmulator,
     baud: serialSession?.baudRate,
     text:
       serialSession != null
         ? t('arduino.connectedBaud', { baud: serialSession.baudRate })
-        : webSerialSupported()
-          ? t('arduino.notConnected')
-          : t('arduino.webSerialUnsupportedShort')
+        : viaEmulator
+          ? t('arduino.emulator.serialConnected')
+          : webSerialSupported()
+            ? t('arduino.notConnected')
+            : t('arduino.webSerialUnsupportedShort')
   })
 }
 
@@ -1004,9 +1016,15 @@ function wireSerialPanel(
         if (message.type === 'ready') {
           postSerialStatus(panel)
         } else if (message.type === 'connect') {
-          await connectSerial(message.baud ?? 9600)
+          // エミュレーター実行中は物理ポートへ接続し直さない
+          // （出力中継は既に流れている。物理接続はエミュレーターを
+          // 閉じてから）
+          if (!emulatorReady()) await connectSerial(message.baud ?? 9600)
+          postSerialStatus(panel)
         } else if (message.type === 'disconnect') {
-          await disconnectSerial()
+          if (serialSession != null) await disconnectSerial()
+          else emulatorControl('stop')
+          postSerialStatus(panel)
         } else if (message.type === 'send' && message.text != null) {
           await sendSerialText(message.text)
         } else if (message.type === 'openPlotter') {
@@ -1054,6 +1072,319 @@ export function arduinoPlotterCommand(): void {
   plotterPanel = panel
   panel.webview.html = serialPlotterHtml(webSerialSupported())
   wireSerialPanel(panel, 'plotter')
+}
+
+// ---- エミュレーター（avr-circuit-emu連携） ----
+//
+// 別オリジンで配信される avr-circuit-emu（CircuitJS1 + avr8js、
+// GPL-2.0）をWebviewパネルのiframeへ埋め込み、postMessage
+// プロトコル v1 でコンパイル済み.hexと回路データを送って実行する。
+// GPLコードはエミュレーター側に閉じ、IDE側はプロトコル越しに
+// 指示するだけ（リンクしない）。
+//
+// - URLは設定 browser-ide.arduino.emulatorUrl
+//   （既定 https://circuit.staticode.f5.si/。ローカル検証では
+//   http://localhost:8080/ 等へ差し替える）
+// - 回路データはスケッチ同フォルダの circuit.txt（CircuitJS1回路
+//   テキスト）。無ければエミュレーター既定回路（pin13→LED）
+// - シリアル出力は共有シリアルリスナへ流し、既存のシリアル
+//   モニタ／プロッタ／シェルモニタでそのまま表示する。入力は
+//   物理ポート未接続時にモニタ等からエミュレーターへ送る
+
+const DEFAULT_EMULATOR_URL = 'https://circuit.staticode.f5.si/'
+
+interface EmulatorLoad {
+  hex: string
+  circuit?: string
+  diagram?: unknown
+}
+
+interface EmulatorSession {
+  panel: vscode.WebviewPanel
+  url: string
+  origin: string
+  /** エミュレーターからreadyを受けたか */
+  ready: boolean
+  running: boolean
+  sketchPath: string | null
+  /** ready前に投入が要求された.hex／回路（readyで送る） */
+  pendingLoad: EmulatorLoad | null
+  decoder: TextDecoder
+}
+
+let emulatorSession: EmulatorSession | null = null
+const emulatorStateListeners = new Set<() => void>()
+
+function notifyEmulatorState(): void {
+  for (const listener of emulatorStateListeners) listener()
+  // シリアルモニタ／プロッタのステータス表示も追従させる
+  notifySerialStatus()
+}
+
+function emulatorReady(): boolean {
+  return emulatorSession?.ready === true
+}
+
+function emulatorUrlSetting(): { url: string; origin: string } {
+  const value = vscode.workspace
+    .getConfiguration('browser-ide.arduino')
+    .get<string>('emulatorUrl', DEFAULT_EMULATOR_URL)
+    .trim()
+  let parsed: URL
+  try {
+    parsed = new URL(value || DEFAULT_EMULATOR_URL)
+  } catch {
+    throw new Error(t('arduino.emulator.urlInvalid', { value }))
+  }
+  // スキーム検証: javascript:/data: 等をiframe srcへ渡さない。
+  // https（localhostのみhttp可）以外は設定エラーにする
+  const isLocalhost = ['localhost', '127.0.0.1', '[::1]'].includes(
+    parsed.hostname
+  )
+  if (
+    parsed.protocol !== 'https:' &&
+    !(parsed.protocol === 'http:' && isLocalhost)
+  ) {
+    throw new Error(t('arduino.emulator.urlHttps', { value }))
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(t('arduino.emulator.urlCredentials'))
+  }
+  const url = parsed.href.endsWith('/') ? parsed.href : `${parsed.href}/`
+  return { url, origin: parsed.origin }
+}
+
+function postEmulatorCommand(
+  command: string,
+  extra: Record<string, unknown> = {}
+): void {
+  if (emulatorSession == null) return
+  void emulatorSession.panel.webview.postMessage({
+    type: 'emuCommand',
+    command,
+    ...extra
+  })
+}
+
+function postEmulatorStatus(): void {
+  if (emulatorSession == null) return
+  const session = emulatorSession
+  void session.panel.webview.postMessage({
+    type: 'status',
+    running: session.running,
+    text: !session.ready
+      ? t('arduino.emulator.waiting')
+      : session.running
+        ? t('arduino.emulator.running')
+        : t('arduino.emulator.stopped')
+  })
+}
+
+/** ready済みなら.hex／回路を送る。未readyなら保留してreadyで送る。 */
+function loadIntoEmulator(load: EmulatorLoad): void {
+  if (emulatorSession == null) return
+  if (!emulatorSession.ready) {
+    emulatorSession.pendingLoad = load
+    return
+  }
+  sendEmulatorLoad(load)
+}
+
+function sendEmulatorLoad(load: EmulatorLoad): void {
+  // 部品図（diagram.json）があれば優先し、無ければ回路テキスト。
+  // どちらも無ければエミュレーター側の既定回路のまま.hexだけ投入する
+  if (load.diagram != null) {
+    postEmulatorCommand('loadDiagram', { diagram: load.diagram })
+  } else if (load.circuit != null) {
+    postEmulatorCommand('loadCircuit', { circuit: load.circuit })
+  }
+  postEmulatorCommand('loadHex', { hex: load.hex, run: true })
+}
+
+function emulatorControl(action: 'run' | 'stop' | 'reset'): void {
+  postEmulatorCommand(action)
+}
+
+/** モニタ等からのシリアル入力をエミュレーターへ。送れたらtrue。 */
+function sendEmulatorSerial(text: string): boolean {
+  if (!emulatorReady()) return false
+  postEmulatorCommand('serialInput', { data: text })
+  return true
+}
+
+interface EmulatorPanelMessage {
+  type?: string
+  action?: string
+  event?: string
+  state?: { loaded?: boolean; running?: boolean }
+  data?: number[]
+  message?: string
+  warnings?: string[]
+}
+
+function onEmulatorEvent(message: EmulatorPanelMessage): void {
+  const session = emulatorSession
+  if (session == null) return
+  if (message.event === 'ready') {
+    session.ready = true
+    if (message.state?.running != null) {
+      session.running = message.state.running
+    }
+    const pending = session.pendingLoad
+    session.pendingLoad = null
+    if (pending != null) sendEmulatorLoad(pending)
+    postEmulatorStatus()
+    notifyEmulatorState()
+  } else if (message.event === 'state') {
+    const running = message.state?.running === true
+    if (running !== session.running) {
+      session.running = running
+      notifyEmulatorState()
+    }
+    postEmulatorStatus()
+  } else if (message.event === 'serialOutput') {
+    // 既存モニタ／プロッタ／シェルモニタへそのまま中継する
+    const bytes = new Uint8Array(message.data ?? [])
+    const text = session.decoder.decode(bytes, { stream: true })
+    if (text !== '') {
+      for (const listener of serialListeners) listener(text)
+    }
+  } else if (message.event === 'error') {
+    void vscode.window.showErrorMessage(
+      t('arduino.emulator.error', { message: message.message ?? '' })
+    )
+  }
+  if (message.warnings != null && message.warnings.length > 0) {
+    void vscode.window.showWarningMessage(
+      t('arduino.emulator.diagramWarnings', {
+        warnings: message.warnings.join(' / ')
+      })
+    )
+  }
+}
+
+function openEmulatorPanel(url: string, origin: string): EmulatorSession {
+  if (emulatorSession != null && emulatorSession.url === url) {
+    emulatorSession.panel.reveal()
+    return emulatorSession
+  }
+  // URLが変わった場合はパネルを作り直す（古いiframeを残さない）
+  emulatorSession?.panel.dispose()
+  const panel = vscode.window.createWebviewPanel(
+    'browser-ide.arduinoEmulator',
+    t('arduino.emulator.title'),
+    vscode.ViewColumn.Beside,
+    { enableScripts: true, retainContextWhenHidden: true }
+  )
+  const session: EmulatorSession = {
+    panel,
+    url,
+    origin,
+    ready: false,
+    running: false,
+    sketchPath: null,
+    pendingLoad: null,
+    decoder: new TextDecoder()
+  }
+  emulatorSession = session
+  panel.webview.html = emulatorPanelHtml(url, origin)
+  panel.onDidDispose(() => {
+    if (emulatorSession === session) {
+      emulatorSession = null
+      notifyEmulatorState()
+    }
+  })
+  panel.webview.onDidReceiveMessage((message: EmulatorPanelMessage) => {
+    if (message.type === 'emuEvent') {
+      onEmulatorEvent(message)
+    } else if (message.type === 'control') {
+      if (
+        message.action === 'run' ||
+        message.action === 'stop' ||
+        message.action === 'reset'
+      ) {
+        emulatorControl(message.action)
+      } else if (message.action === 'reload') {
+        // 同じスケッチを再コンパイルして投入し直す
+        void arduinoEmulateCommand(session.sketchPath ?? undefined).catch(
+          (error: unknown) => {
+            void vscode.window.showErrorMessage(
+              error instanceof Error ? error.message : String(error)
+            )
+          }
+        )
+      } else if (message.action === 'openMonitor') {
+        arduinoMonitorCommand()
+      } else if (message.action === 'openPlotter') {
+        arduinoPlotterCommand()
+      }
+    }
+  })
+  postEmulatorStatus()
+  notifyEmulatorState()
+  return session
+}
+
+/** 拡張無効化時の後片付け。 */
+export function stopEmulator(): void {
+  emulatorSession?.panel.dispose()
+  emulatorSession = null
+}
+
+/**
+ * スケッチ同フォルダの回路データ（circuit.txt、CircuitJS1回路
+ * テキスト）を読む。無ければ空（エミュレーター既定回路）。
+ */
+async function readSketchCircuit(
+  sketchPath: string,
+  log: (message: string) => void
+): Promise<{ circuit?: string; diagram?: unknown }> {
+  const dir = sketchPath.split('/').slice(0, -1).join('/') || '/'
+  const circuitPath = `${dir}/circuit.txt`
+  try {
+    const circuit = await zenfsPromises.readFile(circuitPath, 'utf8')
+    log(t('arduino.emulator.circuitLoaded', { path: circuitPath }))
+    return { circuit }
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * 「エミュレーターで実行」: スケッチをコンパイルし、.hexと回路
+ * データをavr-circuit-emuパネルへ送って実行開始する。
+ */
+export async function arduinoEmulateCommand(
+  sketchPath?: string,
+  log?: (message: string) => void
+): Promise<void> {
+  const path = sketchPath ?? (await pickSketchPath())
+  if (!path) return
+  const channel = vscode.window.createOutputChannel('Arduino')
+  const writeLog = log ?? ((m: string) => channel.appendLine(m))
+  if (log == null) channel.show(true)
+  try {
+    const { url, origin } = emulatorUrlSetting()
+    await saveSketchDocument(path)
+    const { result } = await compileWithProgress(path, writeLog)
+    const { circuit, diagram } = await readSketchCircuit(path, writeLog)
+    const session = openEmulatorPanel(url, origin)
+    session.sketchPath = path
+    loadIntoEmulator({ hex: result.hex, circuit, diagram })
+    writeLog(t('arduino.emulator.started', { url }))
+    if (log == null) {
+      void vscode.window.showInformationMessage(
+        t('arduino.emulator.startedMsg')
+      )
+    }
+  } catch (error) {
+    writeLog(error instanceof Error ? error.message : String(error))
+    if (log == null) {
+      void vscode.window.showErrorMessage(t('arduino.emulator.failed'))
+    } else {
+      throw error
+    }
+  }
 }
 
 // ---- VSCodeコマンド ----
@@ -1394,6 +1725,17 @@ export async function arduinoCommandHandler(
       await uploadHex(hex, board, log)
       return 0
     }
+    if (sub === 'emulate') {
+      let file = rest.find((a) => !a.startsWith('-'))
+      if (!file) {
+        const inferred = await inferShellSketch(ctx)
+        if (inferred == null) return 1
+        file = inferred
+      }
+      log(t('arduino.emulator.shellStart'))
+      await arduinoEmulateCommand(resolvePath(ctx.cwd, file), log)
+      return 0
+    }
     if (sub === 'monitor') {
       const baud = Number(rest[0] ?? 9600)
       if (!Number.isFinite(baud) || baud <= 0) {
@@ -1618,6 +1960,14 @@ class ArduinoViewProvider
         command: 'browser-ide.arduino.compile'
       },
       {
+        label: t('arduino.view.emulate'),
+        description: emulatorReady()
+          ? t('arduino.view.emulateRunning')
+          : t('arduino.view.emulateDesc'),
+        icon: 'play-circle',
+        command: 'browser-ide.arduino.emulate'
+      },
+      {
         label: t('arduino.view.upload'),
         description: supported ? undefined : t('arduino.view.webSerialRequired'),
         icon: 'cloud-upload',
@@ -1762,6 +2112,8 @@ export function registerArduinoView(
   api: typeof vscode
 ): vscode.Disposable[] {
   const provider = new ArduinoViewProvider()
+  const onEmulatorState = (): void => provider.refresh()
+  emulatorStateListeners.add(onEmulatorState)
   const disposables: vscode.Disposable[] = [
     api.window.registerTreeDataProvider('browser-ide.arduinoView', provider),
     api.commands.registerCommand('browser-ide.arduino.selectBoard', () =>
@@ -1778,7 +2130,12 @@ export function registerArduinoView(
       if (event.affectsConfiguration('browser-ide.arduino')) {
         provider.refresh()
       }
-    })
+    }),
+    {
+      dispose: () => {
+        emulatorStateListeners.delete(onEmulatorState)
+      }
+    }
   ]
   const serial = serialApi()
   if (serial?.addEventListener) {

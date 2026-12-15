@@ -31,6 +31,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現する。
 - Safariで新SWが効かない問題【2026-12-14】
 - SafariでSandbox access violationが量産される問題【2026-12-14】
 - Arduino example / シリアルモニタ・プロッタ【2026-12-14】
+- Arduinoエミュレーター連携（avr-circuit-emu）【2026-12-15】
 - Node.js実行: BrowserPod削除と独自実装の検討【2026-12-15】
 - セキュリティ監査修正（2026-12-15）
 - SW・性能・保守監査修正（2026-12-15）
@@ -1650,3 +1651,50 @@ Safari require-corp埋め込みが現行Worker方式と
 - PagesのプレビューURL（`<hash>.<project>.pages.dev`）が
 生成されるため、プレビューデプロイURLの扱い
 （allowedParentsに含めない＝同期不可、でよいか）。
+
+## Arduinoエミュレーター連携（avr-circuit-emu）
+
+- 構成: 回路シミュレーションは別リポジトリ avr-circuit-emu
+（aokpc/avr-circuit-emu、CircuitJS1 GPL-2.0 + avr8js MIT）に閉じ、
+IDE側はiframe + postMessageプロトコルv1で指示するだけにする
+（GPLコードをIDEへリンクしない）。コマンド
+`browser-ide.arduino.emulate`「エミュレーターで実行」
+（Arduinoビュー項目、シェル `arduino emulate [sketch.ino]` も同じ）。
+- 投入物: コンパイル済み.hex（loadHex、run付き）と、スケッチ
+同フォルダの `circuit.txt`（CircuitJS1回路テキスト、loadCircuit）。
+無ければエミュレーター既定回路（pin13→220Ω→LED）。
+ready前に投入が要求された場合は保留してreadyで送る。
+- パネル（src/arduino/arduino-emulator-ui.ts）: Webview内に
+エミュレーターiframe＋実行/停止/リセット/再コンパイル投入/
+モニタ/プロッタ導線。Webview文書のオリジンはIDEと同一
+（webviewIframeAlternateDomainsがIDEオリジンを指す）ため、
+エミュレーター側allowedParents（https://staticode.f5.si）判定を
+通る。中継スクリプトはオリジンと送信元windowの両方を検証する。
+- URL設定 `browser-ide.arduino.emulatorUrl`
+（既定 `https://circuit.staticode.f5.si/`）。https必須
+（localhostのみhttp可）、認証情報付きURLは拒否。
+ローカル検証はエミュレーター側 `npm run serve`（localhost許可
+config＋本番相当ヘッダを返す）へ向ける。
+- シリアル中継: エミュレーターのserialOutputを共有シリアル
+リスナへ流し、既存モニタ／プロッタ／シェルモニタで表示する。
+入力は物理ポート優先、未接続時はエミュレーターへ送る。
+モニタ／プロッタのステータスはエミュレーター接続中を表示し、
+切断ボタンはエミュレーター停止になる。シェル
+`arduino monitor` もエミュレーター実行中はWebSerial無しで使える。
+- Safari（COEP require-corp）対策: Chromium系はcredentialless
+属性、Safariはエミュレーター配信側のCORP: cross-origin /
+COEP: require-corpヘッダで読み込む（preview-hostと同じ前段
+Cloudflare Worker方式。worker.js/wrangler.toml/CNAMEは
+avr-circuit-emu側に用意し、DNS・Workerデプロイ・Pages
+カスタムドメイン確認はアカウント側操作として手順書に明記、
+未実施）。エミュレーター本番configはlocalhostを許可しない。
+- 検証: エミュレーター単体（require-corp親ページから
+iframe+postMessage往復: ready、Blinkシリアル中継、pin13
+high/low点滅、回路差し替え、stop/reset/run、exportCircuit）と、
+実パネルHTMLを使った中継シミュレーション（親COEP
+require-corp → Webview同一オリジン → emu別オリジン、
+credentialless、停止ボタンcontrol中継）＋Workerハンドラ単体
+（ヘッダ/404/304/中継Location書き戻し）をヘッドレスChromeで
+確認。IDEビルド・i18n検査（798キー）・型検査（自担当範囲）通過。
+未検証: 実ワークベンチ上でのコマンド実行（コンパイル→投入の
+通し）、Safari実機、本番ドメイン配信（アカウント側操作待ち）。
