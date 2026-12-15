@@ -3,6 +3,7 @@
 // 資産はjsDelivr CDNから遅延ロードし、SWツールチェーンキャッシュ対象。
 
 export { ARDUINO_CDN_BASE } from './toolchain'
+import { asStringArray, isRecord } from './validate'
 import { ARDUINO_CDN_BASE } from './toolchain'
 
 export interface ArduinoManifest {
@@ -17,7 +18,19 @@ export function fetchArduinoManifest(): Promise<ArduinoManifest> {
   manifestPromise ??= fetch(new URL('assets/manifest.json', ARDUINO_CDN_BASE))
     .then(async (res) => {
       if (!res.ok) throw new Error(`manifest取得失敗: HTTP ${res.status}`)
-      return (await res.json()) as ArduinoManifest
+      const raw: unknown = await res.json()
+      if (!isRecord(raw)) throw new Error('Arduino manifestの形式が不正です')
+      const objectGroups: Record<string, string[]> = {}
+      if (isRecord(raw.objectGroups)) {
+        for (const [name, files] of Object.entries(raw.objectGroups)) {
+          objectGroups[name] = asStringArray(files)
+        }
+      }
+      return {
+        headerFiles: asStringArray(raw.headerFiles),
+        objectGroups,
+        libs: asStringArray(raw.libs)
+      }
     })
     .catch((error) => {
       manifestPromise = null

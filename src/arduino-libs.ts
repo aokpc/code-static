@@ -5,6 +5,7 @@
 // 遅延取得し、Cache Storageに24時間キャッシュする。インストール先は
 // ZenFS永続領域 /home/user/.local/arduino/libraries/<名前>。
 // 依存ライブラリ（dependencies）も解決して入れる。
+import { isRecord, parseJsonRecord } from './validate'
 import { decompressCapped, fetchBytesCapped, sha256Hex } from './integrity'
 import { extractZip } from './vsix'
 import { deletePath, writeBytes, zenfsPromises } from './vfs'
@@ -129,11 +130,21 @@ export function loadLibraryIndex(): Promise<LibraryIndexEntry[]> {
     const bytes = await fetchIndexBytes()
     const jsonBytes =
       bytes[0] === 0x1f && bytes[1] === 0x8b ? await gunzip(bytes) : bytes
-    const parsed = JSON.parse(new TextDecoder().decode(jsonBytes)) as {
-      libraries?: LibraryIndexEntry[]
-    }
+    const parsed = parseJsonRecord(new TextDecoder().decode(jsonBytes))
+    const rawLibraries = Array.isArray(parsed?.libraries)
+      ? parsed.libraries
+      : []
     const latest = new Map<string, LibraryIndexEntry>()
-    for (const entry of parsed.libraries ?? []) {
+    for (const rawEntry of rawLibraries) {
+      if (!isRecord(rawEntry)) continue
+      const entry = rawEntry as unknown as LibraryIndexEntry
+      if (
+        typeof entry.name !== 'string' ||
+        typeof entry.version !== 'string' ||
+        typeof entry.url !== 'string'
+      ) {
+        continue
+      }
       const existing = latest.get(entry.name)
       if (!existing || compareVersions(entry.version, existing.version) > 0) {
         latest.set(entry.name, entry)
@@ -183,9 +194,20 @@ function architecturesOk(entry: LibraryIndexEntry): boolean {
 
 async function readRegistry(): Promise<Registry> {
   try {
-    return JSON.parse(
-      await zenfsPromises.readFile(REGISTRY_PATH, 'utf8')
-    ) as Registry
+    const parsed =
+      parseJsonRecord(await zenfsPromises.readFile(REGISTRY_PATH, 'utf8')) ??
+      {}
+    const registry: Registry = {}
+    for (const [name, entry] of Object.entries(parsed)) {
+      if (
+        isRecord(entry) &&
+        typeof entry.name === 'string' &&
+        typeof entry.dir === 'string'
+      ) {
+        registry[name] = entry as unknown as InstalledLibrary
+      }
+    }
+    return registry
   } catch {
     return {}
   }

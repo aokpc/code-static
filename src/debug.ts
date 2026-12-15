@@ -9,6 +9,7 @@
 // あわせて、gallery（Open VSX）経由で入れた拡張の記録を自前の
 // IndexedDBへバックアップし、起動時に標準記録（extensions.json）から
 // 消えていたら再登録する。VSIX経由はvsix.ts側に同等の仕組みがある。
+import { isRecord } from './validate'
 import * as vscode from 'vscode'
 import { getClangdDiagnostics, getLspStates } from './lsp'
 import { sharedMemoryProbe } from './stdin-channel'
@@ -130,15 +131,16 @@ export async function readExtensionRecords(): Promise<ExtensionRecord[]> {
   const { keys, values } = await idbGetAll('vscode-web-db', 'vscode-userdata-store')
   const index = keys.findIndex((key) => String(key).endsWith('/extensions.json'))
   if (index < 0) return []
-  const parsed = JSON.parse(decodeStoredValue(values[index])) as Array<{
-    identifier?: { id?: string }
-    version?: string
-    location?: { scheme?: string; authority?: string; path?: string }
-    manifest?: unknown
-    metadata?: { source?: string }
-  }>
+  const parsed: unknown = JSON.parse(decodeStoredValue(values[index]))
   if (!Array.isArray(parsed)) return []
-  return parsed.map((entry) => {
+  return parsed.filter(isRecord).map((rawEntry) => {
+    const entry = rawEntry as {
+      identifier?: { id?: string }
+      version?: string
+      location?: { scheme?: string; authority?: string; path?: string }
+      manifest?: unknown
+      metadata?: { source?: string }
+    }
     const loc = entry.location ?? {}
     const location =
       loc.scheme != null

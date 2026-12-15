@@ -1,9 +1,9 @@
 // ワークスペース（/workspace と /mnt/<名前>）から対象ファイルを集める共通処理。
+import { EXCLUDE_DIRS, SYNC_MAX_FILES } from '../limits'
 import { WORKSPACE_DIR, mountedFolders, zenfsPromises } from '../vfs'
+import { walkZenfs } from '../walk'
 
-const MAX_FILES = 2000
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024
-const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 
 export function workspaceRoots(): string[] {
   return [WORKSPACE_DIR, ...mountedFolders()]
@@ -26,37 +26,25 @@ export async function collectWorkspaceFiles(
   let count = 0
   const decoder = new TextDecoder()
 
-  const walk = async (dir: string): Promise<void> => {
-    let entries
-    try {
-      entries = await zenfsPromises.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      if (EXCLUDE_DIRS.has(entry.name)) continue
-      const path = `${dir}/${entry.name}`
-      if (entry.isDirectory()) {
-        await walk(path)
-        continue
-      }
+  for (const root of roots) {
+    for await (const entry of walkZenfs(root, EXCLUDE_DIRS)) {
+      if (entry.directory) continue
       const lower = entry.name.toLowerCase()
       const matched =
-        extensions.some((ext) => lower.endsWith(ext)) || extraNames.includes(entry.name)
+        extensions.some((ext) => lower.endsWith(ext)) ||
+        extraNames.includes(entry.name)
       if (!matched) continue
-      if (++count > MAX_FILES) return
+      if (++count > SYNC_MAX_FILES) return { files, roots }
       try {
-        const data = await zenfsPromises.readFile(path)
+        const data = await zenfsPromises.readFile(entry.path)
         total += data.length
-        if (total > MAX_TOTAL_BYTES) return
-        files[path] = decoder.decode(data)
+        if (total > MAX_TOTAL_BYTES) return { files, roots }
+        files[entry.path] = decoder.decode(data)
       } catch {
         // 読めないファイルは飛ばす
       }
     }
   }
-
-  for (const root of roots) await walk(root)
   return { files, roots }
 }
 

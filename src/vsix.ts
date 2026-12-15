@@ -14,6 +14,7 @@
 //    @installedは内蔵を除外するVSCode仕様のため0件に見えていた）
 // 3. リロード時はextensions.json（ユーザーデータ）の記録から
 //    スキャナが自動で読み込む。旧方式で保存済みの分は起動後に移行する
+import { parseJsonRecord } from './validate'
 import { mimeTypeFor } from './mime'
 import * as vscode from 'vscode'
 import { decompressCapped, fetchBytesCapped } from './integrity'
@@ -309,10 +310,12 @@ async function installFromBytes(
   if (manifestBytes == null) {
     throw new Error('extension/package.jsonが見つかりません（vsix形式ではありません）')
   }
-  const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as Record<
-    string,
-    unknown
-  >
+  const manifest = parseJsonRecord(
+    new TextDecoder().decode(manifestBytes)
+  )
+  if (manifest == null) {
+    throw new Error('extension/package.json がJSONオブジェクトではありません')
+  }
   const id = validateManifest(manifest)
   // ID衝突: 内蔵・ギャラリー由来の同ID拡張をVSIXで上書きしない。
   // 既にVSIXで入れた同IDの再インストール（更新）のみ許可する

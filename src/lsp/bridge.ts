@@ -304,6 +304,10 @@ export class LspSession {
   /** サーバ起動完了・refresh要求時に発火（プロバイダ再取得用） */
   readonly onDidChangeSemanticTokens = this.semanticRefreshEmitter.event
   private openDocs = new Map<string, number>() // server uri -> version
+  /** サーバ申告のtextDocumentSync種別（0=無し 1=全文 2=増分） */
+  private syncKind = 1
+  /** サーバへ送信済みのテキスト（増分didChangeの差分計算用） */
+  private sentTexts = new Map<string, string>()
   /** onDocumentOpenの完了待ち（didOpen送信を遅らせる間） */
   private pendingOpens = new Map<string, Promise<void>>()
   /** syncUnopenedFilesで疑似didOpenしたURI（エディタでは開いていない） */
@@ -432,6 +436,7 @@ export class LspSession {
       const initializeResult = await client.request<{
         capabilities?: {
           semanticTokensProvider?: { legend?: SemanticTokensLegend }
+          textDocumentSync?: number | { change?: number }
         }
       }>(
         'initialize',
@@ -499,6 +504,9 @@ export class LspSession {
       }
       this.semanticLegend =
         initializeResult?.capabilities?.semanticTokensProvider?.legend ?? null
+      const sync = initializeResult?.capabilities?.textDocumentSync
+      this.syncKind =
+        typeof sync === 'number' ? sync : (sync?.change ?? 1)
       client.notify('initialized', {})
       // 起動時点で開いている対象ドキュメントを同期する
       for (const document of vscode.workspace.textDocuments) {
@@ -524,6 +532,8 @@ export class LspSession {
     this.started?.dispose()
     this.started = null
     this.openDocs.clear()
+    this.sentTexts.clear()
+    this.syncKind = 1
     this.pendingOpens.clear()
     this.syntheticDocs.clear()
     if (this.restartTimer != null) {
@@ -568,6 +578,57 @@ export class LspSession {
 
   // --- ドキュメント同期 ---
 
+  /**
+   * didChangeのcontentChangesを作る。サーバが増分同期（syncKind=2）を
+   * 申告し送信済みテキストがある場合は、前方・後方一致を除いた差分だけを
+   * range付きで送る（大きなファイルで毎回全文を送らない）。
+   * それ以外は全文。送信済みテキストはここで更新する。
+   */
+  private contentChanges(
+    uri: string,
+    nextText: string
+  ): { range?: unknown; rangeLength?: number; text: string }[] {
+    const prevText = this.sentTexts.get(uri)
+    this.sentTexts.set(uri, nextText)
+    if (this.syncKind !== 2 || prevText == null || prevText === nextText) {
+      return [{ text: nextText }]
+    }
+    let start = 0
+    const maxStart = Math.min(prevText.length, nextText.length)
+    while (start < maxStart && prevText[start] === nextText[start]) start++
+    let prevEnd = prevText.length
+    let nextEnd = nextText.length
+    while (
+      prevEnd > start &&
+      nextEnd > start &&
+      prevText[prevEnd - 1] === nextText[nextEnd - 1]
+    ) {
+      prevEnd--
+      nextEnd--
+    }
+    const inserted = nextText.slice(start, nextEnd)
+    // 差分が全文と大差ない場合は全文で送る（range計算の誤り影響を避ける）
+    if (inserted.length >= nextText.length) return [{ text: nextText }]
+    const position = (offset: number) => {
+      let line = 0
+      let lineStart = 0
+      for (let i = 0; i < offset; i++) {
+        if (prevText[i] === '\n') {
+          line++
+          lineStart = i + 1
+        }
+      }
+      return { line, character: offset - lineStart }
+    }
+    return [
+      {
+        range: { start: position(start), end: position(prevEnd) },
+        rangeLength: prevEnd - start,
+        text: inserted
+      }
+    ]
+  }
+
   /** サーバへ送るテキスト（定義側の変換があれば適用）。 */
   private serverText(document: vscode.TextDocument): string {
     const text = document.getText()
@@ -587,7 +648,7 @@ export class LspSession {
         const sendChange = (): void => {
           this.client?.notify('textDocument/didChange', {
             textDocument: { uri, version: document.version },
-            contentChanges: [{ text: this.serverText(document) }]
+            contentChanges: this.contentChanges(uri, this.serverText(document))
           })
         }
         const pending = this.pendingOpens.get(uri)
@@ -599,12 +660,14 @@ export class LspSession {
     this.openDocs.set(uri, document.version)
     const sendOpen = (): void => {
       if (this.client == null || !this.openDocs.has(uri)) return
+      const text = this.serverText(document)
+      this.sentTexts.set(uri, text)
       this.client.notify('textDocument/didOpen', {
         textDocument: {
           uri,
           languageId: document.languageId,
           version: document.version,
-          text: this.serverText(document)
+          text
         }
       })
     }
@@ -667,7 +730,7 @@ export class LspSession {
     const sendChange = (): void => {
       this.client?.notify('textDocument/didChange', {
         textDocument: { uri, version: document.version },
-        contentChanges: [{ text: this.serverText(document) }]
+        contentChanges: this.contentChanges(uri, this.serverText(document))
       })
     }
     const pending = this.pendingOpens.get(uri)
@@ -691,6 +754,7 @@ export class LspSession {
       return
     }
     this.openDocs.delete(uri)
+    this.sentTexts.delete(uri)
     this.syntheticDocs.delete(uri)
     this.client.notify('textDocument/didClose', { textDocument: { uri } })
     this.diagnostics.delete(document.uri)
@@ -749,28 +813,31 @@ export class LspSession {
       if (type === 'deleted') {
         if (this.syntheticDocs.delete(uri)) {
           this.openDocs.delete(uri)
+          this.sentTexts.delete(uri)
           this.client.notify('textDocument/didClose', { textDocument: { uri } })
         }
       } else {
         const text = await readWorkspaceFile(rawPath)
         if (text != null) {
           const languageId = this.definition.languageIds[0]
+          const serverText = this.definition.transformText?.(path, text) ?? text
           if (this.openDocs.has(uri)) {
             const version = (this.openDocs.get(uri) ?? 1) + 1
             this.openDocs.set(uri, version)
             this.client.notify('textDocument/didChange', {
               textDocument: { uri, version },
-              contentChanges: [{ text }]
+              contentChanges: this.contentChanges(uri, serverText)
             })
           } else {
             this.openDocs.set(uri, 1)
             this.syntheticDocs.add(uri)
+            this.sentTexts.set(uri, serverText)
             this.client.notify('textDocument/didOpen', {
               textDocument: {
                 uri,
                 languageId,
                 version: 1,
-                text: this.definition.transformText?.(path, text) ?? text
+                text: serverText
               }
             })
           }

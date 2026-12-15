@@ -40,6 +40,7 @@ import {
   readdirBuiltin,
   statBuiltin
 } from './builtin-files'
+import { EXCLUDE_DIRS_KEEP_PYCACHE } from './limits'
 import type { ShellFileSystem } from './shell'
 
 export const WORKSPACE_DIR = '/workspace'
@@ -732,7 +733,7 @@ async function unmountDirectoryHandleInner(
 // --- 外部変更のポーリング（/mnt 配下のみ、3秒間隔） ---
 const POLL_INTERVAL_MS = 3000
 const POLL_MAX_ENTRIES = 5000
-const POLL_EXCLUDE = new Set(['.git', 'node_modules'])
+const POLL_EXCLUDE = EXCLUDE_DIRS_KEEP_PYCACHE
 // path -> `${mtime}:${size}:${種別}`。File System Access APIから取れるのは
 // lastModifiedとsizeだけのため、同サイズ・同mtime（1ms未満の連続編集や
 // mtimeを保持するコピー）の外部変更は検知できない。全ファイル内容ハッシュは

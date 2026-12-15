@@ -21,14 +21,15 @@
 // 変更だけをデバウンスして反映する。別オリジン版はスナップショット
 // （path -> size/mtime）との差分だけを再同期し、新規作成・削除も反映する。
 // 同一オリジン版は読み取りが都度ZenFS直結なので、ライブリロード通知のみ。
+import { EXCLUDE_DIRS_KEEP_PYCACHE, SYNC_MAX_FILES } from './limits'
+import { walkZenfs } from './walk'
+import { parseJsonRecord } from './validate'
 import { bytesToBase64 } from './bytes'
 import * as vscode from 'vscode'
 import { onVfsChange, zenfsPromises } from './vfs'
 
 const pfs = zenfsPromises
-const MAX_FILES = 2000
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024
-const EXCLUDE_DIRS = new Set(['.git', 'node_modules'])
 const CHANGE_DEBOUNCE_MS = 300
 
 export interface PreviewSessionInfo {
@@ -169,10 +170,15 @@ function randomSessionId(): string {
 function sessionIdFor(root: string): string {
   // 同じフォルダは同じURLになるようlocalStorageに保持する
   try {
-    const stored = JSON.parse(
-      localStorage.getItem('browser-ide-preview-sessions') ?? '{}'
-    ) as Record<string, string>
-    if (stored[root]) return stored[root]
+    const stored =
+      parseJsonRecord(
+        localStorage.getItem('browser-ide-preview-sessions') ?? '{}'
+      ) ?? {}
+    const existing = stored[root]
+    // 保存値が細工されている場合に任意のIDを使わない
+    if (typeof existing === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(existing)) {
+      return existing
+    }
     const id = randomSessionId()
     stored[root] = id
     localStorage.setItem('browser-ide-preview-sessions', JSON.stringify(stored))
@@ -241,30 +247,20 @@ interface PreviewFile {
 async function walkStats(root: string): Promise<Map<string, FileStat>> {
   const stats = new Map<string, FileStat>()
   let total = 0
-  async function walk(dir: string, rel: string): Promise<void> {
-    const entries = await pfs.readdir(dir, { withFileTypes: true }).catch(() => [])
-    for (const entry of entries) {
-      if (entry.isDirectory() && EXCLUDE_DIRS.has(entry.name)) continue
-      const childRel = rel ? `${rel}/${entry.name}` : entry.name
-      const childPath = `${dir}/${entry.name}`
-      if (entry.isDirectory()) {
-        await walk(childPath, childRel)
-      } else {
-        if (stats.size >= MAX_FILES) {
-          throw new Error(`ファイル数が上限（${MAX_FILES}）を超えています`)
-        }
-        const stat = await pfs.stat(childPath).catch(() => null)
-        // ディレクトリへのシンボリックリンクは配信対象に含めない（循環防止）
-        if (!stat || stat.isDirectory()) continue
-        total += stat.size
-        if (total > MAX_TOTAL_BYTES) {
-          throw new Error('合計サイズが上限（64MB）を超えています')
-        }
-        stats.set(childRel, { size: stat.size, mtimeMs: stat.mtimeMs })
-      }
+  for await (const entry of walkZenfs(root, EXCLUDE_DIRS_KEEP_PYCACHE)) {
+    if (entry.directory) continue
+    if (stats.size >= SYNC_MAX_FILES) {
+      throw new Error(`ファイル数が上限（${SYNC_MAX_FILES}）を超えています`)
     }
+    const stat = await pfs.stat(entry.path).catch(() => null)
+    // ディレクトリへのシンボリックリンクは配信対象に含めない（循環防止）
+    if (!stat || stat.isDirectory()) continue
+    total += stat.size
+    if (total > MAX_TOTAL_BYTES) {
+      throw new Error('合計サイズが上限（64MB）を超えています')
+    }
+    stats.set(entry.rel, { size: stat.size, mtimeMs: stat.mtimeMs })
   }
-  await walk(root, '')
   return stats
 }
 
@@ -509,7 +505,7 @@ async function diffSyncToHost(
 // --- ファイル変更検知 ---
 
 function isExcludedRel(rel: string): boolean {
-  return rel.split('/').some((part) => EXCLUDE_DIRS.has(part))
+  return rel.split('/').some((part) => EXCLUDE_DIRS_KEEP_PYCACHE.has(part))
 }
 
 async function flushChanges(session: PreviewSession): Promise<void> {

@@ -11,6 +11,7 @@
 // TCSETSは無視されるためraw切替はゲストから検知できない。TUI対応は
 // 代替画面シーケンス検出によるホスト側raw入力切替（tools.ts/terminal.ts）と、
 // ここでのバイト単位入力送出で成立させる。
+import { postToMain } from './post'
 import { base64ToBytes } from '../bytes'
 import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
 import {
@@ -22,9 +23,7 @@ import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
 import { ELF_BUNDLE_URL as ELF_CDN, ELF_DIST_BASE } from '../toolchain'
 
-function post(message: ToolResponse, transfer?: Transferable[]): void {
-  ;(self as unknown as Worker).postMessage(message, transfer ?? [])
-}
+const post = postToMain<ToolResponse>
 
 // --- @specy/x86 の最小型定義（CDN動的importのため自前で持つ） ---
 

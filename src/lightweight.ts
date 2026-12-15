@@ -1,6 +1,7 @@
 // 軽量設定プリセット: 描画・メモリ負荷を下げる設定一式をユーザー設定へ
 // 適用する。適用前に変更内容を確認し、適用前の値をlocalStorageへ保存して
 // 「復元」コマンドで元に戻せるようにする。
+import { isRecord } from './validate'
 import * as vscode from 'vscode'
 
 const BACKUP_KEY = 'browser-ide.lightweight.backup'
@@ -135,7 +136,9 @@ export async function restoreLightweightPresetCommand(): Promise<void> {
   }
   let backup: Record<string, unknown>
   try {
-    backup = JSON.parse(raw) as Record<string, unknown>
+    const parsed: unknown = JSON.parse(raw)
+    if (!isRecord(parsed)) throw new Error('backup is not an object')
+    backup = parsed
   } catch {
     localStorage.removeItem(BACKUP_KEY)
     void vscode.window.showWarningMessage(

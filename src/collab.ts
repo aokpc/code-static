@@ -10,6 +10,8 @@
 // 注意: ルーム名を知る者は誰でも読み書きできる。秘密情報を含む
 // フォルダを共有しないこと。
 import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from './bytes'
+import { EXCLUDE_DIRS, SYNC_MAX_FILES } from './limits'
+import { walkZenfs } from './walk'
 import * as vscode from 'vscode'
 import type {
   Array as YArray,
@@ -27,8 +29,7 @@ import {
 const SHARE_ROOT = '/workspace'
 const MAX_TEXT_BYTES = 512 * 1024
 const MAX_BINARY_BYTES = 256 * 1024
-const MAX_FILES = 2000
-const SKIP_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
+const SKIP_DIRS = EXCLUDE_DIRS
 const COLORS = [
   '#e06c75', '#61afef', '#98c379', '#d19a66',
   '#c678dd', '#56b6c2', '#e5c07b', '#ff7eb6'
@@ -260,27 +261,12 @@ async function scanWorkspace(): Promise<
   { rel: string; data: Uint8Array }[]
 > {
   const out: { rel: string; data: Uint8Array }[] = []
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    let entries
-    try {
-      entries = await zenfsPromises.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      if (out.length >= MAX_FILES) return
-      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-      if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) await walk(`${dir}/${entry.name}`, rel)
-      } else if (entry.isFile()) {
-        const data = new Uint8Array(
-          await zenfsPromises.readFile(`${dir}/${entry.name}`)
-        )
-        out.push({ rel, data })
-      }
-    }
+  for await (const entry of walkZenfs(SHARE_ROOT, SKIP_DIRS)) {
+    if (out.length >= SYNC_MAX_FILES) break
+    if (!entry.file) continue
+    const data = new Uint8Array(await zenfsPromises.readFile(entry.path))
+    out.push({ rel: entry.rel, data })
   }
-  await walk(SHARE_ROOT, '')
   return out
 }
 

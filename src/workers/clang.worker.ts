@@ -1,5 +1,6 @@
 // clang / clang++（YoWASP）をCDNから遅延ロードして実行するWorker。
 // distに約100MBを同梱しないため、jsDelivrから動的importする（初回約23MB、以後キャッシュ）。
+import { postToMain } from './post'
 import { importVerifiedModule } from '../integrity'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
@@ -21,9 +22,7 @@ let commands: Record<string, Command> | null = null
 let loading: Promise<Record<string, Command>> | null = null
 let prefetched = false
 
-function post(message: ToolResponse, transfer?: Transferable[]): void {
-  ;(self as unknown as Worker).postMessage(message, transfer ?? [])
-}
+const post = postToMain<ToolResponse>
 
 async function loadClang(id: number): Promise<Record<string, Command>> {
   if (commands != null) return commands

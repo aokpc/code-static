@@ -13,6 +13,7 @@ import { collectWorkspaceFiles, workspaceRoots } from './files'
 import { SITE_PACKAGES_DIR } from '../tool-protocol'
 import { zenfsPromises } from '../vfs'
 import { PYRIGHT_WORKER_URL } from '../toolchain'
+import { walkZenfs } from '../walk'
 
 
 export const PYRIGHT_EXTENSIONS = ['.py', '.pyi']
@@ -28,21 +29,14 @@ const MAX_SITE_PACKAGES_BYTES = 24 * 1024 * 1024
 async function collectSitePackagesFiles(): Promise<Record<string, string>> {
   const decoder = new TextDecoder()
   const candidates: string[] = []
-  const walk = async (dir: string): Promise<void> => {
-    let entries
-    try {
-      entries = await zenfsPromises.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      if (entry.name === '__pycache__') continue
-      const path = `${dir}/${entry.name}`
-      if (entry.isDirectory()) await walk(path)
-      else if (/\.(py|pyi)$/i.test(entry.name)) candidates.push(path)
+  for await (const entry of walkZenfs(
+    SITE_PACKAGES_DIR,
+    new Set(['__pycache__'])
+  )) {
+    if (!entry.directory && /\.(py|pyi)$/i.test(entry.name)) {
+      candidates.push(entry.path)
     }
   }
-  await walk(SITE_PACKAGES_DIR)
   candidates.sort((a, b) => {
     const rank = (path: string) => (path.endsWith('.pyi') ? 0 : 1)
     return rank(a) - rank(b) || a.localeCompare(b)

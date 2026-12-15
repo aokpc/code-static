@@ -1,6 +1,7 @@
 // Python（Pyodide）をCDNから遅延ロードして実行するWorker。
 // スクリプト / -c / -m / REPL に対応。stdinはSABチャネルで対話入力（input()）。
 // cwd配下は実行前にPyodide FSへ投入し、実行後に変更分を返す。
+import { postToMain } from './post'
 import {
   BufferedStdin,
   StdinInterrupted,
@@ -38,9 +39,7 @@ let stdoutIsTty = false
 /** 実行中の書き込み時同期（stdinブロック前のflush用）。 */
 let activeSync: WriteSyncReporter | null = null
 
-function post(message: ToolResponse, transfer?: Transferable[]): void {
-  ;(self as unknown as Worker).postMessage(message, transfer ?? [])
-}
+const post = postToMain<ToolResponse>
 
 function emit(kind: 'stdout' | 'stderr', data: Uint8Array): void {
   if (data.length === 0) return

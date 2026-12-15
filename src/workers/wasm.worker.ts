@@ -1,6 +1,7 @@
 // コンパイル済みwasm（./a.out等）をWASIシムで実行するWorker。
 // stdinはSharedArrayBufferチャネルでブロッキング読み取りする（scanf対話対応）。
 // cwd配下のファイルはpreopenディレクトリ '.' として渡し、変更分を返す。
+import { postToMain } from './post'
 import {
   Directory,
   Fd,
@@ -15,9 +16,7 @@ import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
 
-function post(message: ToolResponse, transfer?: Transferable[]): void {
-  ;(self as unknown as Worker).postMessage(message, transfer ?? [])
-}
+const post = postToMain<ToolResponse>
 
 class StdinFd extends Fd {
   constructor(

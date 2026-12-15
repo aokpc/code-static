@@ -10,6 +10,7 @@
 // （/home/user/.local/rootfs）へ重ねてインストールする。ELF実行時に
 // rootfsがゲストFSへマウントされ、/usr/bin等がPATHから実行できる
 // （tools.ts / elf.worker.ts参照）。maintainer scriptは実行しない。
+import { isRecord, parseJsonRecord } from './validate'
 import {
   decompressCapped,
   fetchBytesCapped,
@@ -294,7 +295,12 @@ function parseControl(text: string): DebControl {
 async function readRegistry(): Promise<Registry> {
   try {
     const text = await zenfsPromises.readFile(REGISTRY_PATH, 'utf8')
-    return JSON.parse(text as unknown as string) as Registry
+    const parsed = parseJsonRecord(String(text)) ?? {}
+    const registry: Registry = {}
+    for (const [name, entry] of Object.entries(parsed)) {
+      if (isRecord(entry)) registry[name] = entry as unknown as InstalledPackage
+    }
+    return registry
   } catch {
     return {}
   }

@@ -9,6 +9,7 @@
 // プリコンパイル済み資産（Arduino AVR core、LGPL-2.1+）を使う。
 // 資産はSWのツールチェーンキャッシュ対象（初回のみダウンロード）。
 
+import { postToMain } from './post'
 import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from '../bytes'
 import { fetchBytesCapped, importVerifiedModule } from '../integrity'
 import {
@@ -58,9 +59,7 @@ type AnyModule = any
 const UNO_APP_FLASH_BYTES = 32256 // 32KB - optiboot 512B
 export { UNO_APP_FLASH_BYTES }
 
-function post(message: ArduinoCompileResponse): void {
-  ;(self as unknown as Worker).postMessage(message)
-}
+const post = postToMain<ArduinoCompileResponse>
 
 async function fetchBytes(path: string): Promise<Uint8Array> {
   return fetchBytesCapped(
