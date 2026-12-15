@@ -245,17 +245,6 @@ async function writeRegistry(registry: Registry): Promise<void> {
   notifyChange(REGISTRY_PATH, FileChangeType.UPDATED)
 }
 
-/** レジストリをロック下で読み、変更して書き戻す。 */
-async function updateRegistry(
-  mutate: (registry: Registry) => void
-): Promise<void> {
-  await withRegistryLock(async () => {
-    const registry = await readRegistry()
-    mutate(registry)
-    await writeRegistry(registry)
-  })
-}
-
 export async function installedLibraries(): Promise<InstalledLibrary[]> {
   const registry = await readRegistry()
   return Object.values(registry).sort((a, b) => a.name.localeCompare(b.name))
@@ -370,18 +359,6 @@ async function installFromZipBytes(
   const stagingDir = `${ARDUINO_LIBRARIES_DIR}/.staging-${dir}-${Date.now()}-${Math.random()
     .toString(36)
     .slice(2)}`
-  try {
-    for (const [rel, data] of files) {
-      await writeBytes(`${stagingDir}/${rel}`, data)
-    }
-    await withRegistryLock(async () => {
-      await deletePath(destDir).catch(() => {})
-      await zenfsPromises.rename(stagingDir, destDir)
-    })
-  } catch (e) {
-    await deletePath(stagingDir).catch(() => {})
-    throw e
-  }
   const installed: InstalledLibrary = {
     name,
     version: props.version || 'unknown',
@@ -397,9 +374,23 @@ async function installFromZipBytes(
     installedAt: Date.now(),
     source
   }
-  await updateRegistry((registry) => {
-    registry[name] = installed
-  })
+  try {
+    for (const [rel, data] of files) {
+      await writeBytes(`${stagingDir}/${rel}`, data)
+    }
+    // 配置の入れ替えとレジストリ更新を同じロック内で行う
+    // （間に削除が入って実体と記録がずれないように）
+    await withRegistryLock(async () => {
+      await deletePath(destDir).catch(() => {})
+      await zenfsPromises.rename(stagingDir, destDir)
+      const registry = await readRegistry()
+      registry[name] = installed
+      await writeRegistry(registry)
+    })
+  } catch (e) {
+    await deletePath(stagingDir).catch(() => {})
+    throw e
+  }
   log(
     `インストール完了: ${name} ${installed.version}（${files.size}ファイル）→ ${destDir}`
   )
