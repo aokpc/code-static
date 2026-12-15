@@ -6,7 +6,8 @@
 
 ## エディタ・言語
 
-- 左のエクスプローラから `main.c` / `main.py` を編集できます。
+- 左のエクスプローラから `main.c` / `main.py` / `main.js` /
+  `main.mjs` を編集できます。
   C/C++（clangd）とPython（Pyright）は診断・補完・hover・定義ジャンプが
   効きます。HTML/CSS/JavaScript/TypeScriptも同様です
 - 拡張機能タブからOpen VSXのWeb拡張をインストールできます
@@ -24,8 +25,8 @@
   `pip install <pkg>` で入れたパッケージは永続化され、再訪後も
   importできます（pure Python / Pyodide向けwheelのみ）。
   `pip list` / `pip uninstall <pkg>` も可
-- Node.js: `node main.js` / `node` でREPL（独自互換実装PoC。
-  CommonJS・純JSパッケージのみ、npmコマンドは未対応）
+- Node.js: `node main.js` / `node main.mjs` / `node` でREPL。
+  `npm install <pkg>` も使えます（詳細は下の「Node.js」節）
 - スクリプト: `bash script.sh [args]` / `sh -c '...'` /
   `echo 'echo hi' | bash`（if/for等の複数行構文は未対応）
 - Linux ELF実行: `./prog.elf` / `elf <file>` でx86-64 ELF
@@ -37,6 +38,30 @@
   ステージ・コミット・diff確認ができます。clone/pushは公共CORSプロキシ経由
 - その他: `which <名前>` でコマンドの解決先表示、alias・パイプ・
   リダイレクト・`~/.bashrc`・履歴（`~/.bash_history`）対応
+
+## Node.js
+
+ブラウザ内で動く独自のNode.js互換実装です（実Node.jsそのものでは
+ありません）。純JSのスクリプトとパッケージが対象で、互換範囲には
+天井があります。
+
+- 実行: `node main.js hello world`（`process.argv` で引数を受け取れます）
+- ワンライナー: `node -e "console.log(6 * 7)"`
+- REPL: `node` で対話実行（変数を保持、`.exit` で終了）。
+  スクリプト実行中の対話stdin（readline等）も使えます
+- ESM: `node main.mjs` のほか、`package.json` に `"type": "module"`
+  と書けば `.js` もESMとして実行されます。`import` の相対・bare・
+  `node:` 指定子、top-level await、`import.meta` に対応
+- npm: `npm install lodash` で `node_modules` へ配置され、
+  `require('lodash')` と `import _ from 'lodash'` の両方で使えます。
+  `npm install`（package.jsonから再現）/ `npm list` /
+  `npm uninstall <pkg>` も可。`package.json` と
+  `package-lock.json` が書き出されます
+- ファイル書き込みは実行中でもエクスプローラへ反映されます
+  （書き込み時同期。削除・リネームも伝播します）
+- 未対応: `net` / `http` 等のネットワーク系（http疑似サーバは
+  今後対応予定）、ネイティブアドオン（`.node`）、
+  installスクリプトの実行（警告のみ表示されます）
 
 ## フォルダ
 
