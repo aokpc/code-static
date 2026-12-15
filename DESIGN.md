@@ -118,7 +118,14 @@ xterm.js + 自作シェル。プロセスは存在しないので
   同梱版を優先（組み合わせ破壊防止）。rootfs側ライブラリが依存する
   libm等は明示取得して補う。`apt install <名前>` はPackages索引→.deb取得を
   試み、失敗時はpackages.debian.orgリンク＋手動案内（公式ミラーは
-  ACAOなしで現状取得不可。設定browser-ide.apt.mirrorUrlで差し替え可能）。
+  ACAOなしで直接取得不可。設定browser-ide.apt.mirrorUrlで差し替え可能。
+  apt-proxy-worker/ にCloudflare Worker用CORSプロキシを用意した:
+  URL形式 https://apt-proxy.f5.si/<上流ホスト>/<パス>、上流は公式ミラーの
+  許可リストのみ、GET/HEADのみ、ACAO:*＋CORP:cross-origin付与、
+  エッジキャッシュはpool配下30日・dists配下5分・その他1時間。
+  mirrorUrlへ https://apt-proxy.f5.si/deb.debian.org/debian を指定すれば
+  既存の取得経路のまま自動取得できる。デプロイは運用者操作で未実施）。
+  mirrorUrl変更時は索引キャッシュを破棄する。
   maintainer script不実行、amd64/all以外は拒否、依存不足は警告＋リンク
 - 共同編集（Yjs + y-webrtc）: 内蔵拡張browser-ide.collab、yjs/y-webrtcは
   開始時に遅延ロード（チャンク約110KB）。同期モデルはY.Doc内の

@@ -116,7 +116,10 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   試みるが、公式ミラーはCORSを許可していないため現状は失敗し、
   packages.debian.orgへのリンクと手動導入案内を表示する
   （取得先は設定 `browser-ide.apt.mirrorUrl` で差し替え可能。
-  CORS対応プロキシを指定すれば自動取得できる）。
+  `apt-proxy-worker/` のCloudflare Worker用CORSプロキシを
+  `https://apt-proxy.f5.si/deb.debian.org/debian` のような
+  プロキシ経由URLで指定すれば自動取得できる。デプロイ手順は
+  [apt-proxy-worker/README.md](apt-proxy-worker/README.md)）。
   maintainer scriptは実行しない。依存不足は警告＋リンク表示。
   nano・less等の対話型TUIも編集画面で動く（nano 8.4＋
   libncursesw6/libtinfo6、less 668で確認。terminfoは
@@ -516,6 +519,9 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 - `preview-host/` … 別オリジンプレビューホスト（SW + コントローラページ。
   別リポジトリ aokpc/code-static-prev-host へそのままデプロイする。
   CNAME=sw-preview.f5.si 同梱、手順は preview-host/README.md）
+- `apt-proxy-worker/` … apt自動取得用CORSプロキシ（Cloudflare Worker単一ファイル。
+  許可リスト方式で公式ミラーのみ中継。デプロイは運用者が行う。
+  手順は apt-proxy-worker/README.md）
 - `public/manifest.webmanifest` / `public/icon.svg` / `public/icons/` … PWAマニフェストとアイコン
 - `scripts/generate-icons.py` … アイコンPNG生成
 

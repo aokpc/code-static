@@ -1,0 +1,15 @@
+# apt-proxy（公式aptミラーへの許可リスト方式CORSプロキシ）
+# デプロイ手順は README.md を参照。
+name = "apt-proxy"
+main = "worker.js"
+compatibility_date = "2024-11-01"
+workers_dev = true
+
+# カスタムドメイン（f5.si配下）を使う場合は、Cloudflareダッシュボードで
+# f5.siゾーンが管理下にあることを確認したうえで、以下のコメントを外して
+# `wrangler deploy` するか、ダッシュボードの
+# Workers & Pages → apt-proxy → 設定 → ドメインとルート で
+# カスタムドメイン apt-proxy.f5.si を追加する。
+# [[routes]]
+# pattern = "apt-proxy.f5.si"
+# custom_domain = true

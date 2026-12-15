@@ -3,8 +3,9 @@
 // 公式ミラー（deb.debian.org等）はAccess-Control-Allow-Originを返さないため、
 // ブラウザから直接取得できない。apt install <名前> はまず自動取得を試み、
 // CORS等で失敗したらpackages.debian.orgへのリンクと手動導入案内を出す
-// （取得先ミラーは設定 browser-ide.apt.mirrorUrl で差し替え可能。将来
-// CORSプロキシ等で取得可能になればそのまま動く）。
+// （取得先ミラーは設定 browser-ide.apt.mirrorUrl で差し替え可能。
+// apt-proxy-worker/ のCORSプロキシ経由URL
+// https://apt-proxy.f5.si/deb.debian.org/debian 等を指定すれば自動取得できる）。
 // 手動持ち込みの.debはarアーカイブを展開し、ZenFSの永続rootfs
 // （/home/user/.local/rootfs）へ重ねてインストールする。ELF実行時に
 // rootfsがゲストFSへマウントされ、/usr/bin等がPATHから実行できる
@@ -473,7 +474,11 @@ async function listPackages(ctx: ExternalContext): Promise<number> {
 /** 取得先ミラー（設定 browser-ide.apt.mirrorUrl から反映される） */
 let aptMirrorUrl = 'https://deb.debian.org/debian'
 export function setAptMirrorUrl(url: string): void {
-  if (url.trim() !== '') aptMirrorUrl = url.replace(/\/$/, '')
+  const normalized = url.trim().replace(/\/+$/, '')
+  if (normalized !== '' && normalized !== aptMirrorUrl) {
+    aptMirrorUrl = normalized
+    indexCache = null
+  }
 }
 
 interface PackageIndexEntry {
@@ -510,8 +515,9 @@ async function fetchPackageIndex(): Promise<Map<string, PackageIndexEntry>> {
 function manualInstallGuide(ctx: ExternalContext, name: string): void {
   ctx.writeErr(
     [
-      `自動取得できませんでした（ミラーがCORSを許可していないため、ブラウザから直接取得できません）。`,
-      `手動でダウンロードして持ち込んでください:`,
+      `自動取得できませんでした（公式ミラーはCORSを許可していないため、ブラウザから直接取得できません）。`,
+      `設定 browser-ide.apt.mirrorUrl にCORSプロキシ経由URL（例: https://apt-proxy.f5.si/deb.debian.org/debian）を指定すると自動取得できます。`,
+      `手動でダウンロードして持ち込むこともできます:`,
       `  https://packages.debian.org/stable/${name}`,
       `ダウンロードした.debをワークスペースへ置き、次でインストールできます:`,
       `  dpkg -i <ファイル.deb>   （または apt install ./<ファイル.deb>）`,
@@ -665,7 +671,8 @@ export async function aptCommand(ctx: ExternalContext): Promise<number> {
     } catch (e) {
       ctx.writeErr(
         `apt update: ${e instanceof Error ? e.message : String(e)}\n` +
-          'ミラーがCORSを許可していないため、ブラウザから直接取得できません。' +
+          '公式ミラーはCORSを許可していないため、ブラウザから直接取得できません。' +
+          '設定 browser-ide.apt.mirrorUrl にCORSプロキシ経由URL（例: https://apt-proxy.f5.si/deb.debian.org/debian）を指定するか、' +
           '.debを手動で持ち込んで dpkg -i で入れてください\n'
       )
       return 1

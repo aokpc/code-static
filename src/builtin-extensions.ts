@@ -466,7 +466,7 @@ const elfExtension: BuiltinExtension = {
             type: 'string',
             default: 'https://deb.debian.org/debian',
             description:
-              'apt install <名前> の自動取得先ミラー（Packages索引と.debの取得元）。公式ミラーはCORSを許可していないため現状は取得に失敗し、手動導入案内になる。CORS対応プロキシ等を指定すれば自動取得できる'
+              'apt install <名前> の自動取得先ミラー（Packages索引と.debの取得元）。公式ミラーはCORSを許可していないため直接は取得できず、手動導入案内になる。apt-proxy-workerのCORSプロキシ経由URL（例: https://apt-proxy.f5.si/deb.debian.org/debian）を指定すれば自動取得できる'
           }
         }
       }
