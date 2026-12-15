@@ -1832,3 +1832,59 @@ ADC変化・サーボ角度・LCD表示のブラウザ統合（部品要素は
   （../../）・絶対の両方で読め、cwd外への書き込みがZenFSへ
   反映されることを確認。pageerrorなし。
   未検証: Python/clang/ELF/wasmの実CDN経由実行（VM制約）、Safari実機。
+
+## Emscripten互換サイドモジュール出力（clang -shared）【2026-12-15】
+
+`clang -shared foo.c -o foo.so`（clang++も可）をclang Workerで横取りし、
+Emscripten互換サイドモジュール（Pyodideの `ctypes.CDLL` で読める
+.so形式wasm）を生成する。調査で実測成功した方式の実装。
+
+- YoWASP clang 22.1.6は `-target wasm32-unknown-emscripten` を受け付けるが、
+  sysrootはwasi-libcのみでemscripten用ヘッダ・ライブラリは無い。
+  clangドライバの `-shared` は直接使えない（emscriptenターゲットでは
+  crt/libc不足でリンク失敗、wasip1では `libc.so` 依存が付き
+  Pyodide側で解決できない）ため、2段階実行に変換する:
+  1. 各ソースを `-target wasm32-unknown-emscripten -fPIC -c` でコンパイル
+  2. `wasm-ld --shared --experimental-pic --no-entry --allow-undefined
+     --whole-archive --export-all --no-gc-sections` でリンク
+     （`-sSIDE_MODULE=1` 相当。export-all既定）
+- 自動付与フラグ: `-fwasm-exceptions`（C++例外）、
+  `-mllvm -wasm-enable-sjlj`（setjmp）。どちらも無いとPyodide側で
+  未定義シンボルになる。ユーザーの `-fno-exceptions` 等は後置される
+  ためそちらが優先される。`-Wl,...` / `-L` / `-l` はリンカへ渡し、
+  `.o` / `.a` 入力はそのままリンカへ渡す。emscriptenの
+  `-sSIDE_MODULE=1` 等の設定は読み捨てる。ユーザー指定の `-target` は
+  emscriptenへ差し替える
+- ヘッダはwasi流用（`-isystem /usr/include/wasm32-wasip1`、
+  `-isystem /usr/include`）。C++は `-nostdinc++ -isystem
+  /usr/include/c++/v1` を先に置くinclude順調整が必要（libc++シンボルは
+  Pyodide本体側で解決される）
+- シェルに `wasm-ld` コマンドも露出する（YoWASP同梱のリンカを直接実行）
+- 通常のWASI実行ファイル生成の挙動は変えていない（-shared指定時のみ変換。
+  -c / -E / -S 併用時は通常実行）
+- 使い方サンプル:
+
+  ```c
+  // foo.c
+  int add(int a, int b) { return a + b; }
+  ```
+
+  ```sh
+  clang -shared foo.c -o foo.so
+  ```
+
+  ```python
+  import ctypes
+  lib = ctypes.CDLL("./foo.so")
+  print(lib.add(20, 22))  # 42
+  ```
+
+- 制約:
+  - Pythonと同一メモリ空間で動くため、.so側のバグでPython全体が落ちる
+    （subprocess橋渡しのような隔離はない）
+  - ヘッダ流用の罠: `extern int errno` は未定義シンボル
+    （`__errno_location` 経由が正）、pthread型等のABI差異
+  - スレッド（pthread）は未検証。Safariのwasm例外処理は未検証
+  - Pyodide更新時はdylink ABI互換の再確認が必要
+    （YoWASP clang 22.1.6 × Pyodide 314.0.8 emscripten-5.0.3で実測成功。
+    malloc/printf/stdio/C++ STL/CPython拡張モジュールまで動作）

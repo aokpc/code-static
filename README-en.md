@@ -121,7 +121,16 @@ input becomes EOF while piped/redirected input still works).
   lazy-loaded from a CDN in a Worker (about 23 MB first time, cached
   afterwards). `./a.out` runs under WASI (@bjorn3/browser_wasi_shim).
   Interactive scanf, argv, and file I/O under the cwd are supported.
-  wasm32, so `sizeof(long)==4`. Ctrl+C stops it
+  wasm32, so `sizeof(long)==4`. Ctrl+C stops it.
+  `clang -shared foo.c -o foo.so` builds an Emscripten-compatible side
+  module (.so-format wasm) callable from Python via
+  `ctypes.CDLL("./foo.so")` (clang++ works too; C++ STL, exceptions,
+  and setjmp supported). The `wasm-ld` command is also exposed.
+  Limitations: it runs in the same memory space as Python, so a bug in
+  the .so crashes Python; headers are borrowed from wasi, so errno
+  (use `__errno_location`), pthread types, etc. have ABI traps;
+  threads are unverified; wasm exception handling on Safari is
+  unverified
 - **Python**: `python main.py` / `-c` / `-m` / REPL. Pyodide 314.0.8
   (Python 3.14.2) lazy-loaded from a CDN. Interactive input(),
   tracebacks, and exit codes. Packages installed with

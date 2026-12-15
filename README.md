@@ -113,7 +113,14 @@ cwdが範囲外（/mnt配下等）の場合はcwd配下のみになる。
   YoWASP clang 22 をWorkerでCDNから遅延ロード（初回約23MB、以後キャッシュ）。
   `./a.out` はWASI（@bjorn3/browser_wasi_shim）で実行。
   scanf等の対話入力、argv、cwd配下ファイルI/Oに対応。wasm32のため
-  `sizeof(long)==4`。Ctrl+Cで停止できる
+  `sizeof(long)==4`。Ctrl+Cで停止できる。
+  `clang -shared foo.c -o foo.so` でEmscripten互換サイドモジュール
+  （.so形式wasm）を生成でき、Pythonから `ctypes.CDLL("./foo.so")` で
+  呼べる（clang++も可、C++ STL・例外・setjmp対応）。
+  `wasm-ld` コマンドも直接使える。制約: Pythonと同一メモリ空間で
+  動くため.so側のバグでPython全体が落ちる、ヘッダはwasi流用のため
+  errno（`__errno_location` 経由が正）・pthread型等にABI差異の罠がある、
+  スレッド未検証、Safariのwasm例外処理未検証
 - **Python**: `python main.py` / `-c` / `-m` / REPL。Pyodide 314.0.8
   （Python 3.14.2）をCDNから遅延ロード。input()対話、traceback、
   終了コード対応。`pip install/uninstall/list/freeze/show`

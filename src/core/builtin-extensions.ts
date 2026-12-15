@@ -542,8 +542,8 @@ const clangExtension: BuiltinExtension = {
   }),
   activate: () => [
     registerExternalCommand({
-      names: ['clang', 'clang++'],
-      helpLines: [t('help.clang')],
+      names: ['clang', 'clang++', 'wasm-ld'],
+      helpLines: [t('help.clang'), t('help.wasmLd')],
       handler: clangCommandHandler
     }),
     registerExternalCommand({
