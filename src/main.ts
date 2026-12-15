@@ -19,6 +19,8 @@ function showBootError(error: unknown): void {
     button.addEventListener('click', () => window.location.reload())
     loading.appendChild(button)
   }
+  const recovery = document.getElementById('loading-recovery')
+  if (recovery != null) recovery.hidden = false
 }
 
 // 起動完了前の未処理Promise拒否・エラーでローディング画面のまま

@@ -1717,3 +1717,26 @@ ADC変化・サーボ角度・LCD表示のブラウザ統合（部品要素は
 未検証: 実ワークベンチ上でのコマンド実行（コンパイル→投入の
 通し）、Safari実機、本番ドメイン配信（アカウント側操作待ち）、
 @wokwi/elements実バンドルでの表示・操作。
+
+## 復旧ページ recovery.html【2026-12-15】
+
+- `public/recovery.html` 単体（インラインCSS/JS、IDEバンドル非依存）で、
+  同一オリジンのストレージを項目ごとに消去できる。項目:
+  ホーム/ワークスペース（browser-ide-home）、旧ワークスペース
+  （browser-ide-workspace）、設定・ユーザーデータ
+  （vscode-userdata-store）、ログ（vscode-logs-store）、拡張機能
+  （browser-ide-extensions / browser-ide-gallery-backup）、gitトークン
+  （browser-ide-secrets）、フォルダハンドル（browser-ide）、Arduino
+  キャッシュ（browser-ide-arduino-cache / Cache browser-ide-arduino-index）、
+  Cache Storage全て、Service Worker登録解除、localStorage/sessionStorage。
+  既知リスト外のIndexedDBも `indexedDB.databases()` で検出して項目化する。
+  全消去ボタンあり。各消去は確認ダイアログ付きで結果を表示する。
+- SWのfetchハンドラは recovery.html を素通しする（respondWithしない）。
+  SW/キャッシュが壊れた状態でも開け、navigate() の index.html
+  キャッシュ汚染も防ぐ。オフラインでは開けない（プリキャッシュ対象外）。
+- 存在・サイズ目安は databases() が使えるブラウザでのみ表示
+  （開いて確認すると空DBが作られるため）。サイズはレコード走査の概算で
+  上限付き。削除が他タブ使用中でブロックされた場合はその旨を表示する。
+- 導線: コマンド「Browser IDE: 復旧ページを開く（ストレージ消去）」
+  （browser-ide.openRecoveryPage）と、起動失敗画面のリンク。
+- 別オリジン（プレビューホスト等）のデータは消せない。

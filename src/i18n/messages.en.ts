@@ -11,6 +11,7 @@ export const en: Messages = {
   'cmd.uninstallVsix': 'Browser IDE: Uninstall VSIX-Installed Extension',
   'cmd.debugShowInfo': 'Browser IDE: Show Debug Information',
   'cmd.clearCache': 'Browser IDE: Clear All Caches and Reload',
+  'cmd.openRecovery': 'Browser IDE: Open Recovery Page (Clear Storage)',
   'cmd.installedRefresh': 'Browser IDE: Refresh Installed Extensions List',
   'cmd.lightweightApply': 'Browser IDE: Apply Lightweight Settings Preset',
   'cmd.lightweightRestore': 'Browser IDE: Restore Lightweight Settings Preset',

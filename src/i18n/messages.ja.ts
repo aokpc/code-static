@@ -10,6 +10,7 @@ export const ja = {
   'cmd.uninstallVsix': 'Browser IDE: VSIXで入れた拡張機能をアンインストール',
   'cmd.debugShowInfo': 'Browser IDE: デバッグ情報を表示',
   'cmd.clearCache': 'Browser IDE: キャッシュを全て削除して再読み込み',
+  'cmd.openRecovery': 'Browser IDE: 復旧ページを開く（ストレージ消去）',
   'cmd.installedRefresh': 'Browser IDE: インストール済み一覧を更新',
   'cmd.lightweightApply': 'Browser IDE: 軽量設定プリセットを適用',
   'cmd.lightweightRestore': 'Browser IDE: 軽量設定プリセットを復元',

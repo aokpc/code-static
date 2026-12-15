@@ -91,7 +91,7 @@ import {
   stopEmulator,
   stopSerialMonitor
 } from '../arduino/arduino'
-import { clearCacheAndReloadCommand } from './cache'
+import { clearCacheAndReloadCommand, openRecoveryPageCommand } from './cache'
 import {
   applyLightweightPresetCommand,
   restoreLightweightPresetCommand
@@ -172,6 +172,10 @@ const coreExtension: BuiltinExtension = {
         {
           command: 'browser-ide.clearCacheAndReload',
           title: t('cmd.clearCache')
+        },
+        {
+          command: 'browser-ide.openRecoveryPage',
+          title: t('cmd.openRecovery')
         },
         {
           command: 'browser-ide.installedExtensions.refresh',
@@ -312,6 +316,9 @@ const coreExtension: BuiltinExtension = {
       ),
       api.commands.registerCommand('browser-ide.clearCacheAndReload', () =>
         clearCacheAndReloadCommand()
+      ),
+      api.commands.registerCommand('browser-ide.openRecoveryPage', () =>
+        openRecoveryPageCommand()
       ),
       api.commands.registerCommand('browser-ide.lightweight.apply', () =>
         applyLightweightPresetCommand()

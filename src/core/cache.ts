@@ -7,6 +7,12 @@
 import { t } from '../i18n'
 import * as vscode from 'vscode'
 
+/** 復旧ページ（recovery.html）を別タブで開く。SWを通らない静的ページで、
+ *  ワークスペース・設定・キャッシュ等を項目ごとに消去できる */
+export function openRecoveryPageCommand(): void {
+  window.open(new URL('recovery.html', window.location.href), '_blank')
+}
+
 export async function clearCacheAndReloadCommand(): Promise<void> {
   const action = await vscode.window.showWarningMessage(
     t('cache.confirm'),

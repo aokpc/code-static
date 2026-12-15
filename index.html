@@ -48,6 +48,13 @@
               ' (if reloading does not help, check your network connection)'
             : '読み込みに失敗しました: ' + (e.message || '不明なエラー') +
               '（再読み込みしても直らない場合は、ネットワーク接続を確認してください）'
+          var recovery = document.getElementById('loading-recovery')
+          if (recovery) {
+            recovery.hidden = false
+            if (lang === 'en') {
+              recovery.textContent = 'Open recovery page (clear storage)'
+            }
+          }
         }
       }, true)
     </script>
@@ -58,6 +65,8 @@
       <div class="logo"><span class="prompt">&gt;</span> browser-ide<span class="cursor">_</span></div>
       <div class="bar"><i></i></div>
       <div class="msg" id="loading-msg">VSCode workbenchを読み込んでいます…</div>
+      <a id="loading-recovery" href="./recovery.html" hidden
+        style="color:#4daafc;font-size:13px">復旧ページ（ストレージ消去）を開く</a>
     </div>
   </body>
 </html>

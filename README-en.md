@@ -280,6 +280,11 @@ If a hashed asset 404s etc., the cache is purged and the page reloads
 once automatically (self-heal); a manual
 "Browser IDE: Clear all caches and reload" command also exists
 (IndexedDB data such as the workspace is not deleted).
+If the IDE itself fails to start, the recovery page `recovery.html`
+(linked from the boot-error screen, or via the
+"Browser IDE: Open Recovery Page (Clear Storage)" command) bypasses
+the Service Worker and can clear the workspace, settings, extensions,
+git token, caches, Service Worker registration, etc., per item or all at once.
 
 First-download sizes (gzip, approximate): app shell about 3.6 MB
 (about 13.5 MB including lazy chunks), HTML/CSS/JS/TS language assets

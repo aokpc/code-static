@@ -728,6 +728,16 @@ if (typeof window === 'undefined') {
   swSelf.addEventListener('fetch', (event) => {
     const request = event.request
     const url = new URL(request.url)
+    // 復旧ページはSWを通さない（respondWithしない＝ネットワーク直行）。
+    // SWやキャッシュが壊れてIDEが起動しない状態でも開けることが目的で、
+    // navigate() のindex.htmlキャッシュ汚染も防ぐ
+    if (
+      url.origin === swSelf.location.origin &&
+      url.pathname ===
+        new URL(swSelf.registration.scope).pathname + 'recovery.html'
+    ) {
+      return
+    }
     // プレビュー配信（同一スコープ配下の preview/<id>/...）
     if (url.origin === swSelf.location.origin) {
       const scopePath = new URL(swSelf.registration.scope).pathname

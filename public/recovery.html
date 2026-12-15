@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <title>browser-ide 復旧（ストレージ消去）</title>
+    <!--
+      復旧用ページ。IDE本体のJSバンドルに依存せず、このファイル単体で動く。
+      Service Workerのfetchハンドラはこのページを素通しする
+      （public/coi-serviceworker.js の recovery.html 除外）ため、
+      SWやキャッシュが壊れてIDEが起動しない状態でも開ける。
+      消去は同一オリジンのストレージのみ対象。別オリジン
+      （プレビューホスト等）のデータはここからは消せない。
+    -->
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0; padding: 24px 16px 64px; background: #1e1e1e; color: #d4d4d4;
+        font-family: -apple-system, "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif;
+        line-height: 1.6;
+      }
+      main { max-width: 820px; margin: 0 auto; }
+      h1 { font-size: 20px; margin: 0 0 8px; }
+      h1 .prompt { color: #4ec9b0; font-family: ui-monospace, Consolas, monospace; }
+      .lead { color: #9d9d9d; font-size: 14px; margin: 0 0 8px; }
+      .warn {
+        border: 1px solid #8a6d1a; background: #2d2612; color: #e8d28a;
+        border-radius: 6px; padding: 10px 14px; font-size: 14px; margin: 16px 0;
+      }
+      .item {
+        border: 1px solid #3c3c3c; border-radius: 6px; padding: 12px 16px;
+        margin: 12px 0; background: #252526;
+      }
+      .item-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 12px; }
+      .item-name { font-weight: 600; font-size: 15px; }
+      .item-state { font-size: 12px; color: #9d9d9d; }
+      .item-state.exists { color: #4ec9b0; }
+      .item-desc { font-size: 13px; color: #b8b8b8; margin: 4px 0 8px; }
+      .item-targets { font-size: 12px; color: #808080; font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
+      .item-actions { margin-top: 10px; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+      button {
+        background: #0e639c; color: #fff; border: 0; border-radius: 4px;
+        padding: 6px 14px; font-size: 14px; cursor: pointer;
+      }
+      button:hover { background: #1177bb; }
+      button:disabled { background: #3c3c3c; color: #808080; cursor: default; }
+      button.danger { background: #a1260d; }
+      button.danger:hover { background: #c42b1c; }
+      .result { font-size: 13px; }
+      .result.ok { color: #4ec9b0; }
+      .result.ng { color: #f48771; }
+      .all {
+        border: 1px solid #a1260d; border-radius: 6px; padding: 16px;
+        margin: 24px 0 12px; background: #2a1a18;
+      }
+      .all h2 { font-size: 16px; margin: 0 0 6px; }
+      footer { color: #808080; font-size: 13px; margin-top: 32px; }
+      a { color: #4daafc; }
+      code { font-family: ui-monospace, Consolas, monospace; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1><span class="prompt">&gt;</span> browser-ide 復旧</h1>
+      <p class="lead">
+        IDEが起動しない・状態が壊れたときに、ブラウザ内に保存されたデータを項目ごとに消去するページです。
+        このページ自体はService Workerを通らず、IDE本体の読み込みなしで動作します。
+      </p>
+      <div class="warn">
+        消去は取り消せません。ワークスペースを消すとファイルが失われます。
+        消去前にIDEのタブをすべて閉じてください（開いたままだと消去がブロックされることがあります）。
+      </div>
+      <p class="lead" id="estimate"></p>
+      <div id="items"></div>
+      <section class="all">
+        <h2>全て消去</h2>
+        <p class="item-desc">
+          上記の全項目（ワークスペース・設定・拡張機能・トークン・キャッシュ・Service Worker登録等）を消去し、
+          初回起動の状態に戻します。
+        </p>
+        <div class="item-actions">
+          <button type="button" class="danger" id="delete-all">全て消去する</button>
+          <span class="result" id="delete-all-result"></span>
+        </div>
+      </section>
+      <footer>
+        <p><a href="./">IDEを開く</a></p>
+        <p>
+          別オリジン（プレビューホスト等）のデータはこのページからは消せません。
+          ブラウザのサイトデータ削除でも同じ消去ができます。
+        </p>
+      </footer>
+    </main>
+    <script>
+      'use strict'
+      // 既知のIndexedDBデータベース（コード内の定義から洗い出し）。
+      // 存在確認は indexedDB.databases() が使えるブラウザでのみ行い、
+      // 使えない場合は「不明」と表示する（開いて確認すると空DBが作られてしまうため）。
+      const ITEMS = [
+        {
+          id: 'home',
+          name: 'ホーム / ワークスペース',
+          desc: '/home 配下の全ファイル。ワークスペース（/home/user/workspace）、.bashrc・履歴、.local 配下（apt rootfs、Python site-packages、Arduinoライブラリ）を含みます。消すとファイルが失われます。',
+          dbs: ['browser-ide-home']
+        },
+        {
+          id: 'old-workspace',
+          name: '旧ワークスペース',
+          desc: '旧構成の /workspace（現在はマウントされていません）。残っていればここから消せます。',
+          dbs: ['browser-ide-workspace']
+        },
+        {
+          id: 'userdata',
+          name: '設定・ユーザーデータ',
+          desc: 'VSCodeのユーザーデータ（settings.json、キーバインド、開いていたタブ等の状態、インストール済み拡張の記録）。消すと設定が初期化されます。',
+          dbs: ['vscode-userdata-store']
+        },
+        {
+          id: 'logs',
+          name: 'ログ',
+          desc: 'VSCodeのログ保存領域。消しても動作に影響はありません。',
+          dbs: ['vscode-logs-store']
+        },
+        {
+          id: 'extensions',
+          name: '拡張機能（VSIX・バックアップ）',
+          desc: '手動インストールしたVSIXのファイル群と、Open VSX拡張の記録バックアップ。Open VSXから入れた拡張の本体と記録は「設定・ユーザーデータ」側にあるため、完全に消す場合はそちらも消してください。',
+          dbs: ['browser-ide-extensions', 'browser-ide-gallery-backup']
+        },
+        {
+          id: 'secrets',
+          name: 'gitトークン',
+          desc: '保存済みのGit HTTPSトークン（ホスト別）。消すと次回のclone/fetch/pull/pushで再入力が必要になります。',
+          dbs: ['browser-ide-secrets']
+        },
+        {
+          id: 'folder-handles',
+          name: '開いたフォルダのハンドル',
+          desc: 'フォルダを開く機能で保存した実フォルダへの参照。実フォルダ内のファイル自体は消えません。',
+          dbs: ['browser-ide']
+        },
+        {
+          id: 'arduino-cache',
+          name: 'Arduinoキャッシュ',
+          desc: 'Arduinoライブラリのオブジェクトキャッシュとライブラリ索引キャッシュ。消しても再取得・再コンパイルで復旧します。',
+          dbs: ['browser-ide-arduino-cache'],
+          caches: ['browser-ide-arduino-index']
+        },
+        {
+          id: 'cache-storage',
+          name: 'キャッシュ（Cache Storage）',
+          desc: 'アプリシェル、CDNツールチェーン、pip wheel、npm tarball、プレビュー登録等のキャッシュ全て。消すと次回起動時に再ダウンロードが発生します。',
+          allCaches: true
+        },
+        {
+          id: 'service-worker',
+          name: 'Service Worker登録',
+          desc: 'このオリジンのService Worker登録を解除します。次回IDE起動時に再登録されます。',
+          serviceWorkers: true
+        },
+        {
+          id: 'web-storage',
+          name: 'localStorage / sessionStorage',
+          desc: '表示言語、無効化した内蔵拡張、軽量プリセットの退避、プレビューセッション等の小さな保存値。',
+          webStorage: true
+        }
+      ]
+      const KNOWN_DBS = new Set(ITEMS.flatMap((item) => item.dbs || []))
+
+      const fmtBytes = (bytes) => {
+        if (bytes == null || !Number.isFinite(bytes)) return '不明'
+        if (bytes < 1024) return bytes + ' B'
+        const units = ['KB', 'MB', 'GB']
+        let value = bytes
+        let unit = 'B'
+        for (const u of units) {
+          if (value < 1024) break
+          value /= 1024
+          unit = u
+        }
+        return value.toFixed(value >= 100 ? 0 : 1) + ' ' + unit
+      }
+
+      // 値の概算サイズ（目安）。大きな値は途中まで数えて打ち切る。
+      function approxSize(value, budget) {
+        if (value == null || budget.left <= 0) return 0
+        budget.left--
+        const type = typeof value
+        if (type === 'string') return value.length * 2
+        if (type === 'number' || type === 'boolean') return 8
+        if (value instanceof ArrayBuffer) return value.byteLength
+        if (ArrayBuffer.isView(value)) return value.byteLength
+        if (typeof Blob !== 'undefined' && value instanceof Blob) return value.size
+        if (Array.isArray(value)) {
+          return value.reduce((sum, v) => sum + approxSize(v, budget), 0)
+        }
+        if (type === 'object') {
+          let sum = 0
+          for (const key of Object.keys(value)) {
+            sum += key.length * 2 + approxSize(value[key], budget)
+            if (budget.left <= 0) break
+          }
+          return sum
+        }
+        return 0
+      }
+
+      // DBを開いて全ストアを走査し、レコード数と概算サイズを返す。
+      // 存在しないDBを開くと空DBが作られてしまうため、存在が確認できた場合のみ呼ぶ。
+      function measureDb(name) {
+        return new Promise((resolve) => {
+          let request
+          try {
+            request = indexedDB.open(name)
+          } catch (e) {
+            resolve(null)
+            return
+          }
+          request.onerror = () => resolve(null)
+          request.onsuccess = () => {
+            const db = request.result
+            const stores = [...db.objectStoreNames]
+            if (stores.length === 0) {
+              db.close()
+              resolve({ records: 0, bytes: 0 })
+              return
+            }
+            let records = 0
+            let bytes = 0
+            let capped = false
+            const budget = { left: 200000 }
+            let pending = stores.length
+            const done = () => {
+              if (--pending === 0) {
+                db.close()
+                resolve({ records, bytes, capped })
+              }
+            }
+            for (const storeName of stores) {
+              try {
+                const cursorRequest = db
+                  .transaction(storeName, 'readonly')
+                  .objectStore(storeName)
+                  .openCursor()
+                cursorRequest.onerror = done
+                cursorRequest.onsuccess = () => {
+                  const cursor = cursorRequest.result
+                  if (cursor == null) {
+                    done()
+                    return
+                  }
+                  records++
+                  bytes += approxSize(cursor.value, budget)
+                  if (budget.left <= 0) {
+                    capped = true
+                    done()
+                    return
+                  }
+                  cursor.continue()
+                }
+              } catch (e) {
+                done()
+              }
+            }
+          }
+        })
+      }
+
+      function deleteDb(name) {
+        return new Promise((resolve) => {
+          let settled = false
+          const finish = (result) => {
+            if (!settled) {
+              settled = true
+              resolve(result)
+            }
+          }
+          let request
+          try {
+            request = indexedDB.deleteDatabase(name)
+          } catch (e) {
+            finish({ ok: false, detail: String(e && e.message ? e.message : e) })
+            return
+          }
+          request.onsuccess = () => finish({ ok: true })
+          request.onerror = () =>
+            finish({
+              ok: false,
+              detail: String(
+                request.error && request.error.message
+                  ? request.error.message
+                  : request.error
+              )
+            })
+          // IDEタブ等がDBを開いたままだとブロックされる。閉じれば完了するが、
+          // 待ち続けないよう一定時間で「ブロック中」として報告する
+          request.onblocked = () => {
+            setTimeout(
+              () =>
+                finish({
+                  ok: false,
+                  detail:
+                    '他のタブが使用中のためブロックされています。IDEのタブを閉じて再試行してください'
+                }),
+              3000
+            )
+          }
+        })
+      }
+
+      async function listDatabases() {
+        if (typeof indexedDB.databases !== 'function') return null
+        try {
+          const dbs = await indexedDB.databases()
+          return new Set(dbs.map((db) => db.name).filter(Boolean))
+        } catch (e) {
+          return null
+        }
+      }
+
+      async function deleteItem(item) {
+        const failures = []
+        for (const name of item.dbs || []) {
+          const result = await deleteDb(name)
+          if (!result.ok) failures.push(name + ': ' + result.detail)
+        }
+        const cacheNames = item.allCaches
+          ? await caches.keys().catch(() => [])
+          : item.caches || []
+        for (const name of cacheNames) {
+          const ok = await caches.delete(name).catch(() => false)
+          if (!ok && item.caches) {
+            // 存在しないキャッシュの削除はfalseになるだけなので失敗扱いしない
+          }
+        }
+        if (item.serviceWorkers && 'serviceWorker' in navigator) {
+          const registrations = await navigator.serviceWorker
+            .getRegistrations()
+            .catch(() => [])
+          for (const registration of registrations) {
+            const ok = await registration.unregister().catch(() => false)
+            if (!ok) failures.push('Service Worker登録解除に失敗しました')
+          }
+        }
+        if (item.webStorage) {
+          try {
+            localStorage.clear()
+          } catch (e) {
+            failures.push('localStorage: ' + e.message)
+          }
+          try {
+            sessionStorage.clear()
+          } catch (e) {
+            failures.push('sessionStorage: ' + e.message)
+          }
+        }
+        return failures
+      }
+
+      function targetLabel(item) {
+        const parts = []
+        for (const name of item.dbs || []) parts.push('IndexedDB: ' + name)
+        for (const name of item.caches || []) parts.push('Cache: ' + name)
+        if (item.allCaches) parts.push('Cache Storage: 全て')
+        if (item.serviceWorkers) parts.push('Service Worker: 全登録')
+        if (item.webStorage) parts.push('localStorage / sessionStorage: 全て')
+        return parts.join(' / ')
+      }
+
+      async function render() {
+        const container = document.getElementById('items')
+        container.textContent = ''
+        const existing = await listDatabases()
+        const cacheNames = await caches.keys().catch(() => [])
+        const registrations =
+          'serviceWorker' in navigator
+            ? await navigator.serviceWorker.getRegistrations().catch(() => [])
+            : []
+
+        // 既知リストに無いDBも項目として出す（将来追加されたストアの取りこぼし防止）
+        const items = [...ITEMS]
+        if (existing != null) {
+          for (const name of existing) {
+            if (!KNOWN_DBS.has(name)) {
+              items.push({
+                id: 'unknown-' + name,
+                name: 'その他のIndexedDB',
+                desc: '既知の項目に含まれないデータベースです。',
+                dbs: [name]
+              })
+            }
+          }
+        }
+
+        for (const item of items) {
+          const section = document.createElement('section')
+          section.className = 'item'
+          const head = document.createElement('div')
+          head.className = 'item-head'
+          const title = document.createElement('span')
+          title.className = 'item-name'
+          title.textContent = item.name
+          const state = document.createElement('span')
+          state.className = 'item-state'
+          head.append(title, state)
+
+          const desc = document.createElement('p')
+          desc.className = 'item-desc'
+          desc.textContent = item.desc
+          const targets = document.createElement('div')
+          targets.className = 'item-targets'
+          targets.textContent = targetLabel(item)
+
+          const actions = document.createElement('div')
+          actions.className = 'item-actions'
+          const button = document.createElement('button')
+          button.type = 'button'
+          button.textContent = 'この項目を消去'
+          const result = document.createElement('span')
+          result.className = 'result'
+          actions.append(button, result)
+          section.append(head, desc, targets, actions)
+          container.appendChild(section)
+
+          // 状態表示（存在・サイズ目安）
+          const stateParts = []
+          if (item.dbs && item.dbs.length > 0) {
+            if (existing == null) {
+              stateParts.push('存在: 不明（このブラウザでは一覧取得不可）')
+            } else {
+              const present = item.dbs.filter((name) => existing.has(name))
+              state.classList.toggle('exists', present.length > 0)
+              stateParts.push(
+                present.length > 0 ? '存在します' : '存在しません'
+              )
+              if (present.length > 0) {
+                stateParts.push('サイズ計測中…')
+                Promise.all(present.map(measureDb)).then((measured) => {
+                  const valid = measured.filter(Boolean)
+                  const records = valid.reduce((s, m) => s + m.records, 0)
+                  const bytes = valid.reduce((s, m) => s + m.bytes, 0)
+                  const capped = valid.some((m) => m.capped)
+                  state.textContent =
+                    '存在します / 約 ' +
+                    fmtBytes(bytes) +
+                    (capped ? '以上' : '') +
+                    '（' +
+                    records +
+                    ' レコード、目安）'
+                })
+              }
+            }
+          }
+          if (item.allCaches) {
+            state.classList.toggle('exists', cacheNames.length > 0)
+            stateParts.push(
+              cacheNames.length > 0
+                ? cacheNames.length + ' 件のキャッシュ: ' + cacheNames.join(', ')
+                : 'キャッシュなし'
+            )
+          }
+          if (item.caches && item.caches.length > 0) {
+            const present = item.caches.filter((name) =>
+              cacheNames.includes(name)
+            )
+            if (present.length > 0) stateParts.push('キャッシュあり')
+          }
+          if (item.serviceWorkers) {
+            state.classList.toggle('exists', registrations.length > 0)
+            stateParts.push(
+              registrations.length > 0
+                ? registrations.length + ' 件登録されています'
+                : '登録なし'
+            )
+          }
+          if (item.webStorage) {
+            let count = 0
+            try {
+              count = localStorage.length + sessionStorage.length
+            } catch (e) {}
+            state.classList.toggle('exists', count > 0)
+            stateParts.push(count + ' 件の保存値')
+          }
+          state.textContent = stateParts.join(' / ')
+
+          button.addEventListener('click', async () => {
+            if (
+              !window.confirm(
+                '「' + item.name + '」を消去します。取り消せません。よろしいですか？'
+              )
+            ) {
+              return
+            }
+            button.disabled = true
+            result.className = 'result'
+            result.textContent = '消去中…'
+            const failures = await deleteItem(item)
+            if (failures.length === 0) {
+              result.className = 'result ok'
+              result.textContent = '消去しました'
+              state.classList.remove('exists')
+              state.textContent = '消去済み'
+            } else {
+              result.className = 'result ng'
+              result.textContent = '失敗: ' + failures.join(' / ')
+              button.disabled = false
+            }
+          })
+        }
+        return items
+      }
+
+      async function showEstimate() {
+        const el = document.getElementById('estimate')
+        if (navigator.storage && navigator.storage.estimate) {
+          try {
+            const estimate = await navigator.storage.estimate()
+            el.textContent =
+              'このオリジン全体の使用量目安: ' +
+              fmtBytes(estimate.usage) +
+              ' / 上限 ' +
+              fmtBytes(estimate.quota)
+          } catch (e) {}
+        }
+      }
+
+      let currentItems = []
+      render().then((items) => {
+        currentItems = items
+      })
+      showEstimate()
+
+      document
+        .getElementById('delete-all')
+        .addEventListener('click', async (event) => {
+          const button = event.currentTarget
+          const result = document.getElementById('delete-all-result')
+          if (
+            !window.confirm(
+              '全ての項目を消去して初回起動の状態に戻します。ワークスペースのファイルも失われます。取り消せません。よろしいですか？'
+            )
+          ) {
+            return
+          }
+          button.disabled = true
+          result.className = 'result'
+          result.textContent = '消去中…'
+          const failures = []
+          for (const item of currentItems) {
+            failures.push(...(await deleteItem(item)))
+          }
+          if (failures.length === 0) {
+            result.className = 'result ok'
+            result.textContent = '全て消去しました。IDEを開くと初回起動の状態になります'
+          } else {
+            result.className = 'result ng'
+            result.textContent = '一部失敗: ' + failures.join(' / ')
+            button.disabled = false
+          }
+          currentItems = await render()
+          showEstimate()
+        })
+    </script>
+  </body>
+</html>
