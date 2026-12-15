@@ -34,8 +34,14 @@ const MAX_CONTROL_TAR_BYTES = 32 * 1024 * 1024
 const MAX_INDEX_GZ_BYTES = 64 * 1024 * 1024
 const MAX_INDEX_BYTES = 256 * 1024 * 1024
 
-/** 同梱glibc資産で満たされるため依存不足として警告しないパッケージ */
-const BUNDLED_PACKAGES = new Set(['libc6', 'libstdc++6', 'libgcc-s1'])
+/**
+ * 同梱glibc資産で満たされるため依存不足として警告しないパッケージ。
+ * libc6は含めない: 同梱資産はlibc/libm/ld-linuxのみで、libresolv等の
+ * 補助ライブラリはlibc6パッケージから入れる必要がある（ghostscriptの
+ * 依存連鎖でlibresolv.so.2不足になった実測あり）。libc.so.6自体は
+ * elf.workerのstageRootfsが同梱版優先で上書きを防ぐ
+ */
+const BUNDLED_PACKAGES = new Set(['libstdc++6', 'libgcc-s1'])
 
 export interface DebControl {
   package: string
@@ -858,13 +864,19 @@ async function aptInstallRemote(
   let failed: string | null = null
   while (queue.length > 0) {
     const name = queue.shift()!
-    if (visited.has(name) || name in registry || BUNDLED_PACKAGES.has(name)) {
+    if (visited.has(name) || BUNDLED_PACKAGES.has(name)) {
       continue
     }
     visited.add(name)
     try {
       const index = await fetchPackageIndex()
       const entry = index.get(name)
+      if (name in registry) {
+        // 導入済みでも依存は辿る。前回途中で失敗した場合に
+        // 未導入の依存だけを再開できるようにするため
+        if (entry != null) queue.push(...entry.depends)
+        continue
+      }
       if (entry == null) throw new Error(t('apt.notInIndex', { name }))
       ctx.write(t('apt.fetching', { name, version: entry.version }))
       const bytes = await fetchBytesCapped(
@@ -905,8 +917,12 @@ async function aptInstallRemote(
     ]
     warnMissingDeps(ctx, missing)
     manualInstallGuide(ctx, failed)
+    // 索引キャッシュ（数万件）はメモリを圧迫するため保持しない
+    // （ghostscript導入直後のELF実行でwasm確保に失敗した実測あり）
+    indexCache = null
     return 1
   }
+  indexCache = null
   return 0
 }
 

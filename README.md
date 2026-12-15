@@ -102,6 +102,11 @@ Permission denied相当のエラー。`#!/usr/bin/env python3` 等は
 対応する実行系へ委譲。rootfs/PATH上のshスクリプトも名前だけで実行可）。
 clangのリンク出力・.deb展開ファイル・npm binシムには実行ビットが付く。
 パイプ・リダイレクト（`>` `>>` `<` `2>` `2>&1`）・`&&` `||` `;`・`$?`、
+制御構文（if/while/until/for/case、break/continue/shift）、
+コマンド置換（`$(...)` とバッククォート）、パラメータ展開
+（`${var:-既定}`・`${var#pattern}` 等）、算術展開 `$((...))`、
+単語分割・glob展開（`*.txt`）、サブシェル `(...)` に対応し、
+一般的なshスクリプト（ps2pdf等）がそのまま動く。
 行編集（Ctrl+A/E/K/U/W、Alt+B/F/D、履歴、全角文字対応）、
 色付け（プロンプト・ls種別・grepマッチ・入力行ハイライト。
 NO_COLOR / 設定 `browser-ide.shell.color` で無効化可）。
@@ -226,7 +231,9 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   `https://apt-proxy.staticode.f5.si/deb.debian.org/debian`、
   設定 `browser-ide.apt.mirrorUrl`）経由で自動取得する
   （Release→Packages索引→.debのSHA256連鎖照合付き。PGP署名検証はしない）。
-  maintainer scriptは実行しない。依存不足は警告＋リンク表示
+  maintainer scriptは実行しない。依存不足は警告＋リンク表示。
+  例: `apt install ghostscript` 後、`ps2pdf input.ps` でPDF変換できる
+  （blink解釈実行のため1ページでも数十秒かかる場合がある）
 
 ### Arduino（ATmega328Pのみ、Uno/Nano）
 

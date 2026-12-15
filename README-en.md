@@ -110,7 +110,12 @@ shell reports permission denied with exit code 126.
 sh scripts on rootfs/PATH also run by name). Clang link output,
 .deb-extracted files, and npm bin shims get the execute bit.
 Pipes, redirection (`>` `>>` `<` `2>` `2>&1`), `&&` `||` `;`, `$?`,
-line editing (Ctrl+A/E/K/U/W, Alt+B/F/D, history, full-width character
+control flow (if/while/until/for/case, break/continue/shift),
+command substitution (`$(...)` and backticks), parameter expansion
+(`${var:-default}`, `${var#pattern}`, …), arithmetic expansion
+`$((...))`, word splitting, glob expansion (`*.txt`), and subshells
+`(...)`, so typical sh scripts (ps2pdf, etc.) run as-is.
+Line editing (Ctrl+A/E/K/U/W, Alt+B/F/D, history, full-width character
 support), and coloring (prompt, ls file types, grep matches, input-line
 highlighting; disable via NO_COLOR or `browser-ide.shell.color`).
 `~/.bashrc` is loaded at startup and history is persisted.
@@ -216,7 +221,9 @@ input becomes EOF while piped/redirected input still works).
   `browser-ide.apt.mirrorUrl`), with a SHA256 chain check from Release
   to the Packages index to the .deb (no PGP verification).
   Maintainer scripts are not run. Missing dependencies are reported
-  with links
+  with links. Example: after `apt install ghostscript`,
+  `ps2pdf input.ps` converts to PDF (blink interpretation is slow;
+  even one page can take tens of seconds)
 
 ### Arduino (ATmega328P only, Uno/Nano)
 

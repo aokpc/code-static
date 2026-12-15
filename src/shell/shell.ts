@@ -142,7 +142,8 @@ const BUILTIN_COMMANDS = new Set([
   'help', 'echo', 'printf', 'pwd', 'whoami', 'date', 'true', 'false',
   'clear', 'env', 'export', 'ls', 'cat', 'grep', 'wc', 'head', 'tail',
   'cd', 'mkdir', 'touch', 'rm', 'cp', 'mv', 'ln', 'tree', 'alias', 'unalias',
-  'source', '.', 'bash', 'sh', 'exit', 'which', 'chmod', 'test', '[', 'exec'
+  'source', '.', 'bash', 'sh', 'exit', 'which', 'chmod', 'test', '[', 'exec',
+  'dirname', 'basename', 'shift', 'break', 'continue'
 ])
 
 /** 入力行のシンタックスハイライト（ターミナル表示用。元の行は変えない）。 */
@@ -332,6 +333,8 @@ interface Token {
   op?: string
   /** シングルクォートを含む場合は $ 展開しない */
   expand: boolean
+  /** クォート（' または "）を含むか。含まない展開結果は単語分割する */
+  quoted?: boolean
 }
 
 interface Stage {
@@ -353,6 +356,50 @@ class ShellExit extends Error {
   }
 }
 
+/** break / continue によるループ制御（levelsは抜ける段数）。 */
+class ShellBreak extends Error {
+  constructor(public levels: number) {
+    super('break')
+    this.name = 'ShellBreak'
+  }
+}
+class ShellContinue extends Error {
+  constructor(public levels: number) {
+    super('continue')
+    this.name = 'ShellContinue'
+  }
+}
+
+/** 複合コマンド（if/while/for/case）の構文木。 */
+type ShellNode =
+  | { kind: 'list'; items: { op: string | null; node: ShellNode }[] }
+  | { kind: 'pipeline'; tokens: Token[] }
+  | { kind: 'not'; node: ShellNode }
+  | {
+      kind: 'if'
+      branches: { cond: ShellNode; body: ShellNode }[]
+      elseBody: ShellNode | null
+    }
+  | { kind: 'while'; until: boolean; cond: ShellNode; body: ShellNode }
+  | { kind: 'for'; name: string; words: Token[] | null; body: ShellNode }
+  | {
+      kind: 'case'
+      subject: Token
+      arms: { patterns: Token[]; body: ShellNode }[]
+    }
+  | { kind: 'subshell'; body: ShellNode }
+
+/** 構文エラー。incomplete=trueは複数行入力の続きが必要な場合。 */
+class ShellSyntaxError extends Error {
+  constructor(
+    message: string,
+    public incomplete = false
+  ) {
+    super(message)
+    this.name = 'ShellSyntaxError'
+  }
+}
+
 export class Shell {
   cwd = '/home/user/workspace'
   lastExit = 0
@@ -360,6 +407,8 @@ export class Shell {
   positional: string[] = ['bash']
   /** スクリプト実行の深さ（exit の捕捉範囲判定用）。 */
   private scriptDepth = 0
+  /** set -e / bash -e 状態。失敗した文でスクリプトを打ち切る。 */
+  private errexit = false
   /** bash/sh へパイプされたstdin（スクリプト内コマンドが読む分）。 */
   private stdinOverride: Uint8Array | null = null
   env: Record<string, string> = {
@@ -512,36 +561,221 @@ export class Shell {
   }
 
   private async execInnerBody(line: string, io: ShellIO): Promise<void> {
-    const tokens = parseTokens(line)
-    if (tokens.length === 0) return
-    // ; && || で区切ったシーケンス
-    const sequence: { op: string | null; tokens: Token[] }[] = []
-    let current: Token[] = []
-    let pendingOp: string | null = null
-    for (const token of tokens) {
-      if (token.op === ';' || token.op === '&&' || token.op === '||') {
-        sequence.push({ op: pendingOp, tokens: current })
-        current = []
-        pendingOp = token.op
-      } else {
-        current.push(token)
+    let node: ShellNode
+    try {
+      node = parseShell(line)
+    } catch (e) {
+      if (e instanceof ShellSyntaxError) {
+        io.writeErr(
+          paint(
+            this.colorEnabled(),
+            ANSI.red,
+            t('shell.syntaxError', { detail: e.message })
+          ) + '\n'
+        )
+        this.lastExit = 2
+        return
       }
+      throw e
     }
-    sequence.push({ op: pendingOp, tokens: current })
+    try {
+      this.lastExit = await this.execNode(node, io)
+    } catch (e) {
+      if (e instanceof ShellExit && this.scriptDepth === 0) {
+        // 対話シェルでの exit はターミナルを閉じず、終了コードだけ残す
+        this.lastExit = e.code
+        return
+      }
+      if (e instanceof ShellBreak || e instanceof ShellContinue) {
+        // ループ外の break / continue
+        io.writeErr(
+          paint(
+            this.colorEnabled(),
+            ANSI.red,
+            t('shell.syntaxError', {
+              detail: e instanceof ShellBreak ? 'break' : 'continue'
+            })
+          ) + '\n'
+        )
+        this.lastExit = 1
+        return
+      }
+      throw e
+    }
+  }
 
-    for (const part of sequence) {
-      if (part.tokens.length === 0) continue
-      if (part.op === '&&' && this.lastExit !== 0) continue
-      if (part.op === '||' && this.lastExit === 0) continue
-      try {
-        this.lastExit = await this.execPipeline(part.tokens, io)
-      } catch (e) {
-        if (e instanceof ShellExit && this.scriptDepth === 0) {
-          // 対話シェルでの exit はターミナルを閉じず、終了コードだけ残す
-          this.lastExit = e.code
-          return
+  /** 状態をコピーしたサブシェルを作る（コマンド置換・( )用）。 */
+  private cloneShell(): Shell {
+    const sub = new Shell(this.fs, this.external)
+    sub.cwd = this.cwd
+    sub.env = { ...this.env }
+    sub.aliases = new Map(this.aliases)
+    sub.positional = [...this.positional]
+    sub.lastExit = this.lastExit
+    sub.colorMode = this.colorMode
+    sub.scriptDepth = this.scriptDepth
+    sub.stdinOverride = this.stdinOverride
+    sub.oldPwd = this.oldPwd
+    sub.errexit = this.errexit
+    return sub
+  }
+
+  /** 構文木を実行し、終了コードを返す。inConditionはif/while条件内か。 */
+  private async execNode(
+    node: ShellNode,
+    io: ShellIO,
+    inCondition = false
+  ): Promise<number> {
+    switch (node.kind) {
+      case 'list': {
+        let code = this.lastExit
+        for (let i = 0; i < node.items.length; i++) {
+          const item = node.items[i]
+          if (item.op === '&&' && this.lastExit !== 0) continue
+          if (item.op === '||' && this.lastExit === 0) continue
+          code = await this.execNode(item.node, io, inCondition)
+          this.lastExit = code
+          // set -e: && / || 連結の途中（最後でない要素）の失敗では止めない
+          const next = node.items[i + 1]
+          const isAndOrTail = next == null || next.op == null
+          if (
+            this.errexit &&
+            !inCondition &&
+            code !== 0 &&
+            isAndOrTail &&
+            this.scriptDepth > 0
+          ) {
+            throw new ShellExit(code)
+          }
         }
-        throw e
+        return code
+      }
+      case 'pipeline':
+        return await this.execPipeline(node.tokens, io)
+      case 'not': {
+        const code = await this.execNode(node.node, io, true)
+        return code === 0 ? 1 : 0
+      }
+      case 'if': {
+        for (const branch of node.branches) {
+          const condCode = await this.execNode(branch.cond, io, true)
+          this.lastExit = condCode
+          if (condCode === 0) {
+            const code = await this.execNode(branch.body, io)
+            this.lastExit = code
+            return code
+          }
+        }
+        if (node.elseBody != null) {
+          const code = await this.execNode(node.elseBody, io)
+          this.lastExit = code
+          return code
+        }
+        this.lastExit = 0
+        return 0
+      }
+      case 'while': {
+        let code = 0
+        const MAX_ITERATIONS = 100000
+        for (let iteration = 0; ; iteration++) {
+          const condCode = await this.execNode(node.cond, io, true)
+          this.lastExit = condCode
+          const shouldRun = node.until ? condCode !== 0 : condCode === 0
+          if (!shouldRun) break
+          if (iteration >= MAX_ITERATIONS) {
+            io.writeErr(
+              t('shell.syntaxError', { detail: 'loop iteration limit' }) + '\n'
+            )
+            code = 1
+            break
+          }
+          try {
+            code = await this.execNode(node.body, io)
+            this.lastExit = code
+          } catch (e) {
+            if (e instanceof ShellBreak) {
+              if (e.levels > 1) throw new ShellBreak(e.levels - 1)
+              break
+            }
+            if (e instanceof ShellContinue) {
+              if (e.levels > 1) throw new ShellContinue(e.levels - 1)
+              continue
+            }
+            throw e
+          }
+        }
+        this.lastExit = code
+        return code
+      }
+      case 'for': {
+        const values: string[] = []
+        if (node.words == null) {
+          values.push(...this.positional.slice(1))
+        } else {
+          for (const word of node.words) {
+            values.push(...(await this.expandToken(word, io)))
+          }
+        }
+        let code = 0
+        for (const value of values) {
+          this.env[node.name] = value
+          try {
+            code = await this.execNode(node.body, io)
+            this.lastExit = code
+          } catch (e) {
+            if (e instanceof ShellBreak) {
+              if (e.levels > 1) throw new ShellBreak(e.levels - 1)
+              break
+            }
+            if (e instanceof ShellContinue) {
+              if (e.levels > 1) throw new ShellContinue(e.levels - 1)
+              continue
+            }
+            throw e
+          }
+        }
+        this.lastExit = code
+        return code
+      }
+      case 'case': {
+        const subject =
+          (await this.expandToken(node.subject, io, { noSplit: true, glob: false }))[0] ?? ''
+        for (const arm of node.arms) {
+          for (const patternToken of arm.patterns) {
+            const pattern =
+              (
+                await this.expandToken(patternToken, io, {
+                  noSplit: true,
+                  glob: false
+                })
+              )[0] ?? ''
+            const matched = patternToken.quoted
+              ? subject === pattern
+              : globToRegExp(pattern).test(subject)
+            if (matched) {
+              const code = await this.execNode(arm.body, io)
+              this.lastExit = code
+              return code
+            }
+          }
+        }
+        this.lastExit = 0
+        return 0
+      }
+      case 'subshell': {
+        const sub = this.cloneShell()
+        sub.scriptDepth = this.scriptDepth + 1
+        let code: number
+        try {
+          code = await sub.execNode(node.body, io)
+        } catch (e) {
+          if (e instanceof ShellExit) code = e.code
+          else if (e instanceof ShellBreak || e instanceof ShellContinue) code = 1
+          else throw e
+        }
+        if (sub.stdinOverride == null) this.stdinOverride = null
+        this.lastExit = code
+        return code
       }
     }
   }
@@ -593,15 +827,46 @@ export class Shell {
     options: { errexit?: boolean } = {}
   ): Promise<void> {
     this.scriptDepth++
+    const savedErrexit = this.errexit
+    if (options.errexit) this.errexit = true
     try {
-      const lines = text.replace(/\\\r?\n/g, '').split('\n')
-      for (const rawLine of lines) {
-        const line = rawLine.trim()
-        if (line === '' || line.startsWith('#')) continue
-        await this.execInner(line, io)
-        if (options.errexit && this.lastExit !== 0) break
+      const lines = text.split('\n')
+      let buffer = ''
+      for (let index = 0; index < lines.length; index++) {
+        const rawLine = lines[index].replace(/\r$/, '')
+        buffer = buffer === '' ? rawLine : `${buffer}\n${rawLine}`
+        let node: ShellNode
+        try {
+          node = parseShell(buffer)
+        } catch (e) {
+          if (
+            e instanceof ShellSyntaxError &&
+            e.incomplete &&
+            index < lines.length - 1
+          ) {
+            continue // 複合コマンド・クォートの続きを待つ
+          }
+          if (e instanceof ShellSyntaxError) {
+            io.writeErr(
+              paint(
+                this.colorEnabled(),
+                ANSI.red,
+                t('shell.syntaxError', { detail: e.message })
+              ) + '\n'
+            )
+            this.lastExit = 2
+            buffer = ''
+            if (this.errexit) break
+            continue
+          }
+          throw e
+        }
+        buffer = ''
+        this.lastExit = await this.execNode(node, io)
+        if (this.errexit && this.lastExit !== 0) break
       }
     } finally {
+      this.errexit = savedErrexit
       this.scriptDepth--
     }
   }
@@ -622,7 +887,7 @@ export class Shell {
         // 実際にstdinを読むコマンドが消費するまで保持する（echo等では消えない）
         stdinBytes = this.stdinOverride
       }
-      const stage = this.parseStage(this.expandAlias(stageTokens[i]))
+      const stage = await this.parseStage(this.expandAlias(stageTokens[i]), io)
       if (stage == null) {
         io.writeErr(
           paint(this.colorEnabled(), ANSI.red, t('shell.syntaxRedirect')) +
@@ -727,13 +992,18 @@ export class Shell {
     return code
   }
 
-  private parseStage(tokens: Token[]): Stage | null {
+  private async parseStage(
+    tokens: Token[],
+    io: ShellIO
+  ): Promise<Stage | null> {
     const args: string[] = []
     let stdinFile: string | null = null
     let stdoutFile: Stage['stdoutFile'] = null
     let stderrFile: Stage['stderrFile'] = null
     let stderrToStdout = false
     let stdoutToStderr = false
+    // 先頭の代入（FOO=bar cmd / FOO=bar）は単語分割・glob展開しない
+    let leadingAssignments = true
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i]
       if (token.op === '2>&1') {
@@ -756,7 +1026,10 @@ export class Shell {
       ) {
         const target = tokens[i + 1]
         if (target == null || target.op != null) return null
-        const path = this.expand(target)
+        const path =
+          (
+            await this.expandToken(target, io, { noSplit: true, glob: false })
+          )[0] ?? ''
         if (token.op === '<') stdinFile = path
         else if (token.op === '2>' || token.op === '2>>') {
           stderrFile = { path, append: token.op === '2>>' }
@@ -765,39 +1038,310 @@ export class Shell {
           stderrFile = { path: stdoutFile.path, append: stdoutFile.append }
         } else stdoutFile = { path, append: token.op === '>>' }
         i++
+      } else if (token.op != null) {
+        return null
       } else {
-        args.push(this.expand(token))
+        const isAssignment =
+          leadingAssignments &&
+          /^[A-Za-z_][A-Za-z0-9_]*=/.test(token.text)
+        if (!isAssignment) leadingAssignments = false
+        args.push(
+          ...(await this.expandToken(
+            token,
+            io,
+            isAssignment ? { noSplit: true, glob: false } : {}
+          ))
+        )
       }
     }
     return { args, stdinFile, stdoutFile, stderrFile, stderrToStdout, stdoutToStderr }
   }
 
-  private expand(token: Token): string {
+  /** 変数名・特殊パラメータの値。 */
+  private expandName(name: string): string {
+    if (name === '?') return String(this.lastExit)
+    if (name === '#') return String(Math.max(0, this.positional.length - 1))
+    if (name === '@' || name === '*') return this.positional.slice(1).join(' ')
+    if (name === '$') return '1'
+    if (/^[0-9]+$/.test(name)) return this.positional[Number(name)] ?? ''
+    return this.env[name] ?? ''
+  }
+
+  /** コマンド置換を実行し、標準出力を捕捉する（末尾改行は除去）。 */
+  private async execCommandSubstitution(
+    command: string,
+    io: ShellIO
+  ): Promise<string> {
+    const sub = this.cloneShell()
+    sub.scriptDepth = this.scriptDepth + 1
+    sub.colorMode = 'never'
+    let captured = ''
+    const captureIo: ShellIO = {
+      write: (text) => {
+        captured += text
+      },
+      writeErr: (text) => io.writeErr(text),
+      clear: () => {},
+      attachProcess: (proc) => io.attachProcess(proc),
+      readLine: () => io.readLine(),
+      terminalSize: io.terminalSize?.bind(io)
+    }
+    try {
+      await sub.execInner(command, captureIo)
+    } catch (e) {
+      if (e instanceof ShellExit) sub.lastExit = e.code
+      else if (e instanceof ShellBreak || e instanceof ShellContinue) {
+        sub.lastExit = 1
+      } else throw e
+    }
+    if (sub.stdinOverride == null) this.stdinOverride = null
+    this.lastExit = sub.lastExit
+    return captured.replace(/\n+$/, '')
+  }
+
+  /** 算術展開 $((...)) の評価。変数は数値として読む。 */
+  private evalArithmetic(expr: string): string {
+    const substituted = expr.replace(
+      /\$?([A-Za-z_][A-Za-z0-9_]*)/g,
+      (_m, name: string) => {
+        const value = Number.parseInt(this.env[name] ?? '0', 10)
+        return String(Number.isNaN(value) ? 0 : value)
+      }
+    )
+    if (!/^[0-9\s+\-*/%()<>!=&|^~?:.]+$/.test(substituted)) return '0'
+    try {
+      // 数値と演算子だけに制限済み
+      const value = Function(`"use strict"; return (${substituted})`)() as unknown
+      if (typeof value === 'boolean') return value ? '1' : '0'
+      const num = Math.trunc(Number(value))
+      return Number.isFinite(num) ? String(num) : '0'
+    } catch {
+      return '0'
+    }
+  }
+
+  /** ${...} パラメータ展開。 */
+  private async expandBrace(inner: string, io: ShellIO): Promise<string> {
+    // ${#var} 長さ（${#} は引数の個数、${#@} も個数）
+    if (inner.startsWith('#') && inner.length > 1) {
+      const name = inner.slice(1)
+      if (name === '@' || name === '*') {
+        return String(Math.max(0, this.positional.length - 1))
+      }
+      return String(this.expandName(name).length)
+    }
+    const match =
+      /^([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!_-])(.*)$/s.exec(inner)
+    if (match == null) return ''
+    const [, name, rest] = match
+    const value = this.expandName(name)
+    if (rest === '') return value
+    const expandWord = async (word: string): Promise<string> =>
+      await this.expandText({ text: word, expand: true, quoted: true }, io)
+    // ${var:-word} ${var-word} ${var:=word} ${var=word} ${var:+word} ${var+word}
+    const defaultMatch = /^(:?[-=+?])(.*)$/s.exec(rest)
+    if (defaultMatch != null) {
+      const [, op, word] = defaultMatch
+      const useDefault = op.startsWith(':') ? value === '' : this.env[name] == null && !/^[0-9@*#?$]$/.test(name)
+      if (op.endsWith('-')) return useDefault ? await expandWord(word) : value
+      if (op.endsWith('=')) {
+        if (useDefault) {
+          const assigned = await expandWord(word)
+          if (/^[A-Za-z_]/.test(name)) this.env[name] = assigned
+          return assigned
+        }
+        return value
+      }
+      if (op.endsWith('+')) return useDefault ? '' : await expandWord(word)
+      if (op.endsWith('?')) return useDefault ? '' : value
+    }
+    // ${var#pattern} ${var##pattern} ${var%pattern} ${var%%pattern}
+    const trimMatch = /^(#{1,2}|%{1,2})(.*)$/s.exec(rest)
+    if (trimMatch != null) {
+      const [, op, patternRaw] = trimMatch
+      const pattern = await expandWord(patternRaw)
+      const regex = globToRegExp(pattern)
+      if (op.startsWith('#')) {
+        const longest = op === '##'
+        let best: string | null = null
+        for (let i = 0; i <= value.length; i++) {
+          if (regex.test(value.slice(0, i))) {
+            best = value.slice(i)
+            if (!longest) break
+          }
+        }
+        return best ?? value
+      }
+      const longest = op === '%%'
+      let best: string | null = null
+      for (let i = value.length; i >= 0; i--) {
+        if (regex.test(value.slice(i))) {
+          best = value.slice(0, i)
+          if (!longest) break
+        }
+      }
+      return best ?? value
+    }
+    // ${var:offset} ${var:offset:length}
+    const sliceMatch = /^:\s*(-?[0-9]+)(?::\s*(-?[0-9]+))?$/.exec(rest)
+    if (sliceMatch != null) {
+      const offset = Number(sliceMatch[1])
+      const start = offset < 0 ? Math.max(0, value.length + offset) : offset
+      if (sliceMatch[2] == null) return value.slice(start)
+      const length = Number(sliceMatch[2])
+      return length < 0
+        ? value.slice(start, value.length + length)
+        : value.slice(start, start + length)
+    }
+    return value
+  }
+
+  /**
+   * トークンの展開（チルダ・パラメータ・コマンド置換・算術）。
+   * 単語分割とglob展開はexpandToken側で行う。
+   */
+  private async expandText(token: Token, io: ShellIO): Promise<string> {
     if (!token.expand) return token.text
     let text = token.text
-    if (text === '~' || text.startsWith('~/')) {
-      text = (this.env.HOME ?? '/home/user') + text.slice(1)
+    let prefix = ''
+    if (!token.quoted && (text === '~' || text.startsWith('~/'))) {
+      prefix = this.env.HOME ?? '/home/user'
+      text = text.slice(1)
     }
-    const expandName = (name: string): string => {
-      if (name === '?') return String(this.lastExit)
-      if (name === '#') return String(Math.max(0, this.positional.length - 1))
-      if (name === '@' || name === '*') return this.positional.slice(1).join(' ')
-      if (name === '$') return '1'
-      if (/^[0-9]$/.test(name)) return this.positional[Number(name)] ?? ''
-      return this.env[name] ?? ''
+    let out = prefix
+    let i = 0
+    while (i < text.length) {
+      const c = text[i]
+      if (c === '`') {
+        const end = scanBacktick(text, i)
+        if (end === -1) {
+          out += c
+          i++
+          continue
+        }
+        const inner = text
+          .slice(i + 1, end - 1)
+          // 二重引用符内の \" も含め、置換内の引用符エスケープを戻す
+          // （ps2pdfの `dirname "$0"` 形式）
+          .replace(/\\([$`"\\])/g, '$1')
+        out += await this.execCommandSubstitution(inner, io)
+        i = end
+        continue
+      }
+      if (c === '$' && text[i + 1] === '(' && text[i + 2] === '(') {
+        const end = scanDollarParen(text, i)
+        if (end === -1) {
+          out += c
+          i++
+          continue
+        }
+        out += this.evalArithmetic(text.slice(i + 3, end - 2))
+        i = end
+        continue
+      }
+      if (c === '$' && text[i + 1] === '(') {
+        const end = scanDollarParen(text, i)
+        if (end === -1) {
+          out += c
+          i++
+          continue
+        }
+        out += await this.execCommandSubstitution(text.slice(i + 2, end - 1), io)
+        i = end
+        continue
+      }
+      if (c === '$' && text[i + 1] === '{') {
+        const end = scanDollarBrace(text, i)
+        if (end === -1) {
+          out += c
+          i++
+          continue
+        }
+        out += await this.expandBrace(text.slice(i + 2, end - 1), io)
+        i = end
+        continue
+      }
+      if (c === '$') {
+        const nameMatch = /^\$([?#@*$0-9]|[A-Za-z_][A-Za-z0-9_]*)/.exec(
+          text.slice(i)
+        )
+        if (nameMatch != null) {
+          out += this.expandName(nameMatch[1])
+          i += nameMatch[0].length
+          continue
+        }
+      }
+      out += c
+      i++
     }
-    return text
-      .replace(
-        /\$\{(\?|#|@|\*|\$|[0-9]+|[A-Za-z_][A-Za-z0-9_]*)\}/g,
-        (_m, name: string) =>
-          /^[0-9]+$/.test(name)
-            ? (this.positional[Number(name)] ?? '')
-            : expandName(name)
+    return out
+  }
+
+  /**
+   * トークンを引数列へ展開する。
+   * クォート無しの展開結果は空白で単語分割し、glob（* ? [..]）を
+   * ファイル名へ展開する（一致が無ければそのまま）。
+   * "$@" は位置パラメータを個別の引数にする。
+   */
+  private async expandToken(
+    token: Token,
+    io: ShellIO,
+    options: { noSplit?: boolean; glob?: boolean } = {}
+  ): Promise<string[]> {
+    if (
+      token.expand &&
+      token.quoted &&
+      (token.text === '$@' || token.text === '${@}')
+    ) {
+      return this.positional.slice(1)
+    }
+    const expanded = await this.expandText(token, io)
+    let words: string[]
+    if (token.quoted || options.noSplit) {
+      words = [expanded]
+    } else if (expanded === '') {
+      // $EMPTY のような空展開は引数にならない（リテラル部分があれば残る）
+      words = token.text === '' ? [''] : []
+      if (/[^$]/.test(token.text.replace(/\$[A-Za-z_][A-Za-z0-9_]*/g, ''))) {
+        words = [expanded]
+      }
+    } else {
+      words = expanded.split(/\s+/).filter((w) => w !== '')
+    }
+    if (token.quoted || options.glob === false) return words
+    const result: string[] = []
+    for (const word of words) {
+      result.push(...(await this.expandGlob(word)))
+    }
+    return result
+  }
+
+  /** 単語中のglobをファイル名へ展開する（ディレクトリ部分はリテラルのみ）。 */
+  private async expandGlob(word: string): Promise<string[]> {
+    if (!/[*?[]/.test(word)) return [word]
+    const slash = word.lastIndexOf('/')
+    const dirPart = slash === -1 ? '' : word.slice(0, slash + 1)
+    const basePattern = slash === -1 ? word : word.slice(slash + 1)
+    if (/[*?[]/.test(dirPart)) return [word]
+    if (!/[*?[]/.test(basePattern)) return [word]
+    const dir = this.resolve(dirPart === '' ? '.' : dirPart)
+    let entries: ShellFileEntry[]
+    try {
+      entries = await this.fs.list(dir)
+    } catch {
+      return [word]
+    }
+    const regex = globToRegExp(basePattern)
+    const matched = entries
+      .map((entry) => entry.name)
+      .filter(
+        (name) =>
+          regex.test(name) &&
+          (basePattern.startsWith('.') || !name.startsWith('.'))
       )
-      .replace(
-        /\$(\?|#|@|\*|\$|[0-9]|[A-Za-z_][A-Za-z0-9_]*)/g,
-        (_m, name: string) => expandName(name)
-      )
+      .sort()
+      .map((name) => `${dirPart}${name}`)
+    return matched.length > 0 ? matched : [word]
   }
 
   /** which: alias → 組み込み → 内蔵外部コマンド → rootfs → PATH の順で解決する。 */
@@ -843,11 +1387,44 @@ export class Shell {
     const writeErr = (text: string) =>
       writeErrRaw(errColor ? paint(true, ANSI.red, text.replace(/\n$/, '')) + (text.endsWith('\n') ? '\n' : '') : text)
     try {
-      // 単独の変数代入（.bashrc等）。FOO=bar の形だけを対象にする
-      if (rest.length === 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(cmd)) {
-        const eq = cmd.indexOf('=')
-        this.env[cmd.slice(0, eq)] = cmd.slice(eq + 1)
-        return 0
+      // 変数代入。単独（FOO=bar）ならシェルへ、コマンド前置
+      // （FOO=bar cmd）ならそのコマンドの間だけ環境へ反映する
+      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(cmd)) {
+        const assignments: [string, string][] = []
+        let index = 0
+        while (
+          index < args.length &&
+          /^[A-Za-z_][A-Za-z0-9_]*=/.test(args[index])
+        ) {
+          const eq = args[index].indexOf('=')
+          assignments.push([args[index].slice(0, eq), args[index].slice(eq + 1)])
+          index++
+        }
+        if (index === args.length) {
+          for (const [name, value] of assignments) this.env[name] = value
+          return 0
+        }
+        const saved = assignments.map(
+          ([name]) => [name, this.env[name]] as [string, string | undefined]
+        )
+        for (const [name, value] of assignments) this.env[name] = value
+        try {
+          return await this.execCommand(
+            args.slice(index),
+            stdinBytes,
+            write,
+            writeErrRaw,
+            io,
+            color,
+            errColor,
+            tty
+          )
+        } finally {
+          for (const [name, value] of saved) {
+            if (value == null) delete this.env[name]
+            else this.env[name] = value
+          }
+        }
       }
       switch (cmd) {
         case 'which': {
@@ -1320,6 +1897,117 @@ export class Shell {
             : rest
           return (await this.evalTest(args)) ? 0 : 1
         }
+        case 'dirname': {
+          if (rest.length === 0) {
+            writeErr(t('shell.needFile', { cmd }))
+            return 1
+          }
+          for (const path of rest) line(dirnameOf(path))
+          return 0
+        }
+        case 'basename': {
+          if (rest.length === 0) {
+            writeErr(t('shell.needFile', { cmd }))
+            return 1
+          }
+          let name = basenameOf(rest[0])
+          const suffix = rest[1]
+          if (suffix != null && suffix !== '' && name !== suffix && name.endsWith(suffix)) {
+            name = name.slice(0, -suffix.length)
+          }
+          line(name)
+          return 0
+        }
+        case 'shift': {
+          const count = rest.length === 0 ? 1 : Number.parseInt(rest[0], 10)
+          if (Number.isNaN(count) || count < 0 || count > this.positional.length - 1) {
+            return 1
+          }
+          this.positional = [
+            this.positional[0],
+            ...this.positional.slice(1 + count)
+          ]
+          return 0
+        }
+        case 'break': {
+          const levels = rest.length === 0 ? 1 : Number.parseInt(rest[0], 10)
+          throw new ShellBreak(Number.isNaN(levels) || levels < 1 ? 1 : levels)
+        }
+        case 'continue': {
+          const levels = rest.length === 0 ? 1 : Number.parseInt(rest[0], 10)
+          throw new ShellContinue(Number.isNaN(levels) || levels < 1 ? 1 : levels)
+        }
+        case ':':
+          return 0
+        case 'set': {
+          if (rest.length === 0) {
+            for (const [k, v] of Object.entries(this.env)) line(`${k}=${v}`)
+            return 0
+          }
+          let index = 0
+          while (index < rest.length) {
+            const arg = rest[index]
+            if (arg === '--') {
+              index++
+              break
+            }
+            if (/^-[a-z]+$/.test(arg)) {
+              if (arg.includes('e')) this.errexit = true
+              index++
+              continue
+            }
+            if (/^\+[a-z]+$/.test(arg)) {
+              if (arg.includes('e')) this.errexit = false
+              index++
+              continue
+            }
+            break
+          }
+          if (index < rest.length || rest.includes('--')) {
+            this.positional = [this.positional[0], ...rest.slice(index)]
+          }
+          return 0
+        }
+        case 'read': {
+          const names = rest.filter((arg) => !arg.startsWith('-'))
+          const text = await this.readStdinText(stdinBytes, io)
+          const firstLine = text.split('\n')[0] ?? ''
+          if (names.length === 0) {
+            this.env.REPLY = firstLine
+          } else {
+            const parts = firstLine.trim().split(/\s+/).filter(Boolean)
+            names.forEach((name, i) => {
+              this.env[name] =
+                i === names.length - 1
+                  ? parts.slice(i).join(' ')
+                  : (parts[i] ?? '')
+            })
+          }
+          return text === '' ? 1 : 0
+        }
+        case 'command': {
+          if (rest[0] === '-v' || rest[0] === '-V') {
+            if (rest[1] == null) return 1
+            const found = await this.resolveWhich(rest[1])
+            if (found == null) return 1
+            line(found)
+            return 0
+          }
+          if (rest.length === 0) return 0
+          return await this.execCommand(
+            rest,
+            stdinBytes,
+            write,
+            writeErrRaw,
+            io,
+            color,
+            errColor,
+            tty
+          )
+        }
+        case 'umask':
+          line('0022')
+          return 0
         case 'exec': {
           // スクリプト内では「以降を実行して終了」として扱う。
           // 対話シェルでは単にコマンドを実行する（シェルは終わらない）
@@ -1394,7 +2082,13 @@ export class Shell {
         }
       }
     } catch (e) {
-      if (e instanceof ShellExit) throw e
+      if (
+        e instanceof ShellExit ||
+        e instanceof ShellBreak ||
+        e instanceof ShellContinue
+      ) {
+        throw e
+      }
       if ((e as Error)?.name === 'AbortError') return 130
       writeErr(`${cmd}: ${errorMessage(e)}\n`)
       return 1
@@ -1870,6 +2564,23 @@ export class Shell {
   }
 }
 
+/** dirname相当（末尾スラッシュを除いた親ディレクトリ部分）。 */
+function dirnameOf(path: string): string {
+  const trimmed = path.replace(/\/+$/, '')
+  if (trimmed === '') return path.startsWith('/') ? '/' : '.'
+  const slash = trimmed.lastIndexOf('/')
+  if (slash === -1) return '.'
+  if (slash === 0) return '/'
+  return trimmed.slice(0, slash).replace(/\/+$/, '') || '/'
+}
+
+/** basename相当（末尾スラッシュを除いた最後の要素）。 */
+function basenameOf(path: string): string {
+  const trimmed = path.replace(/\/+$/, '')
+  if (trimmed === '') return path.startsWith('/') ? '/' : '.'
+  return trimmed.slice(trimmed.lastIndexOf('/') + 1)
+}
+
 /** ls -l の権限文字列（-rwxr-xr-x 形式）。 */
 function permissionString(kind: string, mode: number): string {
   const bits = 'rwxrwxrwx'
@@ -1980,31 +2691,150 @@ function splitFlags(args: string[]): { flags: Set<string>; operands: string[] } 
 }
 
 /**
- * クォート対応の簡易トークナイザ。
- * 演算子（| > >> < && || ;）はクォート外では独立トークンにする。
- * バックスラッシュは次の1文字をエスケープする（ダブルクォート内も同様の簡易仕様）。
+ * バッククォート置換 `...` の終端（閉じバッククォートの次）を返す。
+ * 見つからなければ-1。
  */
-function parseTokens(line: string): Token[] {
+function scanBacktick(text: string, start: number): number {
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++
+    else if (text[i] === '`') return i + 1
+  }
+  return -1
+}
+
+/**
+ * $(...) / $((...)) の終端（対応する閉じ括弧の次）を返す。
+ * クォート・バッククォート・入れ子を考慮する。見つからなければ-1。
+ */
+function scanDollarParen(text: string, start: number): number {
+  let depth = 0
+  let quote: string | null = null
+  for (let i = start + 1; i < text.length; i++) {
+    const c = text[i]
+    if (quote != null) {
+      if (c === '\\' && quote === '"') i++
+      else if (c === quote) quote = null
+      continue
+    }
+    if (c === '\\') {
+      i++
+      continue
+    }
+    if (c === '"' || c === "'") {
+      quote = c
+      continue
+    }
+    if (c === '`') {
+      const end = scanBacktick(text, i)
+      if (end === -1) return -1
+      i = end - 1
+      continue
+    }
+    if (c === '(') depth++
+    else if (c === ')') {
+      depth--
+      if (depth === 0) return i + 1
+    }
+  }
+  return -1
+}
+
+/** ${...} の終端（対応する閉じ波括弧の次）を返す。見つからなければ-1。 */
+function scanDollarBrace(text: string, start: number): number {
+  let depth = 0
+  for (let i = start + 1; i < text.length; i++) {
+    if (text[i] === '\\') i++
+    else if (text[i] === '{') depth++
+    else if (text[i] === '}') {
+      depth--
+      if (depth === 0) return i + 1
+    }
+  }
+  return -1
+}
+
+/** globパターン（* ? [..]）を正規表現へ変換する。 */
+function globToRegExp(pattern: string): RegExp {
+  let out = '^'
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i]
+    if (c === '*') out += '.*'
+    else if (c === '?') out += '.'
+    else if (c === '[') {
+      let j = i + 1
+      if (pattern[j] === '!' || pattern[j] === '^') j++
+      if (pattern[j] === ']') j++
+      while (j < pattern.length && pattern[j] !== ']') j++
+      if (j >= pattern.length) {
+        out += '\\['
+      } else {
+        let cls = pattern.slice(i + 1, j)
+        if (cls.startsWith('!')) cls = `^${cls.slice(1)}`
+        out += `[${cls.replace(/\\/g, '\\\\')}]`
+        i = j
+      }
+    } else {
+      out += c.replace(/[.+^${}()|\\]/g, '\\$&')
+    }
+  }
+  return new RegExp(`${out}$`)
+}
+
+/**
+ * クォート対応の簡易トークナイザ。
+ * 演算子（| > >> < && || ; ;; ( )）はクォート外では独立トークンにする。
+ * 改行は文の区切り（;）として扱う。コマンド置換（`...` / $(...)）と
+ * パラメータ展開（${...}）は単語の一部として丸ごと取り込む。
+ * strict=trueではクォート・置換が閉じていない場合に
+ * ShellSyntaxError（incomplete）を投げる（複数行入力の判定用）。
+ */
+function parseTokens(line: string, strict = false): Token[] {
   const tokens: Token[] = []
   let current = ''
   let quote: string | null = null
   let started = false
   let expand = true
+  let quoted = false
   const flush = () => {
-    if (started || current !== '') tokens.push({ text: current, expand })
+    if (started || current !== '') tokens.push({ text: current, expand, quoted })
     current = ''
     started = false
     expand = true
+    quoted = false
   }
   const pushOp = (op: string) => {
     flush()
     tokens.push({ text: op, op, expand: false })
+  }
+  // コマンド置換・パラメータ展開を単語の一部として取り込む。
+  // 取り込んだらtrue（iは終端の次を指すよう進める）
+  const consumeSubst = (i: number): number => {
+    const c = line[i]
+    let end = -1
+    if (c === '`') end = scanBacktick(line, i)
+    else if (c === '$' && line[i + 1] === '(') end = scanDollarParen(line, i)
+    else if (c === '$' && line[i + 1] === '{') end = scanDollarBrace(line, i)
+    else return -1
+    if (end === -1) {
+      if (strict) throw new ShellSyntaxError('unterminated substitution', true)
+      return -1
+    }
+    current += line.slice(i, end)
+    started = true
+    return end
   }
   for (let i = 0; i < line.length; i++) {
     const c = line[i]
     if (quote != null) {
       if (c === quote) quote = null
       else if (
+        quote === '"' &&
+        (c === '`' || (c === '$' && (line[i + 1] === '(' || line[i + 1] === '{')))
+      ) {
+        const end = consumeSubst(i)
+        if (end !== -1) i = end - 1
+        else current += c
+      } else if (
         c === '\\' &&
         quote === '"' &&
         i + 1 < line.length &&
@@ -2016,10 +2846,29 @@ function parseTokens(line: string): Token[] {
     } else if (c === '"' || c === "'") {
       quote = c
       started = true
+      quoted = true
       if (c === "'") expand = false
+    } else if (
+      c === '`' ||
+      (c === '$' && (line[i + 1] === '(' || line[i + 1] === '{'))
+    ) {
+      const end = consumeSubst(i)
+      if (end !== -1) i = end - 1
+      else {
+        current += c
+        started = true
+      }
     } else if (c === '\\' && i + 1 < line.length) {
-      current += line[++i]
-      started = true
+      if (line[i + 1] === '\n') {
+        i++ // 行継続
+      } else {
+        current += line[++i]
+        started = true
+      }
+    } else if (c === '\n') {
+      pushOp(';')
+    } else if (c === '(' || c === ')') {
+      pushOp(c)
     } else if (c === '>' || c === '<' || c === ';') {
       // 1> / 2> / 2>> はfdリダイレクト（直前の1文字が数字だけのとき）
       const fd = c === '>' && (current === '1' || current === '2') ? current : null
@@ -2027,12 +2876,21 @@ function parseTokens(line: string): Token[] {
         current = ''
         started = false
       }
-      if (c === '>' && line[i + 1] === '&' && (line[i + 2] === '1' || line[i + 2] === '2')) {
+      if (c === ';' && line[i + 1] === ';') {
+        pushOp(';;')
+        i++
+        // ;& / ;;&（caseのフォールスルー）は ;; として扱う
+        if (line[i + 1] === '&') i++
+      } else if (c === '>' && line[i + 1] === '&' && (line[i + 2] === '1' || line[i + 2] === '2')) {
         // 2>&1 / 1>&2 / >&2（fd複製）
         pushOp(`${fd ?? '1'}>&${line[i + 2]}`)
         i += 2
       } else if (c === '>' && line[i + 1] === '>') {
         pushOp(fd === '2' ? '2>>' : '>>')
+        i++
+      } else if (c === '<' && line[i + 1] === '<') {
+        // ヒアドキュメントは未対応。<< をそのまま演算子にする
+        pushOp('<<')
         i++
       } else {
         pushOp(fd === '2' ? '2>' : c)
@@ -2057,7 +2915,9 @@ function parseTokens(line: string): Token[] {
         i++
       }
     } else if (c === '#' && current === '' && !started) {
-      break // コメント（行末まで）
+      // コメント（行末まで）。改行自体は文区切りとして残す
+      while (i < line.length && line[i] !== '\n') i++
+      i--
     } else if (/\s/.test(c)) {
       flush()
     } else {
@@ -2065,6 +2925,271 @@ function parseTokens(line: string): Token[] {
       started = true
     }
   }
+  if (quote != null && strict) {
+    throw new ShellSyntaxError('unterminated quote', true)
+  }
   flush()
   return tokens
+}
+
+/**
+ * 複合コマンド対応のパーサ。トークン列から構文木を作る。
+ * 対応: if/elif/else/fi、while/until/do/done、for/in/do/done、
+ * case/in/esac、{ ...; }、( ... )、! 否定、&& || ; の連結。
+ */
+class ShellParser {
+  private pos = 0
+
+  constructor(private tokens: Token[]) {}
+
+  private peek(): Token | undefined {
+    return this.tokens[this.pos]
+  }
+
+  private next(): Token | undefined {
+    return this.tokens[this.pos++]
+  }
+
+  private isWord(token: Token | undefined, word: string): boolean {
+    return token != null && token.op == null && token.text === word && !token.quoted
+  }
+
+  private skipSeparators(): void {
+    while (this.peek()?.op === ';') this.pos++
+  }
+
+  /** 期待するキーワードを消費する。無ければ構文エラー（EOFならincomplete）。 */
+  private expectWord(word: string): void {
+    const token = this.peek()
+    if (token == null) {
+      throw new ShellSyntaxError(`expected '${word}'`, true)
+    }
+    if (!this.isWord(token, word)) {
+      throw new ShellSyntaxError(`expected '${word}', got '${token.text}'`)
+    }
+    this.pos++
+  }
+
+  parseTop(): ShellNode {
+    const node = this.parseList(new Set(), new Set())
+    const rest = this.peek()
+    if (rest != null) {
+      throw new ShellSyntaxError(`unexpected '${rest.text}'`)
+    }
+    return node
+  }
+
+  /**
+   * 文の並び。stopWords（then/do/fi等）かstopOps（;; や )）の手前で止まる。
+   */
+  private parseList(stopWords: Set<string>, stopOps: Set<string>): ShellNode {
+    const items: { op: string | null; node: ShellNode }[] = []
+    let pendingOp: string | null = null
+    for (;;) {
+      this.skipSeparators()
+      const token = this.peek()
+      if (token == null) break
+      if (token.op != null && stopOps.has(token.op)) break
+      if (token.op == null && stopWords.has(token.text) && !token.quoted) break
+      if (token.op === ';;' || token.op === ')') break
+      const node = this.parseAndOr(stopWords, stopOps)
+      items.push({ op: pendingOp, node })
+      pendingOp = null
+      // && / || の連結はparseAndOr内で処理済み。ここでは ; 区切りだけ見る
+      const sep = this.peek()
+      if (sep?.op === ';') {
+        this.pos++
+        continue
+      }
+      if (sep == null) break
+      if (sep.op != null && stopOps.has(sep.op)) break
+      if (sep.op == null && stopWords.has(sep.text) && !sep.quoted) break
+      if (sep.op === ';;' || sep.op === ')') break
+      throw new ShellSyntaxError(`unexpected '${sep.text}'`)
+    }
+    return { kind: 'list', items }
+  }
+
+  private parseAndOr(stopWords: Set<string>, stopOps: Set<string>): ShellNode {
+    const items: { op: string | null; node: ShellNode }[] = [
+      { op: null, node: this.parseCommand(stopWords, stopOps) }
+    ]
+    for (;;) {
+      const token = this.peek()
+      if (token?.op !== '&&' && token?.op !== '||') break
+      const op = token.op
+      this.pos++
+      this.skipSeparators()
+      if (this.peek() == null) {
+        throw new ShellSyntaxError(`expected command after '${op}'`, true)
+      }
+      items.push({ op, node: this.parseCommand(stopWords, stopOps) })
+    }
+    return items.length === 1 ? items[0].node : { kind: 'list', items }
+  }
+
+  private parseCommand(stopWords: Set<string>, stopOps: Set<string>): ShellNode {
+    const token = this.peek()
+    if (token == null) throw new ShellSyntaxError('expected command', true)
+    if (this.isWord(token, '!')) {
+      this.pos++
+      return { kind: 'not', node: this.parseCommand(stopWords, stopOps) }
+    }
+    if (this.isWord(token, 'if')) return this.parseIf()
+    if (this.isWord(token, 'while') || this.isWord(token, 'until')) {
+      return this.parseWhile()
+    }
+    if (this.isWord(token, 'for')) return this.parseFor()
+    if (this.isWord(token, 'case')) return this.parseCase()
+    if (this.isWord(token, '{')) {
+      this.pos++
+      const body = this.parseList(new Set(['}']), stopOps)
+      this.expectWord('}')
+      return body
+    }
+    if (token.op === '(') {
+      this.pos++
+      const body = this.parseList(new Set(), new Set([')']))
+      if (this.peek()?.op !== ')') {
+        throw new ShellSyntaxError("expected ')'", this.peek() == null)
+      }
+      this.pos++
+      return { kind: 'subshell', body }
+    }
+    // 単純コマンド: ; ;; && || ) の手前まで（| とリダイレクト含む）
+    const tokens: Token[] = []
+    for (;;) {
+      const t = this.peek()
+      if (t == null) break
+      if (
+        t.op === ';' ||
+        t.op === ';;' ||
+        t.op === '&&' ||
+        t.op === '||' ||
+        t.op === ')'
+      ) {
+        break
+      }
+      tokens.push(t)
+      this.pos++
+    }
+    if (tokens.length === 0) {
+      throw new ShellSyntaxError(`unexpected '${token.text}'`)
+    }
+    return { kind: 'pipeline', tokens }
+  }
+
+  private parseIf(): ShellNode {
+    this.expectWord('if')
+    const branches: { cond: ShellNode; body: ShellNode }[] = []
+    let cond = this.parseList(new Set(['then']), new Set())
+    this.expectWord('then')
+    let body = this.parseList(new Set(['elif', 'else', 'fi']), new Set())
+    branches.push({ cond, body })
+    while (this.isWord(this.peek(), 'elif')) {
+      this.pos++
+      cond = this.parseList(new Set(['then']), new Set())
+      this.expectWord('then')
+      body = this.parseList(new Set(['elif', 'else', 'fi']), new Set())
+      branches.push({ cond, body })
+    }
+    let elseBody: ShellNode | null = null
+    if (this.isWord(this.peek(), 'else')) {
+      this.pos++
+      elseBody = this.parseList(new Set(['fi']), new Set())
+    }
+    this.expectWord('fi')
+    return { kind: 'if', branches, elseBody }
+  }
+
+  private parseWhile(): ShellNode {
+    const until = this.isWord(this.peek(), 'until')
+    this.pos++
+    const cond = this.parseList(new Set(['do']), new Set())
+    this.expectWord('do')
+    const body = this.parseList(new Set(['done']), new Set())
+    this.expectWord('done')
+    return { kind: 'while', until, cond, body }
+  }
+
+  private parseFor(): ShellNode {
+    this.expectWord('for')
+    const nameToken = this.next()
+    if (nameToken == null) throw new ShellSyntaxError('expected variable name', true)
+    if (nameToken.op != null || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(nameToken.text)) {
+      throw new ShellSyntaxError(`bad variable name '${nameToken.text}'`)
+    }
+    this.skipSeparators()
+    let words: Token[] | null = null
+    if (this.isWord(this.peek(), 'in')) {
+      this.pos++
+      words = []
+      for (;;) {
+        const t = this.peek()
+        if (t == null) throw new ShellSyntaxError("expected 'do'", true)
+        if (t.op === ';') break
+        if (this.isWord(t, 'do') && words.length > 0) break
+        if (t.op != null) throw new ShellSyntaxError(`unexpected '${t.text}'`)
+        words.push(t)
+        this.pos++
+      }
+      this.skipSeparators()
+    }
+    this.expectWord('do')
+    const body = this.parseList(new Set(['done']), new Set())
+    this.expectWord('done')
+    return { kind: 'for', name: nameToken.text, words, body }
+  }
+
+  private parseCase(): ShellNode {
+    this.expectWord('case')
+    const subject = this.next()
+    if (subject == null) throw new ShellSyntaxError('expected case subject', true)
+    if (subject.op != null) {
+      throw new ShellSyntaxError(`unexpected '${subject.text}'`)
+    }
+    this.skipSeparators()
+    if (this.isWord(this.peek(), 'in')) this.pos++
+    const arms: { patterns: Token[]; body: ShellNode }[] = []
+    for (;;) {
+      this.skipSeparators()
+      const token = this.peek()
+      if (token == null) throw new ShellSyntaxError("expected 'esac'", true)
+      if (this.isWord(token, 'esac')) {
+        this.pos++
+        break
+      }
+      if (token.op === '(') this.pos++
+      const patterns: Token[] = []
+      for (;;) {
+        const pattern = this.next()
+        if (pattern == null) throw new ShellSyntaxError('expected pattern', true)
+        if (pattern.op != null) {
+          throw new ShellSyntaxError(`unexpected '${pattern.text}'`)
+        }
+        patterns.push(pattern)
+        if (this.peek()?.op === '|') {
+          this.pos++
+          continue
+        }
+        break
+      }
+      if (this.peek()?.op !== ')') {
+        throw new ShellSyntaxError(
+          "expected ')' after case pattern",
+          this.peek() == null
+        )
+      }
+      this.pos++
+      const body = this.parseList(new Set(['esac']), new Set([';;']))
+      arms.push({ patterns, body })
+      if (this.peek()?.op === ';;') this.pos++
+    }
+    return { kind: 'case', subject, arms }
+  }
+}
+
+/** スクリプト文字列を構文木へ変換する（strict: 未完はincompleteエラー）。 */
+function parseShell(text: string): ShellNode {
+  return new ShellParser(parseTokens(text, true)).parseTop()
 }

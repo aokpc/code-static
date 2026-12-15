@@ -59,7 +59,9 @@ interface X86Emulator {
     options?: { argv0?: string; arguments?: string[] }
   ): Promise<{ pie: boolean; needed: string[]; missing: string[] }>
   mountProjectFileSystem(capability: ProjectFileSystemCapability | null): void
-  runUntilBlocked(): Promise<number>
+  run(limit?: number): Promise<number>
+  getWaitRequest(): { remainingMilliseconds: number | null } | null
+  resumeWait(): boolean
   provideInput(input: string | Uint8Array | symbol): void
   clearExecution(): void
   readonly stopReason: {
@@ -517,7 +519,7 @@ async function loadEmulator(id: number): Promise<X86Emulator> {
             copy.buffer as ArrayBuffer
           ])
         },
-        // 入力待ちはrunUntilBlockedのstopReason(kind='input')で受け、
+        // 入力待ちはrun()のstopReason(kind='input')で受け、
         // 実行ループ側でSABから読んでprovideInputする（READMEの推奨形。
         // コールバック内でprovideInputすると次の読み取りで止まってしまう）
         inputRequest: () => {},
@@ -602,16 +604,36 @@ async function stageRootfs(
       put(`/lib/x86_64-linux-gnu/${rel.slice('usr/lib/x86_64-linux-gnu/'.length)}`, data)
     }
   }
+  const rootfsEntries = Object.entries(rootfs)
   for (const [rel, target] of Object.entries(links)) {
     const dir = rel.slice(0, rel.lastIndexOf('/'))
     const resolved = target.startsWith('/')
       ? target.slice(1)
       : normalizePath(dir === '' ? target : `${dir}/${target}`)
-    const data = resolved != null ? rootfs[resolved] : undefined
-    if (data == null) continue
-    put(`/${rel}`, data)
-    if (rel.startsWith('usr/lib/x86_64-linux-gnu/')) {
-      put(`/lib/x86_64-linux-gnu/${rel.slice('usr/lib/x86_64-linux-gnu/'.length)}`, data)
+    if (resolved == null) continue
+    const data = rootfs[resolved]
+    if (data != null) {
+      put(`/${rel}`, data)
+      if (rel.startsWith('usr/lib/x86_64-linux-gnu/')) {
+        put(`/lib/x86_64-linux-gnu/${rel.slice('usr/lib/x86_64-linux-gnu/'.length)}`, data)
+      }
+      continue
+    }
+    // ディレクトリへのsymlink（例: ghostscriptのiccprofiles ->
+    // ../../color/icc/ghostscript）は、リンク先配下のファイルを
+    // リンクパス配下へ展開して配置する。systemFilesは実ファイル
+    // のみのため、展開しないとリンク経由のパスが存在しない
+    const prefix = `${resolved}/`
+    for (const [fileRel, fileData] of rootfsEntries) {
+      if (!fileRel.startsWith(prefix)) continue
+      const expanded = `${rel}/${fileRel.slice(prefix.length)}`
+      put(`/${expanded}`, fileData)
+      if (expanded.startsWith('usr/lib/x86_64-linux-gnu/')) {
+        put(
+          `/lib/x86_64-linux-gnu/${expanded.slice('usr/lib/x86_64-linux-gnu/'.length)}`,
+          fileData
+        )
+      }
     }
   }
   // rootfs側ライブラリが依存する同梱ライブラリ（libm等）は、
@@ -658,6 +680,12 @@ function stageGuestBasics(emulator: X86Emulator): void {
   )
   put('/etc/group', 'root:x:0:\nuser:x:1000:\n')
   put('/root/.local/share/nano/.keep', '')
+  // 一時ファイル置き場と用紙サイズ。/etc/papersizeは通常libpaperの
+  // maintainer scriptが作るが、dpkg展開では実行されないため補う
+  // （ghostscript等が参照する）
+  put('/tmp/.keep', '')
+  put('/var/tmp/.keep', '')
+  put('/etc/papersize', 'a4\n')
   for (const [name, encoded] of [
     ['xterm', TERMINFO_XTERM],
     ['xterm-256color', TERMINFO_XTERM_256COLOR]
@@ -870,15 +898,36 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
       try {
         // マウントはloadExecutableの後・実行前（前に付けると外れる）
         emulator.mountProjectFileSystem(treeFs)
+        // 実行は命令数スライスで区切る。無制限に回す（runUntilBlocked）と
+        // blink側の監視で長時間CPUを使うプログラム（ghostscript等）が
+        // SIGXCPUで殺されるため、limitで止まるたびに再開する。
         // 入力待ちで止まるたびにSABチャネルでブロッキング読み取りして
         // provideInputし、再開する。cooked時はターミナルがEnterで1行分を
         // まとめて書くためそのまま行入力になり、TUI raw時はキー入力が
         // 逐次届く。blink側のキューがcanonical読み取り（LFで区切る）を担う。
         // パイプ入力はメイン側が書いてEOFにしているため即座に返る。
         // EOF（空読み）はEND_OF_INPUTで、その読み取りだけ0バイトになる
+        const RUN_SLICE_INSTRUCTIONS = 20_000_000
         for (;;) {
-          await emulator.runUntilBlocked()
+          await emulator.run(RUN_SLICE_INSTRUCTIONS)
           stop = emulator.stopReason
+          if (stop?.kind === 'limit') {
+            sync.flushNow()
+            continue
+          }
+          if (stop?.kind === 'wait') {
+            // sleep等の待ち。blink側タイマーが自動で再開するが、
+            // run()は待ちに入った時点で戻るため、残り時間だけ待って
+            // から再開を試みる（既に再開済みならresumeWaitはfalse）
+            sync.flushNow()
+            const remaining =
+              emulator.getWaitRequest()?.remainingMilliseconds ?? 100
+            await new Promise((resolve) =>
+              setTimeout(resolve, Math.min(Math.max(remaining, 0), 60_000) + 10)
+            )
+            emulator.resumeWait()
+            continue
+          }
           if (stop?.kind !== 'input') break
           // 入力待ちでブロックする前に未送信の変更を同期する
           // （ブロック中はデバウンスタイマーが動かないため）

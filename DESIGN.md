@@ -2043,6 +2043,65 @@ sh直接実行・名前解決の経路自体は用意できた。ただし現状
 - 動かすには、シェルエンジンの言語拡張（コマンド置換・while/case等）と
   gsのblink動作検証が別途必要
 
+### ps2pdf対応（シェル言語拡張＋ELFスライス実行）
+
+上記の「現状は動かない」を解消した。
+
+- gs本体のblink検証（Node＋@specy/x86 7.0.0実物、Debian stable
+  ghostscript 10.05.1の依存閉包75パッケージを展開）:
+  `gs --version`/`--help`は動作。ただし2つの壁があった
+  - 無制限実行（runUntilBlocked）では長時間CPUを使うプログラムが
+    blink側の監視でSIGXCPU（終了コード152）で殺される。ゲストの
+    RLIMIT_CPUは無制限で、LD_PRELOADでのsetrlimit/シグナル無視も
+    無効だった。命令数スライス実行（`run(20_000_000)`をlimit停止
+    ごとに再開）で回避できることをbusy loopとgs変換で確認。
+    elf.workerの実行ループをスライス方式へ変更し、wait（sleep）は
+    残り時間待機＋resumeWait、inputは従来どおりSAB読み取りで再開
+  - デバイス初期化が `Unable to open the initial device` で失敗。
+    原因はディレクトリsymlink未展開: `iccprofiles ->
+    ../../color/icc/ghostscript` 経由のICCプロファイルがゲストFSに
+    無かった。stageRootfsでディレクトリsymlink配下を展開配置するよう
+    変更（ファイルsymlinkの実体コピーだけでは不足だった）
+  - ゲスト基本ファイルに `/tmp/.keep`・`/var/tmp/.keep`・
+    `/etc/papersize`（a4。libpaperのmaintainer script相当）を追加
+  - 結果: pdfwrite変換が終了コード0で `%PDF-` 出力を生成。
+    ただしblink解釈実行は遅く、単純な1ページPSでも数十秒かかる
+- シェル言語拡張（一般shスクリプト互換として実装）:
+  - 構文木パーサを導入し、if/elif/else、while/until、for、case
+    （globパターン）、`{ ...; }`、サブシェル `(...)`、`!` 否定、
+    複数行の複合コマンド・クォートに対応。構文エラーは終了コード2
+  - コマンド置換 `$(...)` とバッククォート（サブシェルで実行し
+    標準出力を捕捉、末尾改行除去。二重引用符内の `\"` 形式対応）
+  - パラメータ展開: `$@`（`"$@"` は個別引数）・`$#`・`$?`・位置
+    パラメータに加え、`${var:-既定}`・`${var:=代入}`・`${var:+代替}`・
+    `${#var}`・`${var#pattern}`/`${var##pattern}`/`${var%pattern}`/
+    `${var%%pattern}`・`${var:offset:length}`
+  - 算術展開 `$((...))`（数値・演算子のみに制限して評価）
+  - 単語分割（クォート無し展開結果を空白で分割、空展開は引数に
+    しない）とglob展開（`*` `?` `[...]`、一致無しはリテラル、
+    ドットファイルはパターンがドット始まりの場合のみ）。
+    代入右辺・リダイレクト先・caseの対象/パターンは分割/glob対象外
+  - 組み込み追加: dirname / basename / shift / break / continue /
+    `:` / set（`--` で位置パラメータ設定、`-e`/`+e`）/ read /
+    command -v / umask。複数代入と `FOO=bar cmd` 前置代入にも対応
+  - 未対応のまま: 関数定義、ヒアドキュメント、バックグラウンド `&`、
+    配列、プロセス置換
+- apt側の修正も必要だった:
+  - 導入済みパッケージの依存を辿らなかったため、途中で失敗した
+    依存導入を再実行で再開できなかった（ghostscript導入済み・依存
+    未導入のまま成功扱い）。導入済みでも依存を辿るよう変更
+  - libc6を同梱扱いで飛ばしていたためlibresolv.so.2等の補助
+    ライブラリが無かった。libc6も通常パッケージとして入れる
+    （libc.so.6自体は同梱版優先のまま）
+  - Packages索引キャッシュをapt終了時に破棄（保持したままだと
+    直後のELF実行でwasmメモリ確保に失敗した実測あり）
+- 検証: シェル単体テスト39件（ps2pdf実スクリプトの連鎖をモックgsで
+  含む）、typecheck、i18n検査、build、ヘッドレスChrome＋実CDN
+  （中継プロキシ＋証明書エラー無視）で `apt install ghostscript` →
+  `gs --version`（10.05.1）→ `ps2pdf input.ps` → 3115バイトの
+  `%PDF-1.4` 生成（約69秒）、pageerrorなしを確認。
+  Safari実機は未検証
+
 ## SAB遅延FS（コピー範囲外アクセス）【2026-12-15】
 
 - 方式: 実行Workerがコピー範囲外のパスへアクセスしたら、SAB

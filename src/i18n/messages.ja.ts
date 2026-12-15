@@ -495,6 +495,7 @@ export const ja = {
   'shell.helpBuiltins': '  help                 このヘルプを表示\n  echo [-n] <text>     テキストを表示\n  ls [-la] [dir]       ファイル一覧\n  cat <file>...        ファイル内容を表示（引数なしで標準入力）\n  pwd / cd <dir>       現在のディレクトリ / 移動\n  mkdir [-p] <dir>     ディレクトリ作成\n  touch <file>         空ファイル作成 / 更新時刻更新\n  rm [-rf] <path>      削除\n  cp [-r] <from> <to>  コピー\n  mv <from> <to>       移動・改名\n  ln [-sf] <target> <link>  リンク作成（-sでシンボリック）\n  chmod [-R] <mode> <path>  権限変更（755 / u+x 等）\n  ./script.sh [args]   shebang付きスクリプトの直接実行（要+x）\n  tree [-L 深さ] [-a] [dir]  ディレクトリツリー表示\n  alias [名前[=値]] / unalias 名前  エイリアス（~/.bashrcで定義可）\n  bash|sh [script.sh] [args]  スクリプト実行（-c コマンド、stdin入力も可）\n  which <名前>...      コマンドの解決先を表示（組み込み/内蔵/rootfs/PATH）\n  source <file>        現在のシェルでスクリプト実行（. も可）\n  grep <pat> [file]    行検索 / wc / head [-n N] / tail [-n N]',
   'shell.helpFooter': '  env / export K=V     環境変数\n  clear / whoami / date / true / false\n\nパイプ | 、リダイレクト > >> < 2> 、&& || ; 、$? が使えます。\n/home（~/workspace が実体、/workspace はリンク）は永続化されます。\n開いた実フォルダは /mnt/<名前> にマウントされます。~/.bashrc と ~/.bash_history も使えます。\nclang / python は初回のみCDNからダウンロードされます。',
   'shell.syntaxRedirect': '構文エラー: リダイレクト先を指定してください',
+  'shell.syntaxError': '構文エラー: {detail}',
   'shell.outputTruncated': '警告: 出力が大きすぎるため32MBで切り捨てました（パイプ/リダイレクト）\n',
   'shell.whichBuiltin': '{name} (browser-ide内蔵コマンド)',
   'shell.whichNeedName': 'which: コマンド名を指定してください\n',
