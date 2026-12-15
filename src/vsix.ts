@@ -14,6 +14,7 @@
 //    @installedは内蔵を除外するVSCode仕様のため0件に見えていた）
 // 3. リロード時はextensions.json（ユーザーデータ）の記録から
 //    スキャナが自動で読み込む。旧方式で保存済みの分は起動後に移行する
+import { mimeTypeFor } from './mime'
 import * as vscode from 'vscode'
 import { decompressCapped, fetchBytesCapped } from './integrity'
 
@@ -231,18 +232,6 @@ export async function extractZip(
 
 // --- 検証と登録 ---
 
-function mimeTypeFor(path: string): string {
-  if (path.endsWith('.js') || path.endsWith('.mjs') || path.endsWith('.cjs')) {
-    return 'text/javascript'
-  }
-  if (path.endsWith('.json')) return 'application/json'
-  if (path.endsWith('.css')) return 'text/css'
-  if (path.endsWith('.html')) return 'text/html'
-  if (path.endsWith('.svg')) return 'image/svg+xml'
-  if (path.endsWith('.png')) return 'image/png'
-  if (path.endsWith('.wasm')) return 'application/wasm'
-  return 'application/octet-stream'
-}
 
 function validateManifest(manifest: Record<string, unknown>): string {
   const name = manifest.name

@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
+import { MIME_TABLE } from './src/mime'
+import { TOOLCHAIN_CACHE_PREFIXES } from './src/toolchain'
 
 const pkg = JSON.parse(
   fs.readFileSync(new URL('./package.json', import.meta.url).pathname).toString()
@@ -17,12 +19,94 @@ const codingameDeps = Object.keys(pkg.dependencies).filter((name) =>
  *   アプリキャッシュ名に使われ、更新時に旧キャッシュが削除される
  * - プリキャッシュ一覧: index.htmlが参照するアセット + PWAコアファイル
  */
+/** SWプレースホルダを差し替え、残存があれば失敗させる。 */
+function injectServiceWorkerPlaceholders(
+  sw: string,
+  version: string,
+  precache: string[]
+): string {
+  const injected = sw
+    .replaceAll('__BROWSER_IDE_BUILD_VERSION__', version)
+    .replaceAll('__BROWSER_IDE_PRECACHE__', JSON.stringify(precache))
+    .replaceAll(
+      '__BROWSER_IDE_TOOLCHAIN__',
+      JSON.stringify(TOOLCHAIN_CACHE_PREFIXES)
+    )
+    .replaceAll('__BROWSER_IDE_MIME__', JSON.stringify(MIME_TABLE))
+  const leftover = injected.match(/__BROWSER_IDE_[A-Z_]+__/g)
+  if (leftover) {
+    throw new Error(
+      `service worker placeholder not injected: ${[...new Set(leftover)].join(', ')}`
+    )
+  }
+  return injected
+}
+
+/**
+ * preview-host/mime.js（サブモジュール単体配信のため複製を持つ）と
+ * src/mime.ts の単一定義が一致するか検査する。サブモジュール未取得
+ * （Pagesワークフロー等）の場合は検査を省略する。
+ */
+function checkPreviewHostMime(): void {
+  const mimePath = path.resolve('preview-host/mime.js')
+  if (!fs.existsSync(mimePath)) {
+    console.log('preview-host mime check skipped (submodule not present)')
+    return
+  }
+  const source = fs.readFileSync(mimePath, 'utf8')
+  const entries = new Map<string, string>()
+  for (const match of source.matchAll(/^\s+(\w+): '([^']+)'/gm)) {
+    entries.set(match[1], match[2])
+  }
+  const expected = new Map(Object.entries(MIME_TABLE))
+  const diffs: string[] = []
+  for (const [ext, mime] of expected) {
+    if (entries.get(ext) !== mime) {
+      diffs.push(
+        `${ext}: mime.ts=${mime} preview-host=${entries.get(ext) ?? '(無し)'}`
+      )
+    }
+  }
+  for (const ext of entries.keys()) {
+    if (!expected.has(ext)) diffs.push(`${ext}: preview-hostにのみ存在`)
+  }
+  if (diffs.length > 0) {
+    throw new Error(
+      `preview-host/mime.js が src/mime.ts と一致しません:\n${diffs.join('\n')}`
+    )
+  }
+}
+
+/** strip-language-extension-maps の置換成立数（closeBundleで検証）。 */
+let stripMapsReplacements = 0
+
 function serviceWorkerPlugin(): Plugin {
   return {
     name: 'browser-ide-service-worker',
-    apply: 'build',
+    // dev時: public/ のSWはプレースホルダ未差し替えのまま配信されると
+    // ツールチェーンキャッシュ対象とプレビューMIMEが空になるため、
+    // 配信時に差し替える（プリキャッシュはdevでは行わない）
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url == null || !req.url.startsWith('/coi-serviceworker.js')) {
+          next()
+          return
+        }
+        const sw = injectServiceWorkerPlaceholders(
+          fs.readFileSync(path.resolve('public/coi-serviceworker.js'), 'utf8'),
+          'dev',
+          []
+        )
+        res.setHeader('Content-Type', 'text/javascript; charset=utf-8')
+        res.setHeader('Cache-Control', 'no-cache')
+        res.end(sw)
+      })
+    },
     closeBundle() {
       const distDir = path.resolve('dist')
+      // 成果物文字列パッチの成立検証用（不成立のまま出荷しない）
+      let webviewSwPatched = 0
+      let webviewIndexPatched = 0
       // VSCode Webview用SW（assets/service-worker-*.js、スコープ/assets/）は
       // 同一オリジンへのfetchにrespondWithしないため、その配下の
       // fake.html（Webview内側iframe）ナビゲーションはCOEPヘッダなしで
@@ -54,6 +138,7 @@ function serviceWorkerPlugin(): Plugin {
           ''
         ].join('\n')
         fs.writeFileSync(file, patch + fs.readFileSync(file, 'utf8'))
+        webviewSwPatched++
         console.log(`webview service worker patched: ${name}`)
       }
       // VSCode Webviewのpre/index.html（assets/index-*.html）は、Safariかつ
@@ -122,8 +207,28 @@ function serviceWorkerPlugin(): Plugin {
           createHash('sha256').update(script[1]).digest('base64')
         patched = patched.replace(/sha256-[A-Za-z0-9+/=]+/, cspHash)
         fs.writeFileSync(file, patched)
+        webviewIndexPatched++
         console.log(`webview index.html patched: ${name}`)
       }
+      // パッチ対象が見つからない＝上流（@codingame）の成果物構成が変わった
+      // 可能性が高い。黙って未パッチのまま出荷するとWebviewが壊れるため
+      // ビルドを失敗させて気付けるようにする
+      if (webviewSwPatched === 0) {
+        throw new Error(
+          'webview service worker patch target not found (assets/service-worker-*.js)'
+        )
+      }
+      if (webviewIndexPatched === 0) {
+        throw new Error(
+          'webview index.html patch target not found (assets/index-*.html)'
+        )
+      }
+      if (stripMapsReplacements === 0) {
+        throw new Error(
+          'strip-language-extension-maps: 置換が1件も成立していません（上流の資源参照形式が変わった可能性）'
+        )
+      }
+      checkPreviewHostMime()
       const files: string[] = []
       const walk = (dir: string) => {
         for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -136,14 +241,12 @@ function serviceWorkerPlugin(): Plugin {
       const hash = createHash('sha256')
       for (const file of files.sort()) {
         hash.update(file)
-        hash.update(String(fs.statSync(path.join(distDir, file)).size))
-        // SW自体の変更でも世代が変わるよう内容も混ぜる（この時点では
-        // プレースホルダ未差し替えのため自己参照にはならない）。
-        // 世代が変わらないとデバッグ情報で新SWか判別できず、
-        // アプリキャッシュ名も切り替わらない
-        if (file === 'coi-serviceworker.js') {
-          hash.update(fs.readFileSync(path.join(distDir, file)))
-        }
+        // 全ファイルの内容を混ぜる。名前+サイズだけだと、ハッシュ無し
+        // ファイル（manifest・アイコン・clangd.worker.js・SW自体）の
+        // 同サイズ変更で世代が変わらず、アプリキャッシュ名も切り替わらず
+        // 古い内容を掴み続ける。dist約52MBのハッシュは1秒未満。
+        // SWはプレースホルダ未差し替えの時点で読むため自己参照にならない
+        hash.update(fs.readFileSync(path.join(distDir, file)))
       }
       const version = hash.digest('hex').slice(0, 12)
 
@@ -162,15 +265,23 @@ function serviceWorkerPlugin(): Plugin {
         './icons/maskable-512.png',
         './lsp/clangd.worker.js'
       ]
-      const precache = [...new Set([...core, ...referenced])].filter(
-        (url) => url === './' || fs.existsSync(path.join(distDir, url.slice(2)))
+      const precache = [...new Set([...core, ...referenced])]
+      // プリキャッシュ対象がdistに無い＝不完全なプリキャッシュになる。
+      // 黙って除外せずビルドを失敗させる（SW側も取得失敗でinstallを
+      // 失敗させるため、ここで気付く方が早い）
+      const missing = precache.filter(
+        (url) => url !== './' && !fs.existsSync(path.join(distDir, url.slice(2)))
       )
+      if (missing.length > 0) {
+        throw new Error(`precache target missing in dist: ${missing.join(', ')}`)
+      }
 
       const swPath = path.join(distDir, 'coi-serviceworker.js')
-      const sw = fs
-        .readFileSync(swPath, 'utf8')
-        .replaceAll('__BROWSER_IDE_BUILD_VERSION__', version)
-        .replaceAll('__BROWSER_IDE_PRECACHE__', JSON.stringify(precache))
+      const sw = injectServiceWorkerPlaceholders(
+        fs.readFileSync(swPath, 'utf8'),
+        version,
+        precache
+      )
       fs.writeFileSync(swPath, sw)
       console.log(
         `service worker: version=${version} precache=${precache.length} files`
@@ -207,10 +318,15 @@ export default defineConfig({
         if (!id.includes('@codingame/monaco-vscode-') || !id.includes('-default-extension/')) {
           return null
         }
+        let count = 0
         const stripped = code.replace(
           /new URL\('\.\/resources\/[^']*(?:\.map|diagnosticMessages\d+\.generated\.json)', import\.meta\.url\)\.toString\(\)/g,
-          "'data:application/json,{}'"
+          () => {
+            count++
+            return "'data:application/json,{}'"
+          }
         )
+        stripMapsReplacements += count
         return stripped === code ? null : { code: stripped, map: null }
       }
     },

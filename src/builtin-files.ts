@@ -13,12 +13,12 @@
 
 import { ARDUINO_CDN_BASE, fetchArduinoManifest } from './arduino-assets'
 
-export const SYSROOT_TAR_URL =
-  'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/gen/llvm-resources.tar'
-export const TYPESHD_BASE_URL =
-  'https://cdn.jsdelivr.net/npm/basedpyright@1.40.2/dist/typeshed-fallback/'
-const TYPESHD_LISTING_URL =
-  'https://data.jsdelivr.com/v1/packages/npm/basedpyright@1.40.2?structure=flat'
+export { SYSROOT_TAR_URL } from './toolchain'
+import {
+  SYSROOT_TAR_URL,
+  TYPESHD_BASE_URL,
+  TYPESHD_LISTING_URL
+} from './toolchain'
 
 export function isBuiltinPath(path: string): boolean {
   return /^\/(sysroot|typeshed-fallback|arduino|libraries)(\/|$)/.test(path)

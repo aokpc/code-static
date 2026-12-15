@@ -1,0 +1,76 @@
+// CDNツールチェーンのバージョン固定URLの単一定義。
+//
+// 以前は同じバージョン文字列が src 各所と Service Worker
+// （public/coi-serviceworker.js の TOOLCHAIN_PREFIXES）に二重管理され、
+// 片方だけ更新すると「取得は新版・SWキャッシュ対象は旧版」になって
+// オフラインで使えない／古い資産を掴む事故が起きた。
+// ここを唯一の定義とし、SWへは vite.config.ts のプラグインが
+// TOOLCHAIN_CACHE_PREFIXES をビルド時に注入する。
+// バージョンを上げるときはこのファイルだけを変更する
+// （SHA-256照合値を持つ資産は integrity 照合側のハッシュも更新が必要）。
+
+/** YoWASP clang（clang.worker / sysroot tar 共有）。 */
+export const CLANG_CDN_BASE =
+  'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/'
+export const CLANG_BUNDLE_URL = `${CLANG_CDN_BASE}gen/bundle.js`
+export const SYSROOT_TAR_URL = `${CLANG_CDN_BASE}gen/llvm-resources.tar`
+
+/** Pyodide（python.worker）。 */
+export const PYODIDE_VERSION = '314.0.8'
+export const PYODIDE_CDN_BASE = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`
+
+/** basedpyright（LSP Worker と typeshed スタブ供給で同一バージョン）。 */
+export const PYRIGHT_VERSION = '1.40.2'
+export const PYRIGHT_WORKER_URL = `https://cdn.jsdelivr.net/npm/browser-basedpyright@${PYRIGHT_VERSION}/dist/pyright.worker.js`
+export const TYPESHD_BASE_URL = `https://cdn.jsdelivr.net/npm/basedpyright@${PYRIGHT_VERSION}/dist/typeshed-fallback/`
+export const TYPESHD_LISTING_URL = `https://data.jsdelivr.com/v1/packages/npm/basedpyright@${PYRIGHT_VERSION}?structure=flat`
+
+/** clangd wasm（public/lsp/clangd.worker.js へは clangd.ts 経由で渡る）。 */
+export const CLANGD_BASE_URL =
+  'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/dist'
+
+/** ELF実行（blink wasm化 @specy/x86。glibc資産含む）。 */
+export const ELF_CDN_BASE = 'https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/'
+export const ELF_BUNDLE_URL = `${ELF_CDN_BASE}dist/index.mjs`
+export const ELF_DIST_BASE = `${ELF_CDN_BASE}dist/`
+
+/** .deb展開（data.tar.xz / .zst）。 */
+export const XZ_DECOMPRESS_URL =
+  'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/+esm'
+export const FZSTD_URL = 'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/esm/index.mjs'
+
+/** Arduino（avr-gcc wasm + Arduino core資産）。 */
+export const ARDUINO_CDN_BASE =
+  'https://cdn.jsdelivr.net/npm/@horang-corp/avr-gcc-wasm@0.2.0/'
+
+/** Arduino example 取得元（SWキャッシュ対象外。都度取得する）。 */
+export const ARDUINO_EXAMPLES_BASE =
+  'https://cdn.jsdelivr.net/gh/arduino/arduino-examples@1.10.2/examples'
+export const ARDUINO_CORE_LIBRARIES_BASE =
+  'https://cdn.jsdelivr.net/gh/arduino/ArduinoCore-avr@1.8.6/libraries'
+export const ARDUINO_SERVO_EXAMPLES_BASE =
+  'https://cdn.jsdelivr.net/gh/arduino-libraries/Servo@1.2.2/examples'
+export const ARDUINO_LIQUIDCRYSTAL_EXAMPLES_BASE =
+  'https://cdn.jsdelivr.net/gh/arduino-libraries/LiquidCrystal@1.0.7/examples'
+
+/**
+ * SWツールチェーンキャッシュ（cache-first・アプリ更新で消さない）の対象。
+ * バージョン固定URLのみ。activate時に範囲外エントリが掃除されるため、
+ * バージョンを上げると旧版キャッシュは自動で消える。
+ * pip wheel（files.pythonhosted.org）はバージョン固定ではないが、
+ * 再取得コスト回避のため対象に含める（PyPIのJSON APIは含めない）。
+ */
+export const TOOLCHAIN_CACHE_PREFIXES: readonly string[] = [
+  CLANG_CDN_BASE,
+  PYODIDE_CDN_BASE,
+  `https://cdn.jsdelivr.net/npm/browser-basedpyright@${PYRIGHT_VERSION}/`,
+  // typeshedスタブのエディタ供給（builtin-files.ts）用
+  `https://cdn.jsdelivr.net/npm/basedpyright@${PYRIGHT_VERSION}/`,
+  `https://data.jsdelivr.com/v1/packages/npm/basedpyright@${PYRIGHT_VERSION}`,
+  'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/',
+  ELF_CDN_BASE,
+  'https://files.pythonhosted.org/',
+  'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/',
+  'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/',
+  ARDUINO_CDN_BASE
+]

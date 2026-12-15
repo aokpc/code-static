@@ -19,9 +19,7 @@ import {
 } from '../integrity'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
-
-const ELF_CDN =
-  'https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/dist/index.mjs'
+import { ELF_BUNDLE_URL as ELF_CDN, ELF_DIST_BASE } from '../toolchain'
 
 function post(message: ToolResponse, transfer?: Transferable[]): void {
   ;(self as unknown as Worker).postMessage(message, transfer ?? [])
@@ -358,7 +356,7 @@ async function loadEmulator(id: number): Promise<X86Emulator> {
     // 入口と相対チャンク（JS）のSHA-256を照合してからimportする。
     // wasm資産はライブラリがimport.meta.url相対で取得するため対象外
     modulePromise ??= (async () => {
-      const base = 'https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/dist/'
+      const base = ELF_DIST_BASE
       await Promise.all([
         verifyRemoteSha256(
           `${base}disassembler-B1Vovz4V.mjs`,
@@ -476,7 +474,7 @@ async function stageRootfs(
     if (systemFiles.has(guestPath)) continue
     try {
       const bytes = await fetchBytesCapped(
-        `https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/dist/assets/linux/${soname}`,
+        `${ELF_DIST_BASE}assets/linux/${soname}`,
         64 * 1024 * 1024,
         soname
       )

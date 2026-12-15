@@ -12,9 +12,8 @@ import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, workspaceRoots } from './files'
 import { SITE_PACKAGES_DIR } from '../tool-protocol'
 import { zenfsPromises } from '../vfs'
+import { PYRIGHT_WORKER_URL } from '../toolchain'
 
-const PYRIGHT_WORKER_URL =
-  'https://cdn.jsdelivr.net/npm/browser-basedpyright@1.40.2/dist/pyright.worker.js'
 
 export const PYRIGHT_EXTENSIONS = ['.py', '.pyi']
 

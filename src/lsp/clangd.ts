@@ -26,6 +26,7 @@ import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, readWorkspaceFile } from './files'
 import { sharedMemoryProbe } from '../stdin-channel'
 import { createClassicWorker } from '../worker-blob'
+import { CLANGD_BASE_URL } from '../toolchain'
 
 /**
  * clangd.wasm（core-small）はpthreadビルドで、共有メモリ
@@ -69,8 +70,6 @@ export function getClangdDiagnostics(): ClangdDiagnostics {
   return { mainProbe: sharedMemoryProbe(), workerEnv, lastError: lastClangdError }
 }
 
-const CLANGD_BASE_URL =
-  'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/dist'
 
 export const CLANGD_EXTENSIONS = [
   '.c',

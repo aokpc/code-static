@@ -12,6 +12,12 @@ import {
   installedLibraries
 } from './arduino-libs'
 import { writeBytes, zenfsPromises } from './vfs'
+import {
+  ARDUINO_CORE_LIBRARIES_BASE,
+  ARDUINO_EXAMPLES_BASE,
+  ARDUINO_LIQUIDCRYSTAL_EXAMPLES_BASE,
+  ARDUINO_SERVO_EXAMPLES_BASE
+} from './toolchain'
 
 export interface ArduinoExample {
   /** 表示名（スケッチ名） */
@@ -29,10 +35,8 @@ export interface ArduinoExample {
   requiresLibrary?: string
 }
 
-const OFFICIAL_BASE =
-  'https://cdn.jsdelivr.net/gh/arduino/arduino-examples@1.10.2/examples'
-const CORE_BASE =
-  'https://cdn.jsdelivr.net/gh/arduino/ArduinoCore-avr@1.8.6/libraries'
+const OFFICIAL_BASE = ARDUINO_EXAMPLES_BASE
+const CORE_BASE = ARDUINO_CORE_LIBRARIES_BASE
 
 function official(
   category: string,
@@ -100,19 +104,19 @@ export const ARDUINO_EXAMPLES: ArduinoExample[] = [
   bundled(
     'Servo',
     'Sweep',
-    'https://cdn.jsdelivr.net/gh/arduino-libraries/Servo@1.2.2/examples/Sweep/Sweep.ino',
+    `${ARDUINO_SERVO_EXAMPLES_BASE}/Sweep/Sweep.ino`,
     'サーボを往復回転'
   ),
   bundled(
     'Servo',
     'Knob',
-    'https://cdn.jsdelivr.net/gh/arduino-libraries/Servo@1.2.2/examples/Knob/Knob.ino',
+    `${ARDUINO_SERVO_EXAMPLES_BASE}/Knob/Knob.ino`,
     '可変抵抗でサーボ角度制御'
   ),
   bundled(
     'LiquidCrystal',
     'HelloWorld',
-    'https://cdn.jsdelivr.net/gh/arduino-libraries/LiquidCrystal@1.0.7/examples/HelloWorld/HelloWorld.ino',
+    `${ARDUINO_LIQUIDCRYSTAL_EXAMPLES_BASE}/HelloWorld/HelloWorld.ino`,
     'LCDにHello World表示（LiquidCrystalライブラリのインストールが必要）',
     'LiquidCrystal'
   )

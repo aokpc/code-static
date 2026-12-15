@@ -3,9 +3,7 @@
 import { importVerifiedModule } from '../integrity'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
-
-const CLANG_CDN =
-  'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/gen/bundle.js'
+import { CLANG_BUNDLE_URL as CLANG_CDN } from '../toolchain'
 
 type Tree = { [name: string]: Tree | Uint8Array }
 type Command = (

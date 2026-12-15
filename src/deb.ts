@@ -20,6 +20,7 @@ import {
 import type { ExternalContext } from './shell'
 import { ROOTFS_DIR } from './tool-protocol'
 import { deletePath, writeBytes, zenfsPromises } from './vfs'
+import { FZSTD_URL, XZ_DECOMPRESS_URL } from './toolchain'
 
 const REGISTRY_PATH = `${ROOTFS_DIR}/.browser-ide/packages.json`
 const MAX_DEB_BYTES = 256 * 1024 * 1024
@@ -180,7 +181,7 @@ async function unxz(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
       XzReadableStream: new (stream: ReadableStream) => ReadableStream<Uint8Array>
     }
   }>(
-    'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/+esm',
+    XZ_DECOMPRESS_URL,
     'bfdc62ba4cc8fb39ee69371d8ac2a8af79a5f1f73dc40f199a81dc57d0948203',
     { blob: true, label: 'xz-decompress' }
   )
@@ -197,7 +198,7 @@ async function unzstd(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
       ondata: (chunk: Uint8Array, final: boolean) => void
     ) => { push: (chunk: Uint8Array, final?: boolean) => void }
   }>(
-    'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/esm/index.mjs',
+    FZSTD_URL,
     '1a901fc5a58c349bbdb4f2aa1e688637ef56891ec58243a9f0cd863166b0d2a4',
     { blob: true, label: 'fzstd' }
   )

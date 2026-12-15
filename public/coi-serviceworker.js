@@ -18,8 +18,10 @@
       - CDNツールチェーン（バージョン固定URLのみ）: 別キャッシュに cache-first で
         保持し、アプリ更新では消さない。固定バージョンを変えたら
         TOOLCHAIN_PREFIXES を更新すること（activate時に範囲外エントリを掃除する）。
-   __BROWSER_IDE_BUILD_VERSION__ と __BROWSER_IDE_PRECACHE__ は
-   vite.config.ts のプラグインがビルド時に差し替える。
+   __BROWSER_IDE_BUILD_VERSION__ / __BROWSER_IDE_PRECACHE__ /
+   __BROWSER_IDE_TOOLCHAIN__ / __BROWSER_IDE_MIME__ は vite.config.ts の
+   プラグインがビルド時（dev時は配信時）に差し替える。ツールチェーンURLと
+   MIME表の単一定義は src/toolchain.ts / src/mime.ts。
 
    3. プレビュー配信: ./preview/<セッションID>/... を横取りし、IDEページへ
       postMessageで問い合わせてZenFS（/workspace・/mnt）から配信する。
@@ -32,25 +34,11 @@ const PRECACHE_URLS =
   typeof __BROWSER_IDE_PRECACHE__ !== 'undefined' ? __BROWSER_IDE_PRECACHE__ : []
 const APP_CACHE = 'browser-ide-app-' + BUILD_VERSION
 const TOOLCHAIN_CACHE = 'browser-ide-toolchain-v1'
-const TOOLCHAIN_PREFIXES = [
-  'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/',
-  'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/',
-  'https://cdn.jsdelivr.net/npm/browser-basedpyright@1.40.2/',
-  // typeshedスタブのエディタ供給（builtin-files.ts）用
-  'https://cdn.jsdelivr.net/npm/basedpyright@1.40.2/',
-  'https://data.jsdelivr.com/v1/packages/npm/basedpyright@1.40.2',
-  'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/',
-  // ELF実行（blink wasm化 @specy/x86。glibc資産含む）
-  'https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/',
-  // pip（micropip）が取得するwheel。再取得を避けるためキャッシュする
-  // （PyPIのJSON API自体はバージョン解決が古くならないようキャッシュしない）
-  'https://files.pythonhosted.org/',
-  // .deb展開（data.tar.xz / .zst）
-  'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/',
-  'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/',
-  // Arduino（avr-gcc wasm + Arduino core資産）
-  'https://cdn.jsdelivr.net/npm/@horang-corp/avr-gcc-wasm@0.2.0/'
-]
+// src/toolchain.ts の TOOLCHAIN_CACHE_PREFIXES を注入（単一定義）
+const TOOLCHAIN_PREFIXES =
+  typeof __BROWSER_IDE_TOOLCHAIN__ !== 'undefined'
+    ? __BROWSER_IDE_TOOLCHAIN__
+    : []
 
 if (typeof window === 'undefined') {
   // ---- Service Worker側 ----
@@ -67,20 +55,33 @@ if (typeof window === 'undefined') {
     event.waitUntil(
       (async () => {
         const cache = await caches.open(APP_CACHE)
-        // 1ファイルの失敗でinstall全体を落とさない
+        // プリキャッシュは全てコアファイル（index.html・参照アセット・
+        // PWA資産）。1つでも欠けたままactivateすると、旧キャッシュ削除後に
+        // オフライン起動できない／旧タブの遅延チャンクが404になる不完全な
+        // 世代が残るため、失敗したらinstall自体を失敗させて旧SW・旧キャッシュ
+        // を保持する（次回更新確認で再試行される）
+        const failures = []
         await Promise.all(
           PRECACHE_URLS.map(async (url) => {
             try {
               const response = await fetch(url, { cache: 'reload' })
-              if (response.ok) await cache.put(url, response)
+              if (!response.ok || response.status !== 200) {
+                throw new Error('HTTP ' + response.status)
+              }
+              await cache.put(url, response)
             } catch (e) {
-              console.warn('precache failed', url, e)
+              failures.push(url + ' (' + (e && e.message ? e.message : e) + ')')
             }
-            // 取得できなかったものは古いエントリも残さない
-            const entry = await cache.match(url)
-            if (entry && entry.status !== 200) await cache.delete(url)
           })
         )
+        if (failures.length > 0) {
+          // 不完全な新世代キャッシュを残さない（旧世代フォールバック検索で
+          // 拾われないように）
+          await caches.delete(APP_CACHE).catch(() => {})
+          throw new Error(
+            'precache failed, install aborted: ' + failures.join(', ')
+          )
+        }
         await self.skipWaiting()
       })()
     )
@@ -89,10 +90,32 @@ if (typeof window === 'undefined') {
   self.addEventListener('activate', (event) => {
     event.waitUntil(
       (async () => {
-        // 旧ビルドのアプリキャッシュを削除（ツールチェーンは残す）
-        for (const name of await caches.keys()) {
-          if (name.startsWith('browser-ide-app-') && name !== APP_CACHE) {
+        // 旧ビルドのアプリキャッシュを整理する（ツールチェーンは残す）。
+        // 直前世代だけは /assets/ 配下を残す: 更新前に開いていた旧タブが
+        // 遅延チャンク（旧ハッシュ資産）を要求したとき、サーバからは
+        // 削除済みで404になるため、cacheFirstの旧世代フォールバックで
+        // 供給して強制リロード（作業状態喪失）を避ける。
+        // それより古い世代と、直前世代の非assets（index.html等、古い
+        // シェルを掴む原因）は削除する。容量は最大で約2世代分になる
+        const appCaches = (await caches.keys()).filter((name) =>
+          name.startsWith('browser-ide-app-')
+        )
+        const previous = appCaches.filter((name) => name !== APP_CACHE).pop()
+        for (const name of appCaches) {
+          if (name === APP_CACHE) continue
+          if (name !== previous) {
             await caches.delete(name)
+            continue
+          }
+          try {
+            const prevCache = await caches.open(name)
+            for (const request of await prevCache.keys()) {
+              if (!new URL(request.url).pathname.includes('/assets/')) {
+                await prevCache.delete(request)
+              }
+            }
+          } catch (e) {
+            console.warn('previous app cache prune failed', e)
           }
         }
         // ツールチェーンキャッシュから、現在の固定バージョン範囲外を掃除
@@ -284,6 +307,24 @@ if (typeof window === 'undefined') {
     const cache = await caches.open(cacheName)
     const cached = await validCached(cache, request)
     if (cached) return withCoiHeaders(cached, request)
+    // 旧タブの遅延チャンク: 現世代に無いハッシュ資産は直前世代キャッシュ
+    // （activate時にassetsのみ保持）から供給する。現世代へコピーしない
+    // （新シェルが旧資産を掴み続ける原因にしない）
+    if (cacheName === APP_CACHE) {
+      const url = new URL(request.url)
+      if (
+        url.origin === self.location.origin &&
+        url.pathname.includes('/assets/')
+      ) {
+        for (const name of await caches.keys()) {
+          if (!name.startsWith('browser-ide-app-') || name === APP_CACHE) {
+            continue
+          }
+          const prev = await validCached(await caches.open(name), request)
+          if (prev) return withCoiHeaders(prev, request)
+        }
+      }
+    }
     // ネットワークエラー（オフライン・一時的な切断）はデプロイ更新の
     // 不整合とは限らないため、自己修復は促さずそのまま伝播させる。
     // 一時オフラインでキャッシュ全削除+強制リロードが走るのを防ぐ
@@ -360,37 +401,9 @@ if (typeof window === 'undefined') {
   const livereloadWaiters = new Map() // id -> Set<resolve>
   let previewRegistryLoaded = false
 
-  const PREVIEW_MIME = {
-    html: 'text/html; charset=utf-8',
-    htm: 'text/html; charset=utf-8',
-    css: 'text/css; charset=utf-8',
-    js: 'text/javascript; charset=utf-8',
-    mjs: 'text/javascript; charset=utf-8',
-    json: 'application/json; charset=utf-8',
-    map: 'application/json; charset=utf-8',
-    txt: 'text/plain; charset=utf-8',
-    md: 'text/markdown; charset=utf-8',
-    xml: 'application/xml; charset=utf-8',
-    svg: 'image/svg+xml',
-    png: 'image/png',
-    jpg: 'image/jpeg',
-    jpeg: 'image/jpeg',
-    gif: 'image/gif',
-    webp: 'image/webp',
-    avif: 'image/avif',
-    ico: 'image/x-icon',
-    wasm: 'application/wasm',
-    pdf: 'application/pdf',
-    mp3: 'audio/mpeg',
-    wav: 'audio/wav',
-    ogg: 'audio/ogg',
-    mp4: 'video/mp4',
-    webm: 'video/webm',
-    woff: 'font/woff',
-    woff2: 'font/woff2',
-    ttf: 'font/ttf',
-    otf: 'font/otf'
-  }
+  // src/mime.ts の MIME_TABLE を注入（単一定義）
+  const PREVIEW_MIME =
+    typeof __BROWSER_IDE_MIME__ !== 'undefined' ? __BROWSER_IDE_MIME__ : {}
 
   function previewMime(path) {
     const ext = path.split('.').pop().toLowerCase()

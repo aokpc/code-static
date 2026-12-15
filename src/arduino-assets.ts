@@ -2,8 +2,8 @@
 // ヘッダ）の共有定義。コンパイルWorkerとclangd連携の両方から使う。
 // 資産はjsDelivr CDNから遅延ロードし、SWツールチェーンキャッシュ対象。
 
-export const ARDUINO_CDN_BASE =
-  'https://cdn.jsdelivr.net/npm/@horang-corp/avr-gcc-wasm@0.2.0/'
+export { ARDUINO_CDN_BASE } from './toolchain'
+import { ARDUINO_CDN_BASE } from './toolchain'
 
 export interface ArduinoManifest {
   headerFiles: string[]

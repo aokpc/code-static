@@ -15,9 +15,7 @@ import {
 } from '../tool-protocol'
 import { importVerifiedModule } from '../integrity'
 import { WriteSyncReporter } from './fs-sync'
-
-const PYODIDE_VERSION = '314.0.8'
-const PYODIDE_CDN = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`
+import { PYODIDE_CDN_BASE as PYODIDE_CDN } from '../toolchain'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Pyodide = any
