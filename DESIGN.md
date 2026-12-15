@@ -1665,6 +1665,20 @@ workers.dev有効化）＋フィルタ通過確認後に一括commitで行う。
 確保できる。削除自体はユーザーのアカウント側作業
 （Pagesカスタムドメイン解除）とセットで実施する。
 
+### github.io復帰の実施（2026-12-16）
+
+周辺移行（手順3・4・5）とIDE既定値切り替え（606ed8a）が
+完了し、本番staticode.f5.siでプレビュー配信
+（code-static-prev-host.pages.dev）、エミュレーター実行＋
+シリアル中継（avr-circuit-emu.pages.dev）、apt install
+（workers.dev経由。VMブラウザegressがworkers.devへ空応答に
+なるため実応答をNode経由で中継して確認）を確認した上で、
+`public/CNAME` を削除してIDE本体を
+`aokpc.github.io/code-static/` 配信へ戻した。
+staticode.f5.siゾーン廃止（DNS・前段Workerルート・
+allowedParentsからのstaticode.f5.si除去）はまだ行わず、
+廃止タイミングは未決として残す。
+
 ### プロジェクト名と実施順序（決定 2026-12-16）
 
 プロジェクト名はcode-static系で確定する。当初候補（プレビュー `code-static-prev`、エミュレーター `code-static-emu`）とは異なり、実際に作成されたプロジェクト名はプレビュー `code-static-prev-host`、エミュレーター `avr-circuit-emu` である（2026-12-16実測確認）。旧Workerは移行完了まで必要なため削除しない。

@@ -10,7 +10,7 @@ history (Japanese).
 
 The editor is built on @codingame/monaco-vscode-api (the real VSCode
 workbench, embedded). Static hosting is all it needs
-(currently GitHub Pages + https://staticode.f5.si/ ).
+(currently GitHub Pages at https://aokpc.github.io/code-static/ ).
 
 ## Features
 
@@ -420,11 +420,10 @@ Notes for adoption:
   whether each feature's endpoints pass. **Verify on actual school
   devices and the school network before adopting it** (category
   decisions vary by product and configuration; nothing here is
-  guaranteed). Current domains are the IDE at `staticode.f5.si`,
+  guaranteed). Current domains are the IDE at `aokpc.github.io`,
   preview at `code-static-prev-host.pages.dev`, apt proxy at
   `code-static-apt-cors.aokpcgithub.workers.dev`, and emulator at
-  `avr-circuit-emu.pages.dev`; the IDE's f5.si domain is a
-  dynamic-DNS-style domain and is likely to be blocked by category.
+  `avr-circuit-emu.pages.dev`.
   A migration procedure to a
   pages.dev / workers.dev-only setup is documented in the
   "教育機関フィルタリング対策" (educational filtering) section of

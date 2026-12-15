@@ -8,8 +8,8 @@ Linux ELF / Arduino / git / 共同編集までを、サーバーなしで実現�
 設計の詳細と経緯は [DESIGN.md](DESIGN.md) を参照。
 
 エディタ基盤は @codingame/monaco-vscode-api（本物のVSCode workbench埋め込み）。
-配信は静的ホスティングのみで足りる（現行: GitHub Pages +
-https://staticode.f5.si/ ）。
+配信は静的ホスティングのみで足りる（現行: GitHub Pages
+https://aokpc.github.io/code-static/ ）。
 
 ## できること
 
@@ -418,11 +418,10 @@ Pythonのimport済みモジュール・REPL変数は失われる）。
   配信ドメインのカテゴリ判定と機能ごとの通信先が通るかに依存する。
   **導入前に、実際の学校端末・学校ネットワークでの確認が必須**
   （カテゴリ判定は製品・設定ごとに異なり、ここでは保証できない）。
-  現行ドメインはIDE `staticode.f5.si`、プレビュー
+  現行ドメインはIDE `aokpc.github.io`、プレビュー
   `code-static-prev-host.pages.dev`、aptプロキシ
   `code-static-apt-cors.aokpcgithub.workers.dev`、
-  エミュレーター `avr-circuit-emu.pages.dev` で、IDE本体の
-  f5.siはダイナミックDNS系カテゴリでブロックされる可能性が高い。
+  エミュレーター `avr-circuit-emu.pages.dev` である。
   pages.dev / workers.dev のみのURLを用いた構成への移行手順を
   [DESIGN.md](DESIGN.md) の「教育機関フィルタリング対策」節に
   まとめてあるが、そちらが通る保証もないため、
