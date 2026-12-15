@@ -96,13 +96,22 @@ window.addEventListener('message', (event) => {
     if (event.origin !== EMU_ORIGIN) return
     const msg = event.data
     if (!msg || msg.type !== 'avr-circuit-emu') return
+    if ((msg.event === 'ready' || msg.event === 'state') && msg.state) {
+      status.textContent = msg.state.running
+        ? ${JSON.stringify(t('arduino.emulator.running'))}
+        : ${JSON.stringify(t('arduino.emulator.stopped'))}
+      document.getElementById('run').disabled = !!msg.state.running
+      document.getElementById('stop').disabled = !msg.state.running
+    }
     vscode.postMessage({ type: 'emuEvent', event: msg.event, id: msg.id,
       state: msg.state, data: msg.data, circuit: msg.circuit,
       message: msg.message, warnings: msg.warnings })
     return
   }
-  // VSCode Webviewホスト（親）からの指示だけ受ける
-  if (event.source !== window.parent) return
+  // 拡張本体からの指示。Webviewホスト経由のメッセージは
+  // event.sourceがwindow.parentと一致しない場合があるため、
+  // 送信元windowでは判定せず、typeで振り分ける（エミュレーター
+  // iframeからの偽装は上の分岐で処理済み）
   const msg = event.data
   if (!msg) return
   if (msg.type === 'emuCommand') {
