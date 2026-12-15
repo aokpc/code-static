@@ -1,0 +1,6 @@
+[submodule "apt-proxy-worker"]
+	path = apt-proxy-worker
+	url = https://github.com/aokpc/code-static-apt-cors.git
+[submodule "preview-host"]
+	path = preview-host
+	url = https://github.com/aokpc/code-static-prev-host.git

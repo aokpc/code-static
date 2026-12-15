@@ -113,7 +113,8 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   （例: nano、jq。動的リンクはrootfs内の共有ライブラリ＋同梱glibcで
   解決）。`dpkg -l` 一覧、`dpkg -r <名前>` 削除。
   `apt install ./<file.deb>` も同じ。`apt install <名前>` は
-  `apt-proxy-worker/` のCloudflare Worker用CORSプロキシ
+  サブモジュール `apt-proxy-worker/`（aokpc/code-static-apt-cors）の
+  Cloudflare Worker用CORSプロキシ
   （デプロイ済み `https://apt-proxy.staticode.f5.si/deb.debian.org/debian`、
   設定 `browser-ide.apt.mirrorUrl` の既定値）経由で自動取得する。
   公式ミラーはCORSを許可していないため直接は取得できず、失敗時は
@@ -337,7 +338,9 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     （既定 `https://swprev.staticode.f5.si/`）のプレビューホストへ
     ファイル群をpostMessageで同期し、そちらのSWが配信する。
     配信コンテンツのJSはIDEオリジン（ワークスペース）へアクセスできない。
-    ホストの構成とデプロイ手順は [preview-host/README.md](preview-host/README.md)
+    ホストの構成とデプロイ手順は、サブモジュール
+    [preview-host/README.md](preview-host/README.md)
+    （aokpc/code-static-prev-host）
   - 設定を空にすると同一オリジン版: IDEのSWが
     `./preview/<セッションID>/...` を横取りし、IDEページへ問い合わせて
     ZenFSから直接配信する（/mnt実フォルダもそのまま配信可能）。
@@ -465,6 +468,8 @@ clang再コンパイル、manifest/SWキャッシュ、既定設定、キーバ�
 ## 開発
 
 ```sh
+git clone --recurse-submodules https://github.com/aokpc/code-static.git
+# 既存クローンでは: git submodule update --init
 npm install
 npm run dev        # http://localhost:5173 （COOP/COEPヘッダ付き）
 npm run typecheck
@@ -516,11 +521,19 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 - `src/preview-ui.ts` … プレビュー配信のUI（Webviewタブ、再読み込みボタン、
   配信中通知、ステータスバー、フォルダ選択）
 - `preview-host/` … 別オリジンプレビューホスト（SW + コントローラページ。
-  別リポジトリ aokpc/code-static-prev-host へそのままデプロイする。
-  CNAME=swprev.staticode.f5.si 同梱、手順は preview-host/README.md）
+  Gitサブモジュール aokpc/code-static-prev-host。そのリポジトリが
+  そのままPages配信され、CNAME=swprev.staticode.f5.si 同梱。
+  手順は preview-host/README.md）
 - `apt-proxy-worker/` … apt自動取得用CORSプロキシ（Cloudflare Worker単一ファイル。
-  許可リスト方式で公式ミラーのみ中継。デプロイは運用者が行う。
+  Gitサブモジュール aokpc/code-static-apt-cors。許可リスト方式で
+  公式ミラーのみ中継。デプロイは運用者が行う。
   手順は apt-proxy-worker/README.md）
+
+サブモジュール（preview-host / apt-proxy-worker）を更新する場合は、
+先にサブモジュール側リポジトリへcommit・pushし、次に本体で
+`git submodule update --remote <path>` して参照コミットをcommitする。
+本体のビルド・Pagesデプロイにサブモジュール内容は不要なため、
+ワークフローでは取得しない。
 - `public/manifest.webmanifest` / `public/icon.svg` / `public/icons/` … PWAマニフェストとアイコン
 - `scripts/generate-icons.py` … アイコンPNG生成
 

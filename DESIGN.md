@@ -119,7 +119,8 @@ xterm.js + 自作シェル。プロセスは存在しないので
   libm等は明示取得して補う。`apt install <名前>` はPackages索引→.deb取得を
   試み、失敗時はpackages.debian.orgリンク＋手動案内（公式ミラーは
   ACAOなしで直接取得不可。設定browser-ide.apt.mirrorUrlで差し替え可能。
-  apt-proxy-worker/ にCloudflare Worker用CORSプロキシを用意した:
+  apt-proxy-worker/（Gitサブモジュール aokpc/code-static-apt-cors）に
+  Cloudflare Worker用CORSプロキシを用意した:
   URL形式 https://apt-proxy.staticode.f5.si/<上流ホスト>/<パス>、上流は公式ミラーの
   許可リストのみ、GET/HEADのみ、ACAO:*＋CORP:cross-origin付与、
   エッジキャッシュはpool配下30日・dists配下5分・その他1時間。
@@ -306,8 +307,9 @@ iframe宛てはCOEP require-corp（COOPなし）にすることでWebviewタブ�
   ライブリロードはHTMLへ注入するロングポーリングスクリプト。
   配信コンテンツのJSはIDEと同一オリジンで動くため、ワークスペースへ
   アクセスし得る（信頼できる自分のコード用）
-- 別オリジン版（既定 https://swprev.staticode.f5.si/）: preview-host/ を
-  別リポジトリ（aokpc/code-static-prev-host）+カスタムドメインで配信し、
+- 別オリジン版（既定 https://swprev.staticode.f5.si/）: preview-host/
+  （Gitサブモジュール aokpc/code-static-prev-host）を
+  別リポジトリ+カスタムドメインで配信し、
   IDEからpostMessageでファイル群を送ってホスト側Cache Storageへ格納、
   ホストのSWが配信する。配信コンテンツはIDEオリジンへアクセスできない。
   同期はスナップショット方式（変更ファイルのみ再送）、ライブリロードは
