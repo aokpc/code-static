@@ -11,7 +11,7 @@
 //   ファイル内容を問い合わせてZenFSから読む。/workspace も /mnt 実フォルダも
 //   そのまま配信でき、保存が即反映される。ただし配信コンテンツのJSは
 //   IDEと同一オリジンで動く（信頼できる自分のコード用）。
-// - 別オリジン版（既定 https://swprev.staticode.f5.si/）: preview-host/ を
+// - 別オリジン版（既定 https://code-static-prev-host.pages.dev/）: preview-host/ を
 //   別ドメインに置き、IDEからpostMessageでファイル群を送って
 //   プレビューホスト側のCache Storageへ格納し、そちらのSWが配信する。
 //   配信コンテンツはIDEオリジンへアクセスできない。
@@ -132,7 +132,7 @@ function fireSessionUpdated(session: PreviewSession): void {
 function hostUrlSetting(api: typeof vscode): string {
   const value = api.workspace
     .getConfiguration('browser-ide.preview')
-    .get<string>('hostUrl', 'https://swprev.staticode.f5.si/')
+    .get<string>('hostUrl', 'https://code-static-prev-host.pages.dev/')
     .trim()
   if (!value) return ''
   // スキーム検証: javascript:/data: 等をiframe srcやwindow.openへ

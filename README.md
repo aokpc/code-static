@@ -228,7 +228,7 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   （man-db/groffは使わずroffを最小整形。`-w` でパス表示、`MANPATH` 対応）
   `apt install <名前>` はCloudflare Worker用CORSプロキシ
   （サブモジュール `apt-proxy-worker/`、既定
-  `https://apt-proxy.staticode.f5.si/deb.debian.org/debian`、
+  `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`、
   設定 `browser-ide.apt.mirrorUrl`）経由で自動取得する
   （Release→Packages索引→.debのSHA256連鎖照合付き。PGP署名検証はしない）。
   maintainer scriptは実行しない。依存不足は警告＋リンク表示。
@@ -267,7 +267,7 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   LCD1602／サーボ等の部品UIが実行に連動）優先、次に `circuit.txt`、
   無ければ既定回路pin13→LED。URLは設定
   `browser-ide.arduino.emulatorUrl`（既定
-  `https://circuit.staticode.f5.si/`）。実行ボタンとシリアル表示は
+  `https://avr-circuit-emu.pages.dev/`）。実行ボタンとシリアル表示は
   IDE側が持ち、エミュレーター側は `?ui=circuit` で回路編集UIのみ
   表示する。シリアル出力はモニタ/プロッタへ中継される
 
@@ -314,7 +314,7 @@ index.html既定、相対パス解決、404表示、ファイル変更の自動�
 UIを無効化しても配信は止まらない。
 
 - 既定は別オリジン版: 設定 `browser-ide.preview.hostUrl`
-  （既定 `https://swprev.staticode.f5.si/`）のプレビューホスト
+  （既定 `https://code-static-prev-host.pages.dev/`）のプレビューホスト
   （サブモジュール `preview-host/`）へファイル群を同期し、そちらの
   Service Workerが配信する。配信コンテンツのJSはIDEオリジン
   （ワークスペース）へアクセスできない。Safariでも埋め込めるよう
@@ -415,9 +415,10 @@ Pythonのimport済みモジュール・REPL変数は失われる）。
   **導入前に、実際の学校端末・学校ネットワークでの確認が必須**
   （カテゴリ判定は製品・設定ごとに異なり、ここでは保証できない）。
   現行ドメインはIDE `staticode.f5.si`、プレビュー
-  `swprev.staticode.f5.si`、aptプロキシ `apt-proxy.staticode.f5.si`、
-  エミュレーター `circuit.staticode.f5.si` で、f5.siは
-  ダイナミックDNS系カテゴリでブロックされる可能性が高い。
+  `code-static-prev-host.pages.dev`、aptプロキシ
+  `code-static-apt-cors.aokpcgithub.workers.dev`、
+  エミュレーター `avr-circuit-emu.pages.dev` で、IDE本体の
+  f5.siはダイナミックDNS系カテゴリでブロックされる可能性が高い。
   pages.dev / workers.dev のみのURLを用いた構成への移行手順を
   [DESIGN.md](DESIGN.md) の「教育機関フィルタリング対策」節に
   まとめてあるが、そちらが通る保証もないため、

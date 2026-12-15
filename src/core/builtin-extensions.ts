@@ -572,7 +572,7 @@ const elfExtension: BuiltinExtension = {
         properties: {
           'browser-ide.apt.mirrorUrl': {
             type: 'string',
-            default: 'https://apt-proxy.staticode.f5.si/deb.debian.org/debian',
+            default: 'https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian',
             description:
               t('config.aptMirror')
           }
@@ -585,7 +585,7 @@ const elfExtension: BuiltinExtension = {
       setAptMirrorUrl(
         api.workspace
           .getConfiguration('browser-ide.apt')
-          .get<string>('mirrorUrl', 'https://apt-proxy.staticode.f5.si/deb.debian.org/debian')
+          .get<string>('mirrorUrl', 'https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian')
       )
     }
     applyMirror()
@@ -892,7 +892,7 @@ const previewServerExtension: BuiltinExtension = {
         properties: {
           'browser-ide.preview.hostUrl': {
             type: 'string',
-            default: 'https://swprev.staticode.f5.si/',
+            default: 'https://code-static-prev-host.pages.dev/',
             description:
               t('config.previewHost')
           }
@@ -1279,7 +1279,7 @@ const arduinoExtension: BuiltinExtension = {
           },
           'browser-ide.arduino.emulatorUrl': {
             type: 'string',
-            default: 'https://circuit.staticode.f5.si/',
+            default: 'https://avr-circuit-emu.pages.dev/',
             description:
               t('config.arduinoEmulatorUrl')
           }

@@ -5,7 +5,7 @@
 // CORS等で失敗したらpackages.debian.orgへのリンクと手動導入案内を出す
 // （取得先ミラーは設定 browser-ide.apt.mirrorUrl で差し替え可能。
 // apt-proxy-worker/ のCORSプロキシ経由URL
-// 既定値はデプロイ済みの https://apt-proxy.staticode.f5.si/deb.debian.org/debian）。
+// 既定値はデプロイ済みの https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian）。
 // 手動持ち込みの.debはarアーカイブを展開し、ZenFSの永続rootfs
 // （/home/user/.local/rootfs）へ重ねてインストールする。ELF実行時に
 // rootfsがゲストFSへマウントされ、/usr/bin等がPATHから実行できる
@@ -747,7 +747,7 @@ async function listPackages(ctx: ExternalContext): Promise<number> {
 // --- apt自動取得（試行→失敗時リンク案内） ---
 
 /** 取得先ミラー（設定 browser-ide.apt.mirrorUrl から反映される） */
-let aptMirrorUrl = 'https://apt-proxy.staticode.f5.si/deb.debian.org/debian'
+let aptMirrorUrl = 'https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian'
 export function setAptMirrorUrl(url: string): void {
   const normalized = url.trim().replace(/\/+$/, '')
   if (normalized === '' || normalized === aptMirrorUrl) return

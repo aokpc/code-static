@@ -217,7 +217,7 @@ input becomes EOF while piped/redirected input still works).
   (`~/.local/rootfs`), making nano, jq, etc. runnable from PATH
   (TUIs included). `apt install <name>` auto-fetches through a
   Cloudflare Worker CORS proxy (submodule `apt-proxy-worker/`, default
-  `https://apt-proxy.staticode.f5.si/deb.debian.org/debian`, setting
+  `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`, setting
   `browser-ide.apt.mirrorUrl`), with a SHA256 chain check from Release
   to the Packages index to the .deb (no PGP verification).
   Maintainer scripts are not run. Missing dependencies are reported
@@ -259,7 +259,7 @@ input becomes EOF while piped/redirected input still works).
   servo part UIs react to the running sketch), then `circuit.txt`,
   otherwise a default pin13→LED circuit. URL setting:
   `browser-ide.arduino.emulatorUrl` (default
-  `https://circuit.staticode.f5.si/`). Run controls and serial
+  `https://avr-circuit-emu.pages.dev/`). Run controls and serial
   display live on the IDE side; the emulator shows only the circuit
   editor UI via `?ui=circuit`. Serial output is relayed to the
   monitor/plotter
@@ -311,7 +311,7 @@ serving.
 
 - Default is the cross-origin mode: files are synced to a preview host
   (setting `browser-ide.preview.hostUrl`, default
-  `https://swprev.staticode.f5.si/`; submodule `preview-host/`) whose
+  `https://code-static-prev-host.pages.dev/`; submodule `preview-host/`) whose
   service worker serves them. Served JS cannot reach the IDE origin
   (the workspace). A Cloudflare Worker in front of the host adds
   COEP/CORP headers so it embeds under Safari too
@@ -416,10 +416,11 @@ Notes for adoption:
   devices and the school network before adopting it** (category
   decisions vary by product and configuration; nothing here is
   guaranteed). Current domains are the IDE at `staticode.f5.si`,
-  preview at `swprev.staticode.f5.si`, apt proxy at
-  `apt-proxy.staticode.f5.si`, and emulator at
-  `circuit.staticode.f5.si`; f5.si is a dynamic-DNS-style domain and
-  is likely to be blocked by category. A migration procedure to a
+  preview at `code-static-prev-host.pages.dev`, apt proxy at
+  `code-static-apt-cors.aokpcgithub.workers.dev`, and emulator at
+  `avr-circuit-emu.pages.dev`; the IDE's f5.si domain is a
+  dynamic-DNS-style domain and is likely to be blocked by category.
+  A migration procedure to a
   pages.dev / workers.dev-only setup is documented in the
   "教育機関フィルタリング対策" (educational filtering) section of
   [DESIGN.md](DESIGN.md), but there is no guarantee that passes

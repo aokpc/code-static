@@ -1614,9 +1614,9 @@ Cloudflare Workerでヘッダ付加）、aptプロキシ
 | コンポーネント | 現行 | 移行後 |
 | --- | --- | --- |
 | IDE本体 | staticode.f5.si（GitHub Pages） | 当面 `aokpc.github.io/code-static/` へ戻す（下記順序変更）。pages.dev化は後段 |
-| プレビュー | swprev.staticode.f5.si（Pages＋Worker） | `code-static-prev.pages.dev`（別Pagesプロジェクト） |
+| プレビュー | swprev.staticode.f5.si（Pages＋Worker） | `code-static-prev-host.pages.dev`（別Pagesプロジェクト、実施済み） |
 | aptプロキシ | apt-proxy.staticode.f5.si（Worker） | `code-static-apt-cors.aokpcgithub.workers.dev`（既存Workerのworkers.dev URL） |
-| エミュレーター（avr-circuit-emu） | circuit.staticode.f5.si（GitHub Pages＋Worker） | `code-static-emu.pages.dev`（別Pagesプロジェクト） |
+| エミュレーター（avr-circuit-emu） | circuit.staticode.f5.si（GitHub Pages＋Worker） | `avr-circuit-emu.pages.dev`（別Pagesプロジェクト、実施済み） |
 
 - pages.devのプロジェクト名は全アカウントで一意。希望名が
 取れない場合は別名になる。URLはプロジェクト作成時に確定する。
@@ -1667,20 +1667,20 @@ workers.dev有効化）＋フィルタ通過確認後に一括commitで行う。
 
 ### プロジェクト名と実施順序（決定 2026-12-16）
 
-プロジェクト名はcode-static系で確定する。エミュレーターは当初 `avr-circuit-emu` としたが、既存Worker `avr-circuit-emu`（circuit.staticode.f5.si前段）と同名でPagesプロジェクト名が衝突するため、`code-static-emu` とする（ユーザー決定2026-12-16）。旧Workerは移行完了まで必要なため削除しない。
+プロジェクト名はcode-static系で確定する。当初候補（プレビュー `code-static-prev`、エミュレーター `code-static-emu`）とは異なり、実際に作成されたプロジェクト名はプレビュー `code-static-prev-host`、エミュレーター `avr-circuit-emu` である（2026-12-16実測確認）。旧Workerは移行完了まで必要なため削除しない。
 
 | コンポーネント | プロジェクト名 | URL |
 | --- | --- | --- |
 | IDE本体（後段） | `code-static` | `https://code-static.pages.dev/` |
-| プレビュー | `code-static-prev` | `https://code-static-prev.pages.dev/` |
-| エミュレーター | `code-static-emu` | `https://code-static-emu.pages.dev/` |
+| プレビュー | `code-static-prev-host` | `https://code-static-prev-host.pages.dev/` |
+| エミュレーター | `avr-circuit-emu` | `https://avr-circuit-emu.pages.dev/` |
 | aptプロキシ | `code-static-apt-cors`（Worker） | `https://code-static-apt-cors.aokpcgithub.workers.dev/` |
 
 実施順序はユーザーの決定で 1,3,4,5,2 とする。
 
 1. フィルタ通過確認（下記手順0。2026-12-16実施済み・OK）
-3. プレビューPages作成
-4. エミュレーターPages作成
+3. プレビューPages作成（実施済み。`code-static-prev-host.pages.dev` 200・CORP/COEP・config.js no-cache・allowedParentsにstaticode.f5.siとaokpc.github.ioを実測確認）
+4. エミュレーターPages作成（実施済み。`avr-circuit-emu.pages.dev` 200・CORP/COEP/no-cache・allowedParents同上を実測確認）
 5. apt Worker有効化（実施済み。
 `code-static-apt-cors.aokpcgithub.workers.dev` で
 Packages.gz 200・ACAO/CORP・allowlist外403を実測確認）
@@ -1689,18 +1689,18 @@ Packages.gz 200・ACAO/CORP・allowlist外403を実測確認）
 既定値切り替え先URLは確定値として以下に固定する。
 
 - `browser-ide.preview.hostUrl`:
-`https://code-static-prev.pages.dev/`
+`https://code-static-prev-host.pages.dev/`
 - `browser-ide.arduino.emulatorUrl`:
-`https://code-static-emu.pages.dev/`
+`https://avr-circuit-emu.pages.dev/`
 - `browser-ide.apt.mirrorUrl`:
 `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`
 
 切り替え自体は、Pagesプロジェクト作成とフィルタ通過確認が
-済んだ後に一括commitで実施し、今は行わない。
+済んだ後に一括commitで実施する（2026-12-16実施）。
 フィルタ通過確認は2026-12-16にユーザーが学校端末で実施し
 OK（pages.dev / workers.devともブロックされない）だったため、
 既定値切り替えの前提条件は満たされた。切り替え自体は
-プレビュー/エミュレーターPages作成・配信確認後に一括実施する。
+プレビュー/エミュレーターPages作成・配信確認後に一括実施した。
 pages.devのプロジェクト名は全アカウントで一意のため、
 希望名が取得できない場合は、作成時に代替名をユーザーへ
 確認してから決める（勝手に別名で作らない）。
@@ -1993,7 +1993,7 @@ buildでdistへコピー（CORP/COEP＋no-cache）。
 config.js allowedParentsに旧版用
 `https://aokpc.github.io` 追加。IDE pages.devオリジンは
 確定後に追加する。
-- 既定値の切り替え箇所（確定後に一括変更）:
+- 既定値の切り替え箇所（2026-12-16一括変更済み）:
 `browser-ide.preview.hostUrl`（src/preview/preview-server.ts
 取得時既定とsrc/core/builtin-extensions.ts設定default）、
 `browser-ide.apt.mirrorUrl`（builtin-extensions.ts設定
@@ -2059,10 +2059,11 @@ iframe URLへ `?ui=circuit` を付けてエミュレーター側は回路編集U
 重複を避ける。設定URLの既存クエリは保持しuiだけ上書き）。
 Webview文書のオリジンはIDEと同一
 （webviewIframeAlternateDomainsがIDEオリジンを指す）ため、
-エミュレーター側allowedParents（https://staticode.f5.si）判定を
+エミュレーター側allowedParents（https://staticode.f5.si、
+https://aokpc.github.io）判定を
 通る。中継スクリプトはオリジンと送信元windowの両方を検証する。
 - URL設定 `browser-ide.arduino.emulatorUrl`
-（既定 `https://circuit.staticode.f5.si/`）。https必須
+（既定 `https://avr-circuit-emu.pages.dev/`）。https必須
 （localhostのみhttp可）、認証情報付きURLは拒否。
 ローカル検証はエミュレーター側 `npm run serve`（localhost許可
 config＋本番相当ヘッダを返す）へ向ける。

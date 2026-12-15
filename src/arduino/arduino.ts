@@ -1092,7 +1092,7 @@ export function arduinoPlotterCommand(): void {
 // 指示するだけ（リンクしない）。
 //
 // - URLは設定 browser-ide.arduino.emulatorUrl
-//   （既定 https://circuit.staticode.f5.si/。ローカル検証では
+//   （既定 https://avr-circuit-emu.pages.dev/。ローカル検証では
 //   http://localhost:8080/ 等へ差し替える）
 // - 回路データはスケッチ同フォルダの circuit.txt（CircuitJS1回路
 //   テキスト）。無ければエミュレーター既定回路（pin13→LED）
@@ -1100,7 +1100,7 @@ export function arduinoPlotterCommand(): void {
 //   モニタ／プロッタ／シェルモニタでそのまま表示する。入力は
 //   物理ポート未接続時にモニタ等からエミュレーターへ送る
 
-const DEFAULT_EMULATOR_URL = 'https://circuit.staticode.f5.si/'
+const DEFAULT_EMULATOR_URL = 'https://avr-circuit-emu.pages.dev/'
 
 interface EmulatorLoad {
   hex: string
