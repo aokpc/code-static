@@ -1613,7 +1613,7 @@ Cloudflare Workerでヘッダ付加）、aptプロキシ
 
 | コンポーネント | 現行 | 移行後 |
 | --- | --- | --- |
-| IDE本体 | staticode.f5.si（GitHub Pages） | `<ide-project>.pages.dev`（Cloudflare Pages） |
+| IDE本体 | staticode.f5.si（GitHub Pages） | 当面 `aokpc.github.io/code-static/` へ戻す（下記順序変更）。pages.dev化は後段 |
 | プレビュー | swprev.staticode.f5.si（Pages＋Worker） | `<preview-project>.pages.dev`（別Pagesプロジェクト） |
 | aptプロキシ | apt-proxy.staticode.f5.si（Worker） | `<worker>.<account-subdomain>.workers.dev`（既存Workerのworkers.dev URL） |
 | エミュレーター（avr-circuit-emu） | circuit.staticode.f5.si（GitHub Pages＋Worker） | `<emu-project>.pages.dev`（別Pagesプロジェクト） |
@@ -1627,6 +1627,43 @@ Cloudflare Workerでヘッダ付加）、aptプロキシ
 - IDE・プレビュー・エミュレーターは別オリジンに分ける
 （プレビュー分離とエミュレーターのGPL分離が前提のため、
 同一Pagesプロジェクトへの同居はしない）。
+
+### 順序変更（決定 2026-12-16）: 周辺先行、IDE本体はgithub.ioへ戻す
+
+ユーザーの指示「まずide本体以外を全て移行し、ideを
+github.ioに戻す」により、移行順序を変更する。
+
+1. IDE本体以外（プレビュー、aptプロキシ、エミュレーター）を
+先に全てpages.dev / workers.devへ移行する（手順2〜4）。
+2. IDE本体はこの段階ではpages.devへ移さず、
+`aokpc.github.io/code-static/` に戻す。staticode.f5.si
+カスタムドメインを外す（`public/CNAME` 削除＋GitHub Pages
+カスタムドメイン解除）。IDE本体のpages.dev移行（手順1）は
+後段として残し、実施時期は改めて決める。
+3. この形では「旧版凍結」とIDE本体のgithub.io復帰が統合
+される。github.io側は凍結した旧版ではなく現行版の配信先
+であり、mainの更新は従来どおりActionsで反映される。
+タグ `legacy-2026-12` / gh-pages固定配信の準備は、IDE本体を
+pages.devへ移す後段で改めて使う。
+4. 周辺サービスのallowedParentsには `https://aokpc.github.io`
+が追加済み（preview-host c2ac625、avr-circuit-emu
+458f963）で、github.ioのIDEからそのまま使える。
+`https://staticode.f5.si` は移行期間中は残し、IDEが
+github.ioへ戻り動作確認が済んだ時点で外す。
+5. IDE側既定値（preview.hostUrl、apt.mirrorUrl、
+emulatorUrl）の切り替えは、新URL確定（Pagesプロジェクト名・
+workers.dev有効化）＋フィルタ通過確認後に一括commitで行う。
+未確定URLへの切り替えはしない。切り替え箇所一覧は
+下記「コード側準備の実施状況」のとおり。
+6. `public/CNAME` 削除のタイミングは、周辺移行完了＋
+既定値切り替え＋github.ioでの動作確認の後とする。
+先に消すと、staticode.f5.siで使っている現行利用者の
+オリジンが即座に変わりIndexedDBデータへアクセスできなく
+なるうえ、既定値が旧サブドメインを指したままになる。
+逆に周辺移行後に消せば、github.ioのIDEは新周辺サービスを
+既定で使い、staticode側データのバックアップ案内期間も
+確保できる。削除自体はユーザーのアカウント側作業
+（Pagesカスタムドメイン解除）とセットで実施する。
 
 ### 手順0: フィルタ通過確認（移行前）
 
@@ -1643,7 +1680,10 @@ cors.isomorphic-git.org等）も実行時に必要になるため、
 可能ならこれらも学校端末で確認する。IDE本体が通っても
 CDNがブロックされればツールチェーンは動かない。
 
-### 手順1: IDE本体をCloudflare Pagesへ
+### 手順1（後段）: IDE本体をCloudflare Pagesへ
+
+順序変更により後段。周辺移行とgithub.io復帰が済んだ後、
+改めて実施時期を決める。以下はその際の手順として残す。
 
 1. ダッシュボード Workers & Pages → Create → Pages →
 Connect to Git で `aokpc/code-static` を接続する。
