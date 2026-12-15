@@ -1177,6 +1177,55 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   次段階: worker_threads、stream互換の深掘り、TS実行
   （esbuild-wasm遅延ロード）、互換性テスト拡充。
 
+## Node.js実行: 第3段階（worker_threads・stream深掘り・TS実行）【2026-12-15】
+
+- worker_threads（src/workers/node-worker-threads.ts）:
+  node.worker自身をBlob経由で再importする入れ子Workerとして実行。
+  収集ルート全体のスナップショットを渡し、子のfsync変更は親memfsと
+  ホストへ中継、終了時はスナップショットから変わったファイルだけ
+  親へ取り込む（削除はfsync経由のみ、親の同時変更を消さない）。
+  http / child_process等のホスト委譲は親経由で中継し、返信は
+  runId（負のthreadId）で振り分ける。Worker / parentPort /
+  workerData / isMainThread / threadId / MessageChannel /
+  MessagePort / BroadcastChannel / get・setEnvironmentData /
+  receiveMessageOnPort（キュー済み分）/ eval Worker / stdin・
+  stdout・stderrオプション / ref・unref / terminateに対応。
+  未対応: resourceLimitsの実効、getHeapSnapshot、SHARE_ENVの
+  真の共有（コピーになる）。
+- stream深掘り（src/workers/node-stream-shim.ts書き直し）:
+  objectMode、highWaterMarkとbackpressure（writeのfalseとdrain、
+  pipeのpause/resume）、read(size)の分割、readableイベント、
+  async iterator、destroy/error/close（close一度だけ）、
+  cork/uncork、setEncodingのマルチバイト分割、pipe/unpipe、
+  Transformのflush、pipeline/finished（cb一度だけ、エラー時は
+  他ストリーム破棄）、stream/promises、Readable.from、
+  Web Streams変換（toWeb/fromWeb）、compose、addAbortSignal。
+  memfs互換のため関数コンストラクタ形式を維持し、node.worker内部の
+  旧Shim（stdin/stdout/tty/stream-promises）も本シムへ統一した。
+  付随修正: 非同期fs/fetch/fsストリームのpending追跡
+  （async関数内のawaitでプロセスが早期終了していた）、
+  httpのIncomingMessage/ServerResponseがgetter専用プロパティへ
+  代入して落ちる問題、Hash/Hmacの_flush。
+- TS実行（src/workers/node-typescript.ts、esbuild-wasm 0.28.2
+  MITを依存追加、wasm 14MBは遅延ロードでプリキャッシュ対象外）:
+  .ts / .mts / .cts / .tsx / .jsxをesbuild transformで変換。
+  型検査はしない。transformが非同期のみのため、CJS同期requireで
+  読まれる分は実行開始前にスナップショットを走査して事前変換する
+  （200ファイル・8MB上限、node_modulesは後回し）。ESM import経由は
+  都度変換可。拡張子なし解決にTS系を追加し、NodeNext形式の
+  ./foo.js→./foo.tsも解決する。実行中に生成されたTSの同期requireは
+  理由付きエラー。JSXはclassic変換（React.createElement）。
+- 互換性テスト（src/node/compat-tests.mjs）: ホストNodeで
+  `node src/node/compat-tests.mjs` として実行し、crypto全
+  アルゴリズムを実Nodeと突き合わせ、stream挙動16項目を検証する。
+- 検証: ヘッドレスChromeでworker_threads（ファイル連携・
+  workerData・MessageChannel・eval・environmentData・online/exit）、
+  stream（createReadStream分割・pipeline・Readable.from）、
+  TS（ESM import・CJS require・tsx・npm start経由）、
+  express回帰（GET/POST/418/404/プレビュー表示）、fork/npm/ESM/
+  REPL回帰、compat-tests 16項目、pageerrorなし。
+  python / clang回帰は第2段階時点で確認済み（本段階の変更範囲外）。
+
 ## セキュリティ監査修正（2026-12-15）
 
 - 共同編集: 受信チャット/awarenessは型検証を通してから描画する

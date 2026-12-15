@@ -18,8 +18,10 @@
 // Workerハンドラ、応答はバッファリング）、child_processのシェル
 // 外部コマンド委譲（spawn/exec/execFile/fork＋同期版はSAB待機）、
 // crypto拡充（createHash/createHmac/PBKDF2/scrypt/HKDFを純JS実装）。
-// 未対応（理由付きエラー）: dgram / cluster / worker_threads / dns /
-// tls / zlib / vm、netの実ソケット、ネイティブアドオン（.node）、
+// 第3段階: worker_threads（入れ子Worker）、stream互換の深掘り、
+// TS実行（esbuild-wasm遅延ロード）。
+// 未対応（理由付きエラー）: dgram / cluster / dns / tls / vm、
+// netの実ソケット、ネイティブアドオン（.node）、
 // CJSからのrequire(ESM)。
 import { setLocaleOverride, t } from '../i18n'
 import './node-globals'
@@ -38,6 +40,16 @@ import { makeCryptoModule } from './node-crypto'
 import { makeHttpModules } from './node-http'
 import { makeChildProcessModule } from './node-child-process'
 import { makeZlibModule } from './node-zlib'
+import {
+  makeWorkerThreadsModule,
+  hashFileTree
+} from './node-worker-threads'
+import {
+  isTypeScriptFile,
+  preloadTypeScript,
+  cachedTransform,
+  transformTypeScript
+} from './node-typescript'
 import type {
   NodeHostMessage,
   NodeHostReply,
@@ -166,184 +178,23 @@ function formatArgs(args: unknown[]): string {
   return extra.length > 0 ? `${out} ${extra.join(' ')}` : out
 }
 
-// --- streamシム（最小限） ---
+// --- stream（node-stream-shimへ統一） ---
 
 type AnyFn = (...args: any[]) => void
 
-class ShimStream extends EventEmitter {
-  readable = false
-  writable = false
-  destroyed = false
-  pipe<T extends ShimStream>(dest: T): T {
-    this.on('data', ((chunk: unknown) => {
-      dest.write(chunk as never)
-    }) as AnyFn)
-    this.on('end', (() => {
-      dest.end()
-    }) as AnyFn)
-    return dest
-  }
-  write(_chunk: unknown, _enc?: unknown, cb?: (err?: Error) => void): boolean {
-    if (typeof _enc === 'function') cb = _enc as (err?: Error) => void
-    cb?.()
-    return true
-  }
-  end(chunk?: unknown, cb?: () => void): this {
-    if (chunk != null && typeof chunk !== 'function') this.write(chunk)
-    if (typeof chunk === 'function') cb = chunk as () => void
-    this.emit('finish')
-    cb?.()
-    return this
-  }
-  destroy(err?: Error): this {
-    this.destroyed = true
-    if (err != null) this.emit('error', err)
-    this.emit('close')
-    return this
-  }
-}
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type ShimReadable = any
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type ShimWritable = any
 
-class ShimReadable extends ShimStream {
-  override readable = true
-  private buffer: unknown[] = []
-  private ended = false
-  private endEmitted = false
-  private flowing = false
-  private emitEnd(): void {
-    if (this.endEmitted) return
-    this.endEmitted = true
-    this.emit('end')
-  }
-  constructor(private readImpl?: (size: number) => void) {
-    super()
-  }
-  push(chunk: unknown): boolean {
-    if (chunk === null) {
-      if (!this.ended) {
-        this.ended = true
-        queueMicrotask(() => this.emitEnd())
-      }
-      return false
-    }
-    if (this.flowing) this.emit('data', chunk)
-    else {
-      this.buffer.push(chunk)
-      queueMicrotask(() => this.emit('readable'))
-    }
-    return true
-  }
-  read(size?: number): unknown {
-    if (this.buffer.length === 0) {
-      this.readImpl?.(size ?? 16384)
-    }
-    return this.buffer.shift() ?? null
-  }
-  resume(): this {
-    this.flowing = true
-    const buffered = this.buffer
-    this.buffer = []
-    for (const chunk of buffered) this.emit('data', chunk)
-    if (this.ended) queueMicrotask(() => this.emitEnd())
-    else this.readImpl?.(16384)
-    return this
-  }
-  pause(): this {
-    this.flowing = false
-    return this
-  }
-  override on(event: string | symbol, listener: AnyFn): this {
-    super.on(event, listener)
-    if (event === 'data') this.resume()
-    return this
-  }
-  setEncoding(_enc: string): this {
-    return this
-  }
-  static from(iterable: Iterable<unknown> | AsyncIterable<unknown>): ShimReadable {
-    const stream = new ShimReadable()
-    void (async () => {
-      for await (const chunk of iterable as AsyncIterable<unknown>) {
-        stream.push(chunk)
-      }
-      stream.push(null)
-    })()
-    return stream
-  }
-}
-
-class ShimWritable extends ShimStream {
-  override writable = true
-  constructor(
-    private writeImpl?: (
-      chunk: unknown,
-      cb: (err?: Error) => void
-    ) => void
-  ) {
-    super()
-  }
-  override write(
-    chunk: unknown,
-    enc?: unknown,
-    cb?: (err?: Error) => void
-  ): boolean {
-    if (typeof enc === 'function') cb = enc as (err?: Error) => void
-    if (this.writeImpl != null) this.writeImpl(chunk, cb ?? (() => {}))
-    else cb?.()
-    return true
-  }
-}
-
-class ShimTransform extends ShimReadable {
-  override writable = true
-  constructor(
-    private transformImpl?: (
-      chunk: unknown,
-      push: (chunk: unknown) => void,
-      cb: (err?: Error) => void
-    ) => void
-  ) {
-    super()
-  }
-  override write(
-    chunk: unknown,
-    enc?: unknown,
-    cb?: (err?: Error) => void
-  ): boolean {
-    if (typeof enc === 'function') cb = enc as (err?: Error) => void
-    if (this.transformImpl != null) {
-      this.transformImpl(chunk, (c) => this.push(c), cb ?? (() => {}))
-    } else {
-      this.push(chunk)
-      cb?.()
-    }
-    return true
-  }
-  override end(chunk?: unknown, cb?: () => void): this {
-    if (chunk != null && typeof chunk !== 'function') this.write(chunk)
-    this.push(null)
-    this.emit('finish')
-    if (typeof chunk === 'function') (chunk as () => void)()
-    cb?.()
-    return this
-  }
-}
-
-function streamPipeline(
-  ...args: unknown[]
-): void {
-  const cb = args[args.length - 1] as (err?: Error) => void
-  const streams = args.slice(0, -1) as ShimStream[]
-  let current = streams[0]
-  for (const next of streams.slice(1)) {
-    current.pipe(next)
-    current = next
-  }
-  current.on('finish', (() => cb()) as AnyFn)
-  current.on('end', (() => cb()) as AnyFn)
-  for (const s of streams) {
-    s.on('error', ((err: Error) => cb(err)) as AnyFn)
-  }
-}
+const ReadableCtor = streamShim.Readable as unknown as new (
+  options?: Record<string, unknown>
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+) => any
+const WritableCtor = streamShim.Writable as unknown as new (
+  options?: Record<string, unknown>
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+) => any
 
 // --- 実行コンテキスト ---
 
@@ -362,6 +213,8 @@ interface RunContext {
   exitCode: number
   /** イベントループを生かす要素（タイマー・readline・stdin購読）の数 */
   keepAlive: number
+  /** 進行中の非同期操作（fsコールバック・fetch・fsストリーム）の数 */
+  pendingOps: number
   processObj: Record<string, unknown> & EventEmitter
   stdout: ShimWritable & { isTTY: boolean; fd: number }
   stderr: ShimWritable & { isTTY: boolean; fd: number }
@@ -383,6 +236,17 @@ interface RunContext {
   >
   ipcEnabled: boolean
   ipcConnected: boolean
+  threadId: number
+  workerData: unknown
+  parentPortRaw: MessagePort | null
+  environmentData: Map<string, unknown>
+  workerThreads: Record<string, unknown> | null
+  /** 入れ子Workerへのホスト返信振り分け（runId -> postMessage） */
+  childWorkerPosts: Map<
+    number,
+    (message: unknown, transfer?: Transferable[]) => void
+  >
+  locale?: 'ja' | 'en'
 }
 
 let ctx: RunContext | null = null
@@ -402,15 +266,21 @@ function makeOutputStream(
   isTTY: boolean,
   fd: number
 ): ShimWritable & { isTTY: boolean; fd: number } {
-  const stream = new ShimWritable((chunk, cb) => {
-    const bytes =
-      typeof chunk === 'string'
-        ? encoder.encode(chunk)
-        : chunk instanceof Uint8Array
-          ? chunk
-          : encoder.encode(String(chunk))
-    emit(bytes)
-    cb()
+  const stream = new WritableCtor({
+    write(
+      chunk: unknown,
+      _encoding: unknown,
+      cb: (err?: Error) => void
+    ): void {
+      const bytes =
+        typeof chunk === 'string'
+          ? encoder.encode(chunk)
+          : chunk instanceof Uint8Array
+            ? chunk
+            : encoder.encode(String(chunk))
+      emit(bytes)
+      cb()
+    }
   }) as ShimWritable & { isTTY: boolean; fd: number }
   stream.isTTY = isTTY
   stream.fd = fd
@@ -427,7 +297,11 @@ function makeStdinStream(
   buffered: BufferedStdin | null,
   isTTY: boolean
 ): ShimReadable & { isTTY: boolean; fd: number } {
-  const stream = new ShimReadable() as ShimReadable & {
+  const stream = new ReadableCtor({
+    read(): void {
+      startPump()
+    }
+  }) as ShimReadable & {
     isTTY: boolean
     fd: number
   }
@@ -448,7 +322,7 @@ function makeStdinStream(
     stopped = true
     releaseKeepAlive()
   }
-  const startPump = () => {
+  function startPump(): void {
     if (pumping || stopped || finished) return
     pumping = true
     if (!counted && ctx != null) {
@@ -552,6 +426,19 @@ function toAbs(p: unknown): string {
  */
 function hookFs(fs: RunContext['fs']): void {
   const anyFs = fs as unknown as Record<string, unknown>
+  // fsストリームはcloseまでプロセスを生かす（実Nodeのイベントループ相当）
+  const trackStream = (stream: EventEmitter): void => {
+    if (ctx == null) return
+    ctx.pendingOps++
+    let released = false
+    const release = (): void => {
+      if (released) return
+      released = true
+      if (ctx != null) ctx.pendingOps--
+    }
+    stream.on('close', release as AnyFn)
+    stream.on('error', release as AnyFn)
+  }
   const reporter = () => ctx!.reporter
   const readBack = (abs: string) => () => {
     try {
@@ -682,12 +569,24 @@ function hookFs(fs: RunContext['fs']): void {
   ) => EventEmitter
   anyFs.createWriteStream = (p: unknown, opts?: unknown) => {
     const stream = originalCreateWriteStream.call(fs, p, opts)
+    trackStream(stream)
     stream.on('close', (() => {
       notifyWrite(p)
       const rel = relToRoot(toAbs(p))
       if (rel != null) reporter().flushPath(rel)
     }) as AnyFn)
     return stream
+  }
+  const originalCreateReadStream = anyFs.createReadStream as (
+    p: unknown,
+    opts?: unknown
+  ) => EventEmitter
+  if (typeof originalCreateReadStream === 'function') {
+    anyFs.createReadStream = (p: unknown, opts?: unknown) => {
+      const stream = originalCreateReadStream.call(fs, p, opts)
+      trackStream(stream)
+      return stream
+    }
   }
 
   // fs.promises
@@ -711,6 +610,64 @@ function hookFs(fs: RunContext['fs']): void {
     wrapPromise('rm', (p) => notifyDelete(p))
     wrapPromise('copyFile', (_src, dest) => notifyWrite(dest))
     wrapPromise('truncate', (p) => notifyWrite(p))
+  }
+}
+
+/** fs非同期操作のpending追跡（hookFsから呼ばれる） */
+function trackFsPending(fs: RunContext['fs']): void {
+  const anyFs = fs as unknown as Record<string, unknown>
+  // クラス（Stats / ReadStream / FileHandle等）を包むとinstanceofが
+  // 壊れるため、非同期メソッド名の許可リストだけを包む
+  const asyncNames = new Set([
+    'access', 'appendFile', 'chmod', 'chown', 'close', 'copyFile', 'cp',
+    'exists', 'fchmod', 'fchown', 'fdatasync', 'fstat', 'fsync',
+    'ftruncate', 'futimes', 'lchmod', 'lchown', 'link', 'lstat', 'mkdir',
+    'mkdtemp', 'open', 'opendir', 'read', 'readFile', 'readdir',
+    'readlink', 'readv', 'realpath', 'rename', 'rm', 'rmdir', 'stat',
+    'statfs', 'symlink', 'truncate', 'unlink', 'utimes', 'write',
+    'writeFile', 'writev', 'glob'
+  ])
+  for (const name of Object.keys(anyFs)) {
+    if (!asyncNames.has(name)) continue
+    const original = anyFs[name]
+    if (typeof original !== 'function') continue
+    anyFs[name] = (...args: unknown[]) => {
+      const cb = args[args.length - 1]
+      if (typeof cb !== 'function') {
+        return (original as (...a: unknown[]) => unknown).apply(fs, args)
+      }
+      if (ctx != null) ctx.pendingOps++
+      args[args.length - 1] = (...cbArgs: unknown[]) => {
+        if (ctx != null) ctx.pendingOps--
+        ;(cb as (...a: unknown[]) => void)(...cbArgs)
+      }
+      return (original as (...a: unknown[]) => unknown).apply(fs, args)
+    }
+  }
+  const promises = anyFs.promises as Record<string, unknown> | undefined
+  if (promises != null) {
+    for (const name of Object.keys(promises)) {
+      if (!asyncNames.has(name)) continue
+      const original = promises[name]
+      if (typeof original !== 'function') continue
+      promises[name] = (...args: unknown[]) => {
+        const result = (
+          original as (...a: unknown[]) => unknown
+        ).apply(promises, args)
+        if (result instanceof Promise && ctx != null) {
+          ctx.pendingOps++
+          void result.then(
+            () => {
+              if (ctx != null) ctx.pendingOps--
+            },
+            () => {
+              if (ctx != null) ctx.pendingOps--
+            }
+          )
+        }
+        return result
+      }
+    }
   }
 }
 
@@ -1225,11 +1182,101 @@ function makeHttpAndChild(): void {
   })
 }
 
+function applyChildFs(
+  changes: import('../shell/tool-protocol').FileSyncChange[]
+): void {
+  const c = ctx!
+  for (const change of changes) {
+    if (change.kind === 'delete') {
+      try {
+        c.vol.unlinkSync(`${c.root}/${change.path}`)
+      } catch {
+        // 既に無い場合は無視
+      }
+      c.reporter.delete(change.path)
+    } else if (change.kind === 'rename') {
+      const abs = `${c.root}/${change.to}`
+      if (change.data != null) {
+        c.vol.mkdirSync(path.dirname(abs), { recursive: true })
+        c.vol.writeFileSync(abs, change.data)
+      }
+      try {
+        c.vol.unlinkSync(`${c.root}/${change.from}`)
+      } catch {
+        // 既に無い場合は無視
+      }
+      c.reporter.rename(change.from, change.to, () =>
+        new Uint8Array(c.vol.readFileSync(abs) as Uint8Array)
+      )
+    } else {
+      const abs = `${c.root}/${change.path}`
+      c.vol.mkdirSync(path.dirname(abs), { recursive: true })
+      c.vol.writeFileSync(abs, change.data)
+      c.reporter.write(change.path, () =>
+        new Uint8Array(c.vol.readFileSync(abs) as Uint8Array)
+      )
+    }
+  }
+}
+
+function mergeChildFiles(
+  snapshotHashes: Map<string, string>,
+  files: FileTree
+): void {
+  const c = ctx!
+  const finalHashes = hashFileTree(files)
+  for (const [rel, data] of Object.entries(files)) {
+    if (snapshotHashes.get(rel) === finalHashes.get(rel)) continue
+    const abs = `${c.root}/${rel}`
+    c.vol.mkdirSync(path.dirname(abs), { recursive: true })
+    c.vol.writeFileSync(abs, data)
+    c.reporter.write(rel, () =>
+      new Uint8Array(c.vol.readFileSync(abs) as Uint8Array)
+    )
+  }
+  // 子で削除されたファイル（スナップショットにあり最終に無い）は
+  // fsync経由で反映済みのはずなので、ここでは触らない
+  // （親の同時変更を消さないため）
+}
+
+function makeWorkerThreads(): void {
+  const c = ctx!
+  c.workerThreads = makeWorkerThreadsModule({
+    Buffer,
+    entryUrl: import.meta.url,
+    keepAlive: (delta) => {
+      if (ctx != null) ctx.keepAlive += delta
+    },
+    unsupported,
+    snapshot: () => ({
+      files: collectFs(),
+      cwd: c.cwd,
+      root: c.root,
+      env: { ...(c.processObj.env as Record<string, string>) },
+      locale: c.locale
+    }),
+    applyChildFs,
+    mergeChildFiles,
+    postHost: (message, transfer) => postHost(message, transfer),
+    registerChild: (runId, postFn) => {
+      c.childWorkerPosts.set(runId, postFn)
+    },
+    unregisterChild: (runId) => {
+      c.childWorkerPosts.delete(runId)
+    },
+    writeStdout: emitStdout,
+    writeStderr: emitStderr,
+    threadId: c.threadId,
+    workerData: c.workerData,
+    parentPort: c.parentPortRaw,
+    environmentData: c.environmentData
+  })
+}
+
 const UNSUPPORTED_MODULES = new Set([
   'http2',
   'dgram',
   'cluster',
-  'worker_threads',
   'dns',
   'tls',
   'vm',
@@ -1266,20 +1313,7 @@ function builtinModule(name: string): unknown {
     case 'stream':
       return streamShim
     case 'stream/promises':
-      return {
-        pipeline: (...args: unknown[]) =>
-          new Promise((resolve, reject) => {
-            streamPipeline(...args, (err?: Error) =>
-              err != null ? reject(err) : resolve(undefined)
-            )
-          }),
-        finished: (stream: ShimStream) =>
-          new Promise((resolve, reject) => {
-            stream.on('finish', (() => resolve(undefined)) as AnyFn)
-            stream.on('end', (() => resolve(undefined)) as AnyFn)
-            stream.on('error', ((err: Error) => reject(err)) as AnyFn)
-          })
-      }
+      return streamShim.promises
     case 'url':
       return {
         URL,
@@ -1394,8 +1428,8 @@ function builtinModule(name: string): unknown {
       return {
         isatty: (fd: number) =>
           fd === 0 ? c.stdinIsTty : fd === 1 || fd === 2 ? c.stdinIsTty : false,
-        ReadStream: ShimReadable,
-        WriteStream: ShimWritable
+        ReadStream: streamShim.Readable,
+        WriteStream: streamShim.Writable
       }
     case 'timers':
       return {
@@ -1429,6 +1463,8 @@ function builtinModule(name: string): unknown {
       return c.httpModules!.net
     case 'child_process':
       return c.childProcess!.module
+    case 'worker_threads':
+      return c.workerThreads!
     case 'zlib':
       return makeZlibModule(Buffer, unsupported)
     case 'module':
@@ -1480,6 +1516,7 @@ const BUILTIN_NAMES = new Set([
   'https',
   'net',
   'child_process',
+  'worker_threads',
   'zlib',
   'module',
   'constants',
@@ -1524,8 +1561,25 @@ function loadAsFile(p: string, extraExts: string[] = []): string | null {
     }
     return p
   }
-  for (const ext of ['.js', '.json', ...extraExts]) {
+  for (const ext of [
+    '.js',
+    '.json',
+    '.ts',
+    '.tsx',
+    '.mts',
+    '.cts',
+    '.jsx',
+    ...extraExts
+  ]) {
     if (isFile(p + ext)) return p + ext
+  }
+  // NodeNext形式: ./foo.js が ./foo.ts を指す場合
+  const jsExt = /\.(?:js|mjs|cjs)$/.exec(p)
+  if (jsExt != null) {
+    const base = p.slice(0, -jsExt[0].length)
+    for (const ext of ['.ts', '.tsx', '.mts', '.cts', '.jsx']) {
+      if (isFile(base + ext)) return base + ext
+    }
   }
   if (isFile(`${p}.node`)) {
     throw new Error(
@@ -1721,12 +1775,19 @@ function loadModule(filename: string): unknown {
     c.moduleCache.delete(filename)
     throw e
   }
-  const source = rewriteDynamicImport(
-    decoder
-      .decode(c.vol.readFileSync(filename) as Uint8Array)
-      .replace(/^#!.*\n/, '\n'),
-    filename
-  )
+  const rawSource = decoder
+    .decode(c.vol.readFileSync(filename) as Uint8Array)
+    .replace(/^#!.*\n/, '\n')
+  let jsSource = rawSource
+  if (isTypeScriptFile(filename)) {
+    const transformed = cachedTransform(filename, rawSource, 'cjs')
+    if (transformed == null) {
+      c.moduleCache.delete(filename)
+      throw new Error(t('worker.node.tsNotPreloaded', { path: filename }))
+    }
+    jsSource = transformed
+  }
+  const source = rewriteDynamicImport(jsSource, filename)
   const dirname = path.dirname(filename)
   const localRequire = makeRequire(dirname)
   const moduleObj = {
@@ -1892,10 +1953,15 @@ function nearestPackageJson(
 }
 
 function moduleTypeOf(filename: string): 'esm' | 'cjs' | 'json' {
-  if (filename.endsWith('.mjs')) return 'esm'
-  if (filename.endsWith('.cjs')) return 'cjs'
+  if (filename.endsWith('.mjs') || filename.endsWith('.mts')) return 'esm'
+  if (filename.endsWith('.cjs') || filename.endsWith('.cts')) return 'cjs'
   if (filename.endsWith('.json')) return 'json'
-  if (filename.endsWith('.js')) {
+  if (
+    filename.endsWith('.js') ||
+    filename.endsWith('.ts') ||
+    filename.endsWith('.tsx') ||
+    filename.endsWith('.jsx')
+  ) {
     const nearest = nearestPackageJson(path.dirname(filename))
     return nearest?.pkg.type === 'module' ? 'esm' : 'cjs'
   }
@@ -2159,9 +2225,16 @@ function createEsmBlob(filename: string, sourceOverride?: string): string {
     // 循環参照: シム経由で束縛だけ先に用意する
     return shimBlobUrl(record)
   }
-  const source =
+  let source =
     sourceOverride ??
     decoder.decode(c.vol.readFileSync(filename) as Uint8Array)
+  if (sourceOverride == null && isTypeScriptFile(filename)) {
+    const transformed = cachedTransform(filename, source, 'esm')
+    if (transformed == null) {
+      throw new Error(t('worker.node.tsNotPreloaded', { path: filename }))
+    }
+    source = transformed
+  }
   const ast = parseEsm(source, filename)
   record = {
     filename,
@@ -2232,6 +2305,15 @@ async function loadEsm(
   filename: string,
   sourceOverride?: string
 ): Promise<Record<string, unknown>> {
+  if (sourceOverride == null && isTypeScriptFile(filename)) {
+    const raw = decoder.decode(
+      ctx!.vol.readFileSync(filename) as Uint8Array
+    )
+    if (cachedTransform(filename, raw, 'esm') == null) {
+      // ESM経路は非同期なので都度変換できる
+      sourceOverride = await transformTypeScript(raw, filename, 'esm')
+    }
+  }
   const url = createEsmBlob(filename, sourceOverride)
   const ns = (await import(
     /* @vite-ignore */ url
@@ -2371,18 +2453,23 @@ function runRepl(): void {
 
 async function waitEventLoopIdle(): Promise<void> {
   const c = ctx!
+  const alive = (): number => c.keepAlive + c.pendingOps
   // beforeExitを通知し、新たにスケジュールされたら待ち続ける
   for (;;) {
-    while (c.keepAlive > 0) {
+    while (alive() > 0) {
       await new Promise((r) => originalSetTimeout(r, 10))
     }
-    // マイクロタスクを流し切ってから判定する
+    // マイクロタスク＋マクロタスクを流し切ってから判定する
+    // （fsストリーム等の連鎖が次tickでpendingを増やす場合に備える）
     await Promise.resolve()
-    if (c.keepAlive > 0) continue
-    const before = c.keepAlive
+    await new Promise((r) => originalSetTimeout(r, 0))
+    await Promise.resolve()
+    if (alive() > 0) continue
+    const before = alive()
     c.processObj.emit('beforeExit', c.exitCode)
     await Promise.resolve()
-    if (c.keepAlive === before) return
+    await new Promise((r) => originalSetTimeout(r, 0))
+    if (alive() === before) return
   }
 }
 
@@ -2423,6 +2510,7 @@ async function run(request: ToolRequest): Promise<void> {
     fs,
     exitCode: 0,
     keepAlive: 0,
+    pendingOps: 0,
     processObj: null as unknown as RunContext['processObj'],
     stdout: null as unknown as RunContext['stdout'],
     stderr: null as unknown as RunContext['stderr'],
@@ -2440,7 +2528,14 @@ async function run(request: ToolRequest): Promise<void> {
     hostSeq: 1000000,
     hostPending: new Map(),
     ipcEnabled: request.nodeIpc === true,
-    ipcConnected: request.nodeIpc === true
+    ipcConnected: request.nodeIpc === true,
+    threadId: request.nodeWorker?.threadId ?? 0,
+    workerData: request.nodeWorker?.workerData,
+    parentPortRaw: request.nodeWorker?.parentPort ?? null,
+    environmentData: new Map(request.nodeWorker?.environmentData ?? []),
+    workerThreads: null,
+    childWorkerPosts: new Map(),
+    locale: request.locale
   }
   const c = ctx
   c.stdout = makeOutputStream(emitStdout, request.stdinIsTty, 1)
@@ -2453,6 +2548,13 @@ async function run(request: ToolRequest): Promise<void> {
   c.consoleObj = makeConsole()
   c.processObj = makeProcess(['node'])
   makeHttpAndChild()
+  makeWorkerThreads()
+  if (request.nodeWorker != null) {
+    post({
+      type: 'node-worker-online',
+      id: request.id
+    } as unknown as ToolResponse)
+  }
   if (c.ipcEnabled) {
     // fork子: IPCチャネルがプロセスを生かす（disconnectで解放）
     c.keepAlive++
@@ -2492,6 +2594,7 @@ async function run(request: ToolRequest): Promise<void> {
 
   populateFs(request.files)
   hookFs(fs)
+  trackFsPending(fs)
   installTimers()
 
   const g = globalThis as unknown as Record<string, unknown>
@@ -2525,7 +2628,13 @@ async function run(request: ToolRequest): Promise<void> {
     } catch {
       // URL解析失敗は通常fetchへ任せる
     }
-    return originalFetch(input as RequestInfo, init)
+    const promise = originalFetch(input as RequestInfo, init)
+    c.pendingOps++
+    void promise.then(
+      () => c.pendingOps--,
+      () => c.pendingOps--
+    )
+    return promise
   }
 
   const onUnhandled = (event: PromiseRejectionEvent) => {
@@ -2538,6 +2647,33 @@ async function run(request: ToolRequest): Promise<void> {
     )
   }
   self.addEventListener('unhandledrejection', onUnhandled)
+
+  // TypeScript事前変換（CJS同期require対応のため実行前に走査する）
+  const tsFiles = Object.entries(request.files)
+    .filter(([rel]) => isTypeScriptFile(rel))
+    .sort(([a], [b]) => {
+      const aNm = a.includes('node_modules/') ? 1 : 0
+      const bNm = b.includes('node_modules/') ? 1 : 0
+      return aNm - bNm
+    })
+    .map(([rel, data]) => ({
+      path: `${c.root}/${rel}`,
+      source: decoder.decode(data)
+    }))
+  if (tsFiles.length > 0) {
+    c.pendingOps++
+    try {
+      await preloadTypeScript(tsFiles)
+    } catch (e) {
+      emitStderr(
+        encoder.encode(
+          `[node] TypeScript事前変換に失敗: ${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`
+        )
+      )
+    } finally {
+      c.pendingOps--
+    }
+  }
 
   let code = 0
   try {
@@ -2557,6 +2693,14 @@ async function run(request: ToolRequest): Promise<void> {
             `${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`
           )
         )
+        if (request.nodeWorker != null) {
+          post({
+            type: 'node-worker-error',
+            id: request.id,
+            message: e instanceof Error ? e.message : String(e),
+            stack: e instanceof Error ? e.stack : undefined
+          } as unknown as ToolResponse)
+        }
       }
     }
   } finally {
@@ -2564,6 +2708,7 @@ async function run(request: ToolRequest): Promise<void> {
   }
   c.httpModules?.closeAll()
   c.childProcess?.killAll()
+  ;(c.workerThreads?.__terminateAll as (() => void) | undefined)?.()
   try {
     c.processObj.emit('exit', code)
   } catch {
@@ -2710,6 +2855,19 @@ self.addEventListener(
       const reply = request as NodeHostReply
       const c = ctx
       if (c == null) return
+      // 入れ子Worker宛のホスト返信はそのまま転送する
+      if (reply.id !== c.id) {
+        const forward = c.childWorkerPosts.get(reply.id)
+        if (forward != null) {
+          const transfer: Transferable[] = []
+          const body = (reply as { body?: Uint8Array }).body
+          if (body?.buffer instanceof ArrayBuffer) {
+            transfer.push(body.buffer)
+          }
+          forward(reply, transfer)
+          return
+        }
+      }
       if (reply.type === 'node-host-response') {
         const pending = c.hostPending.get(reply.seq)
         if (pending != null) {

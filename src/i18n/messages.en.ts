@@ -812,6 +812,7 @@ export const en: Messages = {
   'worker.node.help': 'Usage: node [options] [script.js] [args...]\n  node                  REPL (interactive)\n  node script.js        Run a script\n  node -e <code>        Evaluate code\n  node -p <code>        Evaluate code and print the result\n  node -v               Show version\nCustom Node.js-compatible implementation. CommonJS / ESM, http pseudo-server (preview), child_process delegation, pure-JS packages only.',
   'worker.node.unknownOption': 'node: unknown option: {arg}\n',
   'worker.node.cannotFindModule': 'Error: Cannot find module \'{path}\'\n    at node (browser-ide custom implementation)\n',
+  'worker.node.tsNotPreloaded': 'TypeScript file \'{path}\' was not pre-transformed (created at runtime, or over the pre-transform limit). esbuild-wasm transforms are async, so synchronous require cannot transform it',
   'worker.python.loading': 'Loading Python (Pyodide)… (first time only)',
   'worker.python.needCode': 'python: -c requires code',
   'worker.python.needModule': 'python: -m requires a module name',

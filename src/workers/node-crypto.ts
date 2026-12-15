@@ -678,6 +678,23 @@ export function makeCryptoModule(
       }
       return digestOut(Buffer, this.finishedDigest, encoding)
     }
+    _flush = (
+      cb: (err?: Error, data?: unknown) => void
+    ): void => {
+      // ストリームとしてendされたらdigestを流す
+      if (this.finishedDigest == null) {
+        const total = this.chunks.reduce((sum, c) => sum + c.length, 0)
+        const joined = new Uint8Array(total)
+        let offset = 0
+        for (const chunk of this.chunks) {
+          joined.set(chunk, offset)
+          offset += chunk.length
+        }
+        this.finishedDigest = this.spec.digest(joined)
+        this.chunks = []
+      }
+      cb(undefined, Buffer.from(new Uint8Array(this.finishedDigest)))
+    }
     copy(): Hash {
       const clone = new Hash(this.spec)
       clone.chunks = [...this.chunks]
@@ -725,6 +742,22 @@ export function makeCryptoModule(
         this.push(null)
       }
       return digestOut(Buffer, this.finishedDigest, encoding)
+    }
+    _flush = (
+      cb: (err?: Error, data?: unknown) => void
+    ): void => {
+      if (this.finishedDigest == null) {
+        const total = this.chunks.reduce((sum, c) => sum + c.length, 0)
+        const joined = new Uint8Array(total)
+        let offset = 0
+        for (const chunk of this.chunks) {
+          joined.set(chunk, offset)
+          offset += chunk.length
+        }
+        this.finishedDigest = hmacBytes(this.spec, this.key, joined)
+        this.chunks = []
+      }
+      cb(undefined, Buffer.from(new Uint8Array(this.finishedDigest)))
     }
   }
 

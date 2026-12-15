@@ -67,6 +67,14 @@ export interface ToolRequest {
   rootfsLinks?: Record<string, string>
   /** 独自Node: child_process.forkの子としてIPC（process.send）を有効化する */
   nodeIpc?: boolean
+  /** 独自Node: worker_threadsの入れ子Workerとして実行する（親Workerが送る） */
+  nodeWorker?: {
+    threadId: number
+    workerData: unknown
+    parentPort: MessagePort
+    name?: string
+    environmentData: Array<[string, unknown]>
+  }
 }
 
 /**

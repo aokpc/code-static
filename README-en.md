@@ -160,7 +160,10 @@ input becomes EOF while piped/redirected input still works).
   `npm exec <bin>`. V8 runs the JS directly in a dedicated Worker with a
   Node API compatibility layer. CommonJS require resolution and ESM
   (.mjs, type:module, top-level await, import.meta, dynamic import,
-  CJS interop) are supported. npm fetches from registry.npmjs.org and
+  CJS interop) are supported. TypeScript (.ts / .mts / .cts / .tsx /
+  .jsx) also runs, transformed by esbuild-wasm (MIT, lazy-loaded)
+  without type checking; NodeNext-style imports where ./foo.js refers
+  to ./foo.ts resolve too. npm fetches from registry.npmjs.org and
   handles semver resolution, integrity (SHA-512) verification,
   package.json / package-lock.json writing, and bin shims. Scripts
   (including pre/post) run in the IDE shell with node_modules/.bin
@@ -172,12 +175,17 @@ input becomes EOF while piped/redirected input still works).
   own server. child_process (spawn / exec / execFile / fork, plus the
   sync variants) delegates to the IDE shell, so shell builtins,
   python, clang, npm, and node (in a separate Worker) run as children.
+  worker_threads (Worker / parentPort / workerData / MessageChannel,
+  including eval workers) runs in nested Workers, with child file
+  changes reflected back to the parent and host. Streams support
+  objectMode, backpressure, pipeline, async iteration, and Web
+  Streams conversion.
   Core modules are a subset: process / Buffer / console / timers /
   path / events / util / stream / assert / url / querystring /
   string_decoder / os / tty / readline / crypto (createHash /
   createHmac / PBKDF2 / scrypt / HKDF, etc.) / http / https /
-  child_process / zlib (async) / module.
-  Not supported: real net sockets / worker_threads / dns / tls and
+  child_process / worker_threads / zlib (async) / module.
+  Not supported: real net sockets / dns / tls and
   similar network/process modules, native addons (.node), install
   scripts, and require(ESM) from CJS. Unsupported features fail with
   an explanatory error
@@ -551,6 +559,7 @@ complete).
 | memfs 4.80.1 | Node-compatible fs | Apache-2.0 |
 | acorn 8.15 / semver 7.8 | ESM specifier rewriting / npm semver resolution | MIT / ISC |
 | events 3.3 / path-browserify 1.0 | Node compatibility polyfills | MIT |
+| esbuild-wasm 0.28.2 | TypeScript/JSX transform (lazy-loaded, 14 MB wasm) | MIT |
 | Vite 8.3 / TypeScript 7 (dev) | Build / type checking | MIT / Apache-2.0 |
 
 ### Lazy-fetched from CDNs (not in dist; service-worker cached)

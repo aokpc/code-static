@@ -176,14 +176,12 @@ export function makeHttpModules(deps: NodeHttpDeps): {
     connection = this.socket
     statusCode: number | null = null
     statusMessage: string | null = null
-    readableEnded = false
     destroyedFlag = false
     constructor() {
       super()
+      // readable / readableEndedはstreamシムのgetterが状態を返す
       this.on('end', () => {
         this.complete = true
-        this.readableEnded = true
-        this.readable = false
       })
     }
     destroy(err?: Error): this {
@@ -203,8 +201,6 @@ export function makeHttpModules(deps: NodeHttpDeps): {
     statusCode = 200
     statusMessage: string | undefined = undefined
     headersSent = false
-    writableEnded = false
-    writableFinished = false
     finished = false
     chunkedEncoding = false
     shouldKeepAlive = true
@@ -331,31 +327,12 @@ export function makeHttpModules(deps: NodeHttpDeps): {
       this.chunks.push(new Uint8Array(bytes))
       cb()
     }
-    end = (
-      chunk?: unknown,
-      encoding?: unknown,
-      cb?: AnyFn
-    ): this => {
-      if (typeof chunk === 'function') {
-        cb = chunk as AnyFn
-        chunk = undefined
-      } else if (typeof encoding === 'function') {
-        cb = encoding as AnyFn
-        encoding = undefined
-      }
-      if (chunk != null) {
-        this._write(chunk, encoding, () => {})
-      }
-      if (!this.writableEnded) {
-        this.writableEnded = true
-        this.writableFinished = true
-        this.finished = true
-        this.headersSent = true
-        this.emit('finish')
-        this.sendReply()
-      }
-      if (typeof cb === 'function') cb()
-      return this
+    // Writable基底のendから呼ばれる。応答を確定してホストへ返す
+    _final = (cb: (err?: Error) => void): void => {
+      this.finished = true
+      this.headersSent = true
+      this.sendReply()
+      cb()
     }
     private sendReply(): void {
       if (this.replied) return

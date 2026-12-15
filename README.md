@@ -147,6 +147,9 @@ cwdが範囲外（/mnt配下等）の場合はcwd配下のみになる。
   `npm exec <bin>`。専用Worker上でV8が直接JSを実行しNode API互換層を被せる。
   CommonJS require解決とESM（.mjs、type:module、top-level await、
   import.meta、動的import、CJS相互運用）に対応。
+  TypeScript（.ts / .mts / .cts / .tsx / .jsx）も実行でき、
+  esbuild-wasm（MIT、遅延ロード）で変換する。型検査はしない。
+  `./foo.js` が `./foo.ts` を指すNodeNext形式のimportも解決する。
   npmはregistry.npmjs.orgから取得し、semver解決・integrity（SHA-512）
   照合・package.json / package-lock.json書き出し・binシム配置まで行う。
   scriptsはpre/post含めIDEシェルで実行し、node_modules/.binを
@@ -158,12 +161,16 @@ cwdが範囲外（/mnt配下等）の場合はcwd配下のみになる。
   child_process（spawn / exec / execFile / fork＋同期版）は
   IDEシェルへ委譲され、シェル組み込み・python・clang・npm・
   node（別Worker）が子プロセスとして動く。
+  worker_threads（Worker / parentPort / workerData / MessageChannel、
+  eval Worker含む）は入れ子Workerで実行し、子のファイル変更は
+  親とホストへ反映される。streamはobjectMode・backpressure・
+  pipeline・async iterator・Web Streams変換等に対応する。
   標準モジュールは process / Buffer / console / timers / path / events /
   util / stream / assert / url / querystring / string_decoder / os /
   tty / readline / crypto（createHash / createHmac / PBKDF2 /
-  scrypt / HKDF等）/ http / https / child_process / zlib（非同期）/
-  module のサブセット。
-  未対応: netの実ソケット / worker_threads / dns / tls等の
+  scrypt / HKDF等）/ http / https / child_process / worker_threads /
+  zlib（非同期）/ module のサブセット。
+  未対応: netの実ソケット / dns / tls等の
   ネットワーク・プロセス系、ネイティブアドオン（.node）、
   installスクリプト実行、CJSからのrequire(ESM)。
   未対応は理由付きエラーになる
@@ -524,6 +531,7 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
 | memfs 4.80.1 | Node互換fs | Apache-2.0 |
 | acorn 8.15 / semver 7.8 | ESM指定子書き換え / npm semver解決 | MIT / ISC |
 | events 3.3 / path-browserify 1.0 | Node互換polyfill | MIT |
+| esbuild-wasm 0.28.2 | TypeScript/JSX変換（遅延ロード、wasm 14MB） | MIT |
 | Vite 8.3 / TypeScript 7（dev） | ビルド・型検査 | MIT / Apache-2.0 |
 
 ### CDNから遅延取得（distに同梱しない。SWキャッシュ対象）
