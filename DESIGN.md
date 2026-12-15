@@ -1616,7 +1616,7 @@ Cloudflare Workerでヘッダ付加）、aptプロキシ
 | IDE本体 | staticode.f5.si（GitHub Pages） | 当面 `aokpc.github.io/code-static/` へ戻す（下記順序変更）。pages.dev化は後段 |
 | プレビュー | swprev.staticode.f5.si（Pages＋Worker） | `code-static-prev.pages.dev`（別Pagesプロジェクト） |
 | aptプロキシ | apt-proxy.staticode.f5.si（Worker） | `code-static-apt-cors.aokpcgithub.workers.dev`（既存Workerのworkers.dev URL） |
-| エミュレーター（avr-circuit-emu） | circuit.staticode.f5.si（GitHub Pages＋Worker） | `avr-circuit-emu.pages.dev`（別Pagesプロジェクト） |
+| エミュレーター（avr-circuit-emu） | circuit.staticode.f5.si（GitHub Pages＋Worker） | `code-static-emu.pages.dev`（別Pagesプロジェクト） |
 
 - pages.devのプロジェクト名は全アカウントで一意。希望名が
 取れない場合は別名になる。URLはプロジェクト作成時に確定する。
@@ -1667,13 +1667,13 @@ workers.dev有効化）＋フィルタ通過確認後に一括commitで行う。
 
 ### プロジェクト名と実施順序（決定 2026-12-16）
 
-プロジェクト名はcode-static系で確定する。
+プロジェクト名はcode-static系で確定する。エミュレーターは当初 `avr-circuit-emu` としたが、既存Worker `avr-circuit-emu`（circuit.staticode.f5.si前段）と同名でPagesプロジェクト名が衝突するため、`code-static-emu` とする（ユーザー決定2026-12-16）。旧Workerは移行完了まで必要なため削除しない。
 
 | コンポーネント | プロジェクト名 | URL |
 | --- | --- | --- |
 | IDE本体（後段） | `code-static` | `https://code-static.pages.dev/` |
 | プレビュー | `code-static-prev` | `https://code-static-prev.pages.dev/` |
-| エミュレーター | `avr-circuit-emu` | `https://avr-circuit-emu.pages.dev/` |
+| エミュレーター | `code-static-emu` | `https://code-static-emu.pages.dev/` |
 | aptプロキシ | `code-static-apt-cors`（Worker） | `https://code-static-apt-cors.aokpcgithub.workers.dev/` |
 
 実施順序はユーザーの決定で 1,3,4,5,2 とする。
@@ -1691,7 +1691,7 @@ Packages.gz 200・ACAO/CORP・allowlist外403を実測確認）
 - `browser-ide.preview.hostUrl`:
 `https://code-static-prev.pages.dev/`
 - `browser-ide.arduino.emulatorUrl`:
-`https://avr-circuit-emu.pages.dev/`
+`https://code-static-emu.pages.dev/`
 - `browser-ide.apt.mirrorUrl`:
 `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`
 
