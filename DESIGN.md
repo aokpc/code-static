@@ -2041,3 +2041,40 @@ sh直接実行・名前解決の経路自体は用意できた。ただし現状
   性能、pageerrorなし。wasm/ELFは型検査とビルドのみで実機
   未検証（CDN到達不可のため）。SAB不可環境はチャネル未生成
   経路のため従来挙動（未実測）
+
+## ヘッドレスChrome QA標準手順（実CDN到達）【2026-12-15】
+
+従来「VMのChromeはCDNに届かないため実CDN未検証、ローカル同版置換で
+検証」が常態だったが、原因はCONNECTではなく証明書だった。VMの
+egressプロキシがTLSを中間者再署名（Hatch Sandbox Egress CA）しており、
+curlはシステムCAで信頼するがヘッドレスChromeは信頼しないため、
+cdn.jsdelivr.net / data.jsdelivr.com / downloads.arduino.cc /
+registry.npmjs.org / files.pythonhosted.org 等が
+ERR_CERT_AUTHORITY_INVALID で失敗する。unpkg / open-vsx.org /
+fastly.jsdelivr.net は素通しで200になる。
+
+標準手順:
+
+- 中継プロキシ 127.0.0.1:18080 経由で外部へ出る。プロキシは
+  必要時のみ確認して起動し、定期監視・復旧通知はしない
+  （VM入れ替えでsystemdユニットとenvのhttps_proxyが失われるため、
+  落ちていたら再配置・env更新が必要）
+- QAでは証明書エラーを無視する（Playwright `ignoreHTTPSErrors` /
+  `--ignore-certificate-errors`）。範囲はQA用ブラウザのみで、
+  製品コードの挙動は変えない。IDE側のCDN取得物SHA-256照合は
+  有効なままなので、内容の完全性はそちらで担保される
+- 共通ヘルパー `scripts/qa-browser.mjs`（開発専用、製品バンドル外）が
+  プロキシ確認・起動、証明書無視、Chrome実行ファイル解決
+  （`~/.cache/ms-playwright` のheadless shell直接探索で版ずれ回避）、
+  TMPDIR配慮を提供する。playwright本体はリポジトリ依存に入れず、
+  既存QA資産（`~/workspace/browser-test/`）のものを借りる
+  （`QA_PLAYWRIGHT_PATH` / `QA_CHROME_PATH` / `QA_PROXY` で上書き可）
+- 到達確認は `node scripts/qa-cdn-smoke.mjs`（主要CDN 7件への
+  ブラウザfetch。2026-12-15実測で全件200）
+- `/tmp` はtmpfs 512MBでQAプロファイルにより枯渇しやすい。
+  ヘルパーは空き200MB未満でTMPDIRを `~/workspace/.tmp-qa` へ逃がす
+
+位置づけ: 今後のQAは実CDN経由を標準とし、「実CDN未検証」とは
+書かない。ローカル同版置換・Node中継は、オフライン検証や
+特定バージョン固定の再現用として残す。Safari実機・実ドメイン等の
+未検証は従来どおり個別に明記する。

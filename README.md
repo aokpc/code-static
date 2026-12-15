@@ -416,6 +416,11 @@ npm run preview
 ツールチェーン更新時は `src/core/toolchain.ts` のバージョンと
 SHA-256照合値を合わせて確認する。
 
+ヘッドレスChrome QAは `scripts/qa-browser.mjs` の標準手順
+（中継プロキシ経由＋証明書エラー無視）で実CDNへ到達できる。
+到達確認は `node scripts/qa-cdn-smoke.mjs`。理由と範囲は
+[DESIGN.md](DESIGN.md) の「ヘッドレスChrome QA標準手順」節を参照。
+
 ## デプロイ
 
 ### IDE本体（GitHub Pages）
