@@ -186,6 +186,16 @@ async function init(msg) {
     fetchWithProgress(msg.baseURL + '/clangd.js', 'clangd'),
     fetchWithProgress(msg.sysrootURL, 'sysrootヘッダ')
   ])
+  // clangd.js（@decompme/clangd-wasm-core-small@23.1.5）のSHA-256照合。
+  // バージョンを上げる場合は src/lsp/clangd.ts のURLとこの値を揃えること。
+  // clangd.wasm自体はlocateFile経由で取得されるため対象外
+  const digest = await crypto.subtle.digest('SHA-256', jsBytes)
+  const hex = [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('')
+  if (hex !== '6ae3c30c81a950c138f27154973cdd16e74f24bd34b2bdd76b469ab00e48feb7') {
+    throw new Error('clangd.js のSHA-256が期待値と一致しません（取得物が差し替えられた可能性があります）')
+  }
   const blobUrl = URL.createObjectURL(
     new Blob([jsBytes], { type: 'application/javascript' })
   )

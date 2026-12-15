@@ -9,6 +9,7 @@
 // プリコンパイル済み資産（Arduino AVR core、LGPL-2.1+）を使う。
 // 資産はSWのツールチェーンキャッシュ対象（初回のみダウンロード）。
 
+import { fetchBytesCapped, importVerifiedModule } from '../integrity'
 import {
   ARDUINO_CDN_BASE as CDN_BASE,
   fetchArduinoManifest,
@@ -61,9 +62,20 @@ function post(message: ArduinoCompileResponse): void {
 }
 
 async function fetchBytes(path: string): Promise<Uint8Array> {
-  const res = await fetch(new URL(path, CDN_BASE))
-  if (!res.ok) throw new Error(`資産取得失敗 ${path}: HTTP ${res.status}`)
-  return new Uint8Array(await res.arrayBuffer())
+  return fetchBytesCapped(
+    new URL(path, CDN_BASE).href,
+    64 * 1024 * 1024,
+    `資産 ${path}`
+  )
+}
+
+/** ツールJS（.mjs）のSHA-256。wasm資産はlocateFile経由で対象外。 */
+const TOOL_SHA256: Record<string, string> = {
+  cc1plus: 'b33f286338e5774ed705f321d05556a533bf8b43dd8f832144905b2bce08e2d7',
+  'avr-as': 'f87023c95bb4fb900a8787eadf8058b657fbc8117aa212e1faf629e20ed5a38b',
+  'avr-ld': 'f7e7434ee053a8b86349e20b828cbc96e5b7dde7596ea992d775b70881dc1229',
+  'avr-objcopy':
+    '6bda2f075bcbab021b5506175631008ef1f0db4ac8ff9ff78c2b6f7d89fb9416'
 }
 
 function selectObjects(
@@ -138,10 +150,14 @@ async function runTool(
   outputPath: string,
   stderr: string[]
 ): Promise<Uint8Array> {
+  const expected = TOOL_SHA256[tool]
+  if (expected == null) throw new Error(`未対応のツールです: ${tool}`)
   const factory = (
-    (await import(/* @vite-ignore */ `${CDN_BASE}tools/${tool}.mjs`)) as {
+    await importVerifiedModule<{
       default: (options: Record<string, unknown>) => Promise<AnyModule>
-    }
+    }>(`${CDN_BASE}tools/${tool}.mjs`, expected, {
+      label: `${tool}.mjs`
+    })
   ).default
   const mod = await factory({
     noInitialRun: true,

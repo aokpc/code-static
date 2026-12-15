@@ -7,6 +7,7 @@
 // - jsDelivrから遅延ロードし、blob URL化してWorkerを起動する。distには同梱しない
 // - ワークスペースの.pyは initializationOptions.files で仮想FSへ供給する
 import * as vscode from 'vscode'
+import { verifySha256 } from '../integrity'
 import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, workspaceRoots } from './files'
 import { SITE_PACKAGES_DIR } from '../tool-protocol'
@@ -107,6 +108,11 @@ async function startPyright(
 
   onProgress('Pyright: ダウンロード中…（初回のみ約3MB）')
   const workerText = await fetchWorkerText(onProgress)
+  await verifySha256(
+    new TextEncoder().encode(workerText),
+    '59e01c8e13db9ea4ce2107b6341915ed57987385fc5d116d85ec06dea7ea892b',
+    'pyright.worker.js'
+  )
   const blobUrl = URL.createObjectURL(
     new Blob([workerText], { type: 'text/javascript' })
   )

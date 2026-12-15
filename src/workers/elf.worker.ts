@@ -12,6 +12,11 @@
 // 代替画面シーケンス検出によるホスト側raw入力切替（tools.ts/terminal.ts）と、
 // ここでのバイト単位入力送出で成立させる。
 import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
+import {
+  fetchBytesCapped,
+  importVerifiedModule,
+  verifyRemoteSha256
+} from '../integrity'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
 
@@ -350,7 +355,34 @@ async function loadEmulator(id: number): Promise<X86Emulator> {
       id,
       message: 'ELFエミュレータ（blink）をダウンロード中…（初回のみ）'
     })
-    modulePromise ??= import(/* @vite-ignore */ ELF_CDN) as Promise<X86Module>
+    // 入口と相対チャンク（JS）のSHA-256を照合してからimportする。
+    // wasm資産はライブラリがimport.meta.url相対で取得するため対象外
+    modulePromise ??= (async () => {
+      const base = 'https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/dist/'
+      await Promise.all([
+        verifyRemoteSha256(
+          `${base}disassembler-B1Vovz4V.mjs`,
+          '47b0396036155efc114ec92d11526b6aab6f3410ee38aec00f0284aac06515f8'
+        ),
+        verifyRemoteSha256(
+          `${base}elf.mjs`,
+          '4348d7cc1a5dde52f71afcd2e7816b32b74209a0868f60d09743c9befc37a17f'
+        ),
+        verifyRemoteSha256(
+          `${base}wasm/blinkenlib.js`,
+          '5fb2a12188c6673c5af4f86248184f6cd808ca40e7baea3c82d17fa9b882390f'
+        ),
+        verifyRemoteSha256(
+          `${base}wasm/nasm.mjs`,
+          'ba678cedd18ca98f6a949adbe82b0c115295499cb98bd4d4ebbf54013b061dd3'
+        )
+      ])
+      return importVerifiedModule<X86Module>(
+        ELF_CDN,
+        '1fd31f83b9a6bba53093430598f95058d7ddd7d931947a1690c157ddb2f38fd4',
+        { label: '@specy/x86 index.mjs' }
+      )
+    })()
     const mod = await modulePromise
     emulatorPromise = mod.createX86Emulator({
       callbacks: {
@@ -443,15 +475,12 @@ async function stageRootfs(
     const guestPath = `/lib/x86_64-linux-gnu/${soname}`
     if (systemFiles.has(guestPath)) continue
     try {
-      const response = await fetch(
-        `https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/dist/assets/linux/${soname}`
+      const bytes = await fetchBytesCapped(
+        `https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/dist/assets/linux/${soname}`,
+        64 * 1024 * 1024,
+        soname
       )
-      if (response.ok) {
-        systemFiles.set(
-          guestPath,
-          new Uint8Array(await response.arrayBuffer())
-        )
-      }
+      systemFiles.set(guestPath, bytes)
     } catch {
       // 取得できなければ実行時のライブラリ不足エラーとして現れる
     }

@@ -133,7 +133,10 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   'terminal.integrated.scrollback': 1000,
   // セマンティックハイライト（LSPの変数・関数等の色分け）を常時有効化。
   // 既定のconfiguredByThemeだとDark Modernで効かず、Pythonの変数が白くなる
-  'editor.semanticHighlighting.enabled': true
+  'editor.semanticHighlighting.enabled': true,
+  // 拡張機能の自動更新は既定で切る（ギャラリー側の差し替え・侵害で
+  // インストール済み拡張が黙って置き換わるのを防ぐ。更新は手動で）
+  'extensions.autoUpdate': false
 }
 // ユーザーデータ（settings.json / インストール済み拡張のextensions.json等）を
 // IndexedDBへ永続化する。これを呼ばないとvscode-userdata:がInMemoryのままで、

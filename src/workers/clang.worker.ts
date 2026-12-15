@@ -1,5 +1,6 @@
 // clang / clang++（YoWASP）をCDNから遅延ロードして実行するWorker。
 // distに約100MBを同梱しないため、jsDelivrから動的importする（初回約23MB、以後キャッシュ）。
+import { importVerifiedModule } from '../integrity'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
 
@@ -32,9 +33,15 @@ async function loadClang(id: number): Promise<Record<string, Command>> {
     const started = performance.now()
     let lastPercent = -1
     loading = (async () => {
-      const mod = (await import(/* @vite-ignore */ CLANG_CDN)) as {
+      // bundle.jsはimport.meta.url相対でwasm資産を取得するためblob化
+      // できず、SHA-256照合後に元URLをimportする（integrity.ts参照）
+      const mod = await importVerifiedModule<{
         commands: Record<string, Command>
-      }
+      }>(
+        CLANG_CDN,
+        'd0af4569bff0c5b50fa51916ebec3d8ec1f7e8721adadbcbb43207434e4305eb',
+        { label: 'clang bundle.js' }
+      )
       // 初回コンパイル時にアセット取得が走るため、ここではimportのみ。
       // 進捗はコンパイル時のfetchProgressで報告する。
       void started
