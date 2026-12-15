@@ -10,9 +10,11 @@
         その他同一オリジンは stale-while-revalidate。
         コアファイルはinstall時にプリキャッシュ。
         エラーレスポンス（非200）は一切キャッシュせず、過去に混入した
-        非200キャッシュは読むときに捨てる。ハッシュ資産が404の場合は
-        古いindex.htmlを掴んでいる可能性が高いため、キャッシュした
-        index.htmlを捨ててページへ自己修復（キャッシュ掃除+再読み込み）を通知する。
+        非200キャッシュは読むときに捨てる。ハッシュ資産が404の場合のみ
+        （ネットワークエラーでは通知しない＝一時オフラインで発火させない）、
+        キャッシュしたindex.htmlを捨ててページへ自己修復を通知する。
+        ページ側は新index.htmlの取得成功を確認できた場合に限り、
+        アプリキャッシュ（browser-ide-app-*）のみを掃除して再読み込みする。
       - CDNツールチェーン（バージョン固定URLのみ）: 別キャッシュに cache-first で
         保持し、アプリ更新では消さない。固定バージョンを変えたら
         TOOLCHAIN_PREFIXES を更新すること（activate時に範囲外エントリを掃除する）。
@@ -256,7 +258,10 @@ if (typeof window === 'undefined') {
 
   // ハッシュ付き資産が404 = 古いindex.html（削除済み資産を参照）を
   // 掴んでいる可能性が高い。キャッシュしたindex.htmlを捨て、
-  // ページ側の自己修復（キャッシュ掃除+再読み込み）を促す
+  // ページ側の自己修復（キャッシュ掃除+再読み込み）を促す。
+  // 呼ぶのはサーバが404を返したときだけ。ネットワークエラー
+  // （オフライン・一時的な切断）では呼ばない。実際に掃除+再読み込み
+  // するかはページ側が新index.htmlの取得成功を確認してから決める
   async function notifyAssetMissing(url) {
     try {
       const cache = await caches.open(APP_CACHE)
@@ -270,7 +275,7 @@ if (typeof window === 'undefined') {
       includeUncontrolled: true
     })
     for (const client of clients) {
-      client.postMessage({ type: 'browser-ide-asset-missing', url })
+      client.postMessage({ type: 'browser-ide-asset-missing', url, status: 404 })
     }
   }
 
@@ -279,25 +284,23 @@ if (typeof window === 'undefined') {
     const cache = await caches.open(cacheName)
     const cached = await validCached(cache, request)
     if (cached) return withCoiHeaders(cached, request)
-    let response
-    try {
-      response = await fetchNetwork(request)
-    } catch (e) {
-      // ネットワークエラーはキャッシュしない。同一オリジン資産なら
-      // 古いindex.html起因の可能性があるため自己修復を促す
-      if (new URL(request.url).origin === self.location.origin) {
-        await notifyAssetMissing(request.url)
-      }
-      throw e
-    }
+    // ネットワークエラー（オフライン・一時的な切断）はデプロイ更新の
+    // 不整合とは限らないため、自己修復は促さずそのまま伝播させる。
+    // 一時オフラインでキャッシュ全削除+強制リロードが走るのを防ぐ
+    const response = await fetchNetwork(request)
     if (response.ok && response.status === 200) {
       await cache.put(request, response.clone()).catch(() => {})
     } else {
       // 404等のエラーレスポンスはキャッシュしない（掴み続けない）
       await cache.delete(request).catch(() => {})
+      // 自己修復を促すのは、サーバが応答したうえで同一オリジンの
+      // ハッシュ付き資産（/assets/）が404だった場合のみ
+      // （CDNツールチェーンの404や5xxでは促さない）
+      const url = new URL(request.url)
       if (
         response.status === 404 &&
-        new URL(request.url).origin === self.location.origin
+        url.origin === self.location.origin &&
+        url.pathname.includes('/assets/')
       ) {
         await notifyAssetMissing(request.url)
       }
@@ -474,13 +477,24 @@ if (typeof window === 'undefined') {
     return headers
   }
 
+  // detailにはリクエストパス（relPath）が含まれるため、IDEオリジンでの
+  // 反射XSSを防ぐために必ずエスケープする
+  function escapeHtml(value) {
+    return String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+  }
+
   function previewErrorPage(status, title, detail, request) {
     const scope = self.registration.scope
     const body =
       '<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">' +
-      '<title>' + status + ' ' + title + '</title></head><body>' +
-      '<h1>' + status + ' ' + title + '</h1><p>' + detail + '</p>' +
-      '<p><a href="' + scope + '">browser-ideを開く</a></p></body></html>'
+      '<title>' + status + ' ' + escapeHtml(title) + '</title></head><body>' +
+      '<h1>' + status + ' ' + escapeHtml(title) + '</h1><p>' + escapeHtml(detail) + '</p>' +
+      '<p><a href="' + escapeHtml(scope) + '">browser-ideを開く</a></p></body></html>'
     return new Response(body, {
       status,
       headers: previewHeaders('text/html; charset=utf-8', request)
@@ -709,7 +723,21 @@ if (typeof window === 'undefined') {
         safeRespond(event, networkOnly(request), request)
         return
       }
-      if (url.pathname.endsWith('/coi-serviceworker.js')) {
+      if (url.searchParams.has('browser-ide-heal-check')) {
+        // ページ側自己修復の事前確認（新index.htmlが実際に取得できるか）。
+        // キャッシュ済みindex.htmlで「成功」と誤判定しないよう、
+        // 必ずネットワークへ行く（旧SW下でもクエリ付きURLは
+        // キャッシュに一致しないためネットワーク取得になる）
+        safeRespond(
+          event,
+          (async () =>
+            withCoiHeaders(
+              await fetchNetwork(request, { cache: 'no-store' }),
+              request
+            ))(),
+          request
+        )
+      } else if (url.pathname.endsWith('/coi-serviceworker.js')) {
         // SWスクリプト自体（ページ側の登録・自己修復コード含む）は
         // SWRで古い版を返さない。古い自己修復コードが残ると、
         // 新SWが有効化されてもリロードされず隔離が成立しない
@@ -850,37 +878,114 @@ if (typeof window === 'undefined') {
         if (document.visibilityState === 'visible') checkForUpdate()
       })
       // 自己修復: ハッシュ資産の404（古いindex.htmlを掴んだ状態）や
-      // チャンク読み込み失敗を検知したら、キャッシュを掃除して
+      // チャンク読み込み失敗を検知しても、即座には掃除しない。
+      // 一時オフラインや一時的な切断でも同じ症状が出るため、
+      // 「オンラインで新index.htmlが実際に取得でき、かつその新indexが
+      // 欠けた資産を参照していない（＝古いindexを掴んでいる）」ことを
+      // 確認できた場合に限り、アプリキャッシュのみ掃除して
       // 一度だけ再読み込みする（無限リロード防止のガード付き）
       const HEAL_FLAG = 'browser-ide-cache-healed-at'
-      const heal = async (reason) => {
+      let healInProgress = false
+      let lastHealAttemptAt = 0
+      // 新index.htmlの取得確認。取得できない/200でない/自アプリの
+      // indexでない場合はnull（＝自己修復しない）。
+      // navigator.onLineは事前の足切りに過ぎず、成否は実際の取得で判定する
+      const fetchFreshIndex = async () => {
+        if (!navigator.onLine) return null
         try {
-          const last = Number(sessionStorage.getItem(HEAL_FLAG) || 0)
-          if (Date.now() - last < 60 * 1000) {
-            console.warn('coi-serviceworker: 自己修復済みのため再実行しません', reason)
+          const indexUrl = new URL('./index.html', scriptUrl)
+          indexUrl.searchParams.set(
+            'browser-ide-heal-check',
+            String(Date.now())
+          )
+          const response = await fetch(indexUrl, {
+            cache: 'no-store',
+            credentials: 'same-origin'
+          })
+          if (!response.ok || response.status !== 200) return null
+          const text = await response.text()
+          // キャプティブポータル等の別ページを「新index取得成功」と
+          // 誤判定しないよう、自アプリのindexであることを確認する
+          if (!text.includes('coi-serviceworker.js')) return null
+          return text
+        } catch (e) {
+          return null
+        }
+      }
+      const heal = async (reason, missingUrl) => {
+        if (healInProgress) return
+        // 検知が連発しても確認fetchを連打しない。確認に失敗した場合は
+        // HEAL_FLAGを消費しないので、復旧後の再検知で改めて試せる
+        if (Date.now() - lastHealAttemptAt < 15 * 1000) return
+        lastHealAttemptAt = Date.now()
+        healInProgress = true
+        try {
+          const freshIndex = await fetchFreshIndex()
+          if (freshIndex == null) {
+            console.warn(
+              'coi-serviceworker: 新index.htmlを取得できないため自己修復しません（オフライン/サーバ不達の可能性）',
+              reason
+            )
             return
           }
-          sessionStorage.setItem(HEAL_FLAG, String(Date.now()))
-        } catch (e) {
-          /* sessionStorage不可でも一度だけ試す */
-        }
-        console.warn('coi-serviceworker: キャッシュを掃除して再読み込みします', reason)
-        try {
-          for (const name of await caches.keys()) {
-            if (name !== 'browser-ide-preview-registry') {
-              await caches.delete(name)
+          if (missingUrl) {
+            const missingName = new URL(missingUrl, scriptUrl).pathname
+              .split('/')
+              .pop()
+            if (missingName && freshIndex.includes(missingName)) {
+              // 現在のindex自体が欠けた資産を参照している＝デプロイ側の
+              // 不整合（CDN伝播待ち等）で、掃除+再読み込みでは直らない
+              console.warn(
+                'coi-serviceworker: 現在のindex.htmlが欠けた資産を参照しているため自己修復しません',
+                reason
+              )
+              return
             }
           }
-          const registrations = await navigator.serviceWorker.getRegistrations()
-          await Promise.all(registrations.map((r) => r.unregister()))
-        } catch (e) {
-          console.warn('coi-serviceworker: キャッシュ掃除に失敗', e)
+          try {
+            const last = Number(sessionStorage.getItem(HEAL_FLAG) || 0)
+            if (Date.now() - last < 60 * 1000) {
+              console.warn('coi-serviceworker: 自己修復済みのため再実行しません', reason)
+              return
+            }
+            sessionStorage.setItem(HEAL_FLAG, String(Date.now()))
+          } catch (e) {
+            /* sessionStorage不可でも一度だけ試す */
+          }
+          console.warn('coi-serviceworker: アプリキャッシュを掃除して再読み込みします', reason)
+          try {
+            // 削除はアプリ自身のキャッシュ（browser-ide-app-*）のみ。
+            // ツールチェーン（再取得が高コスト）、プレビュー登録、
+            // 同一オリジンの他アプリのキャッシュには触らない
+            for (const name of await caches.keys()) {
+              if (name.startsWith('browser-ide-app-')) {
+                await caches.delete(name)
+              }
+            }
+            // 制御中SWが現行世代なら、再読み込みはnetwork-firstで
+            // 新indexを取得できるため登録解除しない（隔離も維持される）。
+            // 旧世代/無応答のSWだけ、古いSWに掴まれ続けないよう
+            // 自分の登録のみ解除する（他アプリの登録には触らない）
+            const info = await querySwInfo(
+              navigator.serviceWorker.controller || registration.active
+            )
+            if (!info || info.buildVersion !== BUILD_VERSION) {
+              await registration.unregister()
+            }
+          } catch (e) {
+            console.warn('coi-serviceworker: キャッシュ掃除に失敗', e)
+          }
+          window.location.reload()
+        } finally {
+          healInProgress = false
         }
-        window.location.reload()
       }
       navigator.serviceWorker.addEventListener('message', (event) => {
         if (event.data && event.data.type === 'browser-ide-asset-missing') {
-          void heal('asset missing: ' + event.data.url)
+          // status付き通知は404の場合のみ対象（旧SWのstatus無し通知は、
+          // heal側の新index取得確認でオフライン誤発火を弾く）
+          if (event.data.status && event.data.status !== 404) return
+          void heal('asset missing: ' + event.data.url, event.data.url)
         }
         if (event.data && event.data.type === 'browser-ide-coi-check') {
           // 新SWのactivate時救済への応答（応答が無い旧コードだけ
@@ -898,13 +1003,23 @@ if (typeof window === 'undefined') {
         /Failed to fetch dynamically imported module|error loading dynamically imported module|Importing a module script failed|ChunkLoadError/.test(
           String(message || '')
         )
+      // チャンク読み込み失敗のメッセージから欠けた資産のURLを取り出す
+      // （新indexが参照しているかの確認に使う。取れなければURL無しで
+      // 新index取得成功のみを条件にする）
+      const chunkErrorUrl = (message) => {
+        const match = /https?:\/\/[^\s'")]+/.exec(String(message || ''))
+        return match ? match[0] : undefined
+      }
       window.addEventListener('error', (event) => {
-        if (isChunkError(event.message)) void heal(event.message)
+        if (isChunkError(event.message)) {
+          void heal(event.message, chunkErrorUrl(event.message))
+        }
       })
       window.addEventListener('unhandledrejection', (event) => {
         const reason = event.reason
-        if (isChunkError(reason && (reason.message || reason))) {
-          void heal(reason && (reason.message || reason))
+        const message = reason && (reason.message || reason)
+        if (isChunkError(message)) {
+          void heal(message, chunkErrorUrl(message))
         }
       })
       if (!window.crossOriginIsolated) {

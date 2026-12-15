@@ -24,6 +24,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # 型エラーがある場合はビルド/デプロイへ進めない
+      - run: npm run typecheck
       - run: npm run build
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -82,12 +82,15 @@ interface Session {
   chat: YArray<ChatMessage>
   /** 共有ターミナル出力（ANSI含む）。上限で先頭から切り捨てる */
   terminalText: YText
-  /** 共有ターミナル状態 {host, allowInput, active} */
+  /** 共有ターミナル状態 {host, allowInput, active}。表示用のみで権限判定には使わない
+   * （共有ドキュメントは全参加者が書き換え可能なため） */
   terminalMeta: YMap<unknown>
   /** 参加者からの入力（入力許可時のみホストが注入する） */
   terminalInput: YArray<{ from: string; data: string }>
   /** 自分が共有ターミナルのホストか */
   terminalHost: boolean
+  /** ホストが参加者入力を許可したか（ホスト側ローカル状態。共有ドキュメント外） */
+  terminalAllowInput: boolean
   terminalBuffer: string
   terminalTimer: ReturnType<typeof setTimeout> | null
   terminalView: vscode.Terminal | null
@@ -215,11 +218,63 @@ function isSkipped(rel: string): boolean {
   return rel.split('/').some((part) => SKIP_DIRS.has(part))
 }
 
+/**
+ * リモート由来の相対パスを正規化・検証する。共有ドキュメントのキーは
+ * 参加者が自由に作れるため、そのまま連結すると ../ でワークスペース外や
+ * .git/config・.vscode/settings.json へ書き込み・削除できてしまう。
+ * 正規化後のパスがワークスペース内かつ保護対象外の場合のみ返し、
+ * それ以外は null（呼び出し側は操作を拒否する）。
+ * 保護対象: SKIP_DIRS（.git / node_modules / __pycache__、任意の深さ。
+ * ローカル側が共有しない範囲と一致させる）とルートの .vscode/settings.json。
+ * forWrite=false は読み取り専用操作（チャットの範囲を開く等）用で、
+ * ワークスペース内であることだけを検証する。
+ */
+function normalizeRemoteRel(
+  rel: string,
+  options?: { forWrite?: boolean }
+): string | null {
+  if (typeof rel !== 'string' || rel === '' || rel.includes('\0')) return null
+  if (rel.startsWith('/')) return null
+  const parts: string[] = []
+  for (const part of rel.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (parts.length === 0) return null // ワークスペース外へ出る
+      parts.pop()
+      continue
+    }
+    parts.push(part)
+  }
+  if (parts.length === 0) return null
+  if (options?.forWrite !== false) {
+    const lower = parts.map((part) => part.toLowerCase())
+    if (lower.some((part) => SKIP_DIRS.has(part))) return null
+    if (
+      lower.length === 2 &&
+      lower[0] === '.vscode' &&
+      lower[1] === 'settings.json'
+    ) {
+      return null
+    }
+  }
+  return parts.join('/')
+}
+
+/** ローカルの rel が共有対象か（保護対象は共有へ出さない）。 */
+function isShareableRel(rel: string): boolean {
+  return normalizeRemoteRel(rel) != null
+}
+
 async function applyRemoteText(s: Session, rel: string): Promise<void> {
+  const safeRel = normalizeRemoteRel(rel)
+  if (safeRel == null) {
+    console.warn(`共同編集: 不正なリモートパスを拒否: ${rel}`)
+    return
+  }
   const ytext = s.files.get(rel)
   if (ytext == null) return
   const content = ytext.toString()
-  const uri = vscode.Uri.file(`${SHARE_ROOT}/${rel}`)
+  const uri = vscode.Uri.file(`${SHARE_ROOT}/${safeRel}`)
   const open = vscode.workspace.textDocuments.find(
     (doc) => doc.uri.toString() === uri.toString()
   )
@@ -242,14 +297,14 @@ async function applyRemoteText(s: Session, rel: string): Promise<void> {
       }
     } else {
       const current = await zenfsPromises
-        .readFile(`${SHARE_ROOT}/${rel}`)
+        .readFile(`${SHARE_ROOT}/${safeRel}`)
         .catch(() => null)
       if (
         current == null ||
         new TextDecoder().decode(current as Uint8Array) !== content
       ) {
         await writeBytes(
-          `${SHARE_ROOT}/${rel}`,
+          `${SHARE_ROOT}/${safeRel}`,
           new TextEncoder().encode(content)
         )
       }
@@ -262,11 +317,16 @@ async function applyRemoteText(s: Session, rel: string): Promise<void> {
 }
 
 async function applyRemoteBinary(s: Session, rel: string): Promise<void> {
+  const safeRel = normalizeRemoteRel(rel)
+  if (safeRel == null) {
+    console.warn(`共同編集: 不正なリモートパスを拒否: ${rel}`)
+    return
+  }
   const encoded = s.binary.get(rel)
   if (encoded == null) return
   s.applyingRemote = true
   try {
-    await writeBytes(`${SHARE_ROOT}/${rel}`, fromBase64(encoded))
+    await writeBytes(`${SHARE_ROOT}/${safeRel}`, fromBase64(encoded))
   } catch (e) {
     console.warn(`共同編集: ${rel} の反映に失敗:`, e)
   } finally {
@@ -293,6 +353,12 @@ function syncKnownPaths(s: Session): void {
   for (const rel of current) {
     if (!s.knownPaths.has(rel)) {
       s.knownPaths.add(rel)
+      if (normalizeRemoteRel(rel) == null) {
+        // 保護対象・ワークスペース外へのリモート操作は反映しない
+        // （knownPathsに入れて再試行・警告の繰り返しを防ぐ）
+        console.warn(`共同編集: 不正なリモートパスを拒否: ${rel}`)
+        continue
+      }
       observeText(s, rel)
       if (s.files.has(rel)) void applyRemoteText(s, rel)
       else void applyRemoteBinary(s, rel)
@@ -303,8 +369,10 @@ function syncKnownPaths(s: Session): void {
       s.knownPaths.delete(rel)
       s.textObservers.get(rel)?.()
       s.textObservers.delete(rel)
+      const safeRel = normalizeRemoteRel(rel)
+      if (safeRel == null) continue
       s.applyingRemote = true
-      void deletePath(`${SHARE_ROOT}/${rel}`).finally(() => {
+      void deletePath(`${SHARE_ROOT}/${safeRel}`).finally(() => {
         s.applyingRemote = false
       })
     }
@@ -312,7 +380,7 @@ function syncKnownPaths(s: Session): void {
 }
 
 async function pushLocalFile(s: Session, rel: string): Promise<void> {
-  if (isSkipped(rel)) return
+  if (!isShareableRel(rel)) return
   let data: Uint8Array
   try {
     data = new Uint8Array(await zenfsPromises.readFile(`${SHARE_ROOT}/${rel}`))
@@ -665,7 +733,9 @@ export function sendRangeToChatCommand(): void {
 async function saveChatFile(s: Session, index: number): Promise<void> {
   const message = s.chat.get(index)
   if (message?.kind !== 'file' || message.file == null) return
-  const base = message.file.name.split('/').pop() ?? 'file'
+  // 添付名はリモート由来。basename化したうえで保護対象名（.git等）は避ける
+  const rawBase = message.file.name.split('/').pop() ?? 'file'
+  const base = normalizeRemoteRel(rawBase) ?? 'file'
   const dot = base.lastIndexOf('.')
   const stem = dot > 0 ? base.slice(0, dot) : base
   const ext = dot > 0 ? base.slice(dot) : ''
@@ -716,7 +786,15 @@ function downloadChatFile(s: Session, index: number): void {
 async function openChatRange(s: Session, index: number): Promise<void> {
   const message = s.chat.get(index)
   if (message?.kind !== 'range' || message.range == null) return
-  const uri = vscode.Uri.file(`${SHARE_ROOT}/${message.range.path}`)
+  // 範囲パスもリモート由来。ワークスペース外は開かない（読み取りのみ）
+  const safeRel = normalizeRemoteRel(message.range.path, { forWrite: false })
+  if (safeRel == null) {
+    void vscode.window.showWarningMessage(
+      `ファイルが見つかりません: ${message.range.path}（ワークスペース内に無い可能性があります）`
+    )
+    return
+  }
+  const uri = vscode.Uri.file(`${SHARE_ROOT}/${safeRel}`)
   try {
     const doc = await vscode.workspace.openTextDocument(uri)
     const start = Math.min(message.range.startLine, doc.lineCount - 1)
@@ -854,6 +932,7 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
     terminalMeta: doc.getMap('terminalMeta'),
     terminalInput: doc.getArray('terminalInput'),
     terminalHost: false,
+    terminalAllowInput: false,
     terminalBuffer: '',
     terminalTimer: null,
     terminalView: null,
@@ -933,7 +1012,9 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
     vscode.workspace.onDidChangeTextDocument((event) => {
       if (s.applyingRemote) return
       const rel = relOf(event.document.uri.path)
-      if (rel == null || isSkipped(rel)) return
+      // 保護対象は共有へ出さない（リモートが同名キーを作っていても
+      // ローカル内容をそこへ流し込まない）
+      if (rel == null || !isShareableRel(rel)) return
       const ytext = s.files.get(rel)
       if (ytext == null) return
       const content = event.document.getText()
@@ -1068,6 +1149,9 @@ export async function shareTerminalCommand(options?: {
         )
   if (choice == null) return
   s.terminalHost = true
+  // 入力許可の判定はホスト側ローカル状態のみで行う。共有ドキュメント側の
+  // allowInputは参加者への表示用（参加者が書き換えても許可にはならない）
+  s.terminalAllowInput = choice.allowInput
   s.doc.transact(() => {
     if (s.terminalText.length > 0) {
       s.terminalText.delete(0, s.terminalText.length)
@@ -1107,6 +1191,7 @@ export function stopShareTerminalCommand(): void {
 function stopTerminalSharing(s: Session): void {
   if (!s.terminalHost) return
   s.terminalHost = false
+  s.terminalAllowInput = false
   setTerminalOutputTap(null)
   if (s.terminalTimer != null) {
     clearTimeout(s.terminalTimer)
@@ -1114,6 +1199,7 @@ function stopTerminalSharing(s: Session): void {
   }
   flushTerminalBuffer(s)
   s.terminalMeta.set('active', false)
+  s.terminalMeta.set('allowInput', false)
   notifyView()
 }
 
@@ -1197,16 +1283,21 @@ function observeSharedTerminal(s: Session): void {
         })
     }
   })
-  // ホスト側: 参加者入力を自分のシェルへ注入する
+  // ホスト側: 参加者入力を自分のシェルへ注入する。
+  // 許可判定はホスト側ローカル状態（terminalAllowInput）のみ。共有
+  // ドキュメントのallowInputは全参加者が書き換え可能なので使わない
   s.terminalInput.observe((event) => {
     if (!s.terminalHost) return
-    if (s.terminalMeta.get('allowInput') !== true) return
-    for (const change of event.changes.added) {
-      for (const item of change.content.getContent() as {
-        from: string
-        data: string
-      }[]) {
-        if (item.from !== s.name) injectTerminalInput(item.data)
+    if (s.terminalAllowInput) {
+      for (const change of event.changes.added) {
+        for (const item of change.content.getContent() as {
+          from: string
+          data: string
+        }[]) {
+          if (item?.from !== s.name && typeof item?.data === 'string') {
+            injectTerminalInput(item.data)
+          }
+        }
       }
     }
     // 処理済み入力は溜めない
@@ -1358,10 +1449,9 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
           ? [
               {
                 label: 'ターミナル共有を停止',
-                description:
-                  s.terminalMeta.get('allowInput') === true
-                    ? '参加者入力可で共有中'
-                    : '閲覧のみで共有中',
+                description: s.terminalAllowInput
+                  ? '参加者入力可で共有中'
+                  : '閲覧のみで共有中',
                 icon: 'terminal',
                 command: 'browser-ide.collab.stopShareTerminal'
               }

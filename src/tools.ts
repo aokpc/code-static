@@ -650,6 +650,8 @@ async function runTool(
       ctx.setRawInput?.(false)
     }
     ctx.attachProcess(null)
+    // 64KB超入力の未供給キュー・再開待ちを残さない
+    stdin?.dispose()
   }
 }
 

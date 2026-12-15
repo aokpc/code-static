@@ -129,6 +129,14 @@ function hostUrlSetting(api: typeof vscode): string {
   return value.endsWith('/') ? value : `${value}/`
 }
 
+function randomSessionId(): string {
+  // セッションIDを知る人はプレビューを閲覧でき、ホスト側の取り込みでは
+  // 上書き対象の特定にも使われるため、推測できない乱数で生成する
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 function sessionIdFor(root: string): string {
   // 同じフォルダは同じURLになるようlocalStorageに保持する
   try {
@@ -136,13 +144,12 @@ function sessionIdFor(root: string): string {
       localStorage.getItem('browser-ide-preview-sessions') ?? '{}'
     ) as Record<string, string>
     if (stored[root]) return stored[root]
-    const id =
-      Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10)
+    const id = randomSessionId()
     stored[root] = id
     localStorage.setItem('browser-ide-preview-sessions', JSON.stringify(stored))
     return id
   } catch {
-    return Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10)
+    return randomSessionId()
   }
 }
 
@@ -600,6 +607,11 @@ async function prepareExternal(
   // credentialless iframe経由の同期は分離パーティションに入りトップレベル
   // 表示から見えないため、ファイル群をURLフラグメントでホストへ渡して
   // 取り込ませる。大きすぎる場合は同一オリジン版のURLを返す。
+  // ホスト側は第三者リンクによる無認証配置を防ぐため、referrerの
+  // オリジンがIDE（allowedParents）と一致する場合のみこのIDへ自動
+  // 取り込みし、それ以外は確認のうえ新規セッションIDへ取り込む。
+  // そのためこのURLはwindow.openでIDEから直接開くこと（リンクを
+  // コピーして開くと確認画面を挟み、URLも別セッションになる）。
   const { files } = await collectFiles(session.root)
   const total = files.reduce((sum, f) => sum + f.data.byteLength, 0)
   if (total > 700 * 1024) {

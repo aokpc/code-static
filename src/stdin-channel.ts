@@ -7,7 +7,15 @@
 //   Int32 header[0] writePos（累計書き込みバイト数）
 //   Int32 header[1] eof（1でEOF）
 //   Int32 header[2] interrupt（1で割り込み要求。読み取り側を起こす）
+//   Int32 header[3] readPos（累計読み取りバイト数。書き込み側のフロー制御用）
 //   Uint8 data[CAPACITY] リングバッファ（headerの後ろ）
+//
+// フロー制御: 書き込み側は未読分（writePos - readPos）がCAPACITYを
+// 超えない範囲だけリングへ入れ、超過分はWriter内のキューに保持して
+// 読み取りが進むたびに分割供給する。64KB超のパイプ入力やペーストでも
+// 切り捨て・上書き破壊は起きない。メインスレッドはAtomics.waitで
+// ブロックできないため、再開はAtomics.waitAsync（無ければタイマー
+// ポーリング）で readPos の変化を待って行う。
 
 const HEADER_BYTES = 16
 const CAPACITY = 64 * 1024
@@ -107,6 +115,13 @@ export class StdinWriter {
   private data: Uint8Array
   private writePos = 0
   private closed = false
+  private eofRequested = false
+  private disposed = false
+  /** リングに入りきらない分の待ち行列（先頭チャンクは queueOffset から未供給）。 */
+  private queue: Uint8Array[] = []
+  private queueOffset = 0
+  private pumpScheduled = false
+  private pumpTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor() {
     this.sab = new SharedArrayBuffer(HEADER_BYTES + CAPACITY)
@@ -115,15 +130,17 @@ export class StdinWriter {
   }
 
   write(bytes: Uint8Array): void {
-    if (this.closed || bytes.length === 0) return
-    // リングバッファ容量を超える分は切り捨てる（ターミナル入力・パイプ想定では十分）
-    const chunk = bytes.length > CAPACITY ? bytes.subarray(bytes.length - CAPACITY) : bytes
-    for (let i = 0; i < chunk.length; i++) {
-      this.data[(this.writePos + i) % CAPACITY] = chunk[i]
+    if (this.closed || this.disposed || bytes.length === 0) return
+    if (this.queue.length === 0) {
+      // 空きに収まる分はコピーせず直接リングへ。残りだけ複製してキューへ
+      // （呼び出し側がバッファを再利用しても壊れないように）
+      const written = this.writeToRing(bytes)
+      if (written < bytes.length) this.queue.push(bytes.slice(written))
+    } else {
+      // 順序維持のため、キューがある間は直接書かず後ろに並べる
+      this.queue.push(bytes.slice())
     }
-    this.writePos += chunk.length
-    Atomics.store(this.header, 0, this.writePos)
-    Atomics.notify(this.header, 0)
+    this.pump()
   }
 
   writeText(text: string): void {
@@ -133,14 +150,111 @@ export class StdinWriter {
   eof(): void {
     if (this.closed) return
     this.closed = true
-    Atomics.store(this.header, 1, 1)
-    Atomics.notify(this.header, 0)
+    this.eofRequested = true
+    // キューが残っている間はEOFを通知しない（全バイト供給後に通知する）
+    this.pump()
   }
 
   /** 読み取り側を起こして割り込みを伝える（PythonのCtrl+C等）。 */
   interrupt(): void {
+    // 未供給のキューは破棄する（端末のCtrl+Cが入力キューを流すのと同じ。
+    // リング内の未読分は従来どおり割り込みより優先される）
+    this.queue = []
+    this.queueOffset = 0
+    this.cancelScheduledPump()
     Atomics.store(this.header, 2, 1)
     Atomics.notify(this.header, 0)
+    this.finishEofIfDrained()
+  }
+
+  /** 実行終了時の後始末。未供給キューと再開待ちを捨てる。 */
+  dispose(): void {
+    this.disposed = true
+    this.queue = []
+    this.queueOffset = 0
+    this.cancelScheduledPump()
+  }
+
+  /** 空き容量の範囲でリングへ書き、書けたバイト数を返す。 */
+  private writeToRing(bytes: Uint8Array): number {
+    const readPos = Atomics.load(this.header, 3)
+    const free = CAPACITY - (this.writePos - readPos)
+    const n = Math.min(free, bytes.length)
+    if (n <= 0) return 0
+    const start = this.writePos % CAPACITY
+    const first = Math.min(n, CAPACITY - start)
+    this.data.set(bytes.subarray(0, first), start)
+    if (n > first) this.data.set(bytes.subarray(first, n), 0)
+    this.writePos += n
+    Atomics.store(this.header, 0, this.writePos)
+    Atomics.notify(this.header, 0)
+    return n
+  }
+
+  /** キューから空き容量分をリングへ移し、残れば readPos の変化を待って再開する。 */
+  private pump(): void {
+    while (this.queue.length > 0) {
+      const head = this.queue[0]
+      const written = this.writeToRing(head.subarray(this.queueOffset))
+      if (written === 0) break
+      this.queueOffset += written
+      if (this.queueOffset >= head.length) {
+        this.queue.shift()
+        this.queueOffset = 0
+      }
+    }
+    if (this.queue.length === 0) {
+      this.finishEofIfDrained()
+      return
+    }
+    this.schedulePump()
+  }
+
+  private finishEofIfDrained(): void {
+    if (!this.eofRequested || this.queue.length > 0) return
+    this.eofRequested = false
+    Atomics.store(this.header, 1, 1)
+    Atomics.notify(this.header, 0)
+  }
+
+  private schedulePump(): void {
+    if (this.pumpScheduled || this.disposed) return
+    this.pumpScheduled = true
+    const resume = () => {
+      this.pumpScheduled = false
+      this.pumpTimer = null
+      if (!this.disposed) this.pump()
+    }
+    // readPos が進んだら起こしてもらう。waitAsync が無い環境は
+    // キューが残っている間だけ短間隔ポーリングに落とす
+    const waitAsync = (
+      Atomics as {
+        waitAsync?: (
+          array: Int32Array,
+          index: number,
+          value: number
+        ) => { async: boolean; value: Promise<string> | string }
+      }
+    ).waitAsync
+    if (waitAsync != null) {
+      const result = waitAsync.call(Atomics, this.header, 3, Atomics.load(this.header, 3))
+      if (result.async) {
+        void (result.value as Promise<string>).then(resume)
+        return
+      }
+      // 既に readPos が変わっていた。再試行は次のタスクで（再帰回避）
+      this.pumpTimer = setTimeout(resume, 0)
+      return
+    }
+    this.pumpTimer = setTimeout(resume, 10)
+  }
+
+  private cancelScheduledPump(): void {
+    if (this.pumpTimer != null) clearTimeout(this.pumpTimer)
+    this.pumpTimer = null
+    this.pumpScheduled = false
+    // waitAsync の待ち自体は取り消せないが、起きたときの pump は
+    // キューが空なら何もしない（後から張り直した待ちと重なっても無害）
   }
 }
 
@@ -210,6 +324,9 @@ export class StdinReader implements StdinSource {
           out[i] = this.data[(this.readPos + i) % CAPACITY]
         }
         this.readPos += n
+        // 書き込み側のフロー制御用に読み取り位置を公開して起こす
+        Atomics.store(this.header, 3, this.readPos)
+        Atomics.notify(this.header, 3)
         return out
       }
       if (Atomics.load(this.header, 1) === 1) return new Uint8Array(0)

@@ -724,10 +724,24 @@ export async function writeBytes(path: string, data: Uint8Array): Promise<void> 
   notifyChange(path, exists ? FileChangeType.UPDATED : FileChangeType.ADDED)
 }
 
-/** ファイル削除（pip uninstallの書き戻し用）。無ければ何もしない。 */
+/**
+ * パス削除（pip uninstallの書き戻し等）。無ければ何もしない。
+ * lstatで判定する: シンボリックリンク（リンク切れ含む）はリンク自体を
+ * unlinkし（リンク先のディレクトリを消さない）、ディレクトリは
+ * recursive削除、通常ファイルはunlinkする。
+ */
 export async function deletePath(path: string): Promise<void> {
-  if (!(await pathExists(path))) return
-  await pfs.rm(path, { force: true })
+  const lst = await pfs.lstat(path).catch((e: { code?: string }) => {
+    // 存在しない（親がファイルの場合のENOTDIR含む）は従来どおり無視
+    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null
+    throw e
+  })
+  if (lst == null) return
+  if (lst.isDirectory() && !lst.isSymbolicLink()) {
+    await pfs.rm(path, { recursive: true, force: true })
+  } else {
+    await pfs.unlink(path)
+  }
   notifyChange(path, FileChangeType.DELETED)
 }
 

@@ -73,6 +73,18 @@ interface PreviewTab {
 
 const previewTabs = new Map<string, PreviewTab>()
 
+// Webview HTMLへ埋め込む文字列（フォルダパス・URL）のエスケープ。
+// パスに " や < を含むフォルダ名（cloneしたリポジトリ等）で
+// 属性・要素を抜けてWebview内スクリプト注入にならないようにする
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
 function previewTabHtml(session: PreviewSessionInfo): string {
   const modeLabel = session.mode === 'same' ? '同一オリジン' : '別オリジン'
   // 別オリジンホストはcredentialless属性で埋め込む（IDEのCOEP下で
@@ -95,12 +107,12 @@ function previewTabHtml(session: PreviewSessionInfo): string {
 </head>
 <body>
 <header>
-  <code id="browser-ide-preview-label" title="${session.root} → ${session.url}（${modeLabel}）">${session.root} → ${session.url}</code>
+  <code id="browser-ide-preview-label" title="${escapeHtml(session.root)} → ${escapeHtml(session.url)}（${modeLabel}）">${escapeHtml(session.root)} → ${escapeHtml(session.url)}</code>
   <span id="status">配信中</span>
   <button type="button" id="browser-ide-preview-reload">再読み込み</button>
   <button type="button" id="browser-ide-preview-external">新規タブで開く</button>
 </header>
-<iframe id="browser-ide-preview-iframe"${credentialless} src="${session.url}"></iframe>
+<iframe id="browser-ide-preview-iframe"${credentialless} src="${escapeHtml(session.url)}"></iframe>
 <script>
   const vscode = acquireVsCodeApi()
   const iframe = document.getElementById('browser-ide-preview-iframe')

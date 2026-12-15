@@ -8,8 +8,21 @@
 // 公共CORSプロキシ（cors.isomorphic-git.org）経由。
 // PATは既定でセッション内メモリのみ。コマンドで明示設定した場合だけ
 // ブラウザ内IndexedDB（ワークスペース外）に永続保存する。
+// 保存済み・環境変数・セッション内の各トークンは送信先ホストに紐付け、
+// 一致するhttps URLに対してだけ返す（src/git-auth-host.ts）。
 import * as vscode from 'vscode'
 import type { ExternalContext } from './shell'
+import {
+  DEFAULT_GIT_TOKEN_HOST,
+  envGitTokenForHost,
+  gitAuthOrigin,
+  gitTokenForHost,
+  parseGitTokenHostInput,
+  parseStoredGitTokens,
+  storedGitTokensValue,
+  type GitAuthOrigin,
+  type GitTokensByHost
+} from './git-auth-host'
 import { REAL_WORKSPACE_DIR, WORKSPACE_DIR, notifyChange, zenfsFs, zenfsPromises } from './vfs'
 import { FileChangeType } from '@codingame/monaco-vscode-files-service-override'
 
@@ -351,6 +364,13 @@ async function notifyTreeDiff(root: string, before: Set<string>): Promise<void> 
 // ワークスペースのファイル・.git/config・settings.jsonには書かない
 // （共同編集・プレビュー・git pushで漏れないため）。
 // トークン値はログ・デバッグ情報へ一切出さない。
+//
+// 送信先制限: 保存済みトークンはホスト別に記録し、認証要求URLのホストと
+// 完全一致するhttps接続にだけ返す。旧形式（文字列のみ）は github.com 用
+// として扱う。環境変数・セッション内トークンも同様にホストへ紐付ける。
+// 一致しない場合は保存済みトークンを送らず、そのホスト用トークンの
+// 入力をユーザーに求める（キャンセルで認証なし＝失敗）。
+/** セッション内トークン（キー: https://host 等のオリジン）。 */
 const sessionTokens = new Map<string, string>()
 const TOKEN_DB = 'browser-ide-secrets'
 const TOKEN_STORE = 'kv'
@@ -367,7 +387,8 @@ function openTokenDb(): Promise<IDBDatabase> {
   })
 }
 
-async function tokenDbGet(): Promise<string | null> {
+/** 保存済みトークンのホスト別表を読む（旧形式は github.com 用）。 */
+async function tokenDbGetAll(): Promise<GitTokensByHost> {
   try {
     const db = await openTokenDb()
     return await new Promise((resolve, reject) => {
@@ -375,31 +396,49 @@ async function tokenDbGet(): Promise<string | null> {
         .transaction(TOKEN_STORE, 'readonly')
         .objectStore(TOKEN_STORE)
         .get(TOKEN_KEY)
-      request.onsuccess = () =>
-        resolve(typeof request.result === 'string' ? request.result : null)
+      request.onsuccess = () => resolve(parseStoredGitTokens(request.result))
       request.onerror = () => reject(request.error)
     })
   } catch {
-    return null
+    return {}
   }
 }
 
-async function tokenDbSet(token: string | null): Promise<void> {
+/**
+ * ホスト別表を1トランザクションで読み書きする。
+ * update が null（または空表）を返したらキーごと削除する。
+ * 保存場所・キーは従来どおり（値の形式だけホスト別表へ移行）。
+ */
+async function tokenDbUpdate(
+  update: (tokens: GitTokensByHost) => GitTokensByHost | null
+): Promise<void> {
   const db = await openTokenDb()
   await new Promise<void>((resolve, reject) => {
-    const store = db
-      .transaction(TOKEN_STORE, 'readwrite')
-      .objectStore(TOKEN_STORE)
-    const request =
-      token == null ? store.delete(TOKEN_KEY) : store.put(token, TOKEN_KEY)
-    request.onsuccess = () => resolve()
-    request.onerror = () => reject(request.error)
+    const tx = db.transaction(TOKEN_STORE, 'readwrite')
+    const store = tx.objectStore(TOKEN_STORE)
+    const request = store.get(TOKEN_KEY)
+    request.onsuccess = () => {
+      const next = update(parseStoredGitTokens(request.result))
+      if (next == null || Object.keys(next).length === 0) {
+        store.delete(TOKEN_KEY)
+      } else {
+        store.put(storedGitTokensValue(next), TOKEN_KEY)
+      }
+    }
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+    tx.onabort = () => reject(tx.error)
   })
+}
+
+/** 指定ホスト用のトークンを保存する（他ホスト分は保持）。 */
+async function tokenDbSetForHost(host: string, token: string): Promise<void> {
+  await tokenDbUpdate((tokens) => ({ ...tokens, [host]: token }))
 }
 
 /** 保存済みトークンの有無だけを返す（値は返さない）。デバッグ情報用。 */
 export async function gitTokenConfigured(): Promise<boolean> {
-  return (await tokenDbGet()) != null
+  return Object.keys(await tokenDbGetAll()).length > 0
 }
 
 const TOKEN_WARNING =
@@ -408,20 +447,37 @@ const TOKEN_WARNING =
 
 /** 「Browser IDE: Git HTTPSトークンを設定」コマンド本体。 */
 export async function setGitTokenCommand(): Promise<void> {
-  const token = await vscode.window.showInputBox({
+  const hostInput = await vscode.window.showInputBox({
     title: 'Git HTTPSトークンを設定',
     prompt:
-      'Personal Access Tokenを入力してください。' +
+      'このトークンの送信先ホストを入力してください。' +
+      '保存したトークンはこのホストへのhttps接続にだけ送信され、' +
+      '他のホストへは送信されません',
+    value: DEFAULT_GIT_TOKEN_HOST,
+    ignoreFocusOut: true,
+    validateInput: (value) =>
+      parseGitTokenHostInput(value) == null
+        ? 'ホスト名（例: github.com、git.example.com:8443）を入力してください'
+        : null
+  })
+  if (hostInput == null) return
+  const host = parseGitTokenHostInput(hostInput)
+  if (host == null) return
+  const token = await vscode.window.showInputBox({
+    title: `Git HTTPSトークンを設定（${host}）`,
+    prompt:
+      `${host} 用のPersonal Access Tokenを入力してください。` +
       TOKEN_WARNING +
-      ' clone/fetch/pull/pushの認証で自動使用されます',
+      ` clone/fetch/pull/pushで ${host} への認証にだけ自動使用されます`,
     password: true,
     ignoreFocusOut: true
   })
   if (token == null || token.trim() === '') return
-  await tokenDbSet(token.trim())
+  await tokenDbSetForHost(host, token.trim())
   sessionTokens.clear()
   void vscode.window.showInformationMessage(
-    'Git HTTPSトークンを保存しました（ブラウザ内IndexedDB）。' + TOKEN_WARNING
+    `Git HTTPSトークンを ${host} 用として保存しました（ブラウザ内IndexedDB）。` +
+      TOKEN_WARNING
   )
 }
 
@@ -435,72 +491,109 @@ export async function deleteGitTokenCommand(): Promise<void> {
     return
   }
   const action = await vscode.window.showWarningMessage(
-    '保存済みのGit HTTPSトークンを削除しますか？',
+    '保存済みのGit HTTPSトークンをすべて（全ホスト分）削除しますか？',
     { modal: true },
     '削除する'
   )
   if (action !== '削除する') return
-  await tokenDbSet(null)
+  await tokenDbUpdate(() => null)
   sessionTokens.clear()
   void vscode.window.showInformationMessage(
     'Git HTTPSトークンを削除しました'
   )
 }
 
+/**
+ * clone/fetch/pull/push 用の認証コールバック。
+ * isomorphic-git の onAuth/onAuthFailure は remote URL を受け取るため、
+ * そのホストに紐付けられたトークンだけを返す。保存済み・環境変数の
+ * トークンは https 接続にだけ自動送信し、http では入力を求める。
+ */
 function makeAuth(env: Record<string, string>) {
-  let attempts = 0
+  let prompts = 0
   let promptedToken: string | null = null
   let promptedHost = ''
+  let promptedIsHttps = false
+
+  const promptForToken = async (
+    origin: GitAuthOrigin,
+    note: 'other-host' | 'rejected' | null
+  ) => {
+    if (prompts >= 3) return undefined
+    prompts++
+    const token = await vscode.window.showInputBox({
+      title: `git認証（${origin.host}）`,
+      prompt:
+        'Personal Access Tokenを入力してください。' +
+        (note === 'other-host'
+          ? '保存済みトークンは送信先ホストが異なるため送信しません。'
+          : note === 'rejected'
+            ? '直前の認証が拒否されました。'
+            : '') +
+        `このホスト（${origin.host}）用のトークンだけを入力してください。` +
+        '他ホスト用のトークンは入力しないでください。' +
+        (origin.isHttps
+          ? '認証成功後にこのホスト専用として保存するか確認します（保存先はブラウザ内IndexedDB）。'
+          : 'httpのため平文相当で送信され、保存はされません（セッション内のみ）。') +
+        '公共CORSプロキシ（cors.isomorphic-git.org）経由で送信されます',
+      password: true,
+      ignoreFocusOut: true
+    })
+    if (!token) return undefined
+    sessionTokens.set(origin.origin, token)
+    promptedToken = token
+    promptedHost = origin.host
+    promptedIsHttps = origin.isHttps
+    return { username: 'x-access-token', password: token }
+  }
+
   return {
     onAuth: async (url: string) => {
-      const host = new URL(url).host
-      const fromEnv = env.GITHUB_TOKEN ?? env.GIT_TOKEN
-      if (fromEnv) return { username: 'x-access-token', password: fromEnv }
-      if (attempts === 0) {
-        const saved = await tokenDbGet()
+      const origin = gitAuthOrigin(url)
+      if (origin == null) return undefined
+      if (origin.isHttps) {
+        const fromEnv = envGitTokenForHost(env, origin.host)
+        if (fromEnv) return { username: 'x-access-token', password: fromEnv }
+        const cached = sessionTokens.get(origin.origin)
+        if (cached) return { username: 'x-access-token', password: cached }
+        const savedTokens = await tokenDbGetAll()
+        const saved = gitTokenForHost(savedTokens, origin.host)
         if (saved != null) {
-          attempts++
           return { username: 'x-access-token', password: saved }
         }
-        const cached = sessionTokens.get(host)
-        if (cached) {
-          attempts++
-          return { username: 'x-access-token', password: cached }
-        }
+        return promptForToken(
+          origin,
+          Object.keys(savedTokens).length > 0 ? 'other-host' : null
+        )
       }
-      if (attempts >= 3) return undefined
-      attempts++
-      const token = await vscode.window.showInputBox({
-        title: `git認証（${host}）`,
-        prompt:
-          'Personal Access Tokenを入力してください。' +
-          '公共CORSプロキシ（cors.isomorphic-git.org）経由で送信されます。' +
-          '認証成功後に保存するか確認します（保存先はブラウザ内IndexedDB）',
-        password: true,
-        ignoreFocusOut: true
-      })
-      if (!token) return undefined
-      sessionTokens.set(host, token)
-      promptedToken = token
-      promptedHost = host
-      return { username: 'x-access-token', password: token }
+      const cached = sessionTokens.get(origin.origin)
+      if (cached) return { username: 'x-access-token', password: cached }
+      return promptForToken(origin, null)
     },
     onAuthSuccess: async () => {
       if (promptedToken == null) return
       const token = promptedToken
+      const host = promptedHost
+      const isHttps = promptedIsHttps
       promptedToken = null
-      if ((await tokenDbGet()) != null) return
+      if (!isHttps) return
+      if (gitTokenForHost(await tokenDbGetAll(), host) === token) return
       const action = await vscode.window.showInformationMessage(
-        `git認証（${promptedHost}）に成功しました。トークンを保存して次回から自動使用しますか？` +
+        `git認証（${host}）に成功しました。トークンを ${host} 専用として保存して次回から自動使用しますか？` +
+          '他のホストへは送信されません。' +
           TOKEN_WARNING,
         '保存する',
         '保存しない'
       )
-      if (action === '保存する') await tokenDbSet(token)
+      if (action === '保存する') await tokenDbSetForHost(host, token)
     },
-    onAuthFailure: (url: string) => {
-      sessionTokens.delete(new URL(url).host)
+    onAuthFailure: async (url: string) => {
+      const origin = gitAuthOrigin(url)
+      if (origin == null) return undefined
+      sessionTokens.delete(origin.origin)
       promptedToken = null
+      // 拒否された自動トークンは再送せず、このホスト用トークンを尋ねる
+      return promptForToken(origin, 'rejected')
     }
   }
 }
