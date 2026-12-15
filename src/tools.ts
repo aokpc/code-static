@@ -364,7 +364,15 @@ async function withToolLock<T>(
           entry.cancel()
         }
       })
-      if (!granted || cancelled) return onCancelled()
+      if (!granted) return onCancelled()
+      if (cancelled) {
+        // grant直後にキャンセルされた場合は次の待機者へ権利を渡す
+        // （渡さないとactiveが立ったまま後続が永久に待つ）
+        const next = state.queue.shift()
+        if (next != null) next.grant()
+        else state.active = false
+        return onCancelled()
+      }
     }
     state.active = true
     started = true
