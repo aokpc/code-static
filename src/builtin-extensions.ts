@@ -94,7 +94,10 @@ import {
   dpkgCommandHandler,
   elfCommandHandler,
   elfPathHandler,
+  nodeBinHandler,
   nodeCommandHandler,
+  nodePathHandler,
+  npmCommandHandler,
   pipCommandHandler,
   pythonCommandHandler,
   rootfsPathHandler,
@@ -568,7 +571,7 @@ const nodeExtension: BuiltinExtension = {
     name: 'node',
     displayName: 'Browser IDE Node.js',
     description:
-      'シェルのnode（独自Node.js互換実装、Worker内。CommonJS・純JSパッケージのみ）'
+      'シェルのnode / npm（独自Node.js互換実装、Worker内。CommonJS / ESM・純JSパッケージのみ）'
   }),
   activate: () => [
     registerExternalCommand({
@@ -577,6 +580,29 @@ const nodeExtension: BuiltinExtension = {
         '  node [script.js]     Node.js互換実行（引数なしでREPL、-e評価も可）'
       ],
       handler: nodeCommandHandler
+    }),
+    registerExternalCommand({
+      names: ['npm'],
+      helpLines: [
+        '  npm install <pkg>    パッケージ導入（list/uninstall等も可）'
+      ],
+      handler: npmCommandHandler
+    }),
+    registerExternalCommand({
+      // ./script.js・./script.mjs・./node_modules/.bin/<名前> の直接実行
+      // （ELF/wasm判定より先。ファイルが無ければ次へ回る）
+      match: (command) =>
+        command.includes('/') &&
+        (/\.(js|mjs|cjs)$/.test(command) ||
+          command.includes('node_modules/.bin/')),
+      priority: 1,
+      handler: nodePathHandler
+    }),
+    registerExternalCommand({
+      // node_modules/.bin/<名前> を名前だけで実行（rootfs解決より優先）
+      match: (command) => !command.includes('/'),
+      priority: -1,
+      handler: nodeBinHandler
     }),
     { dispose: terminateNodeWorker }
   ]

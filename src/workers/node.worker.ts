@@ -11,10 +11,14 @@
 //   package.jsonのmain/exports、循環参照、require.cache）
 // - stdinはSABチャネル（対話・パイプ両対応）、Ctrl+Cはホスト側の
 //   Worker terminateで止める
+// ESM（第1段階）: acornで解析し、import指定子をBlob URLへ書き換えて
+// ネイティブimportで実行する（top-level await可）。CJS/builtin/JSONは
+// 相互運用用Blobモジュールを生成する。循環参照はシムBlob経由で解決する。
 // 未対応（理由付きエラー）: net / http / https / dgram / cluster /
-// child_process / worker_threads / dns / tls / zlib / vm、ESM（.mjs、
-// import文）、ネイティブアドオン（.node）。
+// child_process / worker_threads / dns / tls / zlib / vm、
+// ネイティブアドオン（.node）、CJSからのrequire(ESM)。
 import './node-globals'
+import * as acorn from 'acorn'
 import bufferPackage from 'buffer'
 
 const Buffer = bufferPackage.Buffer
@@ -42,7 +46,7 @@ class ProcessExit extends Error {
 
 function unsupported(name: string): Error {
   const e = new Error(
-    `モジュール '${name}' はこの環境では未対応です（独自Node.js実装PoCの範囲外）`
+    `モジュール '${name}' はこの環境では未対応です（独自Node.js実装の範囲外）`
   ) as Error & { code?: string }
   e.code = 'ERR_NOT_SUPPORTED'
   return e
@@ -342,6 +346,10 @@ interface RunContext {
   stdinStream: ShimReadable & { isTTY: boolean; fd: number }
   consoleObj: Record<string, (...args: unknown[]) => void>
   moduleCache: Map<string, { exports: unknown }>
+  esmCache: Map<string, EsmRecord>
+  blobCache: Map<string, string>
+  esmRegistry: Map<string, unknown>
+  esmTokenSeq: number
   mainModule: { exports: unknown } | null
   startedAt: number
 }
@@ -1381,7 +1389,7 @@ function readJsonFile(p: string): Record<string, unknown> | null {
 }
 
 /** ファイルとして解決（拡張子補完・.node拒否）。 */
-function loadAsFile(p: string): string | null {
+function loadAsFile(p: string, extraExts: string[] = []): string | null {
   if (isFile(p)) {
     if (p.endsWith('.node')) {
       throw new Error(
@@ -1390,7 +1398,7 @@ function loadAsFile(p: string): string | null {
     }
     return p
   }
-  for (const ext of ['.js', '.json']) {
+  for (const ext of ['.js', '.json', ...extraExts]) {
     if (isFile(p + ext)) return p + ext
   }
   if (isFile(`${p}.node`)) {
@@ -1404,13 +1412,14 @@ function loadAsFile(p: string): string | null {
 /** package.jsonのexports解決（conditions: node/require/default、*パターン対応）。 */
 function resolveExports(
   exportsField: unknown,
-  subpath: string
+  subpath: string,
+  conditions: string[] = ['node', 'require', 'default']
 ): string | null {
   const pick = (value: unknown): string | null => {
     if (typeof value === 'string') return value
     if (value != null && typeof value === 'object') {
       const obj = value as Record<string, unknown>
-      for (const condition of ['node', 'require', 'default']) {
+      for (const condition of conditions) {
         if (condition in obj) {
           const picked = pick(obj[condition])
           if (picked != null) return picked
@@ -1446,11 +1455,14 @@ function resolveExports(
 }
 
 /** ディレクトリとして解決（package.json main/exports、index）。 */
-function loadAsDirectory(dir: string): string | null {
+function loadAsDirectory(
+  dir: string,
+  conditions: string[] = ['node', 'require', 'default']
+): string | null {
   const pkg = readJsonFile(`${dir}/package.json`)
   if (pkg != null) {
     if (pkg.exports != null) {
-      const target = resolveExports(pkg.exports, '.')
+      const target = resolveExports(pkg.exports, '.', conditions)
       if (target != null) {
         const resolved = loadAsFile(path.resolve(dir, target))
         if (resolved != null) return resolved
@@ -1458,7 +1470,7 @@ function loadAsDirectory(dir: string): string | null {
     }
     if (typeof pkg.main === 'string') {
       const mainPath = path.resolve(dir, pkg.main)
-      const resolved = loadAsFile(mainPath) ?? loadAsDirectory(mainPath)
+      const resolved = loadAsFile(mainPath) ?? loadAsDirectory(mainPath, conditions)
       if (resolved != null) return resolved
     }
   }
@@ -1466,7 +1478,11 @@ function loadAsDirectory(dir: string): string | null {
 }
 
 /** bare specifierをnode_modules探索で解決する。 */
-function resolveBare(request: string, parentDir: string): string | null {
+function resolveBare(
+  request: string,
+  parentDir: string,
+  conditions: string[] = ['node', 'require', 'default']
+): string | null {
   const parts = request.split('/')
   const packageName = request.startsWith('@')
     ? parts.slice(0, 2).join('/')
@@ -1481,7 +1497,7 @@ function resolveBare(request: string, parentDir: string): string | null {
       if (isDirectory(candidate)) {
         const pkg = readJsonFile(`${candidate}/package.json`)
         if (pkg?.exports != null) {
-          const target = resolveExports(pkg.exports, subpath)
+          const target = resolveExports(pkg.exports, subpath, conditions)
           if (target != null) {
             const resolved = loadAsFile(path.resolve(candidate, target))
             if (resolved != null) return resolved
@@ -1491,11 +1507,11 @@ function resolveBare(request: string, parentDir: string): string | null {
           )
         }
         if (subpath === '.') {
-          const resolved = loadAsDirectory(candidate)
+          const resolved = loadAsDirectory(candidate, conditions)
           if (resolved != null) return resolved
         } else {
           const target = path.resolve(candidate, subpath)
-          const resolved = loadAsFile(target) ?? loadAsDirectory(target)
+          const resolved = loadAsFile(target) ?? loadAsDirectory(target, conditions)
           if (resolved != null) return resolved
         }
       }
@@ -1505,7 +1521,11 @@ function resolveBare(request: string, parentDir: string): string | null {
   }
 }
 
-function resolveRequest(request: string, parentDir: string): string {
+function resolveRequest(
+  request: string,
+  parentDir: string,
+  conditions: string[] = ['node', 'require', 'default']
+): string {
   const bare = request.startsWith('node:') ? request.slice(5) : request
   if (BUILTIN_NAMES.has(bare)) return `builtin:${bare}`
   let resolved: string | null = null
@@ -1517,9 +1537,11 @@ function resolveRequest(request: string, parentDir: string): string {
     path.isAbsolute(request)
   ) {
     const target = path.resolve(parentDir, request)
-    resolved = loadAsFile(target) ?? loadAsDirectory(target)
+    resolved =
+      loadAsFile(target, conditions.includes('import') ? ['.mjs'] : []) ??
+      loadAsDirectory(target, conditions)
   } else {
-    resolved = resolveBare(request, parentDir)
+    resolved = resolveBare(request, parentDir, conditions)
   }
   if (resolved == null) {
     const e = new Error(
@@ -1556,14 +1578,21 @@ function loadModule(filename: string): unknown {
     record.loaded = true
     return record.exports
   }
-  if (filename.endsWith('.mjs')) {
-    throw new Error(
-      `ESM（.mjs）はこの環境では未対応です: ${filename}（CommonJS形式で書いてください）`
-    )
+  if (moduleTypeOf(filename) === 'esm') {
+    const e = new Error(
+      `require() of ES Module ${filename} not supported. ` +
+        'ESMはimport()で読み込んでください'
+    ) as Error & { code?: string }
+    e.code = 'ERR_REQUIRE_ESM'
+    c.moduleCache.delete(filename)
+    throw e
   }
-  const source = decoder
-    .decode(c.vol.readFileSync(filename) as Uint8Array)
-    .replace(/^#!.*\n/, '\n')
+  const source = rewriteDynamicImport(
+    decoder
+      .decode(c.vol.readFileSync(filename) as Uint8Array)
+      .replace(/^#!.*\n/, '\n'),
+    filename
+  )
   const dirname = path.dirname(filename)
   const localRequire = makeRequire(dirname)
   const moduleObj = {
@@ -1621,6 +1650,521 @@ function makeRequire(parentDir: string): {
   return req
 }
 
+// --- ESMローダ（acorn解析＋指定子書き換え＋Blob URL） ---
+//
+// 静的import/export-fromの指定子を、依存先のBlob URLへ書き換えて
+// ネイティブimportで実行する。変換はacornのAST位置に基づく文字列置換
+// のみで、export構文自体は残すためlive bindingが保たれる。
+// - CJS/builtin/JSON依存: 相互運用Blob（default=module.exports、
+//   named=キー列挙）を生成する
+// - 循環参照: 作成中のモジュールへの参照はシムBlob（export名の
+//   let束縛）へ向け、実モジュール読み込み後に値を流し込む。
+//   循環先を評価中に読むとundefinedになる（TDZとは異なる近似）
+// - 動的import()はglobalThis.__nodeDynamicImportへ書き換え、
+//   CJS内でも相対・bare・node:指定子を解決できるようにする
+// - import.metaはglobalThis.__nodeImportMeta(filename)へ書き換える
+
+interface EsmRecord {
+  filename: string
+  source: string
+  exportNames: Set<string>
+  blobUrl: string | null
+  shimUrl: string | null
+  creating: boolean
+  shimPopulated: boolean
+}
+
+type AstNode = Record<string, unknown> & {
+  type: string
+  start: number
+  end: number
+}
+
+function walkAst(node: unknown, visit: (node: AstNode) => void): void {
+  if (node == null || typeof node !== 'object') return
+  const record = node as Record<string, unknown>
+  if (typeof record.type === 'string') visit(record as AstNode)
+  for (const value of Object.values(record)) {
+    if (Array.isArray(value)) {
+      for (const item of value) walkAst(item, visit)
+    } else if (value != null && typeof value === 'object') {
+      walkAst(value, visit)
+    }
+  }
+}
+
+interface SourceEdit {
+  start: number
+  end: number
+  text: string
+}
+
+function applyEdits(source: string, edits: SourceEdit[]): string {
+  let out = source
+  for (const edit of [...edits].sort((a, b) => b.start - a.start)) {
+    out = out.slice(0, edit.start) + edit.text + out.slice(edit.end)
+  }
+  return out
+}
+
+/** 動的import()の書き換え用editを集める（CJS/ESM共通）。 */
+function dynamicImportEdits(
+  ast: unknown,
+  source: string,
+  filename: string
+): SourceEdit[] {
+  const edits: SourceEdit[] = []
+  walkAst(ast, (node) => {
+    if (node.type !== 'ImportExpression') return
+    const sourceNode = node.source as AstNode
+    const specText = source.slice(sourceNode.start, sourceNode.end)
+    edits.push({
+      start: node.start,
+      end: node.end,
+      text: `globalThis.__nodeDynamicImport((${specText}), ${JSON.stringify(filename)})`
+    })
+  })
+  return edits
+}
+
+/** CJSソースの動的import()だけを書き換える。解析失敗時は原文のまま。 */
+function rewriteDynamicImport(source: string, filename: string): string {
+  if (!source.includes('import')) return source
+  try {
+    const ast = acorn.parse(source, {
+      ecmaVersion: 'latest',
+      sourceType: 'script',
+      allowReturnOutsideFunction: true,
+      allowAwaitOutsideFunction: false
+    })
+    const edits = dynamicImportEdits(ast, source, filename)
+    return edits.length > 0 ? applyEdits(source, edits) : source
+  } catch {
+    return source
+  }
+}
+
+/** 最寄りのpackage.json（dirから上へ）。 */
+function nearestPackageJson(
+  dir: string
+): { dir: string; pkg: Record<string, unknown> } | null {
+  let current = dir
+  for (;;) {
+    const pkg = readJsonFile(`${current === '/' ? '' : current}/package.json`)
+    if (pkg != null) return { dir: current, pkg }
+    if (current === '/') return null
+    current = path.dirname(current)
+  }
+}
+
+function moduleTypeOf(filename: string): 'esm' | 'cjs' | 'json' {
+  if (filename.endsWith('.mjs')) return 'esm'
+  if (filename.endsWith('.cjs')) return 'cjs'
+  if (filename.endsWith('.json')) return 'json'
+  if (filename.endsWith('.js')) {
+    const nearest = nearestPackageJson(path.dirname(filename))
+    return nearest?.pkg.type === 'module' ? 'esm' : 'cjs'
+  }
+  return 'cjs'
+}
+
+type ResolvedSpecifier =
+  | { kind: 'builtin'; name: string }
+  | { kind: 'file'; filename: string }
+
+function resolveSpecifier(
+  request: string,
+  parentDir: string
+): ResolvedSpecifier {
+  const conditions = ['node', 'import', 'default']
+  if (request.startsWith('file://')) {
+    const filename = decodeURIComponent(new URL(request).pathname)
+    const resolved =
+      loadAsFile(filename, ['.mjs']) ?? loadAsDirectory(filename, conditions)
+    if (resolved == null) throw moduleNotFound(request, parentDir)
+    return { kind: 'file', filename: resolved }
+  }
+  if (request.startsWith('data:')) {
+    throw new Error('data: URLのimportは未対応です')
+  }
+  const bare = request.startsWith('node:') ? request.slice(5) : request
+  if (BUILTIN_NAMES.has(bare)) return { kind: 'builtin', name: bare }
+  // package.json "imports"（#指定子）と自己参照
+  if (request.startsWith('#')) {
+    const nearest = nearestPackageJson(parentDir)
+    const imports = nearest?.pkg.imports
+    if (nearest != null && imports != null) {
+      const target = resolveExports(
+        { [request]: (imports as Record<string, unknown>)[request] },
+        request,
+        conditions
+      )
+      if (target != null) {
+        const resolved = loadAsFile(path.resolve(nearest.dir, target), ['.mjs'])
+        if (resolved != null) return { kind: 'file', filename: resolved }
+      }
+    }
+    throw moduleNotFound(request, parentDir)
+  }
+  if (
+    !request.startsWith('./') &&
+    !request.startsWith('../') &&
+    !path.isAbsolute(request)
+  ) {
+    const nearest = nearestPackageJson(parentDir)
+    const parts = request.split('/')
+    const packageName = request.startsWith('@')
+      ? parts.slice(0, 2).join('/')
+      : parts[0]
+    if (
+      nearest != null &&
+      nearest.pkg.name === packageName &&
+      nearest.pkg.exports != null
+    ) {
+      const subpath =
+        parts.length === packageName.split('/').length
+          ? '.'
+          : `./${parts.slice(packageName.split('/').length).join('/')}`
+      const target = resolveExports(nearest.pkg.exports, subpath, conditions)
+      if (target != null) {
+        const resolved = loadAsFile(path.resolve(nearest.dir, target), ['.mjs'])
+        if (resolved != null) return { kind: 'file', filename: resolved }
+      }
+    }
+  }
+  const resolved = resolveRequest(request, parentDir, conditions)
+  if (resolved.startsWith('builtin:')) {
+    return { kind: 'builtin', name: resolved.slice('builtin:'.length) }
+  }
+  return { kind: 'file', filename: resolved }
+}
+
+function moduleNotFound(request: string, parentDir: string): Error {
+  const e = new Error(
+    `Cannot find module '${request}' imported from ${parentDir}`
+  ) as Error & { code?: string }
+  e.code = 'ERR_MODULE_NOT_FOUND'
+  return e
+}
+
+const IDENT_RE = /^[A-Za-z_$][\w$]*$/
+
+/** CJS/builtin/JSONの相互運用Blob URLを作る（キャッシュ付き）。 */
+function interopBlobUrl(cacheKey: string, value: unknown): string {
+  const c = ctx!
+  const cached = c.blobCache.get(cacheKey)
+  if (cached != null) return cached
+  const token = `t${c.esmTokenSeq++}`
+  c.esmRegistry.set(token, value)
+  const keys =
+    value != null && (typeof value === 'object' || typeof value === 'function')
+      ? Object.keys(value as Record<string, unknown>).filter(
+          (k) => IDENT_RE.test(k) && k !== 'default'
+        )
+      : []
+  const lines = [
+    `const __m = globalThis.__nodeEsmRegistry.get(${JSON.stringify(token)})`,
+    'export default __m',
+    ...keys.map((k) => `export const ${k} = __m[${JSON.stringify(k)}]`)
+  ]
+  const url = URL.createObjectURL(
+    new Blob([lines.join('\n')], { type: 'text/javascript' })
+  )
+  c.blobCache.set(cacheKey, url)
+  return url
+}
+
+function collectPatternNames(node: AstNode, out: Set<string>): void {
+  switch (node.type) {
+    case 'Identifier':
+      out.add(node.name as string)
+      break
+    case 'ObjectPattern':
+      for (const prop of node.properties as AstNode[]) {
+        collectPatternNames(
+          (prop.type === 'RestElement' ? prop.argument : prop.value) as AstNode,
+          out
+        )
+      }
+      break
+    case 'ArrayPattern':
+      for (const el of node.elements as (AstNode | null)[]) {
+        if (el != null) collectPatternNames(el, out)
+      }
+      break
+    case 'RestElement':
+      collectPatternNames(node.argument as AstNode, out)
+      break
+    case 'AssignmentPattern':
+      collectPatternNames(node.left as AstNode, out)
+      break
+  }
+}
+
+function parseEsm(source: string, filename: string): AstNode {
+  try {
+    return acorn.parse(source, {
+      ecmaVersion: 'latest',
+      sourceType: 'module',
+      allowHashBang: true
+    }) as unknown as AstNode
+  } catch (e) {
+    throw new Error(
+      `${filename}: ${e instanceof Error ? e.message : String(e)}`
+    )
+  }
+}
+
+function collectExportNames(
+  ast: AstNode,
+  filename: string,
+  visited: Set<string>
+): Set<string> {
+  const names = new Set<string>()
+  for (const node of ast.body as AstNode[]) {
+    if (node.type === 'ExportDefaultDeclaration') {
+      names.add('default')
+    } else if (node.type === 'ExportNamedDeclaration') {
+      const declaration = node.declaration as AstNode | null
+      if (declaration != null) {
+        if (declaration.type === 'VariableDeclaration') {
+          for (const decl of declaration.declarations as AstNode[]) {
+            collectPatternNames(decl.id as AstNode, names)
+          }
+        } else if (declaration.id != null) {
+          names.add((declaration.id as AstNode).name as string)
+        }
+      }
+      for (const spec of node.specifiers as AstNode[]) {
+        const exported = spec.exported as AstNode
+        names.add(
+          exported.type === 'Identifier'
+            ? (exported.name as string)
+            : String(exported.value)
+        )
+      }
+    } else if (node.type === 'ExportAllDeclaration') {
+      const exported = node.exported as AstNode | null
+      if (exported != null) {
+        names.add(exported.name as string)
+      } else {
+        // export * from '...' は依存先の名前を辿る（default除く）
+        const spec = (node.source as AstNode).value as string
+        try {
+          const resolved = resolveSpecifier(spec, path.dirname(filename))
+          if (resolved.kind === 'file' && !visited.has(resolved.filename)) {
+            visited.add(resolved.filename)
+            if (moduleTypeOf(resolved.filename) === 'esm') {
+              const depSource = decoder.decode(
+                ctx!.vol.readFileSync(resolved.filename) as Uint8Array
+              )
+              const depNames = collectExportNames(
+                parseEsm(depSource, resolved.filename),
+                resolved.filename,
+                visited
+              )
+              for (const name of depNames) {
+                if (name !== 'default') names.add(name)
+              }
+            }
+          }
+        } catch {
+          // 解決できない場合は本体の読み込み時にエラーになる
+        }
+      }
+    }
+  }
+  return names
+}
+
+function shimBlobUrl(record: EsmRecord): string {
+  if (record.shimUrl != null) return record.shimUrl
+  const names = [...record.exportNames].filter((n) => IDENT_RE.test(n))
+  const lines: string[] = []
+  const bindings = names.map((name, i) => {
+    lines.push(`let __v${i}`)
+    return `__v${i} as ${name}`
+  })
+  if (bindings.length > 0) lines.push(`export { ${bindings.join(', ')} }`)
+  lines.push(
+    `export function __nodeSet(ns) { ${names
+      .map((name, i) => `__v${i} = ns[${JSON.stringify(name)}]`)
+      .join('; ')} }`
+  )
+  record.shimUrl = URL.createObjectURL(
+    new Blob([lines.join('\n')], { type: 'text/javascript' })
+  )
+  return record.shimUrl
+}
+
+/** 依存指定子をBlob URLへ解決する（ESMは再帰的にBlob化）。 */
+function dependencyBlobUrl(spec: string, parentDir: string): string {
+  const resolved = resolveSpecifier(spec, parentDir)
+  if (resolved.kind === 'builtin') {
+    return interopBlobUrl(`builtin:${resolved.name}`, builtinModule(resolved.name))
+  }
+  const type = moduleTypeOf(resolved.filename)
+  if (type === 'esm') return createEsmBlob(resolved.filename)
+  if (type === 'json') {
+    const data = JSON.parse(
+      decoder.decode(ctx!.vol.readFileSync(resolved.filename) as Uint8Array)
+    ) as unknown
+    return interopBlobUrl(`json:${resolved.filename}`, data)
+  }
+  return interopBlobUrl(
+    `cjs:${resolved.filename}`,
+    loadModule(resolved.filename)
+  )
+}
+
+function createEsmBlob(filename: string, sourceOverride?: string): string {
+  const c = ctx!
+  let record = c.esmCache.get(filename)
+  if (record?.blobUrl != null) return record.blobUrl
+  if (record?.creating === true) {
+    // 循環参照: シム経由で束縛だけ先に用意する
+    return shimBlobUrl(record)
+  }
+  const source =
+    sourceOverride ??
+    decoder.decode(c.vol.readFileSync(filename) as Uint8Array)
+  const ast = parseEsm(source, filename)
+  record = {
+    filename,
+    source,
+    exportNames: collectExportNames(ast, filename, new Set([filename])),
+    blobUrl: null,
+    shimUrl: null,
+    creating: true,
+    shimPopulated: false
+  }
+  c.esmCache.set(filename, record)
+  try {
+    const edits: SourceEdit[] = []
+    const parentDir = path.dirname(filename)
+    for (const node of ast.body as AstNode[]) {
+      const sourceNode = node.source as AstNode | null | undefined
+      if (
+        (node.type === 'ImportDeclaration' ||
+          node.type === 'ExportNamedDeclaration' ||
+          node.type === 'ExportAllDeclaration') &&
+        sourceNode != null
+      ) {
+        const spec = sourceNode.value as string
+        edits.push({
+          start: sourceNode.start,
+          end: sourceNode.end,
+          text: JSON.stringify(dependencyBlobUrl(spec, parentDir))
+        })
+      }
+    }
+    edits.push(...dynamicImportEdits(ast, source, filename))
+    walkAst(ast, (node) => {
+      if (node.type === 'MetaProperty') {
+        edits.push({
+          start: node.start,
+          end: node.end,
+          text: `globalThis.__nodeImportMeta(${JSON.stringify(filename)})`
+        })
+      }
+    })
+    const transformed = applyEdits(source.replace(/^#!.*\n/, '\n'), edits)
+    record.blobUrl = URL.createObjectURL(
+      new Blob([transformed], { type: 'text/javascript' })
+    )
+    return record.blobUrl
+  } finally {
+    record.creating = false
+  }
+}
+
+/** 循環用シムへ実モジュールの値を流し込む。 */
+async function populateShims(): Promise<void> {
+  for (const record of ctx!.esmCache.values()) {
+    if (record.shimUrl == null || record.blobUrl == null) continue
+    if (record.shimPopulated) continue
+    record.shimPopulated = true
+    const ns = (await import(
+      /* @vite-ignore */ record.blobUrl
+    )) as Record<string, unknown>
+    const shim = (await import(
+      /* @vite-ignore */ record.shimUrl
+    )) as { __nodeSet: (ns: Record<string, unknown>) => void }
+    shim.__nodeSet(ns)
+  }
+}
+
+async function loadEsm(
+  filename: string,
+  sourceOverride?: string
+): Promise<Record<string, unknown>> {
+  const url = createEsmBlob(filename, sourceOverride)
+  const ns = (await import(
+    /* @vite-ignore */ url
+  )) as Record<string, unknown>
+  await populateShims()
+  return ns
+}
+
+function namespaceOf(value: unknown): Record<string, unknown> {
+  const ns: Record<string, unknown> = { default: value }
+  if (
+    value != null &&
+    (typeof value === 'object' || typeof value === 'function')
+  ) {
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+      if (!(key in ns)) ns[key] = (value as Record<string, unknown>)[key]
+    }
+  }
+  return ns
+}
+
+/** 動的import()の実体（CJS/ESM双方の書き換え先）。 */
+async function dynamicImport(
+  spec: unknown,
+  parentFilename: string
+): Promise<Record<string, unknown>> {
+  const c = ctx!
+  c.keepAlive++
+  try {
+    if (typeof spec !== 'string') {
+      throw new TypeError('import()の引数は文字列でなければなりません')
+    }
+    const resolved = resolveSpecifier(spec, path.dirname(parentFilename))
+    if (resolved.kind === 'builtin') {
+      return namespaceOf(builtinModule(resolved.name))
+    }
+    const type = moduleTypeOf(resolved.filename)
+    if (type === 'esm') return await loadEsm(resolved.filename)
+    if (type === 'json') {
+      return namespaceOf(
+        JSON.parse(
+          decoder.decode(
+            c.vol.readFileSync(resolved.filename) as Uint8Array
+          )
+        ) as unknown
+      )
+    }
+    return namespaceOf(loadModule(resolved.filename))
+  } finally {
+    c.keepAlive--
+  }
+}
+
+function importMeta(filename: string): Record<string, unknown> {
+  return {
+    url: `file://${filename}`,
+    dirname: path.dirname(filename),
+    filename,
+    resolve: (spec: string) => {
+      const resolved = resolveSpecifier(spec, path.dirname(filename))
+      return resolved.kind === 'builtin'
+        ? `node:${resolved.name}`
+        : `file://${resolved.filename}`
+    }
+  }
+}
+
 // --- REPL ---
 
 function runRepl(): void {
@@ -1658,9 +2202,9 @@ function runRepl(): void {
     }
     pending = pending === '' ? line : `${pending}\n${line}`
     // let/const宣言をvarへ寄せて次回評価でも参照できるようにする
-    const code = pending.replace(
-      /^(\s*)(let|const)\s+/gm,
-      '$1var '
+    const code = rewriteDynamicImport(
+      pending.replace(/^(\s*)(let|const)\s+/gm, '$1var '),
+      `${c.cwd}/[repl].js`
     )
     let result: unknown
     try {
@@ -1750,6 +2294,10 @@ async function run(request: ToolRequest): Promise<void> {
     stdinStream: null as unknown as RunContext['stdinStream'],
     consoleObj: null as unknown as RunContext['consoleObj'],
     moduleCache: new Map(),
+    esmCache: new Map(),
+    blobCache: new Map(),
+    esmRegistry: new Map(),
+    esmTokenSeq: 0,
     mainModule: null,
     startedAt: Date.now()
   }
@@ -1773,6 +2321,9 @@ async function run(request: ToolRequest): Promise<void> {
   g.Buffer = Buffer
   g.console = c.consoleObj
   g.global = globalThis
+  g.__nodeDynamicImport = dynamicImport
+  g.__nodeImportMeta = importMeta
+  g.__nodeEsmRegistry = c.esmRegistry
 
   const onUnhandled = (event: PromiseRejectionEvent) => {
     c.exitCode = 1
@@ -1827,6 +2378,7 @@ async function executeArgs(args: string[]): Promise<number> {
   const rest = [...args]
   let evalCode: string | null = null
   let printEval = false
+  let inputTypeModule = false
   while (rest.length > 0) {
     const arg = rest[0]
     if (arg === '-v' || arg === '--version') {
@@ -1843,7 +2395,7 @@ async function executeArgs(args: string[]): Promise<number> {
             '  node -e <code>        コードを評価',
             '  node -p <code>        コードを評価して結果を表示',
             '  node -v               バージョン表示',
-            '独自Node.js互換実装（PoC）。CommonJSのみ、純JSパッケージのみ対応。',
+            '独自Node.js互換実装。CommonJS / ESM、純JSパッケージのみ対応。',
             ''
           ].join('\n')
         )
@@ -1855,6 +2407,11 @@ async function executeArgs(args: string[]): Promise<number> {
       evalCode = rest[1] ?? ''
       rest.splice(0, 2)
       break
+    }
+    if (arg === '--input-type=module') {
+      inputTypeModule = true
+      rest.shift()
+      continue
     }
     if (arg === '--') {
       rest.shift()
@@ -1869,13 +2426,21 @@ async function executeArgs(args: string[]): Promise<number> {
 
   if (evalCode != null) {
     ;(c.processObj as Record<string, unknown>).argv = ['node', ...rest]
+    if (inputTypeModule) {
+      const ns = await loadEsm(`${c.cwd}/[eval].mjs`, evalCode)
+      if (printEval && ns.default !== undefined) {
+        emitStdout(encoder.encode(`${inspectValue(ns.default)}\n`))
+      }
+      await waitEventLoopIdle()
+      return c.exitCode
+    }
     const g = globalThis as unknown as Record<string, unknown>
     g.require = makeRequire(c.cwd)
     g.module = { exports: {} }
     g.exports = (g.module as { exports: unknown }).exports
     g.__dirname = c.cwd
     g.__filename = '[eval]'
-    const result = (0, eval)(evalCode) as unknown
+    const result = (0, eval)(rewriteDynamicImport(evalCode, `${c.cwd}/[eval].js`)) as unknown
     if (printEval && result !== undefined) {
       emitStdout(encoder.encode(`${inspectValue(result)}\n`))
     }
@@ -1907,7 +2472,7 @@ async function executeArgs(args: string[]): Promise<number> {
       g.exports = (g.module as { exports: unknown }).exports
       g.__dirname = c.cwd
       g.__filename = '[stdin]'
-      ;(0, eval)(source)
+      ;(0, eval)(rewriteDynamicImport(source, `${c.cwd}/[stdin].js`))
       await waitEventLoopIdle()
       return c.exitCode
     }
@@ -1932,7 +2497,11 @@ async function executeArgs(args: string[]): Promise<number> {
     ...rest.slice(1)
   ]
   c.mainModule = { exports: {} }
-  loadModule(resolved)
+  if (moduleTypeOf(resolved) === 'esm') {
+    await loadEsm(resolved)
+  } else {
+    loadModule(resolved)
+  }
   await waitEventLoopIdle()
   return c.exitCode
 }

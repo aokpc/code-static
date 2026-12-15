@@ -1,6 +1,7 @@
 // 外部コマンド（clang / clang++ / ./a.out / python）のメインスレッド側実装。
 // 各ツールは専用Workerで動き、stdinはSABチャネルでターミナルとつながる。
 import { aptCommand, dpkgCommand, findRootfsCommand } from './deb'
+import { npmCommand } from './npm'
 import type { ExternalContext } from './shell'
 import { StdinWriter, stdinChannelSupported } from './stdin-channel'
 import {
@@ -1274,9 +1275,12 @@ export const pythonCommandHandler = (ctx: ExternalContext) => runPython(ctx)
  * node_modulesはワークスペース内に永続化されるため、収集・書き戻し・
  * 書き込み時同期のいずれでも除外せず、上限も緩める。
  */
-async function runNode(ctx: ExternalContext): Promise<number> {
+async function runNode(
+  ctx: ExternalContext,
+  args: string[] = ctx.args
+): Promise<number> {
   return withToolLock(nodeWorker, ctx, () => 130, (lockedCtx) =>
-    runNodeExec(lockedCtx, ctx.args)
+    runNodeExec(lockedCtx, args)
   )
 }
 
@@ -1306,7 +1310,36 @@ async function runNodeExec(
 }
 
 export const nodeCommandHandler = (ctx: ExternalContext) => runNode(ctx)
+export const npmCommandHandler = (ctx: ExternalContext) => npmCommand(ctx)
 
+/**
+ * ./script.js / ./script.mjs / ./node_modules/.bin/<名前> の直接実行。
+ * ELF/wasm判定より先に拾う。ファイルが無ければnullで次へ回す。
+ */
+export const nodePathHandler = async (
+  ctx: ExternalContext
+): Promise<number | null> => {
+  const path = ctx.command.startsWith('/')
+    ? ctx.command
+    : `${ctx.cwd}/${ctx.command.replace(/^\.\//, '')}`
+  const stat = await zenfsPromises.stat(path).catch(() => null)
+  if (stat == null || !stat.isFile()) return null
+  return runNode(ctx, [ctx.command, ...ctx.args])
+}
+
+/**
+ * node_modules/.bin/<名前> を名前だけで実行する（npm binシム）。
+ * rootfs PATH解決より優先するが、無ければnullで次へ回す。
+ */
+export const nodeBinHandler = async (
+  ctx: ExternalContext
+): Promise<number | null> => {
+  if (ctx.command.includes('/')) return null
+  const path = `${ctx.cwd}/node_modules/.bin/${ctx.command}`
+  const stat = await zenfsPromises.stat(path).catch(() => null)
+  if (stat == null || !stat.isFile()) return null
+  return runNode(ctx, [`node_modules/.bin/${ctx.command}`, ...ctx.args])
+}
 export const pipCommandHandler = (ctx: ExternalContext) => runPip(ctx)
 
 export function terminateClangWorkers(): void {

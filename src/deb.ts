@@ -82,14 +82,14 @@ function parseAr(data: Uint8Array): Map<string, Uint8Array> {
   return out
 }
 
-interface TarEntry {
+export interface TarEntry {
   path: string
   type: string
   data: Uint8Array
   linkname?: string
 }
 
-function parseTar(data: Uint8Array): TarEntry[] {
+export function parseTar(data: Uint8Array): TarEntry[] {
   const entries: TarEntry[] = []
   const decoder = new TextDecoder()
   let offset = 0

@@ -167,23 +167,33 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   読み書きできる。公開シグナリングサーバ経由で接続するため、
   秘密情報を含むフォルダを共有しないこと。参加時は同名ファイルが
   相手側の内容で上書きされる**
-- Node.js実行（独自互換実装PoC）: 内蔵拡張 `browser-ide.node`。
+- Node.js実行（独自互換実装）: 内蔵拡張 `browser-ide.node`。
   シェルの `node [script.js] [args...]`（引数なしでREPL、`-e`/`-p`評価、
-  パイプ入力のスクリプト実行）に対応。専用Worker上でV8が直接JSを実行し、
+  `--input-type=module`、パイプ入力のスクリプト実行）と
+  `npm install <pkg>[@version]` / `npm install`（package.jsonから再現）/
+  `npm uninstall` / `npm list` に対応。専用Worker上でV8が直接JSを実行し、
   Node API互換層を被せる。fsはmemfs（Apache-2.0）へcwdスナップショット
   （node_modules込み、上限20000ファイル・256MB）を投入し、書き込み・
   削除・リネームは実行中にZenFSへ同期する。node_modulesは
   ワークスペース内に永続化される。CommonJS require解決
-  （node_modules探索、package.jsonのmain/exports、循環参照）に対応し、
-  純JSパッケージ（lodash等）が手動配置で動く。標準モジュールは
-  process / Buffer / console / timers / path / events / util / stream /
-  assert / url / querystring / string_decoder / os / tty / readline /
-  crypto（一部）/ module のサブセット。対話stdin（readline、
-  process.stdin）とCtrl+C（Worker終了）に対応。
-  未対応: npmコマンド（次段階）、ESM（.mjs・import文）、
-  net / http / https / child_process / worker_threads等のネットワーク・
-  プロセス系モジュール、ネイティブアドオン（.node）。未対応モジュールは
-  理由付きエラーになる
+  （node_modules探索、package.jsonのmain/exports、循環参照）と
+  ESM（.mjs、type:module、import/export、top-level await、
+  import.meta、動的import、CJSとの相互運用）に対応する。
+  npmはregistry.npmjs.orgから取得し、semver解決（フラットhoisting＋
+  競合時ネスト）、dist.integrity（SHA-512）照合、tar展開、
+  package.json / package-lock.json（lockfileVersion 3）書き出しまで行う。
+  binは `node_modules/.bin/<名前>` のJSシムとして配置され、
+  `./node_modules/.bin/<名前>` でも名前だけでも実行できる。
+  installスクリプトは実行せず警告し、ネイティブアドオン（.node）を
+  含むパッケージは理由を表示する（純JSパッケージのみ動作）。
+  標準モジュールは process / Buffer / console / timers / path / events /
+  util / stream / assert / url / querystring / string_decoder / os /
+  tty / readline / crypto（一部）/ module のサブセット。
+  対話stdin（readline、process.stdin）とCtrl+C（Worker終了）に対応。
+  未対応: net / http / https / child_process / worker_threads等の
+  ネットワーク・プロセス系モジュール（express本体等は次段階）、
+  ネイティブアドオン（.node）、CJSからのrequire(ESM)。
+  未対応モジュールは理由付きエラーになる
 - Arduino（ATmega328Pのみ、Uno/Nano）: 内蔵拡張 `browser-ide.arduino`。
   左側アクティビティバーにArduinoアイコン（回路基板）があり、ビューから
   ボード選択（Uno/Nano/Nano旧ブートローダ、設定

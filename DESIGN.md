@@ -1050,6 +1050,50 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   次段階: 自前npmインストーラ、ESM基本形、http疑似サーバ＋
   プレビュー連携、child_process委譲。
 
+## Node.js実行: 第1段階（npmインストーラ＋ESM）【2026-12-15】
+
+- npm（src/npm.ts、ホスト側実装）: シェル外部コマンド `npm`
+  （install / uninstall / list、-D / -E / --no-save）。
+  registry.npmjs.orgの省略メタデータ
+  （application/vnd.npm.install-v1+json）を取得し、semver 7.8.6
+  （ISC）で解決する。配置は単純なフラットhoisting＋競合時ネスト、
+  peer依存は警告のみ、任意依存は取得失敗時に省略する。
+  tarballはdist.integrity（SHA-512、無ければshasum SHA-1）を
+  照合してから展開する（deb.tsのparseTar流用、gzipは
+  DecompressionStream、展開後上限256MB / 20000ファイル）。
+  取得・照合・展開をすべて終えてからnode_modulesを置き換えるため、
+  失敗時に既存配置とpackage.jsonは壊れない。
+  package-lock.jsonはlockfileVersion 3形式で書き出す。
+  installスクリプトは実行せず警告、.nodeを含むパッケージは
+  理由を表示する。binはnode_modules/.bin/<名前> のJSシム
+  （require、ERR_REQUIRE_ESM時はimport）として配置し、
+  ./node_modules/.bin/<名前> と名前だけの実行をtools.tsの
+  nodePathHandler / nodeBinHandlerでnodeローダへ回す。
+- ESM（node.worker内）: acorn 8.15.0（MIT）で解析し、静的
+  import / export-fromの指定子を依存先Blob URLへ書き換えて
+  ネイティブimportで実行する（export構文は残るためlive bindingと
+  top-level awaitがそのまま効く）。esbuild-wasmはサイズのため
+  採用しなかった。CJS / builtin / JSON依存は相互運用Blob
+  （default=module.exports、named=キー列挙）を生成する。
+  循環参照はシムBlob（export名のlet束縛）経由で、実モジュール
+  読み込み後に値を流し込む近似（評価中に循環先を読むとundefined）。
+  動的import()はacorn位置情報でglobalThis.__nodeDynamicImportへ
+  書き換え、CJS内でも相対・bare・node:指定子を解決する。
+  import.metaはurl / dirname / filename / resolveを持つ
+  オブジェクトへ書き換える。.mjs / type:module判定、
+  package.json exportsのimport条件、#imports、自己参照に対応。
+  CJSからのrequire(ESM)はERR_REQUIRE_ESMで理由付きエラー。
+- 検証: ヘッドレスChrome（dist配信、COOP/COEP付き、registryは
+  Node fetch中継で実物）で npm install lodash→require/import両対応、
+  debug（+ms）の依存ツリー読み込み、express@4の依存ツリー配置
+  （本体はhttp未対応のため読み込み対象外）、npm list、binシム実行、
+  node_modules削除後のnpm install再現、tarball改変時のintegrity
+  エラー、uninstall、ESM基本形（node:fs、top-level await、
+  import.meta、動的import、type:module）、PoC回帰
+  （対話stdin、書き込み時同期、REPL）、pageerrorなし。
+  次段階: http疑似サーバ＋プレビュー連携、child_process委譲、
+  package.json scripts実行。
+
 ## セキュリティ監査修正（2026-12-15）
 
 - 共同編集: 受信チャット/awarenessは型検証を通してから描画する
