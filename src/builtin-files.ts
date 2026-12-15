@@ -13,6 +13,7 @@
 
 import { ARDUINO_CDN_BASE, fetchArduinoManifest } from './arduino-assets'
 import { ByteLruCache } from './lru-cache'
+import { fetchWithTimeout } from './net'
 
 export { SYSROOT_TAR_URL } from './toolchain'
 import {
@@ -68,7 +69,7 @@ function loadArduinoIndex(): Promise<ArduinoIndex> {
 async function readArduinoAsset(path: string): Promise<Uint8Array> {
   const cached = arduinoContentCache.get(path)
   if (cached != null) return cached
-  const response = await fetch(new URL(`assets/fs${path}`, ARDUINO_CDN_BASE))
+  const response = await fetchWithTimeout(new URL(`assets/fs${path}`, ARDUINO_CDN_BASE))
   if (!response.ok) throw notFound(path)
   const data = new Uint8Array(await response.arrayBuffer())
   arduinoContentCache.set(path, data)
@@ -179,7 +180,7 @@ function parseTar(data: Uint8Array): SysrootIndex {
 }
 
 async function fetchSysrootTar(): Promise<Uint8Array> {
-  const response = await fetch(SYSROOT_TAR_URL)
+  const response = await fetchWithTimeout(SYSROOT_TAR_URL, {}, 60_000)
   if (!response.ok) {
     throw new Error(`sysrootヘッダの取得に失敗: ${response.status}`)
   }
@@ -234,7 +235,7 @@ const typeshedContentCache = new ByteLruCache(8 * 1024 * 1024)
 
 async function loadTypeshedIndex(): Promise<TypeshedIndex> {
   typeshedPromise ??= (async () => {
-    const response = await fetch(TYPESHD_LISTING_URL)
+    const response = await fetchWithTimeout(TYPESHD_LISTING_URL)
     if (!response.ok) {
       throw new Error(`typeshed一覧の取得に失敗: ${response.status}`)
     }
@@ -408,7 +409,7 @@ export async function readBuiltinFile(path: string): Promise<Uint8Array> {
     if (cached != null) return cached
     const index = await loadTypeshedIndex()
     if (!index.files.has(rel)) throw notFound(path)
-    const response = await fetch(TYPESHD_BASE_URL + rel)
+    const response = await fetchWithTimeout(TYPESHD_BASE_URL + rel)
     if (!response.ok) throw notFound(path)
     const data = new Uint8Array(await response.arrayBuffer())
     typeshedContentCache.set(rel, data)

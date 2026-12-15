@@ -5,6 +5,7 @@
 export { ARDUINO_CDN_BASE } from './toolchain'
 import { asStringArray, isRecord } from './validate'
 import { ARDUINO_CDN_BASE } from './toolchain'
+import { fetchWithTimeout } from './net'
 
 export interface ArduinoManifest {
   headerFiles: string[]
@@ -15,7 +16,7 @@ export interface ArduinoManifest {
 let manifestPromise: Promise<ArduinoManifest> | null = null
 
 export function fetchArduinoManifest(): Promise<ArduinoManifest> {
-  manifestPromise ??= fetch(new URL('assets/manifest.json', ARDUINO_CDN_BASE))
+  manifestPromise ??= fetchWithTimeout(new URL('assets/manifest.json', ARDUINO_CDN_BASE))
     .then(async (res) => {
       if (!res.ok) throw new Error(`manifest取得失敗: HTTP ${res.status}`)
       const raw: unknown = await res.json()
@@ -94,7 +95,7 @@ export async function fetchArduinoHeaderTexts(
   const paths = selectArduinoHeaders(manifest, includes)
   const entries = await Promise.all(
     paths.map(async (path) => {
-      const res = await fetch(new URL(`assets/fs${path}`, ARDUINO_CDN_BASE))
+      const res = await fetchWithTimeout(new URL(`assets/fs${path}`, ARDUINO_CDN_BASE))
       if (!res.ok) throw new Error(`資産取得失敗 ${path}: HTTP ${res.status}`)
       return [path, await res.text()] as const
     })

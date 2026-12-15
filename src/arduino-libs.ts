@@ -8,7 +8,9 @@
 import { isRecord, parseJsonRecord } from './validate'
 import { decompressCapped, fetchBytesCapped, sha256Hex } from './integrity'
 import { extractZip } from './vsix'
-import { deletePath, writeBytes, zenfsPromises } from './vfs'
+import { fetchWithTimeout } from './net'
+import { FileChangeType } from '@codingame/monaco-vscode-files-service-override'
+import { deletePath, notifyChange, writeBytes, zenfsPromises } from './vfs'
 
 export const ARDUINO_LIBRARIES_DIR = '/home/user/.local/arduino/libraries'
 const REGISTRY_PATH = '/home/user/.local/arduino/libraries.json'
@@ -59,7 +61,7 @@ async function fetchWithRetry(url: string): Promise<Response> {
   let lastError: unknown = null
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      return await fetch(url)
+      return await fetchWithTimeout(url, {}, 60_000)
     } catch (error) {
       lastError = error
       await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)))
@@ -213,11 +215,45 @@ async function readRegistry(): Promise<Registry> {
   }
 }
 
+/**
+ * レジストリの読み書きとライブラリ配置を直列化する。
+ * 並行インストール/削除でread-modify-writeが交錯すると後勝ちで
+ * 他方の登録が消えるため。書き込み自体もtmp→renameで原子的に行い、
+ * 途中終了でJSONが壊れないようにする。
+ */
+let registryTail: Promise<unknown> = Promise.resolve()
+function withRegistryLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = registryTail.then(fn, fn)
+  registryTail = run.catch(() => {})
+  return run
+}
+
 async function writeRegistry(registry: Registry): Promise<void> {
+  const tmpPath = `${REGISTRY_PATH}.tmp-${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2)}`
   await writeBytes(
-    REGISTRY_PATH,
+    tmpPath,
     new TextEncoder().encode(JSON.stringify(registry, null, 2))
   )
+  try {
+    await zenfsPromises.rename(tmpPath, REGISTRY_PATH)
+  } catch (e) {
+    await deletePath(tmpPath).catch(() => {})
+    throw e
+  }
+  notifyChange(REGISTRY_PATH, FileChangeType.UPDATED)
+}
+
+/** レジストリをロック下で読み、変更して書き戻す。 */
+async function updateRegistry(
+  mutate: (registry: Registry) => void
+): Promise<void> {
+  await withRegistryLock(async () => {
+    const registry = await readRegistry()
+    mutate(registry)
+    await writeRegistry(registry)
+  })
 }
 
 export async function installedLibraries(): Promise<InstalledLibrary[]> {
@@ -329,10 +365,22 @@ async function installFromZipBytes(
   }
   const dir = sanitizeDirName(name)
   const destDir = `${ARDUINO_LIBRARIES_DIR}/${dir}`
-  // 旧版を消してから配置する
-  await deletePath(destDir).catch(() => {})
-  for (const [rel, data] of files) {
-    await writeBytes(`${destDir}/${rel}`, data)
+  // 一時ディレクトリへ展開してから入れ替える（途中終了・並行実行で
+  // 旧版が消えたまま半端な配置にならないようにする）
+  const stagingDir = `${ARDUINO_LIBRARIES_DIR}/.staging-${dir}-${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2)}`
+  try {
+    for (const [rel, data] of files) {
+      await writeBytes(`${stagingDir}/${rel}`, data)
+    }
+    await withRegistryLock(async () => {
+      await deletePath(destDir).catch(() => {})
+      await zenfsPromises.rename(stagingDir, destDir)
+    })
+  } catch (e) {
+    await deletePath(stagingDir).catch(() => {})
+    throw e
   }
   const installed: InstalledLibrary = {
     name,
@@ -349,9 +397,9 @@ async function installFromZipBytes(
     installedAt: Date.now(),
     source
   }
-  const registry = await readRegistry()
-  registry[name] = installed
-  await writeRegistry(registry)
+  await updateRegistry((registry) => {
+    registry[name] = installed
+  })
   log(
     `インストール完了: ${name} ${installed.version}（${files.size}ファイル）→ ${destDir}`
   )
@@ -457,19 +505,21 @@ export async function installLibraryFromZipFile(
 }
 
 export async function removeLibrary(name: string): Promise<boolean> {
-  const registry = await readRegistry()
-  const key = Object.keys(registry).find(
-    (k) => k.toLowerCase() === name.toLowerCase()
-  )
-  if (!key) return false
-  if (isSafeLibraryDir(registry[key].dir)) {
-    await deletePath(`${ARDUINO_LIBRARIES_DIR}/${registry[key].dir}`).catch(
-      () => {}
+  return withRegistryLock(async () => {
+    const registry = await readRegistry()
+    const key = Object.keys(registry).find(
+      (k) => k.toLowerCase() === name.toLowerCase()
     )
-  }
-  delete registry[key]
-  await writeRegistry(registry)
-  return true
+    if (!key) return false
+    if (isSafeLibraryDir(registry[key].dir)) {
+      await deletePath(`${ARDUINO_LIBRARIES_DIR}/${registry[key].dir}`).catch(
+        () => {}
+      )
+    }
+    delete registry[key]
+    await writeRegistry(registry)
+    return true
+  })
 }
 
 // --- コンパイル / clangd連携 ---

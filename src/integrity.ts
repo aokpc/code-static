@@ -8,6 +8,8 @@
 // 内容を配るケースは検出できる）。自己完結モジュールは照合したバイト列
 // そのものをblob URLでimportし、TOCTOUも無くす。
 
+import { fetchWithTimeout } from './net'
+
 export async function sha256Hex(data: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', data as BufferSource)
   return [...new Uint8Array(digest)]
@@ -63,7 +65,7 @@ export async function fetchBytesCapped(
   label: string,
   init?: RequestInit
 ): Promise<Uint8Array> {
-  const response = await fetch(url, init)
+  const response = await fetchWithTimeout(url, init ?? {}, 60_000)
   if (!response.ok) {
     throw new Error(`${label} の取得に失敗: HTTP ${response.status} ${url}`)
   }

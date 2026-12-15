@@ -44,12 +44,141 @@ export function loadGit(): Promise<{ git: GitModule; http: HttpModule['default']
       import('isomorphic-git'),
       import('isomorphic-git/http/web')
     ])
-    return { git, http: http.default }
+    return { git, http: httpWithStallTimeout(http.default) }
   })().catch((e) => {
     gitPromise = null
     throw e
   })
   return gitPromise
+}
+
+/**
+ * isomorphic-gitのHTTPにストールタイムアウトを付ける。
+ * ヘッダ到着・ボディチャンクの間隔が60秒を超えたら中断する
+ * （全体時間では切らないため大きなcloneも低速回線で続行できる）。
+ */
+function httpWithStallTimeout(
+  http: HttpModule['default']
+): HttpModule['default'] {
+  const STALL_MS = 60_000
+  return {
+    request: async (request) => {
+      const controller = new AbortController()
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const arm = () => {
+        if (timer != null) clearTimeout(timer)
+        timer = setTimeout(() => {
+          controller.abort(
+            new Error('git: 取得がタイムアウトしました（60秒間応答なし）')
+          )
+        }, STALL_MS)
+      }
+      const disarm = () => {
+        if (timer != null) clearTimeout(timer)
+        timer = null
+      }
+      const callerSignal = (request as { signal?: AbortSignal }).signal
+      callerSignal?.addEventListener(
+        'abort',
+        () => controller.abort(callerSignal.reason),
+        { once: true }
+      )
+      arm()
+      try {
+        const response = await http.request({
+          ...request,
+          signal: controller.signal
+        } as Parameters<typeof http.request>[0])
+        const body = response.body
+        if (body == null) {
+          disarm()
+          return response
+        }
+        arm()
+        const watched = (async function* () {
+          try {
+            for await (const chunk of body as AsyncIterable<Uint8Array>) {
+              arm()
+              yield chunk
+            }
+          } finally {
+            disarm()
+          }
+        })()
+        return { ...response, body: watched }
+      } catch (e) {
+        disarm()
+        throw e
+      }
+    }
+  } as HttpModule['default']
+}
+
+// --- リポジトリ単位のRWロック ---
+// isomorphic-gitはindex.lock相当を持たないため、複数ターミナルや
+// SCMビューから同時にadd/commit/checkout等を走らせると.git/indexや
+// refsの更新が交錯して失われる。書き込みは排他、読み取りは共有で
+// 直列化する（別リポジトリ同士は並行可）。
+interface RepoLockState {
+  readers: number
+  writerActive: boolean
+  queue: Array<{ write: boolean; grant: () => void }>
+}
+const repoLocks = new Map<string, RepoLockState>()
+
+async function withRepoLock<T>(
+  root: string,
+  write: boolean,
+  fn: () => Promise<T>
+): Promise<T> {
+  const key = canonicalRepoRoot(root)
+  let state = repoLocks.get(key)
+  if (state == null) {
+    state = { readers: 0, writerActive: false, queue: [] }
+    repoLocks.set(key, state)
+  }
+  const canRun = () =>
+    write
+      ? !state.writerActive && state.readers === 0
+      : !state.writerActive &&
+        !state.queue.some((entry) => entry.write)
+  if (!canRun()) {
+    await new Promise<void>((resolve) => {
+      state.queue.push({ write, grant: resolve })
+    })
+  } else if (write) {
+    state.writerActive = true
+  } else {
+    state.readers++
+  }
+  try {
+    return await fn()
+  } finally {
+    if (write) state.writerActive = false
+    else state.readers--
+    // 先頭から実行可能な分だけ起こす（書き込み待ちを読み取りが追い越さない）
+    while (state.queue.length > 0) {
+      const next = state.queue[0]
+      if (next.write) {
+        if (state.writerActive || state.readers > 0) break
+        state.queue.shift()
+        state.writerActive = true
+        next.grant()
+        break
+      }
+      if (state.writerActive) break
+      state.queue.shift()
+      state.readers++
+      next.grant()
+    }
+    if (
+      state.readers === 0 &&
+      !state.writerActive &&
+      state.queue.length === 0
+    ) {
+      repoLocks.delete(key)
+    }
+  }
 }
 
 // --- git操作の通知（SCMビュー更新用） ---
@@ -171,14 +300,14 @@ export function statusesFromMatrix(
   return statuses
 }
 
-export async function getStatuses(root: string): Promise<FileStatus[]> {
+async function getStatusesInner(root: string): Promise<FileStatus[]> {
   const { git } = await loadGit()
   const matrix = await git.statusMatrix({ fs: zenfsFs, dir: root })
   return statusesFromMatrix(matrix)
 }
 
 /** HEAD版の内容（無ければnull）。 */
-export async function readHeadContent(
+async function readHeadContentInner(
   root: string,
   filepath: string
 ): Promise<Uint8Array | null> {
@@ -193,7 +322,7 @@ export async function readHeadContent(
 }
 
 /** index（ステージ済み）版の内容（無ければnull）。 */
-export async function readStageContent(
+async function readStageContentInner(
   root: string,
   filepath: string
 ): Promise<Uint8Array | null> {
@@ -220,7 +349,7 @@ export async function readStageContent(
   }
 }
 
-export async function listRemoteBranches(root: string): Promise<string[]> {
+async function listRemoteBranchesInner(root: string): Promise<string[]> {
   const { git } = await loadGit()
   const out: string[] = []
   for (const remote of await git.listRemotes({ fs: zenfsFs, dir: root })) {
@@ -234,7 +363,7 @@ export async function listRemoteBranches(root: string): Promise<string[]> {
   return out
 }
 
-export async function currentBranch(root: string): Promise<string | null> {
+async function currentBranchInner(root: string): Promise<string | null> {
   const { git } = await loadGit()
   try {
     return (await git.currentBranch({ fs: zenfsFs, dir: root })) ?? null
@@ -270,7 +399,7 @@ const AUTHOR_HINT =
   '  git config user.email "you@example.com"\n'
 
 // --- ステージ / コミット（シェルとSCMで共用） ---
-export async function stageFile(root: string, filepath: string): Promise<void> {
+async function stageFileInner(root: string, filepath: string): Promise<void> {
   const { git } = await loadGit()
   const exists = await pathExists(joinPath(root, filepath))
   if (exists) await git.add({ fs: zenfsFs, dir: root, filepath })
@@ -278,14 +407,14 @@ export async function stageFile(root: string, filepath: string): Promise<void> {
   notifyGitChange(root)
 }
 
-export async function unstageFile(root: string, filepath: string): Promise<void> {
+async function unstageFileInner(root: string, filepath: string): Promise<void> {
   const { git } = await loadGit()
   await git.resetIndex({ fs: zenfsFs, dir: root, filepath })
   notifyGitChange(root)
 }
 
 /** ステージ済みをコミットする。oidを返す。 */
-export async function commitRepo(
+async function commitRepoInner(
   root: string,
   message: string,
   author: Author,
@@ -302,6 +431,43 @@ export async function commitRepo(
   })
   notifyGitChange(root)
   return oid
+}
+
+
+export function getStatuses(root: string): Promise<FileStatus[]> {
+  return withRepoLock(root, false, () => getStatusesInner(root))
+}
+export function readHeadContent(
+  root: string,
+  filepath: string
+): Promise<Uint8Array | null> {
+  return withRepoLock(root, false, () => readHeadContentInner(root, filepath))
+}
+export function readStageContent(
+  root: string,
+  filepath: string
+): Promise<Uint8Array | null> {
+  return withRepoLock(root, false, () => readStageContentInner(root, filepath))
+}
+export function listRemoteBranches(root: string): Promise<string[]> {
+  return withRepoLock(root, false, () => listRemoteBranchesInner(root))
+}
+export function currentBranch(root: string): Promise<string | null> {
+  return withRepoLock(root, false, () => currentBranchInner(root))
+}
+export function stageFile(root: string, filepath: string): Promise<void> {
+  return withRepoLock(root, true, () => stageFileInner(root, filepath))
+}
+export function unstageFile(root: string, filepath: string): Promise<void> {
+  return withRepoLock(root, true, () => unstageFileInner(root, filepath))
+}
+export function commitRepo(
+  root: string,
+  message: string,
+  author: Author,
+  amend = false
+): Promise<string> {
+  return withRepoLock(root, true, () => commitRepoInner(root, message, author, amend))
 }
 
 // --- 作業ツリー全体が変わる操作の後の通知 ---
@@ -868,6 +1034,25 @@ class GitError extends Error {
 }
 
 export async function runGitCommand(ctx: ExternalContext): Promise<number> {
+  const sub = ctx.args[0]
+  if (
+    sub == null ||
+    sub === '--help' ||
+    sub === '-h' ||
+    sub === 'help' ||
+    sub === '--version' ||
+    sub === 'version'
+  ) {
+    return runGitCommandInner(ctx)
+  }
+  const root =
+    sub === 'clone' || sub === 'init'
+      ? ctx.cwd
+      : ((await findRepoRoot(ctx.cwd)) ?? ctx.cwd)
+  return withRepoLock(root, true, () => runGitCommandInner(ctx))
+}
+
+async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
   const [sub, ...rest] = ctx.args
   const write = (text: string) => ctx.write(text)
   const line = (text = '') => write(text + '\n')
@@ -985,8 +1170,8 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
     switch (sub) {
       case 'status': {
         const { flags } = parseArgs(rest)
-        const statuses = await getStatuses(root)
-        const branch = await currentBranch(root)
+        const statuses = await getStatusesInner(root)
+        const branch = await currentBranchInner(root)
         if (flags.has('s') || flags.has('short')) {
           for (const s of statuses) {
             const x =
@@ -1039,7 +1224,7 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
           throw new GitError('使い方: git add [-f] <path>...（. で全部）', 129)
         }
         const targets = flags.has('A') || flags.has('all') ? ['.'] : operands
-        const statuses = await getStatuses(root)
+        const statuses = await getStatusesInner(root)
         for (const target of targets) {
           const prefix = rel(target)
           const matched = statuses.filter(
@@ -1069,7 +1254,7 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
             }
             continue
           }
-          for (const s of matched) await stageFile(root, s.filepath)
+          for (const s of matched) await stageFileInner(root, s.filepath)
         }
         notifyGitChange(root)
         return 0
@@ -1081,20 +1266,20 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
           throw new GitError('使い方: git commit -m <message>（エディタ起動は未対応）', 129)
         }
         if (flags.has('a') || flags.has('all')) {
-          for (const s of await getStatuses(root)) {
+          for (const s of await getStatusesInner(root)) {
             if (s.unstaged != null && s.unstaged !== 'untracked') {
-              await stageFile(root, s.filepath)
+              await stageFileInner(root, s.filepath)
             }
           }
         }
-        const statuses = await getStatuses(root)
+        const statuses = await getStatusesInner(root)
         if (!flags.has('amend') && !statuses.some((s) => s.staged != null)) {
           line('nothing to commit (use "git add" to stage changes)')
           return 1
         }
         const author = await authorOrThrow()
-        const oid = await commitRepo(root, messages.join('\n\n'), author, flags.has('amend'))
-        const branch = await currentBranch(root)
+        const oid = await commitRepoInner(root, messages.join('\n\n'), author, flags.has('amend'))
+        const branch = await currentBranchInner(root)
         line(`[${branch ?? 'detached HEAD'} ${oid.slice(0, 7)}] ${messages[0]}`)
         return 0
       }
@@ -1111,7 +1296,7 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
           })
         } catch {
           throw new GitError(
-            `fatal: your current branch '${(await currentBranch(root)) ?? ''}' does not have any commits yet`
+            `fatal: your current branch '${(await currentBranchInner(root)) ?? ''}' does not have any commits yet`
           )
         }
         for (const entry of commits) {
@@ -1137,17 +1322,17 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
         const { flags, operands } = parseArgs(rest)
         const staged = flags.has('staged') || flags.has('cached')
         const filter = operands[0] != null ? rel(operands[0]) : null
-        const statuses = (await getStatuses(root)).filter(
+        const statuses = (await getStatusesInner(root)).filter(
           (s) =>
             (staged ? s.staged != null : s.unstaged === 'modified' || s.unstaged === 'deleted') &&
             (filter == null || s.filepath === filter || s.filepath.startsWith(`${filter}/`))
         )
         for (const s of statuses) {
           const oldBytes = staged
-            ? await readHeadContent(root, s.filepath)
-            : await readStageContent(root, s.filepath)
+            ? await readHeadContentInner(root, s.filepath)
+            : await readStageContentInner(root, s.filepath)
           const newBytes = staged
-            ? await readStageContent(root, s.filepath)
+            ? await readStageContentInner(root, s.filepath)
             : await pfs.readFile(joinPath(root, s.filepath)).catch(() => null)
           write(
             unifiedDiff(
@@ -1173,12 +1358,12 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
           notifyGitChange(root)
           return 0
         }
-        const current = await currentBranch(root)
+        const current = await currentBranchInner(root)
         for (const name of await git.listBranches({ fs, dir: root })) {
           line(`${name === current ? '* ' : '  '}${name}`)
         }
         if (flags.has('a') || flags.has('all') || flags.has('r')) {
-          for (const name of await listRemoteBranches(root)) {
+          for (const name of await listRemoteBranchesInner(root)) {
             line(`  remotes/${name}`)
           }
         }
@@ -1193,7 +1378,7 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
           // git checkout -- <path>: index版で上書き
           for (const target of operands.slice(dashDash + 1)) {
             const filepath = rel(target)
-            const content = await readStageContent(root, filepath)
+            const content = await readStageContentInner(root, filepath)
             if (content == null) {
               await pfs.rm(joinPath(root, filepath), { force: true })
               notifyChange(joinPath(root, filepath), FileChangeType.DELETED)
@@ -1213,7 +1398,7 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
           line(`Switched to a new branch '${target}'`)
         } else {
           const locals = await git.listBranches({ fs, dir: root })
-          const remotes = await listRemoteBranches(root)
+          const remotes = await listRemoteBranchesInner(root)
           if (!locals.includes(target) && remotes.includes(target)) {
             // origin/main 形式: ローカルブランチを作って追跡設定
             const local = target.split('/').slice(1).join('/')
@@ -1256,7 +1441,7 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
           const result = await git.merge({ fs, dir: root, theirs, author })
           if (!result.alreadyMerged) {
             // isomorphic-gitのmergeは作業ツリーを更新しないため、明示的にcheckoutする
-            const branch = await currentBranch(root)
+            const branch = await currentBranchInner(root)
             await git.checkout({ fs, dir: root, ref: branch ?? 'HEAD' })
           }
           if (result.alreadyMerged) line('Already up to date.')
@@ -1283,9 +1468,9 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
         for (const target of operands) {
           const filepath = rel(target)
           if (flags.has('staged')) {
-            await unstageFile(root, filepath)
+            await unstageFileInner(root, filepath)
           } else {
-            const content = await readStageContent(root, filepath)
+            const content = await readStageContentInner(root, filepath)
             if (content == null) {
               throw new GitError(`error: pathspec '${target}' did not match any file(s) known to git`)
             }
@@ -1303,16 +1488,16 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
         }
         const before = await listTree(root)
         if (flags.has('hard')) {
-          const branch = await currentBranch(root)
+          const branch = await currentBranchInner(root)
           await git.checkout({ fs, dir: root, ref: branch ?? 'HEAD' })
           const oid = await git.resolveRef({ fs, dir: root, ref: 'HEAD' }).catch(() => '')
           line(`HEAD is now at ${oid.slice(0, 7)}`)
         } else {
-          for (const s of await getStatuses(root)) {
-            if (s.staged != null) await unstageFile(root, s.filepath)
+          for (const s of await getStatusesInner(root)) {
+            if (s.staged != null) await unstageFileInner(root, s.filepath)
           }
           line('Unstaged changes after reset:')
-          for (const s of await getStatuses(root)) {
+          for (const s of await getStatusesInner(root)) {
             if (s.unstaged === 'modified' || s.unstaged === 'deleted') {
               line(`${s.unstaged === 'modified' ? 'M' : 'D'}\t${s.filepath}`)
             }
@@ -1459,7 +1644,7 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
       case 'push': {
         const { flags, operands } = parseArgs(rest)
         const remote = operands[0] ?? 'origin'
-        const branch = operands[1] ?? (await currentBranch(root))
+        const branch = operands[1] ?? (await currentBranchInner(root))
         if (branch == null) throw new GitError('fatal: HEAD detached ではpushできません')
         const result = await git.push({
           fs,
@@ -1525,7 +1710,7 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
       case 'rev-parse': {
         const { flags, operands } = parseArgs(rest)
         if (flags.has('abbrev-ref')) {
-          line((await currentBranch(root)) ?? 'HEAD')
+          line((await currentBranchInner(root)) ?? 'HEAD')
           return 0
         }
         const ref = operands[0] ?? 'HEAD'

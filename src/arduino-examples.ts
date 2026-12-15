@@ -12,6 +12,7 @@ import {
   installedLibraries
 } from './arduino-libs'
 import { writeBytes, zenfsPromises } from './vfs'
+import { fetchWithTimeout } from './net'
 import {
   ARDUINO_CORE_LIBRARIES_BASE,
   ARDUINO_EXAMPLES_BASE,
@@ -212,7 +213,7 @@ export async function copyExampleToWorkspace(
     return mainIno
   }
   if (example.url == null) throw new Error('exampleの取得先がありません')
-  const res = await fetch(example.url)
+  const res = await fetchWithTimeout(example.url)
   if (!res.ok) {
     throw new Error(`example取得失敗: HTTP ${res.status} (${example.url})`)
   }

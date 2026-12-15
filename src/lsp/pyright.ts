@@ -14,6 +14,7 @@ import { SITE_PACKAGES_DIR } from '../tool-protocol'
 import { zenfsPromises } from '../vfs'
 import { PYRIGHT_WORKER_URL } from '../toolchain'
 import { walkZenfs } from '../walk'
+import { fetchWithTimeout } from '../net'
 
 
 export const PYRIGHT_EXTENSIONS = ['.py', '.pyi']
@@ -59,7 +60,7 @@ async function collectSitePackagesFiles(): Promise<Record<string, string>> {
 async function fetchWorkerText(
   onProgress: (message: string) => void
 ): Promise<string> {
-  const response = await fetch(PYRIGHT_WORKER_URL)
+  const response = await fetchWithTimeout(PYRIGHT_WORKER_URL, {}, 60_000)
   if (!response.ok) {
     throw new Error(`Pyrightの取得に失敗: ${response.status} ${PYRIGHT_WORKER_URL}`)
   }
