@@ -1883,6 +1883,56 @@ Safari require-corp埋め込みが現行Worker方式と
 生成されるため、プレビューデプロイURLの扱い
 （allowedParentsに含めない＝同期不可、でよいか）。
 
+### コード側準備の実施状況（2026-12-16再開）
+
+アカウント側作業（Pagesプロジェクト作成等）の前にできる
+コード側準備は実施済み。いずれも現行配信（GitHub Pages＋
+前段Worker）に影響しない形（`_headers` はGitHub Pagesで
+無視、許可オリジン追加のみ）で、既定値の切り替えは
+プロジェクト名確定＋フィルタ通過確認後に別途行う。
+
+- IDE本体: `public/_headers` 追加（Cache-Control: no-cache
+のみ、COOP/COEPは書かない。手順1-5のとおり）。
+dist実測: 225ファイル、最大ファイル約14MB
+（esbuild wasm）でPages制限（1ファイル25MiB、
+20,000ファイル）内。
+- プレビュー: preview-host直下に `_headers` 追加
+（CORP/COEP＋HTML/JS no-cache、手順2-2のとおり）。
+config.js allowedParentsに旧版用
+`https://aokpc.github.io` 追加。IDE pages.devオリジンは
+プロジェクト名確定後に追加する（追加箇所はconfig.js
+コメントとpreview-host READMEに明記）。
+- エミュレーター: avr-circuit-emu直下に `_headers` 追加し
+buildでdistへコピー（CORP/COEP＋no-cache）。
+config.js allowedParentsに旧版用
+`https://aokpc.github.io` 追加。IDE pages.devオリジンは
+確定後に追加する。
+- 既定値の切り替え箇所（確定後に一括変更）:
+`browser-ide.preview.hostUrl`（src/preview/preview-server.ts
+取得時既定とsrc/core/builtin-extensions.ts設定default）、
+`browser-ide.apt.mirrorUrl`（builtin-extensions.ts設定
+default・取得時フォールバック、src/deb/deb.ts初期値、
+i18n案内文ja/en）、`browser-ide.arduino.emulatorUrl`
+（builtin-extensions.ts設定default、
+src/arduino/arduino.ts DEFAULT_EMULATOR_URL、i18n説明ja/en）。
+- aptプロキシのworkers.dev URLは未有効（実測2026-12-16:
+`apt-proxy.211601aok.workers.dev` と
+`code-static-apt-cors.211601aok.workers.dev` はいずれも
+NXDOMAIN。カスタムドメイン側は200）。ダッシュボードで
+対象Workerのworkers.devルート有効化と正確なWorker名の
+確認がアカウント側作業として必要。workers.dev
+サブドメイン（211601aok）は変更すると全WorkerのURLが
+変わるため、変更する場合は既定値切り替え前に確定させる。
+- 旧版凍結の準備: タグ候補 `legacy-2026-12`（移行時点の
+mainへ打つ）、配信は `gh-pages` ブランチへ凍結ビルドを
+固定pushしGitHub PagesのSourceをそのブランチへ切り替える
+形を想定（mainのActionsデプロイとは分離）。凍結前確認:
+SABなし条件（crossOriginIsolated=false）で起動・
+clang/Python/Node実行・対話stdin劣化表示・clangd不可表示・
+プレビュー（新ドメイン既定）・apt（workers.dev既定）・
+エミュレーター埋め込み（allowedParentsのaokpc.github.io）
+を確認し、coi-serviceworkerを外すか決める。
+
 ## Arduinoエミュレーター連携（avr-circuit-emu）
 
 - 構成: 回路シミュレーションは別リポジトリ avr-circuit-emu
