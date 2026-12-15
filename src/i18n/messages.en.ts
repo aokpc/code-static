@@ -454,6 +454,7 @@ export const en: Messages = {
   'arduino.emulator.reset': 'Reset',
   'arduino.emulator.reload': 'Recompile and Load',
   'arduino.emulator.waiting': 'Waiting for emulator…',
+  'arduino.emulator.readyTimeout': 'Emulator not responding (check the URL setting and CORP/COEP headers on the serving side)',
   'arduino.emulator.running': 'Running (serial output relayed to monitor/plotter)',
   'arduino.emulator.stopped': 'Stopped',
   'arduino.emulator.started': 'Loaded into emulator: {url}',

@@ -9,9 +9,10 @@
 // Webview文書のオリジンはIDEと同一（webviewIframeAlternateDomainsが
 // IDEオリジンを指す）ため、エミュレーター側の allowedParents
 // （https://staticode.f5.si）判定を通る。IDEがcross-origin isolation
-// 下（SafariはCOEP require-corp）でも埋め込めるよう、Chromium系では
-// credentialless属性、Safariではエミュレーター配信側の
-// CORP/COEPヘッダ（前段Worker）で読み込む（preview-uiと同じ方式）。
+// 下でも埋め込めるよう、エミュレーター配信側のCORP/COEPヘッダ
+// （前段Worker）で読み込む。iframeへcredentialless属性は付けない:
+// credentialless iframeは一時オリジンになり、相手オリジンを指定した
+// postMessage（双方向とも）が配送されず、ready待ちで止まるため。
 
 import { currentLocale, t } from '../i18n'
 
@@ -53,12 +54,36 @@ export function emulatorPanelHtml(url: string, origin: string): string {
   <button id="openMonitor">${t('arduino.serialMonitor')}</button>
   <button id="openPlotter">${t('arduino.serialPlotter')}</button>
 </div>
-<iframe id="emu" credentialless src="${escapeHtml(url)}" title="avr-circuit-emu"></iframe>
+<iframe id="emu" src="${escapeHtml(url)}" title="avr-circuit-emu"></iframe>
 <script>
 const vscode = acquireVsCodeApi()
 const frame = document.getElementById('emu')
 const status = document.getElementById('status')
 const EMU_ORIGIN = ${JSON.stringify(origin)}
+// readyが届かないまま無限に「起動待ち」で止まらないよう、
+// 30秒でiframeを1回だけ再読み込みし、それでも駄目ならエラー表示する
+let readySeen = false
+let readyRetries = 0
+window.addEventListener('message', (event) => {
+  if (event.source === frame.contentWindow && event.origin === EMU_ORIGIN &&
+      event.data && event.data.type === 'avr-circuit-emu' &&
+      event.data.event === 'ready') {
+    readySeen = true
+  }
+})
+const armReadyTimeout = () => {
+  setTimeout(() => {
+    if (readySeen) return
+    if (readyRetries < 1) {
+      readyRetries++
+      frame.src = ${JSON.stringify(url)}
+      armReadyTimeout()
+    } else {
+      status.textContent = ${JSON.stringify(t('arduino.emulator.readyTimeout'))}
+    }
+  }, 30000)
+}
+armReadyTimeout()
 for (const action of ['run', 'stop', 'reset', 'reload', 'openMonitor', 'openPlotter']) {
   document.getElementById(action).addEventListener('click', () => {
     vscode.postMessage({ type: 'control', action })

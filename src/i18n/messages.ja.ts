@@ -453,6 +453,7 @@ export const ja = {
   'arduino.emulator.reset': 'リセット',
   'arduino.emulator.reload': '再コンパイルして投入',
   'arduino.emulator.waiting': 'エミュレーター起動待ち…',
+  'arduino.emulator.readyTimeout': 'エミュレーターから応答がありません（URL設定と配信側のCORP/COEPヘッダを確認してください）',
   'arduino.emulator.running': '実行中（シリアル出力はモニタ／プロッタへ中継）',
   'arduino.emulator.stopped': '停止中',
   'arduino.emulator.started': 'エミュレーターへ投入: {url}',

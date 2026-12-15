@@ -1928,13 +1928,18 @@ config＋本番相当ヘッダを返す）へ向ける。
 モニタ／プロッタのステータスはエミュレーター接続中を表示し、
 切断ボタンはエミュレーター停止になる。シェル
 `arduino monitor` もエミュレーター実行中はWebSerial無しで使える。
-- Safari（COEP require-corp）対策: Chromium系はcredentialless
-属性、Safariはエミュレーター配信側のCORP: cross-origin /
-COEP: require-corpヘッダで読み込む（preview-hostと同じ前段
-Cloudflare Worker方式。worker.js/wrangler.toml/CNAMEは
-avr-circuit-emu側に用意し、DNS・Workerデプロイ・Pages
-カスタムドメイン確認はアカウント側操作として手順書に明記、
-未実施）。エミュレーター本番configはlocalhostを許可しない。
+- Safari（COEP require-corp）対策: エミュレーター配信側の
+CORP: cross-origin / COEP: require-corpヘッダで読み込む
+（preview-hostと同じ前段Cloudflare Worker方式。DNS・Worker
+デプロイ・Pagesカスタムドメインは実施済みで、
+circuit.staticode.f5.siでヘッダ付与を確認）。
+iframeへcredentialless属性は付けない: credentialless iframeは
+一時オリジンになり、相手オリジンを指定したpostMessage
+（ready通知・コマンドとも）が配送されず「エミュレーター
+起動待ち…」で止まる（2026-12-16実測で原因特定・修正）。
+readyが30秒届かなければiframeを1回再読み込みし、それでも
+駄目ならエラー表示する。エミュレーター本番configは
+localhostを許可しない。Safari実機は未検証。
 - 検証: エミュレーター単体（require-corp親ページから
 iframe+postMessage往復: ready、Blinkシリアル中継、pin13
 high/low点滅、回路差し替え、stop/reset/run、exportCircuit）と、
