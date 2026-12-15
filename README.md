@@ -90,13 +90,21 @@ NO_COLOR / 設定 `browser-ide.shell.color` で無効化可）。
 
 ### 実行系
 
-いずれも専用Workerで遅延ロードし、cwd配下をスナップショット投入して
-実行する。書き込み・削除・リネームは終了を待たず実行中に
+いずれも専用Workerで遅延ロードし、収集範囲配下をスナップショット
+投入して実行する。収集範囲は設定 `browser-ide.fs.collectRoot` で
+変更できる: `cwd`（既定、カレントディレクトリ配下のみ）/
+`home`（`/home/user` 配下。`.local` 配下のシステムデータは除く）/
+`workspace`（`/home/user/workspace` 配下）。作業ディレクトリは
+変わらず、範囲を広げるとcwd外のファイルも相対・絶対パスで開ける
+（ELFはblinkのマウント仕様上、`../` でマウント外へ出る参照は不可）。
+cwdが範囲外（/mnt配下等）の場合はcwd配下のみになる。
+書き込み・削除・リネームは終了を待たず実行中に
 ワークスペースへ同期される（clangの生成物はコンパイル完了時点）。
 逆方向（エディタ編集→実行中ゲスト）は同期しない。
 収集上限は既定2000ファイル・64MB（Nodeは20000ファイル・256MB）で、
 設定 `browser-ide.fs.collectMaxFiles` / `collectMaxTotalMB` /
 `nodeCollectMaxFiles` / `nodeCollectMaxTotalMB` で変更できる。
+上限は広げた収集範囲全体に適用される。
 対話stdinはSharedArrayBuffer + Atomics.waitのブロッキングチャネル
 （cross-origin isolation前提。使えない環境では対話入力のみEOFになり、
 パイプ/リダイレクト入力はそのまま渡る）。
@@ -460,8 +468,9 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
 - 拡張機能はWeb拡張のみ。extension host iframeは同一オリジンのため
   外部Web拡張ではサンドボックス警告が出る。
   内蔵拡張の無効化反映はリロード時
-- 実行系の対象はcwd配下のみ（上限・除外は上記「実行系」参照）。
-  cwd外のソースは含められないためプロジェクトルートで実行すること。
+- 実行系の対象は既定ではcwd配下のみ（上限・除外は上記「実行系」
+  参照）。設定 `browser-ide.fs.collectRoot` でホーム/ワークスペース
+  全体へ広げられるが、範囲が広いほど開始時のコピーが重くなる。
   stdinは行単位（cooked mode相当）で、1文字単位の入力はEnterまで
   届かない。パイプラインはステージ逐次実行で、キャプチャは32MBで
   切り捨てる。同じ実行系を複数ターミナルで同時に使うと後発は待つ

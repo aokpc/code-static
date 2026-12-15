@@ -1806,3 +1806,29 @@ ADC変化・サーボ角度・LCD表示のブラウザ統合（部品要素は
 - 導線: コマンド「Browser IDE: 復旧ページを開く（ストレージ消去）」
   （browser-ide.openRecoveryPage）と、起動失敗画面のリンク。
 - 別オリジン（プレビューホスト等）のデータは消せない。
+
+## 実行系ファイル収集範囲の設定化（collectRoot）【2026-12-15】
+
+- 設定 `browser-ide.fs.collectRoot`: `cwd`（既定、従来どおり）/
+  `home`（/home/user配下）/ `workspace`（/home/user/workspace配下）。
+  作業ディレクトリはcwdのまま、収集範囲だけを広げる。cwdが範囲外
+  （/mnt配下等）の場合はcwd配下のみにフォールバックする。
+  /workspace表記のcwdは実体パスへ寄せて判定する。
+- ツリーのキーは収集ルート相対に統一し、ToolRequest.filesRootで
+  ルートをWorkerへ渡す。書き込み時同期・終了時書き戻し・ダイジェスト
+  比較もルート基準。収集上限（collectMaxFiles等）は広げた範囲全体に
+  適用される。
+- homeの場合は .local配下（rootfs / site-packages / Arduino
+  ライブラリ等のシステムデータ）を収集・同期・書き戻しの対象から
+  外す（別経路で供給されるため二重に集めない）。
+- Worker側の相対解決: Python/Nodeは収集ルートの絶対パスへ投入し
+  cwdは従来どおり。wasmはpreopenのpath_*をoffset変換し、絶対パス
+  （収集ルート配下）も受ける。clangは引数中の相対パスへoffsetを
+  前置する（入力・-o・-I等）。ELFはcapabilityパスへoffsetを前置
+  するが、ゲストが /project の外へ出る参照（../等）はblink側で
+  マウント外として処理され届かない（制約として明記）。
+- 検証: typecheck / check-i18n / build成功。ヘッドレスChromeで
+  Node実行により、既定値ではcwd外が読めず、home設定では相対
+  （../../）・絶対の両方で読め、cwd外への書き込みがZenFSへ
+  反映されることを確認。pageerrorなし。
+  未検証: Python/clang/ELF/wasmの実CDN経由実行（VM制約）、Safari実機。

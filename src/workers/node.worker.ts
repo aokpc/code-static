@@ -2413,7 +2413,7 @@ async function run(request: ToolRequest): Promise<void> {
   ctx = {
     id: request.id,
     cwd: request.cwd,
-    root: request.cwd,
+    root: request.filesRoot ?? request.cwd,
     env: request.env,
     stdin,
     stdinSab: request.stdinSab,

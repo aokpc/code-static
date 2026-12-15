@@ -35,18 +35,23 @@ const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
  * 20000ファイル/256MB）。site-packages/rootfs等のシステムデータは
  * ワークスペース規模と無関係なため内部定数のまま。
  */
+/** 実行前ファイル収集の範囲（設定 browser-ide.fs.collectRoot）。 */
+export type CollectRootMode = 'cwd' | 'home' | 'workspace'
+
 export interface CollectLimits {
   maxFiles: number
   maxTotalMB: number
   nodeMaxFiles: number
   nodeMaxTotalMB: number
+  root: CollectRootMode
 }
 
 const DEFAULT_COLLECT_LIMITS: CollectLimits = {
   maxFiles: 2000,
   maxTotalMB: 64,
   nodeMaxFiles: 20000,
-  nodeMaxTotalMB: 256
+  nodeMaxTotalMB: 256,
+  root: 'cwd'
 }
 
 let collectLimits: CollectLimits = { ...DEFAULT_COLLECT_LIMITS }
@@ -70,8 +75,40 @@ export function setCollectLimits(limits: CollectLimits): void {
     nodeMaxTotalMB: sanitizeLimit(
       limits.nodeMaxTotalMB,
       DEFAULT_COLLECT_LIMITS.nodeMaxTotalMB
-    )
+    ),
+    root:
+      limits.root === 'home' || limits.root === 'workspace'
+        ? limits.root
+        : 'cwd'
   }
+}
+
+const HOME_DIR = '/home/user'
+const WORKSPACE_REAL_DIR = '/home/user/workspace'
+
+/** /workspace（シンボリックリンク）表記を実体パスへ寄せる。 */
+function normalizeWorkspaceAlias(path: string): string {
+  if (path === '/workspace') return WORKSPACE_REAL_DIR
+  if (path.startsWith('/workspace/')) {
+    return `${WORKSPACE_REAL_DIR}${path.slice('/workspace'.length)}`
+  }
+  return path
+}
+
+/**
+ * 設定 collectRoot から収集ルートとWorkerへ渡すcwdを決める。
+ * 作業ディレクトリは従来どおりcwdで、収集範囲だけを広げる。
+ * cwdが対象範囲の外（/mnt配下等）の場合は従来どおりcwd配下のみ。
+ */
+function resolveCollect(cwd: string): { root: string; cwd: string } {
+  const mode = collectLimits.root
+  if (mode === 'cwd') return { root: cwd, cwd }
+  const normalized = normalizeWorkspaceAlias(cwd)
+  const root = mode === 'home' ? HOME_DIR : WORKSPACE_REAL_DIR
+  if (normalized === root || normalized.startsWith(`${root}/`)) {
+    return { root, cwd: normalized }
+  }
+  return { root: cwd, cwd }
 }
 
 class Interrupted extends Error {
@@ -563,11 +600,11 @@ async function collectFiles(
 }
 
 async function collectTree(
-  cwd: string,
+  root: string,
   options: CollectOptions = {}
 ): Promise<FileTree> {
   const relaxed = options.relaxedLimits === true
-  const { files } = await collectFiles(cwd, {
+  const { files } = await collectFiles(root, {
     maxFiles: relaxed ? collectLimits.nodeMaxFiles : collectLimits.maxFiles,
     maxBytes:
       (relaxed ? collectLimits.nodeMaxTotalMB : collectLimits.maxTotalMB) *
@@ -576,9 +613,13 @@ async function collectTree(
     limitHint: relaxed
       ? t('tools.limitHintNode')
       : t('tools.limitHint'),
-    exclude: (name) =>
-      EXCLUDE_DIRS.has(name) &&
-      !(options.includeNodeModules === true && name === 'node_modules')
+    exclude: (name, prefix) =>
+      (EXCLUDE_DIRS.has(name) &&
+        !(options.includeNodeModules === true && name === 'node_modules')) ||
+      // ホーム全体を収集する場合、.local配下（rootfs / site-packages /
+      // Arduinoライブラリ等のシステムデータ）は別経路で供給されるため
+      // 二重に集めない。書き戻し・書き込み時同期でも同じ範囲を弾く
+      (root === HOME_DIR && prefix === '' && name === '.local')
   })
   return files
 }
@@ -621,14 +662,19 @@ async function digestTree(tree: FileTree): Promise<TreeDigest> {
 
 
 /**
- * 書き戻し相対パスとして安全か（cwd外・絶対・除外ディレクトリを弾く）。
- * ゲスト（ELF/Python/wasm）が作ったパスは信頼しない。
+ * 書き戻し相対パスとして安全か（収集ルート外・絶対・除外ディレクトリを
+ * 弾く）。ゲスト（ELF/Python/wasm）が作ったパスは信頼しない。
+ * ホーム全体が収集ルートの場合は .local配下（システムデータ）も弾く。
  */
 function isSafeWriteBackRel(
   rel: string,
-  allowNodeModules = false
+  allowNodeModules = false,
+  base?: string
 ): boolean {
   if (rel === '' || rel.startsWith('/') || rel.includes('\0')) return false
+  if (base === HOME_DIR && (rel === '.local' || rel.startsWith('.local/'))) {
+    return false
+  }
   return rel
     .split('/')
     .every(
@@ -662,7 +708,7 @@ async function writeBackFile(
   data: Uint8Array,
   allowNodeModules = false
 ): Promise<boolean> {
-  if (!isSafeWriteBackRel(rel, allowNodeModules)) return false
+  if (!isSafeWriteBackRel(rel, allowNodeModules, base)) return false
   if (await hasSymlinkAncestor(base, rel)) return false
   const dest = `${base}/${rel}`
   const lst = await zenfsPromises.lstat(dest).catch(() => null)
@@ -676,7 +722,7 @@ async function deleteBackFile(
   rel: string,
   allowNodeModules = false
 ): Promise<boolean> {
-  if (!isSafeWriteBackRel(rel, allowNodeModules)) return false
+  if (!isSafeWriteBackRel(rel, allowNodeModules, base)) return false
   if (await hasSymlinkAncestor(base, rel)) return false
   await deletePath(`${base}/${rel}`)
   return true
@@ -689,7 +735,7 @@ async function deleteBackFile(
  * 全体を表さない実行系ではfalseにすること）。
  */
 async function writeBackTree(
-  cwd: string,
+  base: string,
   before: TreeDigest,
   after: FileTree | undefined,
   deleteMissing = false,
@@ -698,29 +744,33 @@ async function writeBackTree(
   if (after == null) return
   let sinceYield = 0
   for (const [rel, data] of Object.entries(after)) {
-    if (!isSafeWriteBackRel(rel, allowNodeModules)) continue
+    if (!isSafeWriteBackRel(rel, allowNodeModules, base)) continue
     sinceYield += data.length
     if (sinceYield >= 8 * 1024 * 1024) {
       sinceYield = 0
       await new Promise((resolve) => setTimeout(resolve, 0))
     }
     if (before.get(rel) === digestBytes(data)) continue
-    await writeBackFile(cwd, rel, data, allowNodeModules)
+    await writeBackFile(base, rel, data, allowNodeModules)
   }
   if (deleteMissing) {
     for (const rel of before.keys()) {
       if (rel in after) continue
-      await deleteBackFile(cwd, rel, allowNodeModules)
+      await deleteBackFile(base, rel, allowNodeModules)
     }
   }
 }
 
-/** 書き込み時同期の相対パスとして安全か（cwd外・除外ディレクトリを弾く）。 */
+/** 書き込み時同期の相対パスとして安全か（収集ルート外・除外を弾く）。 */
 function isSyncableRelPath(
   rel: string,
-  allowNodeModules = false
+  allowNodeModules = false,
+  base?: string
 ): boolean {
   if (rel === '' || rel.startsWith('/') || rel.includes('\\')) return false
+  if (base === HOME_DIR && (rel === '.local' || rel.startsWith('.local/'))) {
+    return false
+  }
   const parts = rel.split('/')
   return parts.every(
     (part) =>
@@ -739,18 +789,19 @@ function isSyncableRelPath(
  * 編集するとゲスト側の書き込みで上書きされる。
  */
 async function applyFsSync(
-  cwd: string,
+  base: string,
   before: TreeDigest,
   changes: FileSyncChange[],
   allowNodeModules = false
 ): Promise<void> {
-  const syncable = (rel: string) => isSyncableRelPath(rel, allowNodeModules)
+  const syncable = (rel: string) =>
+    isSyncableRelPath(rel, allowNodeModules, base)
   for (const change of changes) {
     if (change.kind === 'write') {
       if (!syncable(change.path)) continue
       const digest = digestBytes(change.data)
       if (before.get(change.path) === digest) continue
-      if (await writeBackFile(cwd, change.path, change.data, allowNodeModules)) {
+      if (await writeBackFile(base, change.path, change.data, allowNodeModules)) {
         before.set(change.path, digest)
       }
     } else if (change.kind === 'delete') {
@@ -758,7 +809,7 @@ async function applyFsSync(
       // 既知のファイルだけ消す（ディレクトリ削除通知で、ゲストに見えて
       // いない除外ファイルまで再帰削除しないため）
       if (!before.has(change.path)) continue
-      if (await deleteBackFile(cwd, change.path, allowNodeModules)) {
+      if (await deleteBackFile(base, change.path, allowNodeModules)) {
         before.delete(change.path)
       }
     } else {
@@ -766,18 +817,18 @@ async function applyFsSync(
       if (change.data != null) {
         const digest = digestBytes(change.data)
         if (before.get(change.to) !== digest) {
-          await writeBackFile(cwd, change.to, change.data, allowNodeModules)
+          await writeBackFile(base, change.to, change.data, allowNodeModules)
         }
         before.set(change.to, digest)
       } else if (
         syncable(change.from) &&
-        !(await hasSymlinkAncestor(cwd, change.from)) &&
-        !(await hasSymlinkAncestor(cwd, change.to))
+        !(await hasSymlinkAncestor(base, change.from)) &&
+        !(await hasSymlinkAncestor(base, change.to))
       ) {
         // 内容が送られていない場合はZenFS上のリネームで済ませる
         const digest = before.get(change.from)
         try {
-          await zenfsPromises.rename(`${cwd}/${change.from}`, `${cwd}/${change.to}`)
+          await zenfsPromises.rename(`${base}/${change.from}`, `${base}/${change.to}`)
           if (digest != null) before.set(change.to, digest)
         } catch {
           // 元が無ければ何もしない（終了時書き戻しが保険になる）
@@ -788,7 +839,7 @@ async function applyFsSync(
         syncable(change.from) &&
         before.has(change.from)
       ) {
-        if (await deleteBackFile(cwd, change.from, allowNodeModules)) {
+        if (await deleteBackFile(base, change.from, allowNodeModules)) {
           before.delete(change.from)
         }
       }
@@ -907,7 +958,7 @@ interface RunOptions {
    * 書き込み時同期の適用先。Workerから届くfsync変更をZenFSへ適用し、
    * before（実行前ダイジェスト）を適用済み状態へ更新する。
    */
-  fsSync?: { cwd: string; before: TreeDigest; allowNodeModules?: boolean }
+  fsSync?: { base: string; before: TreeDigest; allowNodeModules?: boolean }
   /** 独自Nodeのホスト委譲メッセージ（child_process / http） */
   onHostMessage?: (message: NodeHostMessage) => void
   /**
@@ -991,7 +1042,7 @@ async function runTool(
     fsSyncChain = fsSyncChain
       .then(() =>
         applyFsSync(
-          target.cwd,
+          target.base,
           target.before,
           changes,
           target.allowNodeModules === true
@@ -1073,20 +1124,22 @@ async function runTool(
 // --- 各コマンド ---
 
 async function runClangInner(ctx: ExternalContext): Promise<number> {
-  const files = await collectTree(ctx.cwd)
+  const { root, cwd } = resolveCollect(ctx.cwd)
+  const files = await collectTree(root)
   const before = await digestTree(files)
   const result = await runTool({
     worker: clangWorker,
     ctx,
-    fsSync: { cwd: ctx.cwd, before },
+    fsSync: { base: root, before },
     request: {
       args: [ctx.command, ...ctx.args],
-      cwd: ctx.cwd,
+      cwd,
       env: ctx.env,
-      files
+      files,
+      filesRoot: root
     }
   })
-  await writeBackTree(ctx.cwd, before, result.files)
+  await writeBackTree(root, before, result.files)
   return result.code
 }
 
@@ -1121,24 +1174,29 @@ async function runWasmExec(
   path: string,
   wasm: Uint8Array
 ): Promise<number> {
-  const files = await collectTree(ctx.cwd)
+  const { root, cwd } = resolveCollect(ctx.cwd)
+  const files = await collectTree(root)
   // 実行ファイル自体はpreopenに含めない（書き戻しで壊さないため）
-  const rel = path.startsWith(`${ctx.cwd}/`) ? path.slice(ctx.cwd.length + 1) : null
+  const execPath = normalizeWorkspaceAlias(path)
+  const rel = execPath.startsWith(`${root}/`)
+    ? execPath.slice(root.length + 1)
+    : null
   if (rel != null) delete files[rel]
   const before = await digestTree(files)
   const result = await runTool({
     worker: wasmWorker,
     ctx,
-    fsSync: { cwd: ctx.cwd, before },
+    fsSync: { base: root, before },
     request: {
       args: [ctx.command, ...ctx.args],
-      cwd: ctx.cwd,
+      cwd,
       env: ctx.env,
       files,
+      filesRoot: root,
       wasm
     }
   })
-  await writeBackTree(ctx.cwd, before, result.files, true)
+  await writeBackTree(root, before, result.files, true)
   return result.code
 }
 
@@ -1202,9 +1260,13 @@ async function runElfExec(
   path: string,
   elf: Uint8Array
 ): Promise<number> {
-  const files = await collectTree(ctx.cwd)
-  // 実行ファイル自体はcwdツリーに含めない（書き戻しで壊さないため）
-  const rel = path.startsWith(`${ctx.cwd}/`) ? path.slice(ctx.cwd.length + 1) : null
+  const { root, cwd } = resolveCollect(ctx.cwd)
+  const files = await collectTree(root)
+  // 実行ファイル自体は収集ツリーに含めない（書き戻しで壊さないため）
+  const execPath = normalizeWorkspaceAlias(path)
+  const rel = execPath.startsWith(`${root}/`)
+    ? execPath.slice(root.length + 1)
+    : null
   if (rel != null) delete files[rel]
   const before = await digestTree(files)
   const rootfs = await collectRootfs()
@@ -1231,18 +1293,19 @@ async function runElfExec(
     worker: elfWorker,
     ctx,
     tui: true,
-    fsSync: { cwd: ctx.cwd, before },
+    fsSync: { base: root, before },
     request: {
       args: [command, ...args],
-      cwd: ctx.cwd,
+      cwd,
       env,
       files,
+      filesRoot: root,
       wasm: elf,
       rootfs: rootfs?.files,
       rootfsLinks: rootfs?.links
     }
   })
-  await writeBackTree(ctx.cwd, before, result.files, true)
+  await writeBackTree(root, before, result.files, true)
   return result.code
 }
 
@@ -1256,7 +1319,8 @@ async function runElfCommand(ctx: ExternalContext): Promise<number> {
 }
 
 async function runPythonInner(ctx: ExternalContext): Promise<number> {
-  const files = await collectTree(ctx.cwd)
+  const { root, cwd } = resolveCollect(ctx.cwd)
+  const files = await collectTree(root)
   const before = await digestTree(files)
   // site-packagesはWorker再生成後・pip更新後の初回だけ全体を同期する
   const generation = pythonWorker.peekGeneration()
@@ -1280,12 +1344,13 @@ async function runPythonInner(ctx: ExternalContext): Promise<number> {
     worker: pythonWorker,
     ctx,
     interruptSab,
-    fsSync: { cwd: ctx.cwd, before },
+    fsSync: { base: root, before },
     request: {
       args: ctx.args,
-      cwd: ctx.cwd,
+      cwd,
       env: ctx.env,
       files,
+      filesRoot: root,
       sitePackages: sitePackagesBefore ?? undefined
     },
     onInterrupt: (stdin) => {
@@ -1311,7 +1376,7 @@ async function runPythonInner(ctx: ExternalContext): Promise<number> {
   finished = true
   if (graceTimer != null) clearTimeout(graceTimer)
   graceTimer = null
-  await writeBackTree(ctx.cwd, before, result.files, true)
+  await writeBackTree(root, before, result.files, true)
   if (result.sitePackages != null) {
     // pip install/uninstall: 永続化して、次回は再同期不要にする
     const digest =
@@ -1416,7 +1481,8 @@ async function runNodeExec(
     runNestedNode: (options: NestedNodeOptions) => runNestedNode(options)
   })
   try {
-    const files = await collectTree(ctx.cwd, {
+    const { root, cwd } = resolveCollect(ctx.cwd)
+    const files = await collectTree(root, {
       includeNodeModules: true,
       relaxedLimits: true
     })
@@ -1424,7 +1490,7 @@ async function runNodeExec(
     const result = await runTool({
       worker,
       ctx,
-      fsSync: { cwd: ctx.cwd, before, allowNodeModules: true },
+      fsSync: { base: root, before, allowNodeModules: true },
       stdinStreaming: extra.stdinStreaming,
       onHostMessage: (message) => {
         extra.onRunId?.(message.id)
@@ -1445,13 +1511,14 @@ async function runNodeExec(
       },
       request: {
         args,
-        cwd: ctx.cwd,
+        cwd,
         env: ctx.env,
         files,
+        filesRoot: root,
         nodeIpc: extra.fork === true || undefined
       }
     })
-    await writeBackTree(ctx.cwd, before, result.files, true, true)
+    await writeBackTree(root, before, result.files, true, true)
     return result.code
   } finally {
     bridge.dispose()

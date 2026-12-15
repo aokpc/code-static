@@ -7,6 +7,7 @@ import {
   Directory,
   Fd,
   File,
+  OpenDirectory,
   PreopenDirectory,
   WASI,
   WASIProcExit,
@@ -85,9 +86,24 @@ function buildDirectory(files: FileTree): Map<string, Inode> {
   return root
 }
 
-/** preopen相対パスを正規化する。preopen外へ出る場合はnull。 */
-function normalizeRelPath(path: string): string | null {
-  const parts: string[] = []
+/**
+ * ゲストパス（cwd相対、または収集ルート配下の絶対パス）を収集ルート
+ * 相対パスへ変換する。収集範囲外へ出る場合はnull。
+ * offsetはcwdの収集ルートからの相対パス（''ならcwd=ルート）。
+ */
+function guestToRootRel(
+  path: string,
+  root: string,
+  offset: string
+): string | null {
+  if (path.startsWith('/')) {
+    if (path === root) return ''
+    if (path.startsWith(`${root}/`)) {
+      return guestToRootRel(path.slice(root.length + 1), root, '')
+    }
+    return null
+  }
+  const parts = offset === '' ? [] : offset.split('/')
   for (const part of path.split('/')) {
     if (part === '' || part === '.') continue
     if (part === '..') {
@@ -105,11 +121,64 @@ function normalizeRelPath(path: string): string | null {
  * shimのrenameはpath_unlink→path_linkの組のため、その組を検出する。
  */
 class SyncPreopenDirectory extends PreopenDirectory {
+  /** cwdの収集ルートからの相対パス（''ならcwd=ルート） */
+  private offset: string
+
   constructor(
     contents: Map<string, Inode>,
-    private sync: WriteSyncReporter
+    private sync: WriteSyncReporter,
+    private root: string,
+    cwd: string
   ) {
     super('.', contents)
+    this.offset =
+      cwd === root
+        ? ''
+        : cwd.startsWith(`${root}/`)
+          ? cwd.slice(root.length + 1)
+          : ''
+    // cwd配下にファイルが無い場合も '.' を開けるようディレクトリを作る
+    let dir = contents
+    for (const part of this.offset === '' ? [] : this.offset.split('/')) {
+      let next = dir.get(part)
+      if (!(next instanceof Directory)) {
+        next = new Directory(new Map())
+        dir.set(part, next)
+      }
+      dir = (next as Directory).contents
+    }
+  }
+
+  /** ゲストパスをshimへ渡す収集ルート相対パスへ変換する。 */
+  private transform(path: string): string {
+    const rel = guestToRootRel(path, this.root, this.offset)
+    if (rel == null) return path
+    return rel === '' ? '.' : rel
+  }
+
+  private rootRel(path: string): string | null {
+    return guestToRootRel(path, this.root, this.offset)
+  }
+
+  override fd_readdir_single(cookie: bigint) {
+    if (this.offset === '') return super.fd_readdir_single(cookie)
+    const node = this.resolve(this.offset)
+    if (node instanceof Directory) {
+      return new OpenDirectory(node).fd_readdir_single(cookie)
+    }
+    return super.fd_readdir_single(cookie)
+  }
+
+  override path_filestat_get(flags: number, path_str: string) {
+    return super.path_filestat_get(flags, this.transform(path_str))
+  }
+
+  override path_create_directory(path: string) {
+    return super.path_create_directory(this.transform(path))
+  }
+
+  override path_remove_directory(path_str: string) {
+    return super.path_remove_directory(this.transform(path_str))
   }
 
   private resolve(path: string): Inode | null {
@@ -140,13 +209,13 @@ class SyncPreopenDirectory extends PreopenDirectory {
   ) {
     const result = super.path_open(
       dirflags,
-      path_str,
+      this.transform(path_str),
       oflags,
       fs_rights_base,
       fs_rights_inheriting,
       fd_flags
     )
-    const rel = normalizeRelPath(path_str)
+    const rel = this.rootRel(path_str)
     if (result.ret !== 0 || result.fd_obj == null || rel == null || rel === '') {
       return result
     }
@@ -199,8 +268,8 @@ class SyncPreopenDirectory extends PreopenDirectory {
   }
 
   override path_unlink_file(path_str: string): number {
-    const ret = super.path_unlink_file(path_str)
-    const rel = normalizeRelPath(path_str)
+    const ret = super.path_unlink_file(this.transform(path_str))
+    const rel = this.rootRel(path_str)
     if (ret === 0 && rel != null && rel !== '') this.sync.delete(rel)
     return ret
   }
@@ -210,8 +279,8 @@ class SyncPreopenDirectory extends PreopenDirectory {
   private pendingRename = new Map<Inode, string>()
 
   override path_unlink(path_str: string) {
-    const result = super.path_unlink(path_str)
-    const rel = normalizeRelPath(path_str)
+    const result = super.path_unlink(this.transform(path_str))
+    const rel = this.rootRel(path_str)
     if (result.ret === 0 && result.inode_obj != null && rel != null && rel !== '') {
       this.pendingRename.set(result.inode_obj, rel)
       // shimのrenameはunlink→linkを同期的に続ける。linkが来なければ
@@ -229,8 +298,8 @@ class SyncPreopenDirectory extends PreopenDirectory {
   }
 
   override path_link(path_str: string, inode: Inode, allow_dir: boolean): number {
-    const ret = super.path_link(path_str, inode, allow_dir)
-    const rel = normalizeRelPath(path_str)
+    const ret = super.path_link(this.transform(path_str), inode, allow_dir)
+    const rel = this.rootRel(path_str)
     if (ret !== 0 || rel == null || rel === '') return ret
     const from = this.pendingRename.get(inode)
     this.pendingRename.delete(inode)
@@ -285,7 +354,12 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
     const sync = new WriteSyncReporter((changes, transfer) =>
       post({ type: 'fsync', id, changes }, transfer)
     )
-    const preopen = new SyncPreopenDirectory(buildDirectory(req.files), sync)
+    const preopen = new SyncPreopenDirectory(
+      buildDirectory(req.files),
+      sync,
+      req.filesRoot ?? req.cwd,
+      req.cwd
+    )
     const env = Object.entries(req.env).map(([k, v]) => `${k}=${v}`)
     const wasi = new WASI(req.args, env, [
       new StdinFd(

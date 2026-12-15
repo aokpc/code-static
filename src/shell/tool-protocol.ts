@@ -15,7 +15,10 @@ export const SITE_PACKAGES_DIR =
  */
 export const ROOTFS_DIR = '/home/user/.local/rootfs'
 
-/** cwd配下のファイル群。キーはcwdからの相対パス。 */
+/**
+ * 収集範囲配下のファイル群。キーは収集ルート（ToolRequest.filesRoot、
+ * 無ければcwd）からの相対パス。
+ */
 export type FileTree = Record<string, Uint8Array>
 
 export interface ToolRequest {
@@ -28,8 +31,14 @@ export interface ToolRequest {
   /** cwd（ZenFS上の絶対パス） */
   cwd: string
   env: Record<string, string>
-  /** cwd配下のファイル（clang: ソース、wasm: preopen、python: 同期投入） */
+  /** 収集範囲配下のファイル（clang: ソース、wasm: preopen、python: 同期投入） */
   files: FileTree
+  /**
+   * filesのツリーが根付く絶対パス（設定 browser-ide.fs.collectRoot）。
+   * 無ければcwd。cwd自体は従来どおり作業ディレクトリで、収集範囲だけが
+   * 広がる。書き込み時同期・書き戻しの相対パスもこのルート基準。
+   */
+  filesRoot?: string
   /** wasm実行時のバイナリ */
   wasm?: Uint8Array
   /** 対話stdinチャネル（SAB）。bytes入力の場合はメイン側が書き込んでEOFにする */
@@ -64,7 +73,8 @@ export interface ToolRequest {
  * 実行中のファイル変更（書き込み時同期）。
  * Worker側FSの書き込み・削除・リネームを検出した時点でホストへ送り、
  * ホストがZenFSへ適用する。終了時の差分書き戻しは保険として残る。
- * path/from/toはcwdからの相対パス。nodejs等の実行系も同じ形で乗れる。
+ * path/from/toは収集ルート（filesRoot、無ければcwd）からの相対パス。
+ * nodejs等の実行系も同じ形で乗れる。
  */
 export type FileSyncChange =
   | { kind: 'write'; path: string; data: Uint8Array }

@@ -243,6 +243,13 @@ const coreExtension: BuiltinExtension = {
             description:
               t('config.idleShutdown')
           },
+          'browser-ide.fs.collectRoot': {
+            type: 'string',
+            enum: ['cwd', 'home', 'workspace'],
+            default: 'cwd',
+            description:
+              t('config.collectRoot')
+          },
           'browser-ide.fs.collectMaxFiles': {
             type: 'number',
             default: 2000,
@@ -374,7 +381,8 @@ const coreExtension: BuiltinExtension = {
         maxFiles: config.get<number>('collectMaxFiles', 2000),
         maxTotalMB: config.get<number>('collectMaxTotalMB', 64),
         nodeMaxFiles: config.get<number>('nodeCollectMaxFiles', 20000),
-        nodeMaxTotalMB: config.get<number>('nodeCollectMaxTotalMB', 256)
+        nodeMaxTotalMB: config.get<number>('nodeCollectMaxTotalMB', 256),
+        root: config.get<'cwd' | 'home' | 'workspace'>('collectRoot', 'cwd')
       })
     }
     applyCollectLimits()

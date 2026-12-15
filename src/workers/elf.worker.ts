@@ -104,14 +104,25 @@ function fsError(code: string): Error & { code: string } {
 }
 
 /**
- * ゲストパスをプロジェクト相対へ正規化する。../ でプロジェクト外へ
- * 出るパスは拒否する（書き戻しでcwd外へ書かせない）。先頭の / や
- * はマウント相対として剥がす（従来動作。プロジェクト外の
- * 実ファイルへは届かず、cwd配下の同名パスに写るだけ）。
+ * ゲストパスを収集ルート相対へ正規化する。capabilityへ渡るパスは
+ * マウント（/project）相対で、ゲストの初期cwdは /project のため、
+ * cwdの収集ルートからの相対パス（offset）を前置して解決する。
+ * ../ で収集範囲外へ出るパスは拒否する（書き戻しで範囲外へ
+ * 書かせない）。先頭の / はマウント相対として剥がす（従来動作）。
+ * 収集ルート配下の絶対パスが渡った場合はそのままルート相対にする。
+ * なおゲストが /project の外（../等）へ出るパスはblink側で
+ * マウント外として処理され、ここへは届かない。
  */
-function normalize(path: string): string {
-  const rel = path.replace(/^\/+/, '')
-  const parts: string[] = []
+function normalize(path: string, root: string, offset: string): string {
+  let rel = path
+  let parts: string[]
+  if (path === root || path.startsWith(`${root}/`)) {
+    rel = path.slice(root.length).replace(/^\/+/, '')
+    parts = []
+  } else {
+    rel = path.replace(/^\/+/, '')
+    parts = offset === '' ? [] : offset.split('/')
+  }
   for (const part of rel.split('/')) {
     if (part === '' || part === '.') continue
     if (part === '..') {
@@ -126,7 +137,8 @@ function normalize(path: string): string {
 }
 
 /**
- * FileTree（相対パス→内容）をゲストの /project（cwd）に見せる。
+ * FileTree（収集ルート相対パス→内容）をゲストの /project に見せる。
+ * ゲストの初期cwd /project は実際のcwd（offset分下）に対応付ける。
  * ディレクトリはパスから暗黙に導出し、mkdir相当で作られた空
  * ディレクトリだけ明示的に保持する（書き戻しには現れない）。
  */
@@ -134,17 +146,37 @@ class TreeFileSystem implements ProjectFileSystemCapability {
   private nextFd = 10
   private fds = new Map<number, { path: string; append: boolean }>()
   private dirs = new Set<string>([''])
+  /** cwdの収集ルートからの相対パス（''ならcwd=ルート） */
+  private offset: string
 
   constructor(
     readonly files: FileTree,
-    private sync: WriteSyncReporter
+    private sync: WriteSyncReporter,
+    private root: string,
+    cwd: string
   ) {
+    this.offset =
+      cwd === root
+        ? ''
+        : cwd.startsWith(`${root}/`)
+          ? cwd.slice(root.length + 1)
+          : ''
     for (const path of Object.keys(files)) {
       const parts = path.split('/')
       for (let i = 1; i < parts.length; i++) {
         this.dirs.add(parts.slice(0, i).join('/'))
       }
     }
+    if (this.offset !== '') {
+      const parts = this.offset.split('/')
+      for (let i = 1; i <= parts.length; i++) {
+        this.dirs.add(parts.slice(0, i).join('/'))
+      }
+    }
+  }
+
+  private normalizePath(path: string): string {
+    return normalize(path, this.root, this.offset)
   }
 
   performInstruction<T>(_serial: string, operation: () => T): T {
@@ -172,7 +204,7 @@ class TreeFileSystem implements ProjectFileSystemCapability {
       append?: boolean
     }
   ): number {
-    const name = normalize(path)
+    const name = this.normalizePath(path)
     if (this.isDir(name) && !(name in this.files)) throw fsError('EISDIR')
     if (!(name in this.files)) {
       if (!flags.create) throw fsError('ENOENT')
@@ -228,7 +260,7 @@ class TreeFileSystem implements ProjectFileSystemCapability {
   }
 
   truncate(path: string, length: number): void {
-    const name = normalize(path)
+    const name = this.normalizePath(path)
     const current = this.files[name]
     if (current == null) throw fsError('ENOENT')
     const next = new Uint8Array(length)
@@ -240,13 +272,19 @@ class TreeFileSystem implements ProjectFileSystemCapability {
   ftruncate(fd: number, length: number): void {
     const entry = this.fds.get(fd)
     if (entry == null) throw fsError('EBADF')
-    this.truncate(entry.path, length)
+    // entry.pathは正規化済み（収集ルート相対）のため再変換しない
+    const current = this.files[entry.path]
+    if (current == null) throw fsError('ENOENT')
+    const next = new Uint8Array(length)
+    next.set(current.slice(0, length))
+    this.files[entry.path] = next
+    this.markWrite(entry.path)
   }
 
   stat(path: string): { kind: 'file' | 'directory'; size: number } | undefined {
     let name: string
     try {
-      name = normalize(path)
+      name = this.normalizePath(path)
     } catch {
       return undefined
     }
@@ -266,7 +304,7 @@ class TreeFileSystem implements ProjectFileSystemCapability {
   list(path: string): { name: string; kind: 'file' | 'directory' }[] {
     let name: string
     try {
-      name = normalize(path)
+      name = this.normalizePath(path)
     } catch {
       return []
     }
@@ -291,8 +329,8 @@ class TreeFileSystem implements ProjectFileSystemCapability {
   }
 
   rename(from: string, to: string): void {
-    const src = normalize(from)
-    const dst = normalize(to)
+    const src = this.normalizePath(from)
+    const dst = this.normalizePath(to)
     if (src in this.files) {
       this.files[dst] = this.files[src]
       delete this.files[src]
@@ -318,7 +356,7 @@ class TreeFileSystem implements ProjectFileSystemCapability {
   }
 
   remove(path: string): void {
-    const name = normalize(path)
+    const name = this.normalizePath(path)
     if (name in this.files) {
       delete this.files[name]
       this.sync.delete(name)
@@ -705,7 +743,12 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
     const sync = new WriteSyncReporter((changes, transfer) =>
       post({ type: 'fsync', id, changes }, transfer)
     )
-    const treeFs = new TreeFileSystem(req.files, sync)
+    const treeFs = new TreeFileSystem(
+      req.files,
+      sync,
+      req.filesRoot ?? req.cwd,
+      req.cwd
+    )
     current = {
       id,
       reader:

@@ -97,13 +97,22 @@ Copy/paste: Cmd+C / Cmd+V (Mac), Ctrl+Shift+C/V.
 ### Runtimes
 
 Each runtime lazy-loads in a dedicated Worker and runs on a snapshot of
-the current directory. Writes, deletions, and renames are synced back to
+the collection scope. The scope can be changed via
+`browser-ide.fs.collectRoot`: `cwd` (default, under the current
+directory only), `home` (under `/home/user`, excluding system data
+under `.local`), or `workspace` (under `/home/user/workspace`). The
+working directory does not change, and a wider scope makes files
+outside the cwd accessible by relative and absolute paths (for ELF,
+references escaping the blink mount via `../` are not possible). If the
+cwd is outside the scope (e.g. under /mnt), only the cwd subtree is
+collected. Writes, deletions, and renames are synced back to
 the workspace while running, not just at exit (clang outputs sync at
 compile completion). The reverse direction (editor edits into a running
 guest) is not synced. Collection limits default to 2000 files / 64 MB
 (Node: 20000 files / 256 MB) and can be changed via
 `browser-ide.fs.collectMaxFiles` / `collectMaxTotalMB` /
-`nodeCollectMaxFiles` / `nodeCollectMaxTotalMB`.
+`nodeCollectMaxFiles` / `nodeCollectMaxTotalMB`. Limits apply to the
+whole widened scope.
 Interactive stdin uses a SharedArrayBuffer + Atomics.wait blocking
 channel (requires cross-origin isolation; where unavailable, interactive
 input becomes EOF while piped/redirected input still works).

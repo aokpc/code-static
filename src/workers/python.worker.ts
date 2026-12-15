@@ -128,15 +128,15 @@ async function withJsBridge<T>(py: Pyodide, fn: () => Promise<T>): Promise<T> {
 const syncedPaths = new Map<string, Set<string>>()
 
 /**
- * cwd配下のファイルをPyodide FSの同じ絶対パスへ投入する。
+ * 収集ルート配下のファイルをPyodide FSの同じ絶対パスへ投入する。
  * 前回投入分で今回無いものは削除する（放置すると削除・リネームした
  * ファイルがWorker FSに残り続け、syncOutで書き戻されて復活する）。
  */
-function syncIn(py: Pyodide, cwd: string, files: FileTree): void {
-  py.FS.mkdirTree(cwd)
+function syncIn(py: Pyodide, root: string, files: FileTree): void {
+  py.FS.mkdirTree(root)
   const current = new Set<string>()
   for (const [rel, data] of Object.entries(files)) {
-    const path = `${cwd}/${rel}`
+    const path = `${root}/${rel}`
     current.add(path)
     const dir = path.slice(0, path.lastIndexOf('/'))
     if (dir !== '') py.FS.mkdirTree(dir)
@@ -147,9 +147,9 @@ function syncIn(py: Pyodide, cwd: string, files: FileTree): void {
     }
     py.FS.writeFile(path, data)
   }
-  for (const [prevCwd, prevPaths] of syncedPaths) {
+  for (const [prevRoot, prevPaths] of syncedPaths) {
     for (const path of prevPaths) {
-      if (prevCwd === cwd && current.has(path)) continue
+      if (prevRoot === root && current.has(path)) continue
       // site-packages配下はsyncSitePackagesInの管理下なので触らない
       if (path === SITE_PACKAGES_DIR || path.startsWith(`${SITE_PACKAGES_DIR}/`)) {
         continue
@@ -162,7 +162,7 @@ function syncIn(py: Pyodide, cwd: string, files: FileTree): void {
     }
   }
   syncedPaths.clear()
-  syncedPaths.set(cwd, current)
+  syncedPaths.set(root, current)
 }
 
 /** ディレクトリを再帰削除する（無ければ何もしない）。 */
@@ -213,8 +213,8 @@ function readSitePackages(py: Pyodide): FileTree {
   return syncOut(py, SITE_PACKAGES_DIR)
 }
 
-/** Pyodide FSのcwd配下を読み戻す（__pycache__は除く）。 */
-function syncOut(py: Pyodide, cwd: string): FileTree {
+/** Pyodide FSの収集ルート配下を読み戻す（__pycache__は除く）。 */
+function syncOut(py: Pyodide, root: string): FileTree {
   const out: FileTree = {}
   const walk = (dir: string, prefix: string): void => {
     let names: string[]
@@ -225,6 +225,9 @@ function syncOut(py: Pyodide, cwd: string): FileTree {
     }
     for (const name of names) {
       if (name === '.' || name === '..' || name === '__pycache__') continue
+      // ホーム全体が収集ルートの場合、.local配下（site-packages等）は
+      // 別経路の同期対象なので読み戻さない
+      if (root === '/home/user' && prefix === '' && name === '.local') continue
       const path = `${dir}/${name}`
       const rel = prefix === '' ? name : `${prefix}/${name}`
       try {
@@ -239,14 +242,14 @@ function syncOut(py: Pyodide, cwd: string): FileTree {
       }
     }
   }
-  walk(cwd, '')
+  walk(root, '')
   return out
 }
 
 const SYNC_EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 
 /**
- * 書き込み時同期: Emscripten FSのtrackingDelegateでcwd配下の
+ * 書き込み時同期: Emscripten FSのtrackingDelegateで収集ルート配下の
  * 書き込み・削除・移動を検出し、ホストへ送る。コールバックは
  * Python実行中（JSスレッドを塞いでいる間）でもsyscall層から
  * 同期的に呼ばれるため、入力待ちで止まっている間も反映できる。
@@ -255,7 +258,7 @@ const SYNC_EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
  */
 function installWriteSync(
   py: Pyodide,
-  cwd: string,
+  root: string,
   sync: WriteSyncReporter
 ): () => void {
   const relOf = (path: unknown): string | null => {
@@ -263,18 +266,22 @@ function installWriteSync(
     if (path === SITE_PACKAGES_DIR || path.startsWith(`${SITE_PACKAGES_DIR}/`)) {
       return null
     }
-    if (!path.startsWith(`${cwd}/`)) return null
-    const rel = path.slice(cwd.length + 1)
+    if (!path.startsWith(`${root}/`)) return null
+    const rel = path.slice(root.length + 1)
     if (rel === '' || rel.split('/').some((part) => SYNC_EXCLUDE_DIRS.has(part))) {
+      return null
+    }
+    // ホーム全体が収集ルートの場合、.local配下は別経路の同期対象
+    if (root === '/home/user' && (rel === '.local' || rel.startsWith('.local/'))) {
       return null
     }
     return rel
   }
   const read = (rel: string) => () => {
     try {
-      const st = py.FS.stat(`${cwd}/${rel}`)
+      const st = py.FS.stat(`${root}/${rel}`)
       if (!py.FS.isFile(st.mode)) return null
-      return new Uint8Array(py.FS.readFile(`${cwd}/${rel}`))
+      return new Uint8Array(py.FS.readFile(`${root}/${rel}`))
     } catch {
       return null
     }
@@ -834,13 +841,14 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
       py.setInterruptBuffer(new Int32Array(req.interruptSab))
     }
 
-    syncIn(py, req.cwd, req.files)
+    const filesRoot = req.filesRoot ?? req.cwd
+    syncIn(py, filesRoot, req.files)
     syncSitePackagesIn(py, req.sitePackages)
     // 投入が終わってから書き込み時同期を開始する（投入分を送り返さない）
     const sync = new WriteSyncReporter((changes, transfer) =>
       post({ type: 'fsync', id, changes }, transfer)
     )
-    const uninstallWriteSync = installWriteSync(py, req.cwd, sync)
+    const uninstallWriteSync = installWriteSync(py, filesRoot, sync)
     activeSync = sync
     let code = 0
     let sitePackages: FileTree | undefined
@@ -870,7 +878,7 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
       uninstallWriteSync()
       activeSync = null
     }
-    const files = syncOut(py, req.cwd)
+    const files = syncOut(py, filesRoot)
     post(
       { type: 'done', id, code, files, sitePackages },
       [

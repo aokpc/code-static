@@ -82,13 +82,102 @@ function flattenTree(tree: Tree, prefix: string, out: FileTree): void {
   }
 }
 
+/**
+ * clangの引数中のパスを、cwd相対から収集ルート相対へ変換する。
+ * YoWASPのツリーは収集ルートが根で、clangの作業ディレクトリも
+ * その根になるため、入力・出力・-I等の相対パスへcwdのoffsetを
+ * 前置する。収集ルート配下の絶対パスもルート相対へ寄せる。
+ * それ以外（-std=等のオプション、sysroot等の絶対パス）は触らない。
+ */
+function transformArgs(
+  args: string[],
+  root: string,
+  cwd: string,
+  files: FileTree
+): string[] {
+  const offset =
+    cwd === root
+      ? ''
+      : cwd.startsWith(`${root}/`)
+        ? cwd.slice(root.length + 1)
+        : ''
+  if (offset === '') return args
+  const toRootRel = (path: string): string | null => {
+    if (path === '' || path === '-') return null
+    if (path.startsWith('/')) {
+      if (path === root) return '.'
+      if (path.startsWith(`${root}/`)) return path.slice(root.length + 1)
+      return null
+    }
+    const parts = offset.split('/')
+    for (const part of path.split('/')) {
+      if (part === '' || part === '.') continue
+      if (part === '..') {
+        if (parts.pop() == null) return null
+        continue
+      }
+      parts.push(part)
+    }
+    return parts.join('/')
+  }
+  const pathOptions = new Set([
+    '-o',
+    '-I',
+    '-L',
+    '-isystem',
+    '-iquote',
+    '-idirafter',
+    '-include',
+    '-imacros',
+    '-MF',
+    '-MJ'
+  ])
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (pathOptions.has(arg) && i + 1 < args.length) {
+      out.push(arg)
+      const converted = toRootRel(args[i + 1])
+      out.push(converted ?? args[i + 1])
+      i++
+      continue
+    }
+    const joined = /^(-o|-I|-L)(.+)$/.exec(arg)
+    if (joined != null) {
+      const converted = toRootRel(joined[2])
+      out.push(converted == null ? arg : `${joined[1]}${converted}`)
+      continue
+    }
+    if (arg.startsWith('-')) {
+      out.push(arg)
+      continue
+    }
+    // 入力ファイル等。収集ツリーに実在するか、パスらしい形の場合だけ変換
+    const converted = toRootRel(arg)
+    if (
+      converted != null &&
+      (converted in files || arg.includes('/') || /\.[a-zA-Z]+$/.test(arg))
+    ) {
+      out.push(converted)
+    } else {
+      out.push(arg)
+    }
+  }
+  return out
+}
+
 self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
   const req = event.data
   if (req.type !== 'run') return
   setLocaleOverride(req.locale ?? null)
   const { id } = req
   const commandName = req.args[0]
-  const args = req.args.slice(1)
+  const args = transformArgs(
+    req.args.slice(1),
+    req.filesRoot ?? req.cwd,
+    req.cwd,
+    req.files
+  )
   try {
     const loadStarted = performance.now()
     const cmds = await loadClang(id)
