@@ -21,12 +21,12 @@
 // 変更だけをデバウンスして反映する。別オリジン版はスナップショット
 // （path -> size/mtime）との差分だけを再同期し、新規作成・削除も反映する。
 // 同一オリジン版は読み取りが都度ZenFS直結なので、ライブリロード通知のみ。
-import { EXCLUDE_DIRS_KEEP_PYCACHE, SYNC_MAX_FILES } from './limits'
-import { walkZenfs } from './walk'
-import { parseJsonRecord } from './validate'
-import { bytesToBase64 } from './bytes'
+import { EXCLUDE_DIRS_KEEP_PYCACHE, SYNC_MAX_FILES } from '../core/limits'
+import { walkZenfs } from '../core/walk'
+import { parseJsonRecord } from '../core/validate'
+import { bytesToBase64 } from '../core/bytes'
 import * as vscode from 'vscode'
-import { onVfsChange, zenfsPromises } from './vfs'
+import { onVfsChange, zenfsPromises } from '../core/vfs'
 
 const pfs = zenfsPromises
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024

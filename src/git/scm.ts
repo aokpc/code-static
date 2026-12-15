@@ -23,7 +23,7 @@ import {
   type ChangeKind,
   type FileStatus
 } from './git'
-import { onVfsChange, zenfsFs, zenfsPromises } from './vfs'
+import { onVfsChange, zenfsFs, zenfsPromises } from '../core/vfs'
 
 const CONTENT_SCHEME = 'browser-ide-git'
 
@@ -453,7 +453,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
           await git.checkout({ fs: zenfsFs, dir: root, ref: picked.ref })
         }
         // エクスプローラ・エディタへ反映
-        const { notifyChange } = await import('./vfs')
+        const { notifyChange } = await import('../core/vfs')
         const { FileChangeType } = await import(
           '@codingame/monaco-vscode-files-service-override'
         )

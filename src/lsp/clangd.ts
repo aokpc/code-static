@@ -19,14 +19,14 @@ import {
   isArduinoSource,
   sketchIncludes,
   transformSketchForClangd
-} from '../arduino-assets'
-import { collectAllUserLibraryHeaders } from '../arduino-libs'
-import { SYSROOT_TAR_URL } from '../builtin-files'
+} from '../arduino/arduino-assets'
+import { collectAllUserLibraryHeaders } from '../arduino/arduino-libs'
+import { SYSROOT_TAR_URL } from '../core/builtin-files'
 import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, readWorkspaceFile } from './files'
-import { sharedMemoryProbe } from '../stdin-channel'
-import { createClassicWorker } from '../worker-blob'
-import { CLANGD_BASE_URL } from '../toolchain'
+import { sharedMemoryProbe } from '../shell/stdin-channel'
+import { createClassicWorker } from '../core/worker-blob'
+import { CLANGD_BASE_URL } from '../core/toolchain'
 
 /**
  * clangd.wasm（core-small）はpthreadビルドで、共有メモリ

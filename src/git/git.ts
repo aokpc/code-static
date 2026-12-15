@@ -1,6 +1,6 @@
 // git（isomorphic-git + ZenFS）。
 //
-// シェルの git コマンドと SCM ビュー（src/scm.ts）の共通基盤。
+// シェルの git コマンドと SCM ビュー（src/git/scm.ts）の共通基盤。
 // isomorphic-git 本体は初回利用時に動的importする（遅延ロード）ため、
 // このモジュールを静的importしてもdistの初期ロードには含まれない。
 //
@@ -9,9 +9,9 @@
 // PATは既定でセッション内メモリのみ。コマンドで明示設定した場合だけ
 // ブラウザ内IndexedDB（ワークスペース外）に永続保存する。
 // 保存済み・環境変数・セッション内の各トークンは送信先ホストに紐付け、
-// 一致するhttps URLに対してだけ返す（src/git-auth-host.ts）。
+// 一致するhttps URLに対してだけ返す（src/git/git-auth-host.ts）。
 import * as vscode from 'vscode'
-import type { ExternalContext } from './shell'
+import type { ExternalContext } from '../shell/shell'
 import {
   DEFAULT_GIT_TOKEN_HOST,
   envGitTokenForHost,
@@ -23,7 +23,7 @@ import {
   type GitAuthOrigin,
   type GitTokensByHost
 } from './git-auth-host'
-import { REAL_WORKSPACE_DIR, WORKSPACE_DIR, notifyChange, zenfsFs, zenfsPromises } from './vfs'
+import { REAL_WORKSPACE_DIR, WORKSPACE_DIR, notifyChange, zenfsFs, zenfsPromises } from '../core/vfs'
 import { FileChangeType } from '@codingame/monaco-vscode-files-service-override'
 
 type GitModule = typeof import('isomorphic-git')

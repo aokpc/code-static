@@ -7,14 +7,14 @@
 // - jsDelivrから遅延ロードし、blob URL化してWorkerを起動する。distには同梱しない
 // - ワークスペースの.pyは initializationOptions.files で仮想FSへ供給する
 import * as vscode from 'vscode'
-import { verifySha256 } from '../integrity'
+import { verifySha256 } from '../core/integrity'
 import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, workspaceRoots } from './files'
-import { SITE_PACKAGES_DIR } from '../tool-protocol'
-import { zenfsPromises } from '../vfs'
-import { PYRIGHT_WORKER_URL } from '../toolchain'
-import { walkZenfs } from '../walk'
-import { fetchWithTimeout } from '../net'
+import { SITE_PACKAGES_DIR } from '../shell/tool-protocol'
+import { zenfsPromises } from '../core/vfs'
+import { PYRIGHT_WORKER_URL } from '../core/toolchain'
+import { walkZenfs } from '../core/walk'
+import { fetchWithTimeout } from '../core/net'
 
 
 export const PYRIGHT_EXTENSIONS = ['.py', '.pyi']

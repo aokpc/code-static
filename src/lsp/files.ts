@@ -1,7 +1,7 @@
 // ワークスペース（/workspace と /mnt/<名前>）から対象ファイルを集める共通処理。
-import { EXCLUDE_DIRS, SYNC_MAX_FILES } from '../limits'
-import { WORKSPACE_DIR, mountedFolders, zenfsPromises } from '../vfs'
-import { walkZenfs } from '../walk'
+import { EXCLUDE_DIRS, SYNC_MAX_FILES } from '../core/limits'
+import { WORKSPACE_DIR, mountedFolders, zenfsPromises } from '../core/vfs'
+import { walkZenfs } from '../core/walk'
 
 const MAX_TOTAL_BYTES = 32 * 1024 * 1024
 

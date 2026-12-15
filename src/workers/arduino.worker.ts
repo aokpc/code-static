@@ -10,14 +10,14 @@
 // 資産はSWのツールチェーンキャッシュ対象（初回のみダウンロード）。
 
 import { postToMain, serialMessageHandler } from './post'
-import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from '../bytes'
-import { fetchBytesCapped, importVerifiedModule } from '../integrity'
+import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from '../core/bytes'
+import { fetchBytesCapped, importVerifiedModule } from '../core/integrity'
 import {
   ARDUINO_CDN_BASE as CDN_BASE,
   fetchArduinoManifest,
   selectArduinoHeaders,
   type ArduinoManifest as Manifest
-} from '../arduino-assets'
+} from '../arduino/arduino-assets'
 
 export interface ArduinoCompileRequest {
   type: 'compile'

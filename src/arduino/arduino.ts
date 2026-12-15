@@ -28,14 +28,14 @@ import {
   serialMonitorHtml,
   serialPlotterHtml
 } from './arduino-serial-ui'
-import type { ExternalContext } from './shell'
-import { writeBytes, zenfsPromises } from './vfs'
-import arduinoWorkerUrl from './workers/arduino.worker?worker&url'
-import { createModuleWorker } from './worker-blob'
+import type { ExternalContext } from '../shell/shell'
+import { writeBytes, zenfsPromises } from '../core/vfs'
+import arduinoWorkerUrl from '../workers/arduino.worker?worker&url'
+import { createModuleWorker } from '../core/worker-blob'
 import type {
   ArduinoCompileRequest,
   ArduinoCompileResponse
-} from './workers/arduino.worker'
+} from '../workers/arduino.worker'
 
 const FLASH_LIMIT = 32256 // 32KB - optiboot
 const SRAM_LIMIT = 2048

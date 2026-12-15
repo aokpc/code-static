@@ -547,27 +547,30 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 
 ## 構成
 
-- `src/setup.ts` … workbenchのサービス構成・Worker・初期レイアウト
-- `src/vfs.ts` … ZenFS初期化・マウント、VSCode向けFSプロバイダ、
+`src/` は機能別に階層化している（core / shell / arduino / collab / git /
+preview / deb / node / lsp / workers。入口の `src/main.ts` のみ直下）。
+
+- `src/core/setup.ts` … workbenchのサービス構成・Worker・初期レイアウト
+- `src/core/vfs.ts` … ZenFS初期化・マウント、VSCode向けFSプロバイダ、
   シェル用FSアダプタ、外部変更ポーリング
-- `src/folder.ts` … フォルダを開く / 前回のフォルダを再度開く（ハンドル永続化）
-- `src/workspace.ts` … 初期化入口。初期ファイル群は `src/sample-workspace/` 配下の実ファイルとして定義し、`import.meta.glob`（?raw）で取り込む
-- `src/shell.ts` … UI非依存の最小シェル本体
-- `src/tools.ts` … clang / wasm実行 / ELF実行 / python のメインスレッド側（Worker管理・FS同期）
+- `src/core/folder.ts` … フォルダを開く / 前回のフォルダを再度開く（ハンドル永続化）
+- `src/core/workspace.ts` … 初期化入口。初期ファイル群は `src/sample-workspace/` 配下の実ファイルとして定義し、`import.meta.glob`（?raw）で取り込む
+- `src/shell/shell.ts` … UI非依存の最小シェル本体
+- `src/shell/tools.ts` … clang / wasm実行 / ELF実行 / python のメインスレッド側（Worker管理・FS同期）
 - `src/workers/` … clang.worker / wasm.worker / elf.worker / python.worker /
   arduino.worker（post.ts はpostMessage共通処理、fs-sync.ts は書き込み時同期）
-- `src/stdin-channel.ts` … SABブロッキングstdinチャネル
-- `src/tool-protocol.ts` … メイン⇄Workerの共通プロトコル
-- `src/terminal.ts` … 疑似ターミナルと既定ターミナル用バックエンド
+- `src/shell/stdin-channel.ts` … SABブロッキングstdinチャネル
+- `src/shell/tool-protocol.ts` … メイン⇄Workerの共通プロトコル
+- `src/shell/terminal.ts` … 疑似ターミナルと既定ターミナル用バックエンド
 - `src/main.ts` … 表示言語を決めて本体を読み込むブートストラップ
-- `src/app.ts` … workbench初期化と内蔵拡張の有効化
-- `src/builtin-extensions.ts` … 内蔵拡張の定義（manifest・activate・後始末）と
+- `src/core/app.ts` … workbench初期化と内蔵拡張の有効化
+- `src/core/builtin-extensions.ts` … 内蔵拡張の定義（manifest・activate・後始末）と
   登録/有効化マネージャ。拡張間連携はシェルの外部コマンドレジストリ
-  （`src/shell.ts` の registerExternalCommand）が中心
-- `src/vsix.ts` … .vsix手動インストール（zip展開・Web拡張検証・
+  （`src/shell/shell.ts` の registerExternalCommand）が中心
+- `src/core/vsix.ts` … .vsix手動インストール（zip展開・Web拡張検証・
   IndexedDB保存・SW経由ファイル配信で登録）
-- `src/git.ts` … シェルgitコマンド本体（isomorphic-git遅延ロード、diff生成、認証）
-- `src/scm.ts` … SCMビュー統合（SourceControl、diff内容プロバイダ、ブランチ切替）
+- `src/git/git.ts` … シェルgitコマンド本体（isomorphic-git遅延ロード、diff生成、認証）
+- `src/git/scm.ts` … SCMビュー統合（SourceControl、diff内容プロバイダ、ブランチ切替）
 - `src/lsp/` … LSPクライアント（client.ts）、VSCode API橋渡し（bridge.ts）、
   clangd / Pyright起動（clangd.ts / pyright.ts）、遅延起動・ステータスバー（index.ts）
 - `public/lsp/clangd.worker.js` … clangd.wasm実行用classic Worker
@@ -576,32 +579,33 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   ビルド時にviteプラグインがバージョン・プリキャッシュ一覧・
   ツールチェーンURL・MIME表を注入。プリキャッシュ失敗時はinstallを
   失敗させ旧世代を保持し、直前世代のassetsは旧タブの遅延チャンク用に残す）
-- `src/preview-server.ts` … プレビュー配信の実体（セッション管理、
+- `src/preview/preview-server.ts` … プレビュー配信の実体（セッション管理、
   同一オリジン版のSW連携、別オリジンホストへの差分同期、ファイル変更検知）
-- `src/preview-ui.ts` … プレビュー配信のUI（Webviewタブ、再読み込みボタン、
+- `src/preview/preview-ui.ts` … プレビュー配信のUI（Webviewタブ、再読み込みボタン、
   配信中通知、ステータスバー、フォルダ選択）
-- `src/collab.ts` … 共同編集（Yjs + y-webrtc。ファイル同期・チャット・
+- `src/collab/collab.ts` … 共同編集（Yjs + y-webrtc。ファイル同期・チャット・
   共有ターミナル・カーソル表示）
-- `src/arduino.ts` / `src/arduino-assets.ts` / `src/arduino-libs.ts` /
-  `src/arduino-examples.ts` / `src/arduino-serial-ui.ts` … Arduino
+- `src/arduino/arduino.ts` / `src/arduino/arduino-assets.ts` / `src/arduino/arduino-libs.ts` /
+  `src/arduino/arduino-examples.ts` / `src/arduino/arduino-serial-ui.ts` … Arduino
   （ATmega328P）コンパイル・書き込み・ライブラリ管理・example・
   シリアルモニタ/プロッタ
-- `src/deb.ts` … .deb手動インストール（dpkg / aptコマンド、rootfs管理）
-- `src/builtin-files.ts` … builtinファイル供給（/sysroot・
+- `src/deb/deb.ts` … .deb手動インストール（dpkg / aptコマンド、rootfs管理）
+- `src/node/npm.ts` … npmコマンド（ホスト側実装）。`src/node/node-polyfills.d.ts` はpolyfill型宣言
+- `src/core/builtin-files.ts` … builtinファイル供給（/sysroot・
   /typeshed-fallback・/arduino・/libraries の読み取り専用FS）
-- `src/upload.ts` … ファイル/フォルダのアップロード取り込み
-- `src/extensions-view.ts` … 拡張機能ビューの内蔵拡張一覧・有効化UI
-- `src/debug.ts` … デバッグ情報表示・拡張記録のバックアップ/復旧
-- `src/lightweight.ts` … 軽量設定プリセット
-- `src/cache.ts` … キャッシュ全削除コマンド
-- `src/git-auth-host.ts` … gitトークンの送信先ホスト紐付け
-- `src/integrity.ts` … CDN取得物のSHA-256照合・上限付き読み取り
-- 共通基盤: `src/toolchain.ts`（CDNツールチェーンURLの単一定義。
-  SWへはビルド時注入）、`src/mime.ts`（MIME表の単一定義）、
-  `src/bytes.ts`（base64変換）、`src/walk.ts`（ZenFS走査）、
-  `src/limits.ts`（同期上限・除外ディレクトリ）、
-  `src/validate.ts`（外部由来JSONの境界検証）、
-  `src/lru-cache.ts`（バイト数上限LRU）
+- `src/core/upload.ts` … ファイル/フォルダのアップロード取り込み
+- `src/core/extensions-view.ts` … 拡張機能ビューの内蔵拡張一覧・有効化UI
+- `src/core/debug.ts` … デバッグ情報表示・拡張記録のバックアップ/復旧
+- `src/core/lightweight.ts` … 軽量設定プリセット
+- `src/core/cache.ts` … キャッシュ全削除コマンド
+- `src/git/git-auth-host.ts` … gitトークンの送信先ホスト紐付け
+- `src/core/integrity.ts` … CDN取得物のSHA-256照合・上限付き読み取り
+- 共通基盤: `src/core/toolchain.ts`（CDNツールチェーンURLの単一定義。
+  SWへはビルド時注入）、`src/core/mime.ts`（MIME表の単一定義）、
+  `src/core/bytes.ts`（base64変換）、`src/core/walk.ts`（ZenFS走査）、
+  `src/core/limits.ts`（同期上限・除外ディレクトリ）、
+  `src/core/validate.ts`（外部由来JSONの境界検証）、
+  `src/core/lru-cache.ts`（バイト数上限LRU）
 - `preview-host/` … 別オリジンプレビューホスト（SW + コントローラページ +
   前段Cloudflare Worker。Gitサブモジュール aokpc/code-static-prev-host。
   そのリポジトリがそのままPages配信され、CNAME=swprev.staticode.f5.si 同梱。
@@ -637,7 +641,7 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   （package.jsonにenginesは未記載。Node 20.19+ / 22.12+ が目安）。
   依存はpackage.jsonでバージョン固定（@codingame系は完全固定、
   その他はキャレット範囲）。更新時はSWツールチェーン
-  （src/toolchain.ts）のバージョンとSHA-256照合値を合わせて確認する。
+  （src/core/toolchain.ts）のバージョンとSHA-256照合値を合わせて確認する。
 
 ## 既知の制約
 

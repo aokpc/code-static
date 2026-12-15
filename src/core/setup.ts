@@ -61,7 +61,7 @@ import '@codingame/monaco-vscode-theme-defaults-default-extension'
 import '@codingame/monaco-vscode-theme-seti-default-extension'
 
 import { registerBuiltinExtensions } from './builtin-extensions'
-import { ShellTerminalBackend } from './terminal'
+import { ShellTerminalBackend } from '../shell/terminal'
 import { loadInstalledVsixExtensions } from './vsix'
 import {
   HOME_DIR,

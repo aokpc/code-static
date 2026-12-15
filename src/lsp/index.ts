@@ -2,7 +2,7 @@
 // ステータスバー表示、再起動コマンド、設定による無効化。
 // clangd / Pyright はそれぞれ独立した内蔵拡張から registerLspServer で登録する。
 import * as vscode from 'vscode'
-import { onVfsChange } from '../vfs'
+import { onVfsChange } from '../core/vfs'
 import {
   LspSession,
   SEMANTIC_TOKEN_MODIFIERS,

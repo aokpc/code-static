@@ -11,10 +11,10 @@
 // 消えていたら再登録する。VSIX経由はvsix.ts側に同等の仕組みがある。
 import { isRecord } from './validate'
 import * as vscode from 'vscode'
-import { getClangdDiagnostics, getLspStates } from './lsp'
-import { sharedMemoryProbe } from './stdin-channel'
-import { getPreviewServerApi } from './preview-server'
-import { getToolWorkerStates } from './tools'
+import { getClangdDiagnostics, getLspStates } from '../lsp'
+import { sharedMemoryProbe } from '../shell/stdin-channel'
+import { getPreviewServerApi } from '../preview/preview-server'
+import { getToolWorkerStates } from '../shell/tools'
 
 const CHANNEL_NAME = 'Browser IDE Debug'
 const MAX_LOG_LINES = 500
@@ -606,7 +606,7 @@ async function collectDebugInfo(
 
   // Gitトークン（有無のみ。値は出さない）
   try {
-    const { gitTokenConfigured } = await import('./git')
+    const { gitTokenConfigured } = await import('../git/git')
     push(
       `Git HTTPSトークン: ${(await gitTokenConfigured()) ? '設定済み' : '未設定'}`
     )
@@ -665,7 +665,7 @@ async function collectDebugInfo(
     }`
   )
   try {
-    const collab = await import('./collab')
+    const collab = await import('../collab/collab')
     push(`共同編集: ${collab.collabActive() ? '実行中' : '停止中'}`)
   } catch {
     push('共同編集: (未ロード)')

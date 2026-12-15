@@ -1,9 +1,9 @@
 // LSPサーバ1つ分のセッション管理と、LSP⇄VSCode APIの変換。
 // 診断・補完・hover・定義ジャンプ・シグネチャヘルプを橋渡しする。
 import * as vscode from 'vscode'
-import { isBuiltinPath } from '../builtin-files'
-import { REAL_WORKSPACE_DIR, WORKSPACE_DIR } from '../vfs'
-import { SITE_PACKAGES_DIR } from '../tool-protocol'
+import { isBuiltinPath } from '../core/builtin-files'
+import { REAL_WORKSPACE_DIR, WORKSPACE_DIR } from '../core/vfs'
+import { SITE_PACKAGES_DIR } from '../shell/tool-protocol'
 import { LspClient, type LspTransport } from './client'
 import { readWorkspaceFile } from './files'
 

@@ -10,18 +10,18 @@
 // （/home/user/.local/rootfs）へ重ねてインストールする。ELF実行時に
 // rootfsがゲストFSへマウントされ、/usr/bin等がPATHから実行できる
 // （tools.ts / elf.worker.ts参照）。maintainer scriptは実行しない。
-import { isRecord, parseJsonRecord } from './validate'
+import { isRecord, parseJsonRecord } from '../core/validate'
 import {
   decompressCapped,
   fetchBytesCapped,
   importVerifiedModule,
   readStreamCapped,
   sha256Hex
-} from './integrity'
-import type { ExternalContext } from './shell'
-import { ROOTFS_DIR } from './tool-protocol'
-import { deletePath, writeBytes, zenfsPromises } from './vfs'
-import { FZSTD_URL, XZ_DECOMPRESS_URL } from './toolchain'
+} from '../core/integrity'
+import type { ExternalContext } from '../shell/shell'
+import { ROOTFS_DIR } from '../shell/tool-protocol'
+import { deletePath, writeBytes, zenfsPromises } from '../core/vfs'
+import { FZSTD_URL, XZ_DECOMPRESS_URL } from '../core/toolchain'
 
 const REGISTRY_PATH = `${ROOTFS_DIR}/.browser-ide/packages.json`
 const MAX_DEB_BYTES = 256 * 1024 * 1024

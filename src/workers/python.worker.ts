@@ -7,16 +7,16 @@ import {
   StdinInterrupted,
   StdinReader,
   type StdinSource
-} from '../stdin-channel'
+} from '../shell/stdin-channel'
 import {
   SITE_PACKAGES_DIR,
   type FileTree,
   type ToolRequest,
   type ToolResponse
-} from '../tool-protocol'
-import { importVerifiedModule } from '../integrity'
+} from '../shell/tool-protocol'
+import { importVerifiedModule } from '../core/integrity'
 import { WriteSyncReporter } from './fs-sync'
-import { PYODIDE_CDN_BASE as PYODIDE_CDN } from '../toolchain'
+import { PYODIDE_CDN_BASE as PYODIDE_CDN } from '../core/toolchain'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Pyodide = any

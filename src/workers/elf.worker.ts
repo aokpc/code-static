@@ -12,16 +12,16 @@
 // 代替画面シーケンス検出によるホスト側raw入力切替（tools.ts/terminal.ts）と、
 // ここでのバイト単位入力送出で成立させる。
 import { postToMain, serialMessageHandler } from './post'
-import { base64ToBytes } from '../bytes'
-import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
+import { base64ToBytes } from '../core/bytes'
+import { BufferedStdin, StdinReader, type StdinSource } from '../shell/stdin-channel'
 import {
   fetchBytesCapped,
   importVerifiedModule,
   verifyRemoteSha256
-} from '../integrity'
-import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
+} from '../core/integrity'
+import type { FileTree, ToolRequest, ToolResponse } from '../shell/tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
-import { ELF_BUNDLE_URL as ELF_CDN, ELF_DIST_BASE } from '../toolchain'
+import { ELF_BUNDLE_URL as ELF_CDN, ELF_DIST_BASE } from '../core/toolchain'
 
 const post = postToMain<ToolResponse>
 

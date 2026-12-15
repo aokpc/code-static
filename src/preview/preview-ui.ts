@@ -13,7 +13,7 @@ import {
   type PreviewServerApi,
   type PreviewSessionInfo
 } from './preview-server'
-import { mountedFolders, zenfsPromises } from './vfs'
+import { mountedFolders, zenfsPromises } from '../core/vfs'
 
 const pfs = zenfsPromises
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules'])

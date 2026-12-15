@@ -33,16 +33,16 @@ import {
   deleteGitTokenCommand,
   runGitCommand,
   setGitTokenCommand
-} from './git'
-import { clangdDefinition, pyrightDefinition, registerLspServer } from './lsp'
-import { registerPreviewServer } from './preview-server'
-import { registerPreviewUi } from './preview-ui'
-import { registerGitScm } from './scm'
+} from '../git/git'
+import { clangdDefinition, pyrightDefinition, registerLspServer } from '../lsp'
+import { registerPreviewServer } from '../preview/preview-server'
+import { registerPreviewUi } from '../preview/preview-ui'
+import { registerGitScm } from '../git/scm'
 import {
   registerExternalCommand,
   setRootfsCommandFinder,
   setRootfsCommandLister
-} from './shell'
+} from '../shell/shell'
 import { uploadFolderCommand } from './upload'
 import {
   ShellPseudoterminal,
@@ -50,7 +50,7 @@ import {
   isShellEnabled,
   registerTerminalClipboardCommands,
   setShellEnabled
-} from './terminal'
+} from '../shell/terminal'
 import {
   debugLog,
   logExtensionStateOnStartup,
@@ -64,8 +64,8 @@ import {
   ARDUINO_EXAMPLES,
   copyExampleToWorkspace,
   userLibraryExamples
-} from './arduino-examples'
-import { parsePlotLine } from './arduino-serial-ui'
+} from '../arduino/arduino-examples'
+import { parsePlotLine } from '../arduino/arduino-serial-ui'
 import {
   EMPTY_SKETCH,
   arduinoCommandHandler,
@@ -81,13 +81,13 @@ import {
   preprocessSketch,
   stk500Upload,
   stopSerialMonitor
-} from './arduino'
+} from '../arduino/arduino'
 import { clearCacheAndReloadCommand } from './cache'
 import {
   applyLightweightPresetCommand,
   restoreLightweightPresetCommand
 } from './lightweight'
-import { findRootfsCommand, listRootfsCommands, setAptMirrorUrl } from './deb'
+import { findRootfsCommand, listRootfsCommands, setAptMirrorUrl } from '../deb/deb'
 import {
   aptCommandHandler,
   clangCommandHandler,
@@ -108,7 +108,7 @@ import {
   terminateNodeWorker,
   terminatePythonWorker,
   wasmCommandHandler
-} from './tools'
+} from '../shell/tools'
 import {
   installVsixBytes,
   installVsixCommand,
@@ -1063,7 +1063,7 @@ const collabExtension: BuiltinExtension = {
   }),
   activate: (api) => {
     // yjs / y-webrtcは開始時に遅延ロードする
-    const load = () => import('./collab')
+    const load = () => import('../collab/collab')
     void load().then((collab) => collab.checkInviteHash())
     // アクティビティバーの共同編集ビュー（無効化時はdisposeで消える）
     const viewDisposables: vscode.Disposable[] = []

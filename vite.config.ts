@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
-import { MIME_TABLE } from './src/mime'
-import { TOOLCHAIN_CACHE_PREFIXES } from './src/toolchain'
+import { MIME_TABLE } from './src/core/mime'
+import { TOOLCHAIN_CACHE_PREFIXES } from './src/core/toolchain'
 
 const pkg = JSON.parse(
   fs.readFileSync(new URL('./package.json', import.meta.url).pathname).toString()
@@ -44,7 +44,7 @@ function injectServiceWorkerPlaceholders(
 
 /**
  * preview-host/mime.js（サブモジュール単体配信のため複製を持つ）と
- * src/mime.ts の単一定義が一致するか検査する。サブモジュール未取得
+ * src/core/mime.ts の単一定義が一致するか検査する。サブモジュール未取得
  * （Pagesワークフロー等）の場合は検査を省略する。
  */
 function checkPreviewHostMime(): void {
@@ -72,7 +72,7 @@ function checkPreviewHostMime(): void {
   }
   if (diffs.length > 0) {
     throw new Error(
-      `preview-host/mime.js が src/mime.ts と一致しません:\n${diffs.join('\n')}`
+      `preview-host/mime.js が src/core/mime.ts と一致しません:\n${diffs.join('\n')}`
     )
   }
 }

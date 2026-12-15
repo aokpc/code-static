@@ -11,7 +11,7 @@
 //   一覧はjsDelivrのdata APIで1回だけ取得する
 // どちらもワークスペースには書かず、メモリキャッシュのみ。
 
-import { ARDUINO_CDN_BASE, fetchArduinoManifest } from './arduino-assets'
+import { ARDUINO_CDN_BASE, fetchArduinoManifest } from '../arduino/arduino-assets'
 import { ByteLruCache } from './lru-cache'
 import { fetchWithTimeout } from './net'
 

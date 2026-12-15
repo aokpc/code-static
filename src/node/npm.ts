@@ -16,10 +16,10 @@
 //   または名前だけでもシェルから実行可能。tools.ts参照）
 import { FileChangeType } from '@codingame/monaco-vscode-files-service-override'
 import semver from 'semver'
-import { parseTar } from './deb'
-import { decompressCapped, fetchBytesCapped } from './integrity'
-import type { ExternalContext } from './shell'
-import { deletePath, notifyChange, writeBytes, zenfsPromises } from './vfs'
+import { parseTar } from '../deb/deb'
+import { decompressCapped, fetchBytesCapped } from '../core/integrity'
+import type { ExternalContext } from '../shell/shell'
+import { deletePath, notifyChange, writeBytes, zenfsPromises } from '../core/vfs'
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org'
 const MAX_PACKAGES = 1000

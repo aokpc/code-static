@@ -41,7 +41,7 @@ import {
   statBuiltin
 } from './builtin-files'
 import { EXCLUDE_DIRS_KEEP_PYCACHE } from './limits'
-import type { ShellFileSystem } from './shell'
+import type { ShellFileSystem } from '../shell/shell'
 
 export const WORKSPACE_DIR = '/workspace'
 export const WORKSPACE_FILE = vscode.Uri.file('/workspace.code-workspace')

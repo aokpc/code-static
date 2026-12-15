@@ -1,10 +1,10 @@
 // clang / clang++（YoWASP）をCDNから遅延ロードして実行するWorker。
 // distに約100MBを同梱しないため、jsDelivrから動的importする（初回約23MB、以後キャッシュ）。
 import { postToMain, serialMessageHandler } from './post'
-import { importVerifiedModule } from '../integrity'
-import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
+import { importVerifiedModule } from '../core/integrity'
+import type { FileTree, ToolRequest, ToolResponse } from '../shell/tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
-import { CLANG_BUNDLE_URL as CLANG_CDN } from '../toolchain'
+import { CLANG_BUNDLE_URL as CLANG_CDN } from '../core/toolchain'
 
 type Tree = { [name: string]: Tree | Uint8Array }
 type Command = (

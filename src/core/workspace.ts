@@ -14,13 +14,13 @@ export {
 // ビルド時に文字列として取り込む。ドットファイルも漏れないよう
 // 明示パターンを併記する（現行サンプルにドットファイルはない）
 const sampleModules = import.meta.glob<string>(
-  ['./sample-workspace/**/*', './sample-workspace/**/.*'],
+  ['../sample-workspace/**/*', '../sample-workspace/**/.*'],
   { query: '?raw', import: 'default', eager: true }
 )
 
 const SAMPLE_FILES: Record<string, string> = Object.fromEntries(
   Object.entries(sampleModules)
-    .map(([path, content]) => [path.replace('./sample-workspace/', ''), content])
+    .map(([path, content]) => [path.replace('../sample-workspace/', ''), content])
     .sort(([a], [b]) => a.localeCompare(b))
 )
 

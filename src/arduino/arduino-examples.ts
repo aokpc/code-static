@@ -11,14 +11,14 @@ import {
   ARDUINO_LIBRARIES_DIR,
   installedLibraries
 } from './arduino-libs'
-import { writeBytes, zenfsPromises } from './vfs'
-import { fetchWithTimeout } from './net'
+import { writeBytes, zenfsPromises } from '../core/vfs'
+import { fetchWithTimeout } from '../core/net'
 import {
   ARDUINO_CORE_LIBRARIES_BASE,
   ARDUINO_EXAMPLES_BASE,
   ARDUINO_LIQUIDCRYSTAL_EXAMPLES_BASE,
   ARDUINO_SERVO_EXAMPLES_BASE
-} from './toolchain'
+} from '../core/toolchain'
 
 export interface ArduinoExample {
   /** 表示名（スケッチ名） */

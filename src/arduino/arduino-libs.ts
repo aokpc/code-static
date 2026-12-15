@@ -5,12 +5,12 @@
 // 遅延取得し、Cache Storageに24時間キャッシュする。インストール先は
 // ZenFS永続領域 /home/user/.local/arduino/libraries/<名前>。
 // 依存ライブラリ（dependencies）も解決して入れる。
-import { isRecord, parseJsonRecord } from './validate'
-import { decompressCapped, fetchBytesCapped, sha256Hex } from './integrity'
-import { extractZip } from './vsix'
-import { fetchWithTimeout } from './net'
+import { isRecord, parseJsonRecord } from '../core/validate'
+import { decompressCapped, fetchBytesCapped, sha256Hex } from '../core/integrity'
+import { extractZip } from '../core/vsix'
+import { fetchWithTimeout } from '../core/net'
 import { FileChangeType } from '@codingame/monaco-vscode-files-service-override'
-import { deletePath, notifyChange, writeBytes, zenfsPromises } from './vfs'
+import { deletePath, notifyChange, writeBytes, zenfsPromises } from '../core/vfs'
 
 export const ARDUINO_LIBRARIES_DIR = '/home/user/.local/arduino/libraries'
 const REGISTRY_PATH = '/home/user/.local/arduino/libraries.json'

@@ -252,7 +252,7 @@ workbench内蔵APIとの二重登録やバージョン整合のリスクを避�
   **決定（2026-12-13）: 公共プロキシ（cors.isomorphic-git.org）を使う。**
   認証PATは入力ボックスで受け取りセッション内メモリのみ（永続保存しない）。
   公共プロキシ経由になる点は入力ボックスにも明記。
-- SCMビュー統合（src/scm.ts）: ステージ済み/変更/未追跡グループ、
+- SCMビュー統合（src/git/scm.ts）: ステージ済み/変更/未追跡グループ、
   A/M/D/Uバッジ、コミットボックス、diff表示（HEAD版はgitオブジェクト、
   index版はSTAGEのoidからreadBlob）、ステージ/アンステージ、
   ステータスバーのブランチ表示・切替。onVfsChangeでデバウンス更新。
@@ -388,10 +388,10 @@ Cache-Control: no-store、COEP（同一オリジン版はrequire-corp、
 ### プレビューの拡張分割と変更検知【2026-12-14】
 
 配信実体とUIを2つの内蔵拡張に分割した:
-- browser-ide.preview-server（src/preview-server.ts）: セッション管理、
+- browser-ide.preview-server（src/preview/preview-server.ts）: セッション管理、
   ファイル供給（同一オリジンSW問い合わせ応答・別オリジンホスト同期）、
   停止コマンド、hostUrl設定、ファイル変更検知
-- browser-ide.preview-ui（src/preview-ui.ts）: Webviewタブ（再読み込み /
+- browser-ide.preview-ui（src/preview/preview-ui.ts）: Webviewタブ（再読み込み /
   新規タブボタン、フォルダとURL表示。停止ボタンは置かない）、
   フォルダ選択、配信中通知、ステータスバー
 両者はPreviewServerApi（start/stop/list/prepareExternal/
@@ -436,8 +436,8 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   インストールは初回発行者ごとの信頼ダイアログ承認待ちで止まることが判明。
   さらにモバイル幅では標準ダイアログのmin-width:480pxが画面からはみ出し、
   「発行元を信頼してインストールする」ボタンが右端で切れていた
-  （412px幅で実測）。src/style.cssのメディアクエリで狭幅時は画面内に
-  収めるよう修正。あわせてsrc/debug.tsを追加: 拡張管理イベントと起動時の
+  （412px幅で実測）。src/core/style.cssのメディアクエリで狭幅時は画面内に
+  収めるよう修正。あわせてsrc/core/debug.tsを追加: 拡張管理イベントと起動時の
   記録状態を出力パネル「Browser IDE Debug」へログし（設定
   browser-ide.debug.enabled、既定true）、「Browser IDE: デバッグ情報を表示」
   コマンドでSW/crossOriginIsolated/ストレージ/拡張記録/Worker・LSP・
@@ -462,11 +462,11 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   （Android等のIndexedDB eviction対策）を追加。
   内蔵含む一覧は、拡張機能コンテナがrejectAddedViews:trueでビュー追加不可
   のため、アクティビティバーに自前アイコン「拡張機能一覧」を置き
-  （src/extensions-view.ts）、ユーザー拡張と内蔵拡張を並べる。
+  （src/core/extensions-view.ts）、ユーザー拡張と内蔵拡張を並べる。
   項目クリックはshowExtensionsWithIdsで標準詳細（有効/無効切り替え）へ。
   検証はモバイル幅ヘッドレスChrome（実Open VSX応答中継）で17/17 PASS。
 - .vsix手動インストール: 標準の「Install from VSIX」はWeb専用構成では
-  出ない（ローカル/リモートサーバ前提）ため自前実装（src/vsix.ts）。
+  出ない（ローカル/リモートサーバ前提）ため自前実装（src/core/vsix.ts）。
   zipをDecompressionStreamで展開し、browserエントリあり（または宣言のみ）
   のWeb拡張だけ許可、Node用mainのみは理由を表示して拒否。
   ファイル群はIndexedDB（browser-ide-extensions）に保存する。ファイル配信は
@@ -557,7 +557,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 
 ## builtinファイル供給・Python import解決【2026-12-14】
 
-- builtinファイル供給（src/builtin-files.ts）: clangdの定義ジャンプ先
+- builtinファイル供給（src/core/builtin-files.ts）: clangdの定義ジャンプ先
   /sysroot/include/... とbasedpyrightの /typeshed-fallback/... は
   Worker内FSにしか無くエディタで開けなかった。VSCode FSプロバイダ
   （vfs.ts）で両パスを読み取り専用（FilePermission.Readonly、
@@ -588,7 +588,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   出す。これはワークスペース内の大きな.pyiでも再現する既存の上流
   （monaco-vscode-api/textmate）側の問題で、表示とセマンティック
   ハイライト自体は機能する。
-- フォルダのアップロード（src/upload.ts）: エクスプローラ右クリック
+- フォルダのアップロード（src/core/upload.ts）: エクスプローラ右クリック
   「フォルダをアップロード」から <input type="file" webkitdirectory> で
   選択したフォルダを、右クリックしたフォルダ配下へ選択フォルダ名の
   サブフォルダとしてコピーする。File System Access非対応ブラウザでも
@@ -715,7 +715,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 
 - アクティビティバー: 内蔵拡張 `browser-ide.arduino` のmanifestに
   viewsContainers（iconはcodicon `$(circuit-board)`）とviewsを宣言し、
-  TreeDataProvider（src/arduino.ts registerArduinoView）でボード選択・
+  TreeDataProvider（src/arduino/arduino.ts registerArduinoView）でボード選択・
   ポート状態（WebSerial対応可否、許可済みポート数、モニタ接続中）・
   新規スケッチ/コンパイル/書き込み/シリアルモニタへの導線を表示する。
   ボード選択は設定 `browser-ide.arduino.board` へ保存し、設定変更・
@@ -752,7 +752,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   あるときだけ遅延取得してclangd FSへ投入する（配置はコンパイル時と
   同じ /arduino/...、/libraries/...、/sysroot/avr|gcc/...）。
   定義ジャンプ先はbuiltinファイル供給（builtin-files.ts）で同じパスから
-  読み取り専用に開ける。資産選択ロジックはsrc/arduino-assets.tsに共有化。
+  読み取り専用に開ける。資産選択ロジックはsrc/arduino/arduino-assets.tsに共有化。
 - フラグ: compile_commands.jsonをファイルごとに生成し、Arduino向けには
   --target=avr -mmcu=atmega328p とコンパイル時と同一の定義
   （F_CPU=16000000L、ARDUINO=10819、ARDUINO_AVR_UNO、ARDUINO_ARCH_AVR、
@@ -809,7 +809,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 - 公式索引 https://downloads.arduino.cc/libraries/library_index.json.gz
   （ACAO: *、約5.5MB、57,331エントリ=全バージョン）を遅延取得し、
   Cache Storage（browser-ide-arduino-index）に24時間キャッシュ。
-  名前ごとに最新版へ畳んで検索する（src/arduino-libs.ts）。
+  名前ごとに最新版へ畳んで検索する（src/arduino/arduino-libs.ts）。
 - UI: Arduinoビュー「ライブラリマネージャ」＋コマンド
   browser-ide.arduino.libraryManager（検索→インストール、一覧→削除、
   .zipインポート）、シェル arduino lib search/install/list/remove。
@@ -951,7 +951,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 - 新規スケッチ: setup()/loop()のみの空スケッチに変更（コマンドID
   browser-ide.arduino.newSketchは維持、シェル `arduino new` も同じ。
   既定名はsketch）。Blinkはexample側へ移した。
-- 新規example（browser-ide.arduino.newExample、src/arduino-examples.ts）:
+- 新規example（browser-ide.arduino.newExample、src/arduino/arduino-examples.ts）:
   公式exampleはarduino/arduino-examples@1.10.2（LGPL-2.1+）から、
   同梱ライブラリexampleはArduinoCore-avr@1.8.6のWire/SPI
   （LGPL-2.1+）とarduino-librariesのServo@1.2.2 /
@@ -971,7 +971,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   全リスナへ流す。書き込み前に切断する（Arduino IDEと同じ）。
   シェル版は残し、共有セッションへ相乗りする形に統一した
   （自分で接続した場合だけ終了時に切断）。
-- シリアルモニタ（Webviewパネル、src/arduino-serial-ui.ts）:
+- シリアルモニタ（Webviewパネル、src/arduino/arduino-serial-ui.ts）:
   出力欄（自動スクロール切替、タイムスタンプ切替、クリア、
   50万文字上限）、入力欄＋送信ボタン（Enter送信、複数回可）、
   行末設定（なし/LF/CR/CRLF、既定LF）、ボーレート選択、
@@ -1052,7 +1052,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 
 ## Node.js実行: 第1段階（npmインストーラ＋ESM）【2026-12-15】
 
-- npm（src/npm.ts、ホスト側実装）: シェル外部コマンド `npm`
+- npm（src/node/npm.ts、ホスト側実装）: シェル外部コマンド `npm`
   （install / uninstall / list、-D / -E / --no-save）。
   registry.npmjs.orgの省略メタデータ
   （application/vnd.npm.install-v1+json）を取得し、semver 7.8.6
@@ -1111,7 +1111,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   Arduino索引経由はSHA-256チェックサム必須＋httpsのみ。
 - VSIX: インストール前に信頼確認ダイアログ。内蔵/ギャラリー由来の
   同ID上書き拒否。URLはhttpsのみ。拡張自動更新は既定無効。
-- CDN取得JS: `src/integrity.ts` でSHA-256照合してから実行する。
+- CDN取得JS: `src/core/integrity.ts` でSHA-256照合してから実行する。
   自己完結モジュール（xz-decompress/fzstd）は照合済みバイト列を
   blob import、それ以外（相対資産参照を持つclang/Pyodide/ELF/
   Arduinoツール）は照合後に元URLをimportする（TOCTOUは残る）。
@@ -1142,7 +1142,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   activate時は直前世代の/assets/だけ残し、旧タブの遅延チャンクを
   旧世代フォールバックで供給する（強制リロード回避）。容量は最大約2世代分。
   世代ハッシュはdist全ファイル内容ベース（同サイズ変更でも切り替わる）。
-- CDNツールチェーンURLはsrc/toolchain.ts、MIME表はsrc/mime.tsに
+- CDNツールチェーンURLはsrc/core/toolchain.ts、MIME表はsrc/core/mime.tsに
   単一定義化し、viteプラグインでSWへ注入する。preview-host/mime.js
   （サブモジュール複製）とはビルド時検査で一致を確認する。
   vite成果物パッチ（Webview SW/index、言語拡張map除去）と
@@ -1161,7 +1161,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 - Arduinoオブジェクトキャッシュのキーにコンパイラ資産バージョン・
   include順序・ローカルファイルを含め、総量32MB上限で古い順に削除。
 - LSP didChangeはサーバ申告が増分同期の場合に差分だけ送る。
-- 外部由来JSONはsrc/validate.tsで入口検証。走査/上限/base64/MIME/
+- 外部由来JSONはsrc/core/validate.tsで入口検証。走査/上限/base64/MIME/
   Worker postMessageは共通モジュールへ集約（段階的）。
 - SW・preview-host・apt-proxy-workerにcheckJs型検査を導入
   （tsconfig.checkjs.json。strictなし、実バグ検出目的）。
@@ -1191,7 +1191,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 - LSP: 起動失敗時のWorker残留をなくし、PyrightのWorkerエラーを
   transport.onErrorで伝える。bridgeは世代・client同一性で
   古い非同期継続が新しいセッションを触らないようにする。
-- fetchはストールタイムアウト（src/net.ts、無応答・チャンク間隔で
+- fetchはストールタイムアウト（src/core/net.ts、無応答・チャンク間隔で
   中断。全体時間では切らない）。git HTTPも同様。git操作は
   リポジトリ単位RWロック（書き込み排他・読み取り共有）。
 - Arduinoレジストリは直列化＋tmp→renameで原子更新し、ライブラリ

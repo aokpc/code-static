@@ -2,10 +2,10 @@
 // ヘッダ）の共有定義。コンパイルWorkerとclangd連携の両方から使う。
 // 資産はjsDelivr CDNから遅延ロードし、SWツールチェーンキャッシュ対象。
 
-export { ARDUINO_CDN_BASE } from './toolchain'
-import { asStringArray, isRecord } from './validate'
-import { ARDUINO_CDN_BASE } from './toolchain'
-import { fetchWithTimeout } from './net'
+export { ARDUINO_CDN_BASE } from '../core/toolchain'
+import { asStringArray, isRecord } from '../core/validate'
+import { ARDUINO_CDN_BASE } from '../core/toolchain'
+import { fetchWithTimeout } from '../core/net'
 
 export interface ArduinoManifest {
   headerFiles: string[]

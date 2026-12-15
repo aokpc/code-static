@@ -38,7 +38,7 @@ try {
   if (locale === 'ja') {
     await import('@codingame/monaco-vscode-language-pack-ja')
   }
-  await import('./app')
+  await import('./core/app')
   booted = true
 } catch (error) {
   showBootError(error)

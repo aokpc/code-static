@@ -12,8 +12,8 @@ import {
   wasi as wasiDefs,
   type Inode
 } from '@bjorn3/browser_wasi_shim'
-import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
-import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
+import { BufferedStdin, StdinReader, type StdinSource } from '../shell/stdin-channel'
+import type { FileTree, ToolRequest, ToolResponse } from '../shell/tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
 
 const post = postToMain<ToolResponse>

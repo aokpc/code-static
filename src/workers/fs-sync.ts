@@ -10,7 +10,7 @@
 // - 間隔内の変更はまとめ、タイマーか次の変更・close・終了で送る
 // - close/fsync相当とリネームはflushNowで即時送信する
 // - 大きいファイル群を送った直後は間隔を伸ばし、コピー負荷を抑える
-import type { FileSyncChange } from '../tool-protocol'
+import type { FileSyncChange } from '../shell/tool-protocol'
 
 type Pending =
   | { kind: 'write'; read: () => Uint8Array | null }

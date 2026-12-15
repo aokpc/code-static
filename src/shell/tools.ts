@@ -1,7 +1,7 @@
 // 外部コマンド（clang / clang++ / ./a.out / python）のメインスレッド側実装。
 // 各ツールは専用Workerで動き、stdinはSABチャネルでターミナルとつながる。
-import { aptCommand, dpkgCommand, findRootfsCommand } from './deb'
-import { npmCommand } from './npm'
+import { aptCommand, dpkgCommand, findRootfsCommand } from '../deb/deb'
+import { npmCommand } from '../node/npm'
 import type { ExternalContext } from './shell'
 import { StdinWriter, stdinChannelSupported } from './stdin-channel'
 import {
@@ -12,14 +12,14 @@ import {
   type ToolRequest,
   type ToolResponse
 } from './tool-protocol'
-import { deletePath, onVfsChange, writeBytes, zenfsPromises } from './vfs'
+import { deletePath, onVfsChange, writeBytes, zenfsPromises } from '../core/vfs'
 
-import clangWorkerUrl from './workers/clang.worker?worker&url'
-import elfWorkerUrl from './workers/elf.worker?worker&url'
-import pythonWorkerUrl from './workers/python.worker?worker&url'
-import nodeWorkerUrl from './workers/node.worker?worker&url'
-import wasmWorkerUrl from './workers/wasm.worker?worker&url'
-import { createModuleWorker } from './worker-blob'
+import clangWorkerUrl from '../workers/clang.worker?worker&url'
+import elfWorkerUrl from '../workers/elf.worker?worker&url'
+import pythonWorkerUrl from '../workers/python.worker?worker&url'
+import nodeWorkerUrl from '../workers/node.worker?worker&url'
+import wasmWorkerUrl from '../workers/wasm.worker?worker&url'
+import { createModuleWorker } from '../core/worker-blob'
 
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 

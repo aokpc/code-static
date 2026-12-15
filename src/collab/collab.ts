@@ -9,9 +9,9 @@
 //
 // 注意: ルーム名を知る者は誰でも読み書きできる。秘密情報を含む
 // フォルダを共有しないこと。
-import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from './bytes'
-import { EXCLUDE_DIRS, SYNC_MAX_FILES } from './limits'
-import { walkZenfs } from './walk'
+import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from '../core/bytes'
+import { EXCLUDE_DIRS, SYNC_MAX_FILES } from '../core/limits'
+import { walkZenfs } from '../core/walk'
 import * as vscode from 'vscode'
 import type {
   Array as YArray,
@@ -19,12 +19,12 @@ import type {
   Map as YMap,
   Text as YText
 } from 'yjs'
-import { deletePath, onVfsChange, writeBytes, zenfsPromises } from './vfs'
+import { deletePath, onVfsChange, writeBytes, zenfsPromises } from '../core/vfs'
 import {
   hasLiveShellSession,
   injectTerminalInput,
   setTerminalOutputTap
-} from './terminal'
+} from '../shell/terminal'
 
 const SHARE_ROOT = '/workspace'
 const MAX_TEXT_BYTES = 512 * 1024

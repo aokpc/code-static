@@ -25,8 +25,8 @@ const Buffer = bufferPackage.Buffer
 import EventEmitter from 'events'
 import { memfs, type Volume } from 'memfs'
 import path from 'path-browserify'
-import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
-import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
+import { BufferedStdin, StdinReader, type StdinSource } from '../shell/stdin-channel'
+import type { FileTree, ToolRequest, ToolResponse } from '../shell/tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
 import streamShim from './node-stream-shim'
 

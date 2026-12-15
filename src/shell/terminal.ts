@@ -52,7 +52,7 @@ function stepIndex(text: string, index: number, delta: 1 | -1): number {
   // サロゲートペアの下位なら2つ戻る
   return prev >= 0xdc00 && prev <= 0xdfff && index >= 2 ? index - 2 : index - 1
 }
-import { BASHRC_PATH, BASH_HISTORY_PATH, REAL_WORKSPACE_DIR, shellFileSystem } from './vfs'
+import { BASHRC_PATH, BASH_HISTORY_PATH, REAL_WORKSPACE_DIR, shellFileSystem } from '../core/vfs'
 
 /**
  * シェル内蔵拡張の有効状態。既定ターミナルバックエンドはworkbench初期化前に

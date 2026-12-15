@@ -21,7 +21,7 @@
    __BROWSER_IDE_BUILD_VERSION__ / __BROWSER_IDE_PRECACHE__ /
    __BROWSER_IDE_TOOLCHAIN__ / __BROWSER_IDE_MIME__ は vite.config.ts の
    プラグインがビルド時（dev時は配信時）に差し替える。ツールチェーンURLと
-   MIME表の単一定義は src/toolchain.ts / src/mime.ts。
+   MIME表の単一定義は src/core/toolchain.ts / src/core/mime.ts。
 
    3. プレビュー配信: ./preview/<セッションID>/... を横取りし、IDEページへ
       postMessageで問い合わせてZenFS（/workspace・/mnt）から配信する。
@@ -34,7 +34,7 @@ const PRECACHE_URLS =
   typeof __BROWSER_IDE_PRECACHE__ !== 'undefined' ? __BROWSER_IDE_PRECACHE__ : []
 const APP_CACHE = 'browser-ide-app-' + BUILD_VERSION
 const TOOLCHAIN_CACHE = 'browser-ide-toolchain-v1'
-// src/toolchain.ts の TOOLCHAIN_CACHE_PREFIXES を注入（単一定義）
+// src/core/toolchain.ts の TOOLCHAIN_CACHE_PREFIXES を注入（単一定義）
 const TOOLCHAIN_PREFIXES =
   typeof __BROWSER_IDE_TOOLCHAIN__ !== 'undefined'
     ? __BROWSER_IDE_TOOLCHAIN__
@@ -406,7 +406,7 @@ if (typeof window === 'undefined') {
   const livereloadWaiters = new Map() // id -> Set<resolve>
   let previewRegistryLoaded = false
 
-  // src/mime.ts の MIME_TABLE を注入（単一定義）
+  // src/core/mime.ts の MIME_TABLE を注入（単一定義）
   const PREVIEW_MIME =
     typeof __BROWSER_IDE_MIME__ !== 'undefined' ? __BROWSER_IDE_MIME__ : {}
 
