@@ -259,8 +259,10 @@ input becomes EOF while piped/redirected input still works).
   servo part UIs react to the running sketch), then `circuit.txt`,
   otherwise a default pin13→LED circuit. URL setting:
   `browser-ide.arduino.emulatorUrl` (default
-  `https://circuit.staticode.f5.si/`).
-  Serial output is relayed to the monitor/plotter
+  `https://circuit.staticode.f5.si/`). Run controls and serial
+  display live on the IDE side; the emulator shows only the circuit
+  editor UI via `?ui=circuit`. Serial output is relayed to the
+  monitor/plotter
 
 ### git
 

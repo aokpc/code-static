@@ -267,8 +267,9 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   LCD1602／サーボ等の部品UIが実行に連動）優先、次に `circuit.txt`、
   無ければ既定回路pin13→LED。URLは設定
   `browser-ide.arduino.emulatorUrl`（既定
-  `https://circuit.staticode.f5.si/`）。
-  シリアル出力はモニタ/プロッタへ中継される
+  `https://circuit.staticode.f5.si/`）。実行ボタンとシリアル表示は
+  IDE側が持ち、エミュレーター側は `?ui=circuit` で回路編集UIのみ
+  表示する。シリアル出力はモニタ/プロッタへ中継される
 
 ### git
 

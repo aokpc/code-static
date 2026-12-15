@@ -1909,7 +1909,11 @@ CircuitJS1（GPL-2.0）はエミュレーター側に閉じており、
 （導通近似）。未対応部品は警告付きプレースホルダ。
 - パネル（src/arduino/arduino-emulator-ui.ts）: Webview内に
 エミュレーターiframe＋実行/停止/リセット/再コンパイル投入/
-モニタ/プロッタ導線。Webview文書のオリジンはIDEと同一
+モニタ/プロッタ導線。実行ボタン系とシリアル表示はIDE持ちとし、
+iframe URLへ `?ui=circuit` を付けてエミュレーター側は回路編集UI
+（CircuitJS1＋部品ペイン）のみ表示させる（ツールバー・シリアル欄の
+重複を避ける。設定URLの既存クエリは保持しuiだけ上書き）。
+Webview文書のオリジンはIDEと同一
 （webviewIframeAlternateDomainsがIDEオリジンを指す）ため、
 エミュレーター側allowedParents（https://staticode.f5.si）判定を
 通る。中継スクリプトはオリジンと送信元windowの両方を検証する。

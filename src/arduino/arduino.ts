@@ -433,6 +433,15 @@ function configuredBoard(): BoardKind {
 
 // ---- コンパイル ----
 
+// 出力チャンネルは1つだけ保持して使い回す（コンパイルのたびに
+// 同名チャンネルが増え続けるのを防ぐ）。古い出力は消さず追記する
+// （従来も各チャンネルに残っていたため、履歴として残す意図に合わせる）
+let arduinoOutputChannel: vscode.OutputChannel | null = null
+function arduinoChannel(): vscode.OutputChannel {
+  arduinoOutputChannel ??= vscode.window.createOutputChannel('Arduino')
+  return arduinoOutputChannel
+}
+
 export interface CompileResult {
   hex: string
   flashBytes: number
@@ -1150,8 +1159,12 @@ function emulatorUrlSetting(): { url: string; origin: string } {
   if (parsed.username || parsed.password) {
     throw new Error(t('arduino.emulator.urlCredentials'))
   }
-  const url = parsed.href.endsWith('/') ? parsed.href : `${parsed.href}/`
-  return { url, origin: parsed.origin }
+  if (!parsed.pathname.endsWith('/')) parsed.pathname += '/'
+  // 実行ボタン・シリアル表示はIDE側が持つため、エミュレーター側は
+  // 回路編集UIのみ表示（?ui=circuit）で埋め込む。設定URLに既存の
+  // クエリがあっても壊さず、uiだけ上書きする
+  parsed.searchParams.set('ui', 'circuit')
+  return { url: parsed.href, origin: parsed.origin }
 }
 
 function postEmulatorCommand(
@@ -1381,7 +1394,7 @@ export async function arduinoEmulateCommand(
 ): Promise<void> {
   const path = sketchPath ?? (await pickSketchPath())
   if (!path) return
-  const channel = vscode.window.createOutputChannel('Arduino')
+  const channel = arduinoChannel()
   const writeLog = log ?? ((m: string) => channel.appendLine(m))
   if (log == null) channel.show(true)
   try {
@@ -1522,7 +1535,7 @@ async function saveSketchDocument(path: string): Promise<void> {
 export async function arduinoCompileCommand(): Promise<void> {
   const path = await pickSketchPath()
   if (!path) return
-  const channel = vscode.window.createOutputChannel('Arduino')
+  const channel = arduinoChannel()
   channel.show(true)
   try {
     await saveSketchDocument(path)
@@ -1537,7 +1550,7 @@ export async function arduinoCompileCommand(): Promise<void> {
 export async function arduinoUploadCommand(): Promise<void> {
   const path = await pickSketchPath()
   if (!path) return
-  const channel = vscode.window.createOutputChannel('Arduino')
+  const channel = arduinoChannel()
   channel.show(true)
   try {
     await saveSketchDocument(path)
