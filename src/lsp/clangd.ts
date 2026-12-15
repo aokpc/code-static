@@ -302,8 +302,17 @@ async function startClangd(
     ],
     files
   })
-  await ready
-  if (workerError != null) throw workerError
+  try {
+    await ready
+  } catch (e) {
+    // 起動失敗時にWorkerを残さない
+    worker.terminate()
+    throw e
+  }
+  if (workerError != null) {
+    worker.terminate()
+    throw workerError
+  }
 
   // 起動時点のDBに載っていたArduinoファイル。これ以外が後から現れたら
   // clangdはcompile_commands.jsonの変更を拾えない（wasm FS）ため再起動する

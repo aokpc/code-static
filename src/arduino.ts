@@ -301,11 +301,17 @@ class SerialTransport implements StkTransport {
   }[] = []
   private closed = false
   onData: ((data: Uint8Array) => void) | null = null
+  /** 物理切断・読み取りエラー時（セッション側の後始末用） */
+  onClose: (() => void) | null = null
 
   constructor(private port: SerialPortLike) {}
 
   async open(baudRate: number): Promise<void> {
     await this.port.open({ baudRate })
+    if (this.closed) {
+      await this.port.close().catch(() => {})
+      throw new Error('シリアルポートを閉じました')
+    }
     this.writer = this.port.writable.getWriter()
     this.reader = this.port.readable.getReader()
     void this.pump()
@@ -318,12 +324,28 @@ class SerialTransport implements StkTransport {
         if (done) break
         if (value && value.length > 0) {
           this.onData?.(value)
-          this.buffer.push(...value)
-          this.flushWaiters()
+          // モニタ用途（onData有り）ではreadExactで消費されないため
+          // バッファに溜めない。書き込み用途でも上限で古い分を捨てる
+          if (this.onData == null) {
+            this.buffer.push(...value)
+            if (this.buffer.length > 1024 * 1024) {
+              this.buffer.splice(0, this.buffer.length - 1024 * 1024)
+            }
+            this.flushWaiters()
+          }
         }
       }
     } catch {
-      // 切断等。waiterはタイムアウト/closeで処理する
+      // 切断等。waiterを解放し、セッション側へ通知する
+    } finally {
+      if (!this.closed) {
+        for (const waiter of this.waiters) {
+          clearTimeout(waiter.timer)
+          waiter.reject(new Error('シリアルポートが切断されました'))
+        }
+        this.waiters = []
+        this.onClose?.()
+      }
     }
   }
 
@@ -336,6 +358,9 @@ class SerialTransport implements StkTransport {
   }
 
   async write(data: Uint8Array): Promise<void> {
+    if (this.closed || this.writer == null) {
+      throw new Error('シリアルポートに接続していません')
+    }
     await this.writer.write(data)
   }
 
@@ -623,7 +648,22 @@ async function pruneObjectCache(db: IDBDatabase): Promise<void> {
   }
 }
 
-export async function compileSketch(
+/** コンパイルは直列化する（Worker・オブジェクトキャッシュ・hex書き込みの競合防止）。 */
+let compileTail: Promise<unknown> = Promise.resolve()
+export function compileSketch(
+  source: string,
+  localFiles: Record<string, string>,
+  onProgress: (message: string, percent?: number) => void = () => {}
+): Promise<CompileResult> {
+  const run = compileTail.then(
+    () => compileSketchInner(source, localFiles, onProgress),
+    () => compileSketchInner(source, localFiles, onProgress)
+  )
+  compileTail = run.catch(() => {})
+  return run
+}
+
+async function compileSketchInner(
   source: string,
   localFiles: Record<string, string>,
   onProgress: (message: string, percent?: number) => void = () => {}
@@ -748,8 +788,9 @@ async function uploadHex(
   log: (message: string) => void
 ): Promise<void> {
   const image = parseIntelHex(hex)
+  return withSerialOp(async () => {
   // Arduino IDEと同様、書き込み前にモニタ接続を切る
-  await disconnectSerial()
+  await disconnectSerialInner()
   const port = await requestPort()
   const transport = new SerialTransport(port)
   try {
@@ -767,6 +808,7 @@ async function uploadHex(
   } finally {
     await transport.close()
   }
+  })
 }
 
 /**
@@ -779,6 +821,16 @@ interface SerialSession {
 }
 
 let serialSession: SerialSession | null = null
+/**
+ * 接続・切断・書き込みを直列化する。並行connectで片方が上書きされて
+ * ポートが漏れたり、connect中にdisconnectしても接続が復活したりしない。
+ */
+let serialOpTail: Promise<unknown> = Promise.resolve()
+function withSerialOp<T>(fn: () => Promise<T>): Promise<T> {
+  const run = serialOpTail.then(fn, fn)
+  serialOpTail = run.catch(() => {})
+  return run
+}
 const serialListeners = new Set<(text: string) => void>()
 const serialStatusListeners = new Set<() => void>()
 
@@ -790,10 +842,14 @@ export function serialConnected(): boolean {
   return serialSession != null
 }
 
-export async function connectSerial(baudRate: number): Promise<void> {
+export function connectSerial(baudRate: number): Promise<void> {
+  return withSerialOp(() => connectSerialInner(baudRate))
+}
+
+async function connectSerialInner(baudRate: number): Promise<void> {
   if (serialSession != null) {
     if (serialSession.baudRate === baudRate) return
-    await disconnectSerial()
+    await disconnectSerialInner()
   }
   const port = await requestPort()
   const transport = new SerialTransport(port)
@@ -802,6 +858,12 @@ export async function connectSerial(baudRate: number): Promise<void> {
     const text = decoder.decode(data, { stream: true })
     if (text === '') return
     for (const listener of serialListeners) listener(text)
+  }
+  transport.onClose = () => {
+    if (serialSession?.transport === transport) {
+      serialSession = null
+      notifySerialStatus()
+    }
   }
   try {
     await transport.open(baudRate)
@@ -813,7 +875,11 @@ export async function connectSerial(baudRate: number): Promise<void> {
   notifySerialStatus()
 }
 
-export async function disconnectSerial(): Promise<void> {
+export function disconnectSerial(): Promise<void> {
+  return withSerialOp(() => disconnectSerialInner())
+}
+
+async function disconnectSerialInner(): Promise<void> {
   const session = serialSession
   serialSession = null
   if (session != null) {

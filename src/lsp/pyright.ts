@@ -112,10 +112,32 @@ async function startPyright(
   )
 
   const workers: Worker[] = []
+  let disposed = false
+  let errorHandler: ((message: string) => void) | null = null
+  let workerError: string | null = null
+  const reportError = (message: string): void => {
+    if (disposed) return
+    workerError = message
+    console.error('[pyright]', message)
+    errorHandler?.(message)
+  }
   const createWorker = (): Worker => {
     const worker = new Worker(blobUrl)
+    worker.onerror = (event) => {
+      reportError(event.message || 'Pyright Workerエラー')
+    }
+    if (disposed) {
+      worker.terminate()
+      return worker
+    }
     workers.push(worker)
     return worker
+  }
+  const disposeAll = (): void => {
+    if (disposed) return
+    disposed = true
+    for (const worker of workers.splice(0)) worker.terminate()
+    URL.revokeObjectURL(blobUrl)
   }
   const foreground = createWorker()
   let messageHandler: ((message: Record<string, unknown>) => void) | null = null
@@ -145,9 +167,6 @@ async function startPyright(
     if (messageHandler != null) messageHandler(message)
     else queued.push(message)
   }
-  foreground.onerror = (event) => {
-    console.error('[pyright]', event.message)
-  }
   foreground.postMessage({ type: 'browser/boot', mode: 'foreground' })
 
   const config = vscode.workspace.getConfiguration('browser-ide.lsp.pyright')
@@ -160,10 +179,11 @@ async function startPyright(
         messageHandler = handler
         for (const message of queued.splice(0)) handler(message)
       },
-      dispose: () => {
-        for (const worker of workers) worker.terminate()
-        URL.revokeObjectURL(blobUrl)
-      }
+      onError: (handler) => {
+        errorHandler = handler
+        if (workerError != null) handler(workerError)
+      },
+      dispose: disposeAll
     },
     initializationOptions: { files },
     configuration: () => {
@@ -178,10 +198,7 @@ async function startPyright(
       // sectionが 'python' でも 'python.analysis' でも読める形で返す
       return { analysis, ...analysis }
     },
-    dispose: () => {
-      for (const worker of workers) worker.terminate()
-      URL.revokeObjectURL(blobUrl)
-    }
+    dispose: disposeAll
   }
 }
 

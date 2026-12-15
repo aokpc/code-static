@@ -54,8 +54,10 @@ export function registerLspServer(
   )
   statusBar.command = `browser-ide.lsp.restart.${definition.id}`
   const disposables: vscode.Disposable[] = [statusBar]
+  let disposed = false
 
   const updateStatusBar = (detail?: string): void => {
+    if (disposed) return
     session.checkUnavailable()
     if (!isEnabled(definition)) {
       statusBar.text = `$(circle-slash) ${definition.displayName}`
@@ -94,6 +96,7 @@ export function registerLspServer(
       })
     )
   const armIdleStop = (): void => {
+    if (disposed) return
     if (idleTimer != null) clearTimeout(idleTimer)
     idleTimer = null
     const minutes = api.workspace
@@ -117,7 +120,7 @@ export function registerLspServer(
   // 起動不可の理由通知はセッション中一度だけ（ファイルを開くたびに出さない）
   let unavailableNotified = false
   const maybeStart = (): void => {
-    if (!isEnabled(definition)) return
+    if (disposed || !isEnabled(definition)) return
     if (session.state === 'running' || session.state === 'starting') return
     // 起動失敗時は自動で繰り返さない（再起動コマンド/ステータスバークリックで再試行）
     if (session.state === 'error') return
@@ -309,6 +312,12 @@ export function registerLspServer(
 
   return {
     dispose: () => {
+      if (disposed) return
+      disposed = true
+      session.onStateChange = null
+      if (sessions.get(definition.id) === session) {
+        sessions.delete(definition.id)
+      }
       if (idleTimer != null) clearTimeout(idleTimer)
       idleTimer = null
       for (const timer of pendingFileChanges.values()) clearTimeout(timer)

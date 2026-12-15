@@ -348,13 +348,15 @@ export class LspSession {
   }
 
   async ensureStarted(): Promise<void> {
-    if (this.running) return
+    if (this.disposed || this.running) return
     if (this.checkUnavailable() != null) return
     if (this.startPromise != null) return this.startPromise
-    this.startPromise = this.start().finally(() => {
-      this.startPromise = null
+    const promise = this.start().finally(() => {
+      // stop→再startで新しいstartPromiseが入っていたら消さない
+      if (this.startPromise === promise) this.startPromise = null
     })
-    return this.startPromise
+    this.startPromise = promise
+    return promise
   }
 
   private async start(): Promise<void> {
@@ -499,7 +501,12 @@ export class LspSession {
       // initialize送信済みなので保持しない（数十MB級の文字列が残るため）
       started.initializationOptions = undefined
       if (generation !== this.generation || this.disposed) {
-        this.disposeClient()
+        // 自分のclient/startedだけを落とす（新しいセッションを巻き込まない）
+        if (this.client === client) this.disposeClient()
+        else {
+          client.dispose()
+          started.dispose()
+        }
         return
       }
       this.semanticLegend =
@@ -518,6 +525,10 @@ export class LspSession {
       this.setState('running')
       this.semanticRefreshEmitter.fire()
     } catch (error) {
+      if (generation !== this.generation || this.disposed) {
+        // stop/dispose後に新しいセッションが始まっていたら触らない
+        throw error
+      }
       this.lastError = error instanceof Error ? error.message : String(error)
       this.output.appendLine(`起動失敗: ${this.lastError}`)
       this.disposeClient()
@@ -536,6 +547,7 @@ export class LspSession {
     this.syncKind = 1
     this.pendingOpens.clear()
     this.syntheticDocs.clear()
+    this.restartPendingAgain = false
     if (this.restartTimer != null) {
       clearTimeout(this.restartTimer)
       this.restartTimer = null
@@ -547,14 +559,20 @@ export class LspSession {
   }
 
   async restart(): Promise<void> {
-    if (this.client != null) {
+    if (this.disposed) return
+    const generation = this.generation
+    const client = this.client
+    if (client != null) {
       try {
-        await this.client.request('shutdown', null, 3000)
-        this.client.notify('exit', null)
+        await client.request('shutdown', null, 3000)
+        client.notify('exit', null)
       } catch {
         // 応答が無くてもWorkerごと落とす
       }
     }
+    // shutdown待ちの間にstop/dispose/別restartが入ったら復活させない
+    if (generation !== this.generation || this.disposed) return
+    if (this.client !== client) return
     this.disposeClient()
     this.setState('stopped')
     await this.ensureStarted()
@@ -645,8 +663,10 @@ export class LspSession {
       // 疑似didOpen済みのファイルを実際に開いた場合は内容を同期し直す
       if (this.syntheticDocs.delete(uri)) {
         this.openDocs.set(uri, document.version)
+        const client = this.client
         const sendChange = (): void => {
-          this.client?.notify('textDocument/didChange', {
+          if (this.client !== client) return
+          client.notify('textDocument/didChange', {
             textDocument: { uri, version: document.version },
             contentChanges: this.contentChanges(uri, this.serverText(document))
           })
@@ -658,11 +678,12 @@ export class LspSession {
       return
     }
     this.openDocs.set(uri, document.version)
+    const client = this.client
     const sendOpen = (): void => {
-      if (this.client == null || !this.openDocs.has(uri)) return
+      if (this.client !== client || !this.openDocs.has(uri)) return
       const text = this.serverText(document)
       this.sentTexts.set(uri, text)
-      this.client.notify('textDocument/didOpen', {
+      client.notify('textDocument/didOpen', {
         textDocument: {
           uri,
           languageId: document.languageId,
@@ -676,8 +697,8 @@ export class LspSession {
       document.getText()
     )
     const notifyExtraWatched = (extra: string[] | void): void => {
-      if (!extra || extra.length === 0 || this.client == null) return
-      this.client.notify('workspace/didChangeWatchedFiles', {
+      if (!extra || extra.length === 0 || this.client !== client) return
+      client.notify('workspace/didChangeWatchedFiles', {
         changes: extra.map((path) => ({
           uri: vscode.Uri.file(path).toString(),
           type: 2
@@ -727,8 +748,10 @@ export class LspSession {
     if (this.client == null || !this.openDocs.has(uri)) return
     if (this.openDocs.get(uri) === document.version) return
     this.openDocs.set(uri, document.version)
+    const client = this.client
     const sendChange = (): void => {
-      this.client?.notify('textDocument/didChange', {
+      if (this.client !== client) return
+      client.notify('textDocument/didChange', {
         textDocument: { uri, version: document.version },
         contentChanges: this.contentChanges(uri, this.serverText(document))
       })
@@ -804,9 +827,11 @@ export class LspSession {
       (document) => toServerUri(document.uri) === uri
     )
     if (reallyOpen) return
+    const client = this.client
     const extraWatched =
       (await this.started?.onFileChanged?.(path, type).catch(() => undefined)) ??
       []
+    if (this.client !== client) return
     if (this.definition.syncUnopenedFiles) {
       // サーバ側FSへファイルを追加する手段が無いため、疑似didOpenで内容を渡す。
       // これが無いと起動後に作った同一dirの.pyがimport解決しない。
@@ -814,17 +839,18 @@ export class LspSession {
         if (this.syntheticDocs.delete(uri)) {
           this.openDocs.delete(uri)
           this.sentTexts.delete(uri)
-          this.client.notify('textDocument/didClose', { textDocument: { uri } })
+          client.notify('textDocument/didClose', { textDocument: { uri } })
         }
       } else {
         const text = await readWorkspaceFile(rawPath)
+        if (this.client !== client) return
         if (text != null) {
           const languageId = this.definition.languageIds[0]
           const serverText = this.definition.transformText?.(path, text) ?? text
           if (this.openDocs.has(uri)) {
             const version = (this.openDocs.get(uri) ?? 1) + 1
             this.openDocs.set(uri, version)
-            this.client.notify('textDocument/didChange', {
+            client.notify('textDocument/didChange', {
               textDocument: { uri, version },
               contentChanges: this.contentChanges(uri, serverText)
             })
@@ -832,7 +858,7 @@ export class LspSession {
             this.openDocs.set(uri, 1)
             this.syntheticDocs.add(uri)
             this.sentTexts.set(uri, serverText)
-            this.client.notify('textDocument/didOpen', {
+            client.notify('textDocument/didOpen', {
               textDocument: {
                 uri,
                 languageId,
@@ -844,7 +870,7 @@ export class LspSession {
         }
       }
     }
-    this.client.notify('workspace/didChangeWatchedFiles', {
+    client.notify('workspace/didChangeWatchedFiles', {
       changes: [
         {
           uri,
