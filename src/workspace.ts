@@ -103,6 +103,33 @@ Service Workerキャッシュでオフラインでも使えます（目安）:
 - Ctrl+K Ctrl+O フォルダを開く / Ctrl+K Ctrl+Shift+O 前回のフォルダを再度開く
 - Ctrl+Alt+V フォルダをプレビュー配信
 - Ctrl+Alt+C clangd再起動 / Ctrl+Alt+P Pyright再起動
+
+## リンク
+
+- このIDEのソース: [aokpc/code-static](https://github.com/aokpc/code-static)
+  （プレビューホスト: [aokpc/code-static-prev-host](https://github.com/aokpc/code-static-prev-host)）
+
+使用している主なライブラリ・ツール:
+
+- エディタ・FS: [monaco-vscode-api](https://github.com/CodinGame/monaco-vscode-api) /
+  [ZenFS](https://zenfs.dev/core) / [Open VSX](https://open-vsx.org/)
+- C/C++: [YoWASP clang](https://yowasp.org/) /
+  [browser_wasi_shim](https://github.com/bjorn3/browser_wasi_shim) /
+  [clangd-wasm](https://github.com/decompme/clangd-wasm-core)
+- Python: [Pyodide](https://github.com/pyodide/pyodide) /
+  [basedpyright](https://github.com/detachhead/basedpyright)
+- Node.js実行: Powered by [BrowserPod](https://browserpod.io)
+- git: [isomorphic-git](https://isomorphic-git.org/)
+- Linux ELF実行: [@specy/x86（blink）](https://github.com/Specy/x86-js)
+- Arduino: [avr-gcc-wasm](https://github.com/horang-corp/avr-gcc-wasm) /
+  [公式example](https://github.com/arduino/arduino-examples) /
+  [ArduinoCore-avr](https://github.com/arduino/ArduinoCore-avr) /
+  [Servo](https://github.com/arduino-libraries/Servo) /
+  [LiquidCrystal](https://github.com/arduino-libraries/LiquidCrystal)
+- 共同編集: [Yjs](https://docs.yjs.dev) /
+  [y-webrtc](https://github.com/yjs/y-webrtc)
+- .deb展開: [xz-decompress](https://github.com/httptoolkit/xz-decompress) /
+  [fzstd](https://github.com/101arrowz/fzstd)
 `,
   'main.c': `#include <stdio.h>
 
