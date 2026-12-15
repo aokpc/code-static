@@ -1,6 +1,6 @@
 // clang / clang++（YoWASP）をCDNから遅延ロードして実行するWorker。
 // distに約100MBを同梱しないため、jsDelivrから動的importする（初回約23MB、以後キャッシュ）。
-import { postToMain } from './post'
+import { postToMain, serialMessageHandler } from './post'
 import { importVerifiedModule } from '../integrity'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
 import { WriteSyncReporter } from './fs-sync'
@@ -45,7 +45,11 @@ async function loadClang(id: number): Promise<Record<string, Command>> {
       void lastPercent
       commands = mod.commands
       return commands
-    })()
+    })().catch((e) => {
+      // ロード失敗をキャッシュに残すと以後ずっと同じ失敗を返すため捨てる
+      loading = null
+      throw e
+    })
   }
   void id
   return loading
@@ -77,7 +81,7 @@ function flattenTree(tree: Tree, prefix: string, out: FileTree): void {
   }
 }
 
-self.onmessage = async (event: MessageEvent<ToolRequest>) => {
+self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
   const req = event.data
   if (req.type !== 'run') return
   const { id } = req
@@ -173,4 +177,4 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
   } catch (e) {
     post({ type: 'error', id, message: e instanceof Error ? e.message : String(e) })
   }
-}
+})

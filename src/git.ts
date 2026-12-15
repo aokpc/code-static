@@ -45,7 +45,10 @@ export function loadGit(): Promise<{ git: GitModule; http: HttpModule['default']
       import('isomorphic-git/http/web')
     ])
     return { git, http: http.default }
-  })()
+  })().catch((e) => {
+    gitPromise = null
+    throw e
+  })
   return gitPromise
 }
 

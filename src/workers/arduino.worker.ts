@@ -9,7 +9,7 @@
 // プリコンパイル済み資産（Arduino AVR core、LGPL-2.1+）を使う。
 // 資産はSWのツールチェーンキャッシュ対象（初回のみダウンロード）。
 
-import { postToMain } from './post'
+import { postToMain, serialMessageHandler } from './post'
 import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from '../bytes'
 import { fetchBytesCapped, importVerifiedModule } from '../integrity'
 import {
@@ -475,7 +475,10 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
   }
 }
 
-self.addEventListener('message', (event: MessageEvent) => {
-  const req = event.data as ArduinoCompileRequest
-  if (req.type === 'compile') void compile(req)
-})
+self.addEventListener(
+  'message',
+  serialMessageHandler<ArduinoCompileRequest>(async (event) => {
+    const req = event.data
+    if (req.type === 'compile') await compile(req)
+  })
+)

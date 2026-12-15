@@ -11,7 +11,7 @@
 // TCSETSは無視されるためraw切替はゲストから検知できない。TUI対応は
 // 代替画面シーケンス検出によるホスト側raw入力切替（tools.ts/terminal.ts）と、
 // ここでのバイト単位入力送出で成立させる。
-import { postToMain } from './post'
+import { postToMain, serialMessageHandler } from './post'
 import { base64ToBytes } from '../bytes'
 import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
 import {
@@ -381,7 +381,14 @@ async function loadEmulator(id: number): Promise<X86Emulator> {
         { label: '@specy/x86 index.mjs' }
       )
     })()
-    const mod = await modulePromise
+    let mod: X86Module
+    try {
+      mod = await modulePromise
+    } catch (e) {
+      // ロード失敗をキャッシュに残すと以後ずっと同じ失敗を返すため捨てる
+      modulePromise = null
+      throw e
+    }
     emulatorPromise = mod.createX86Emulator({
       callbacks: {
         stdout: (bytes) => {
@@ -415,7 +422,12 @@ async function loadEmulator(id: number): Promise<X86Emulator> {
       }
     })
   }
-  return emulatorPromise
+  try {
+    return await emulatorPromise
+  } catch (e) {
+    emulatorPromise = null
+    throw e
+  }
 }
 
 /**
@@ -438,6 +450,23 @@ const BUNDLED_SONAMES = new Set([
  * multiarchライブラリは /usr/lib/... と /lib/... の両方に置く
  * （ld.soの既定検索とLD_LIBRARY_PATHの両方で解決できるように）。
  */
+/** 前回stageRootfs/stageGuestBasicsでsystemFilesへ入れたキー。 */
+const stagedSystemFiles = new Set<string>()
+/** 補完ライブラリの取得済みバイト列（再取得回避用キャッシュ）。 */
+const extraLibCache = new Map<string, Uint8Array>()
+
+/**
+ * 前回配置したrootfs/基本ファイルをsystemFilesから外す。
+ * 外さないと、rootfsを更新・削除しても古いファイルが残り続け、
+ * put()の「既存優先」で新しい内容も反映されない。
+ * loadExecutableが入れた同梱ライブラリは対象外（記録していない）。
+ */
+function clearStagedSystemFiles(emulator: X86Emulator): void {
+  const systemFiles = emulator.runtime.systemFiles
+  for (const key of stagedSystemFiles) systemFiles.delete(key)
+  stagedSystemFiles.clear()
+}
+
 async function stageRootfs(
   emulator: X86Emulator,
   rootfs: FileTree,
@@ -447,7 +476,10 @@ async function stageRootfs(
   const put = (guestPath: string, data: Uint8Array) => {
     const base = guestPath.slice(guestPath.lastIndexOf('/') + 1)
     if (BUNDLED_SONAMES.has(base) && guestPath.includes('/lib')) return
-    if (!systemFiles.has(guestPath)) systemFiles.set(guestPath, data)
+    if (!systemFiles.has(guestPath)) {
+      systemFiles.set(guestPath, data)
+      stagedSystemFiles.add(guestPath)
+    }
   }
   for (const [rel, data] of Object.entries(rootfs)) {
     put(`/${rel}`, data)
@@ -473,12 +505,17 @@ async function stageRootfs(
     const guestPath = `/lib/x86_64-linux-gnu/${soname}`
     if (systemFiles.has(guestPath)) continue
     try {
-      const bytes = await fetchBytesCapped(
-        `${ELF_DIST_BASE}assets/linux/${soname}`,
-        64 * 1024 * 1024,
-        soname
-      )
+      let bytes = extraLibCache.get(soname)
+      if (bytes == null) {
+        bytes = await fetchBytesCapped(
+          `${ELF_DIST_BASE}assets/linux/${soname}`,
+          64 * 1024 * 1024,
+          soname
+        )
+        extraLibCache.set(soname, bytes)
+      }
       systemFiles.set(guestPath, bytes)
+      stagedSystemFiles.add(guestPath)
     } catch {
       // 取得できなければ実行時のライブラリ不足エラーとして現れる
     }
@@ -497,6 +534,7 @@ function stageGuestBasics(emulator: X86Emulator): void {
   const put = (guestPath: string, text: string) => {
     if (!systemFiles.has(guestPath)) {
       systemFiles.set(guestPath, new TextEncoder().encode(text))
+      stagedSystemFiles.add(guestPath)
     }
   }
   put(
@@ -512,6 +550,7 @@ function stageGuestBasics(emulator: X86Emulator): void {
     const guestPath = `/usr/share/terminfo/x/${name}`
     if (!systemFiles.has(guestPath)) {
       systemFiles.set(guestPath, base64ToBytes(encoded))
+      stagedSystemFiles.add(guestPath)
     }
   }
 }
@@ -650,7 +689,7 @@ function normalizePath(path: string): string | null {
   return parts.join('/')
 }
 
-self.onmessage = async (event: MessageEvent<ToolRequest>) => {
+self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
   const req = event.data
   if (req.type !== 'run') return
   const { id } = req
@@ -679,6 +718,7 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
         argv0: req.args[0],
         arguments: req.args.slice(1)
       })
+      clearStagedSystemFiles(emulator)
       if (req.rootfs != null) {
         await stageRootfs(emulator, req.rootfs, req.rootfsLinks ?? {})
       }
@@ -768,4 +808,4 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
       message: e instanceof Error ? e.message : String(e)
     })
   }
-}
+})

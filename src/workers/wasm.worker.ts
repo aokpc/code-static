@@ -1,7 +1,7 @@
 // コンパイル済みwasm（./a.out等）をWASIシムで実行するWorker。
 // stdinはSharedArrayBufferチャネルでブロッキング読み取りする（scanf対話対応）。
 // cwd配下のファイルはpreopenディレクトリ '.' として渡し、変更分を返す。
-import { postToMain } from './post'
+import { postToMain, serialMessageHandler } from './post'
 import {
   Directory,
   Fd,
@@ -213,6 +213,16 @@ class SyncPreopenDirectory extends PreopenDirectory {
     const rel = normalizeRelPath(path_str)
     if (result.ret === 0 && result.inode_obj != null && rel != null && rel !== '') {
       this.pendingRename.set(result.inode_obj, rel)
+      // shimのrenameはunlink→linkを同期的に続ける。linkが来なければ
+      // 通常の削除として確定し、残留エントリが後の無関係なlinkを
+      // リネームと誤認しないようにする
+      const inode = result.inode_obj
+      queueMicrotask(() => {
+        if (this.pendingRename.get(inode) === rel) {
+          this.pendingRename.delete(inode)
+          this.sync.delete(rel)
+        }
+      })
     }
     return result
   }
@@ -264,7 +274,7 @@ function flattenDirectory(contents: Map<string, Inode>, prefix: string, out: Fil
   }
 }
 
-self.onmessage = async (event: MessageEvent<ToolRequest>) => {
+self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
   const req = event.data
   if (req.type !== 'run') return
   const { id } = req
@@ -308,4 +318,4 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
   } catch (e) {
     post({ type: 'error', id, message: e instanceof Error ? e.message : String(e) })
   }
-}
+})

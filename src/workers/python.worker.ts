@@ -1,7 +1,7 @@
 // Python（Pyodide）をCDNから遅延ロードして実行するWorker。
 // スクリプト / -c / -m / REPL に対応。stdinはSABチャネルで対話入力（input()）。
 // cwd配下は実行前にPyodide FSへ投入し、実行後に変更分を返す。
-import { postToMain } from './post'
+import { postToMain, serialMessageHandler } from './post'
 import {
   BufferedStdin,
   StdinInterrupted,
@@ -68,7 +68,11 @@ async function loadPyodideOnce(id: number): Promise<Pyodide> {
       console.info(`[browser-ide] pyodide load=${Math.round(performance.now() - started)}ms`)
       pyodide = py
       return py
-    })()
+    })().catch((e) => {
+      // ロード失敗をキャッシュに残すと以後ずっと同じ失敗を返すため捨てる
+      loading = null
+      throw e
+    })
   }
   return loading
 }
@@ -135,6 +139,11 @@ function syncIn(py: Pyodide, cwd: string, files: FileTree): void {
     current.add(path)
     const dir = path.slice(0, path.lastIndexOf('/'))
     if (dir !== '') py.FS.mkdirTree(dir)
+    try {
+      if (py.FS.isLink(py.FS.lstat(path).mode)) py.FS.unlink(path)
+    } catch {
+      // 無ければそのまま書く
+    }
     py.FS.writeFile(path, data)
   }
   for (const [prevCwd, prevPaths] of syncedPaths) {
@@ -166,9 +175,13 @@ function rmTree(py: Pyodide, dir: string): void {
   for (const name of names) {
     if (name === '.' || name === '..') continue
     const path = `${dir}/${name}`
-    const st = py.FS.stat(path)
-    if (py.FS.isDir(st.mode)) rmTree(py, path)
-    else py.FS.unlink(path)
+    try {
+      const st = py.FS.lstat(path)
+      if (py.FS.isDir(st.mode)) rmTree(py, path)
+      else py.FS.unlink(path)
+    } catch {
+      // リンク切れ等は飛ばす
+    }
   }
   py.FS.rmdir(dir)
 }
@@ -213,9 +226,16 @@ function syncOut(py: Pyodide, cwd: string): FileTree {
       if (name === '.' || name === '..' || name === '__pycache__') continue
       const path = `${dir}/${name}`
       const rel = prefix === '' ? name : `${prefix}/${name}`
-      const st = py.FS.stat(path)
-      if (py.FS.isDir(st.mode)) walk(path, rel)
-      else if (py.FS.isFile(st.mode)) out[rel] = new Uint8Array(py.FS.readFile(path))
+      try {
+        // lstatで見る: リンク切れシンボリックリンクで全体を失敗させない
+        const st = py.FS.lstat(path)
+        if (py.FS.isDir(st.mode)) walk(path, rel)
+        else if (py.FS.isFile(st.mode)) {
+          out[rel] = new Uint8Array(py.FS.readFile(path))
+        }
+      } catch {
+        // 読めないエントリは飛ばす
+      }
     }
   }
   walk(cwd, '')
@@ -769,7 +789,7 @@ async function runPip(
   return { code: 2 }
 }
 
-self.onmessage = async (event: MessageEvent<ToolRequest>) => {
+self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
   const req = event.data
   if (req.type !== 'run') return
   const { id } = req
@@ -868,4 +888,4 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
   } finally {
     stdinReader = null
   }
-}
+})

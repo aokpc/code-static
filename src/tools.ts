@@ -11,7 +11,7 @@ import {
   type ToolRequest,
   type ToolResponse
 } from './tool-protocol'
-import { deletePath, writeBytes, zenfsPromises } from './vfs'
+import { deletePath, onVfsChange, writeBytes, zenfsPromises } from './vfs'
 
 import clangWorkerUrl from './workers/clang.worker?worker&url'
 import elfWorkerUrl from './workers/elf.worker?worker&url'
@@ -44,13 +44,25 @@ interface Pending {
   onFsSync: (changes: FileSyncChange[]) => void
 }
 
-/** Workerを1つ保持し、リクエストを直列に処理する。terminateで割り込みできる。 */
+/**
+ * Workerを1つ保持し、リクエストをFIFO直列に処理する。
+ * 複数ターミナルから同時に呼ばれてもWorker内では1件だけ実行され、
+ * 残りはキューで待つ。割り込み（cancelActive）は実行中の1件だけを
+ * 落とし、他ターミナルの待機中リクエストは新しいWorkerで続行する。
+ * terminate（拡張無効化）は待機中も含めて全て打ち切る。
+ */
 class ToolWorker {
   private worker: Worker | null = null
   /** Worker再生成のたびに増える（site-packages再同期の判定用）。 */
   generation = 0
   private nextId = 1
-  private pending = new Map<number, Pending>()
+  private active: { id: number; pending: Pending } | null = null
+  private queue: Array<{
+    request: Omit<ToolRequest, 'type' | 'id'>
+    handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress' | 'onFsSync'>
+    resolve: Pending['resolve']
+    reject: Pending['reject']
+  }> = []
 
   constructor(private create: () => Worker) {}
 
@@ -59,20 +71,25 @@ class ToolWorker {
     return this.generation + (this.worker == null ? 1 : 0)
   }
 
-  /** デバッグ情報用: 起動状態と実行中リクエスト数。 */
+  /** デバッグ情報用: 起動状態と実行中・待機中リクエスト数。 */
   get state(): string {
-    if (this.worker == null) return 'stopped'
-    return this.pending.size > 0 ? `running(${this.pending.size})` : 'idle'
+    if (this.worker == null && this.queue.length === 0) return 'stopped'
+    const parts: string[] = []
+    if (this.active != null) parts.push('running')
+    if (this.queue.length > 0) parts.push(`queued(${this.queue.length})`)
+    return parts.length > 0 ? parts.join('+') : 'idle'
   }
 
   private ensure(): Worker {
     if (this.worker == null) {
       this.generation++
-      this.worker = this.create()
-      this.worker.onmessage = (event: MessageEvent<ToolResponse>) => {
+      const worker = this.create()
+      this.worker = worker
+      worker.onmessage = (event: MessageEvent<ToolResponse>) => {
+        if (this.worker !== worker) return
         const msg = event.data
-        const pending = this.pending.get(msg.id)
-        if (pending == null) return
+        if (this.active == null || this.active.id !== msg.id) return
+        const pending = this.active.pending
         switch (msg.type) {
           case 'stdout':
             pending.onStdout(msg.data)
@@ -87,24 +104,30 @@ class ToolWorker {
             pending.onFsSync(msg.changes)
             break
           case 'done':
-            this.pending.delete(msg.id)
+            this.active = null
             pending.resolve({
               code: msg.code,
               files: msg.files,
               sitePackages: msg.sitePackages
             })
+            this.pump()
             break
           case 'error':
-            this.pending.delete(msg.id)
+            this.active = null
             pending.reject(new Error(msg.message))
+            this.pump()
             break
         }
       }
-      this.worker.onerror = (event) => {
-        const error = new Error(event.message || 'Workerエラー')
-        for (const pending of this.pending.values()) pending.reject(error)
-        this.pending.clear()
+      worker.onerror = (event) => {
+        if (this.worker !== worker) return
+        // 実行中の1件だけを失敗させ、待機中は新しいWorkerで続行する
+        // （全件rejectすると無関係なターミナルの実行まで巻き込む）
         this.worker = null
+        const active = this.active
+        this.active = null
+        active?.pending.reject(new Error(event.message || 'Workerエラー'))
+        this.pump()
       }
     }
     return this.worker
@@ -114,24 +137,11 @@ class ToolWorker {
     request: Omit<ToolRequest, 'type' | 'id'>,
     handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress' | 'onFsSync'>
   ): Promise<{ code: number; files?: FileTree; sitePackages?: FileTree }> {
-    const worker = this.ensure()
     this.clearIdleTimer()
-    const id = this.nextId++
-    // ファイル群のバッファはtransferしてメイン側のコピーを残さない
-    // （構造化クローンだとcwd全体が両側に残る）。書き戻し比較は
-    // 呼び出し側がハッシュで持つ
-    const transfer = new Set<ArrayBuffer>()
-    for (const tree of [request.files, request.sitePackages, request.rootfs]) {
-      if (tree == null) continue
-      for (const data of Object.values(tree)) {
-        if (data.buffer instanceof ArrayBuffer) transfer.add(data.buffer)
-      }
-    }
-    if (request.wasm?.buffer instanceof ArrayBuffer) {
-      transfer.add(request.wasm.buffer)
-    }
     return new Promise((resolve, reject) => {
-      this.pending.set(id, {
+      this.queue.push({
+        request,
+        handlers,
         resolve: (result) => {
           this.scheduleIdleShutdown()
           resolve(result)
@@ -139,13 +149,54 @@ class ToolWorker {
         reject: (error) => {
           this.scheduleIdleShutdown()
           reject(error)
-        },
-        ...handlers
+        }
       })
-      worker.postMessage({ type: 'run', id, ...request } satisfies ToolRequest, [
+      this.pump()
+    })
+  }
+
+  private pump(): void {
+    if (this.active != null) return
+    const next = this.queue.shift()
+    if (next == null) {
+      this.scheduleIdleShutdown()
+      return
+    }
+    let worker: Worker
+    try {
+      worker = this.ensure()
+    } catch (e) {
+      next.reject(e instanceof Error ? e : new Error(String(e)))
+      this.pump()
+      return
+    }
+    const id = this.nextId++
+    this.active = {
+      id,
+      pending: { resolve: next.resolve, reject: next.reject, ...next.handlers }
+    }
+    // ファイル群のバッファはtransferしてメイン側のコピーを残さない
+    // （構造化クローンだとcwd全体が両側に残る）。書き戻し比較は
+    // 呼び出し側がハッシュで持つ
+    const transfer = new Set<ArrayBuffer>()
+    for (const tree of [next.request.files, next.request.sitePackages, next.request.rootfs]) {
+      if (tree == null) continue
+      for (const data of Object.values(tree)) {
+        if (data.buffer instanceof ArrayBuffer) transfer.add(data.buffer)
+      }
+    }
+    if (next.request.wasm?.buffer instanceof ArrayBuffer) {
+      transfer.add(next.request.wasm.buffer)
+    }
+    try {
+      worker.postMessage({ type: 'run', id, ...next.request } satisfies ToolRequest, [
         ...transfer
       ])
-    })
+    } catch (e) {
+      this.active = null
+      next.reject(e instanceof Error ? e : new Error(String(e)))
+      this.pump()
+    }
   }
 
   private idleTimer: ReturnType<typeof setTimeout> | null = null
@@ -165,26 +216,47 @@ class ToolWorker {
    * wasmメモリ等）を解放する。次回実行で再生成される（資産はSW
    * キャッシュから読むため再ダウンロードは無いが、初期化は数秒かかる。
    * Pythonのimport済みモジュール・REPL変数は失われる）。
-   * 実行中（pending有り）は落とさない。
+   * 実行中・待機中は落とさない。
    */
   private scheduleIdleShutdown(): void {
     this.clearIdleTimer()
-    if (idleShutdownMs <= 0 || this.worker == null || this.pending.size > 0) {
+    if (
+      idleShutdownMs <= 0 ||
+      this.worker == null ||
+      this.active != null ||
+      this.queue.length > 0
+    ) {
       return
     }
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
-      if (this.pending.size === 0) this.terminate()
+      if (this.active == null && this.queue.length === 0) this.terminate()
     }, idleShutdownMs)
   }
 
-  /** Ctrl+C: Workerごと落とす。次回呼び出しで再生成される。 */
+  /** Ctrl+C: 実行中の1件だけWorkerごと落とす。待機中は新Workerで続行。 */
+  cancelActive(): void {
+    this.clearIdleTimer()
+    const active = this.active
+    if (active == null) return
+    this.active = null
+    this.worker?.terminate()
+    this.worker = null
+    active.pending.reject(new Interrupted())
+    this.pump()
+  }
+
+  /** 拡張無効化・アイドル停止: 待機中も含めて全て打ち切る。 */
   terminate(): void {
     this.clearIdleTimer()
     this.worker?.terminate()
     this.worker = null
-    for (const pending of this.pending.values()) pending.reject(new Interrupted())
-    this.pending.clear()
+    const active = this.active
+    this.active = null
+    active?.pending.reject(new Interrupted())
+    for (const queued of this.queue.splice(0)) {
+      queued.reject(new Interrupted())
+    }
   }
 }
 
@@ -215,6 +287,100 @@ export function setIdleShutdownMinutes(minutes: number): void {
   }
 }
 
+
+// --- コマンド全体の直列化 ---
+// ToolWorker.callの直列化だけでは、収集（collectTree）→実行→書き戻しが
+// 複数ターミナルで交錯し、古いスナップショットで書き戻してしまう。
+// そのため収集から書き戻しまでをWorker単位でFIFO直列化する。
+// 待機中も仮プロセスをattachし、stdinはバッファして開始時に再生、
+// Ctrl+Cは待機を取り消す（実行中なら内側プロセスへ転送）。
+
+interface ToolLockState {
+  active: boolean
+  queue: Array<{ grant: () => void; cancel: () => void }>
+}
+const toolLocks = new Map<ToolWorker, ToolLockState>()
+
+async function withToolLock<T>(
+  worker: ToolWorker,
+  ctx: ExternalContext,
+  onCancelled: () => T,
+  fn: (ctx: ExternalContext) => Promise<T>
+): Promise<T> {
+  let state = toolLocks.get(worker)
+  if (state == null) {
+    state = { active: false, queue: [] }
+    toolLocks.set(worker, state)
+  }
+  let started = false
+  let cancelled = false
+  let inner: { writeStdin(data: string): void; closeStdin(): void; interrupt(): void } | null =
+    null
+  const bufferedStdin: string[] = []
+  let stdinClosed = false
+  let cancelWait: (() => void) | null = null
+
+  const placeholder = {
+    writeStdin: (data: string) => {
+      if (inner != null) inner.writeStdin(data)
+      else bufferedStdin.push(data)
+    },
+    closeStdin: () => {
+      stdinClosed = true
+      inner?.closeStdin()
+    },
+    interrupt: () => {
+      cancelled = true
+      if (!started) cancelWait?.()
+      else inner?.interrupt()
+    }
+  }
+  ctx.attachProcess(placeholder)
+  const wrapped: ExternalContext = {
+    ...ctx,
+    interrupted: () => cancelled,
+    attachProcess: (proc) => {
+      inner = proc
+      if (proc == null) {
+        ctx.attachProcess(placeholder)
+        return
+      }
+      ctx.attachProcess(proc)
+      for (const data of bufferedStdin.splice(0)) proc.writeStdin(data)
+      if (stdinClosed) proc.closeStdin()
+    }
+  }
+  try {
+    if (state.active) {
+      const granted = await new Promise<boolean>((resolve) => {
+        const entry = {
+          grant: () => resolve(true),
+          cancel: () => resolve(false)
+        }
+        state.queue.push(entry)
+        cancelWait = () => {
+          const index = state.queue.indexOf(entry)
+          if (index >= 0) state.queue.splice(index, 1)
+          entry.cancel()
+        }
+      })
+      if (!granted || cancelled) return onCancelled()
+    }
+    state.active = true
+    started = true
+    try {
+      if (cancelled) return onCancelled()
+      return await fn(wrapped)
+    } finally {
+      const next = state.queue.shift()
+      if (next != null) next.grant()
+      else state.active = false
+    }
+  } finally {
+    ctx.attachProcess(null)
+  }
+}
+
 // --- ファイルツリーの収集と書き戻し ---
 
 interface CollectOptions {
@@ -224,15 +390,45 @@ interface CollectOptions {
   maxBytes?: number
 }
 
-async function collectTree(
-  cwd: string,
-  options: CollectOptions = {}
-): Promise<FileTree> {
-  const maxFiles = options.maxFiles ?? MAX_FILES
-  const maxBytes = options.maxBytes ?? MAX_TOTAL_BYTES
-  const out: FileTree = {}
+/** 並行度制限付きで非同期処理を実行する簡易セマフォ。 */
+function makeLimiter(limit: number): <T>(fn: () => Promise<T>) => Promise<T> {
+  let running = 0
+  const waiters: Array<() => void> = []
+  return async (fn) => {
+    if (running >= limit) await new Promise<void>((r) => waiters.push(r))
+    running++
+    try {
+      return await fn()
+    } finally {
+      running--
+      waiters.shift()?.()
+    }
+  }
+}
+
+interface CollectSpec {
+  maxFiles: number
+  maxBytes: number
+  /** エントリを除外するか（名前・相対prefix・ディレクトリか） */
+  exclude: (name: string, prefix: string, isDirectory: boolean) => boolean
+  /** シンボリックリンクを links へ記録するか（rootfs用）。falseなら実体を辿る */
+  recordLinks?: boolean
+}
+
+/**
+ * ツリー収集の共通実装。readdir/stat/readFileを並行度制限付きで並行化し、
+ * サイズ上限はreadFile前にstatで判定する（巨大ファイルを読み込んでから
+ * 弾かない）。リンク切れ・読めないエントリ1つで全体を失敗させず飛ばす。
+ */
+async function collectFiles(
+  root: string,
+  spec: CollectSpec
+): Promise<{ files: FileTree; links: Record<string, string> }> {
+  const files: FileTree = {}
+  const links: Record<string, string> = {}
   let total = 0
   let count = 0
+  const limit = makeLimiter(8)
   const walk = async (dir: string, prefix: string): Promise<void> => {
     let entries
     try {
@@ -240,38 +436,62 @@ async function collectTree(
     } catch {
       return
     }
-    for (const entry of entries) {
-      if (
-        EXCLUDE_DIRS.has(entry.name) &&
-        !(options.includeNodeModules === true && entry.name === 'node_modules')
-      ) {
-        continue
-      }
-      const path = `${dir}/${entry.name}`
-      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-      if (entry.isDirectory()) {
-        await walk(path, rel)
-      } else if (
-        entry.isSymbolicLink() &&
-        (await zenfsPromises.stat(path).catch(() => null))?.isDirectory()
-      ) {
-        // ディレクトリへのシンボリックリンクは辿らない（循環防止）
-        continue
-      } else {
-        if (++count > maxFiles) {
-          throw new Error(`ファイル数が上限（${maxFiles}）を超えています`)
+    await Promise.all(
+      entries.map(async (entry) => {
+        const path = `${dir}/${entry.name}`
+        const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
+        if (entry.isDirectory()) {
+          if (!spec.exclude(entry.name, prefix, true)) await walk(path, rel)
+          return
         }
-        const data = new Uint8Array(await zenfsPromises.readFile(path))
-        total += data.length
-        if (total > maxBytes) {
-          throw new Error(`合計サイズが上限（${maxBytes / 1024 / 1024}MB）を超えています`)
+        if (spec.exclude(entry.name, prefix, false)) return
+        if (entry.isSymbolicLink() && spec.recordLinks === true) {
+          const target = await zenfsPromises.readlink(path).catch(() => null)
+          if (target != null) links[rel] = target as unknown as string
+          return
         }
-        out[rel] = data
-      }
-    }
+        if (!entry.isFile() && !entry.isSymbolicLink()) return
+        // statで実体とサイズを先に確認（リンク切れは飛ばす）
+        const stat = await limit(() =>
+          zenfsPromises.stat(path).catch(() => null)
+        )
+        if (stat == null || !stat.isFile()) return
+        if (++count > spec.maxFiles) {
+          throw new Error(`ファイル数が上限（${spec.maxFiles}）を超えています`)
+        }
+        total += stat.size
+        if (total > spec.maxBytes) {
+          throw new Error(
+            `合計サイズが上限（${Math.round(spec.maxBytes / 1024 / 1024)}MB）を超えています`
+          )
+        }
+        const data = await limit(async () => {
+          try {
+            return new Uint8Array(await zenfsPromises.readFile(path))
+          } catch {
+            return null
+          }
+        })
+        if (data != null) files[rel] = data
+      })
+    )
   }
-  await walk(cwd, '')
-  return out
+  await walk(root, '')
+  return { files, links }
+}
+
+async function collectTree(
+  cwd: string,
+  options: CollectOptions = {}
+): Promise<FileTree> {
+  const { files } = await collectFiles(cwd, {
+    maxFiles: options.maxFiles ?? MAX_FILES,
+    maxBytes: options.maxBytes ?? MAX_TOTAL_BYTES,
+    exclude: (name) =>
+      EXCLUDE_DIRS.has(name) &&
+      !(options.includeNodeModules === true && name === 'node_modules')
+  })
+  return files
 }
 
 /**
@@ -292,9 +512,21 @@ function digestBytes(data: Uint8Array): string {
   return `${data.length}:${h1 >>> 0}:${h2 >>> 0}`
 }
 
-function digestTree(tree: FileTree): TreeDigest {
+/**
+ * ツリー全体のダイジェスト。大きいツリーでもメインスレッドを塞ぎ続けない
+ * よう、一定バイトごとにイベントループへ譲る。
+ */
+async function digestTree(tree: FileTree): Promise<TreeDigest> {
   const out: TreeDigest = new Map()
-  for (const [rel, data] of Object.entries(tree)) out.set(rel, digestBytes(data))
+  let sinceYield = 0
+  for (const [rel, data] of Object.entries(tree)) {
+    out.set(rel, digestBytes(data))
+    sinceYield += data.length
+    if (sinceYield >= 8 * 1024 * 1024) {
+      sinceYield = 0
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  }
   return out
 }
 
@@ -375,8 +607,14 @@ async function writeBackTree(
   allowNodeModules = false
 ): Promise<void> {
   if (after == null) return
+  let sinceYield = 0
   for (const [rel, data] of Object.entries(after)) {
     if (!isSafeWriteBackRel(rel, allowNodeModules)) continue
+    sinceYield += data.length
+    if (sinceYield >= 8 * 1024 * 1024) {
+      sinceYield = 0
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
     if (before.get(rel) === digestBytes(data)) continue
     await writeBackFile(cwd, rel, data, allowNodeModules)
   }
@@ -476,39 +714,12 @@ const MAX_SITE_PACKAGES_BYTES = 512 * 1024 * 1024
 
 /** ZenFS上のsite-packages全体を集める（無ければ空）。 */
 async function collectSitePackages(): Promise<FileTree> {
-  const out: FileTree = {}
-  let total = 0
-  let count = 0
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    let entries
-    try {
-      entries = await zenfsPromises.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      if (entry.name === '__pycache__') continue
-      const path = `${dir}/${entry.name}`
-      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-      if (entry.isDirectory()) {
-        await walk(path, rel)
-      } else if (entry.isFile()) {
-        if (++count > MAX_SITE_PACKAGES_FILES) {
-          throw new Error(
-            `site-packagesのファイル数が上限（${MAX_SITE_PACKAGES_FILES}）を超えています`
-          )
-        }
-        const data = new Uint8Array(await zenfsPromises.readFile(path))
-        total += data.length
-        if (total > MAX_SITE_PACKAGES_BYTES) {
-          throw new Error('site-packagesの合計サイズが上限を超えています')
-        }
-        out[rel] = data
-      }
-    }
-  }
-  await walk(SITE_PACKAGES_DIR, '')
-  return out
+  const { files } = await collectFiles(SITE_PACKAGES_DIR, {
+    maxFiles: MAX_SITE_PACKAGES_FILES,
+    maxBytes: MAX_SITE_PACKAGES_BYTES,
+    exclude: (name) => name === '__pycache__'
+  })
+  return files
 }
 
 /** pip install/uninstall後のsite-packagesをZenFSへ反映する（削除含む）。 */
@@ -548,6 +759,16 @@ async function writeBackSitePackages(
 let syncedSitePackages: { generation: number; version: number } | null = null
 let sitePackagesVersion = 0
 
+// pip以外（エディタ・シェル）でsite-packagesを直接編集した場合も
+// 次回Python実行でWorkerへ再同期する。pip書き戻し自身の変更でも
+// バージョンは進むが、書き戻し後にsyncedへ最新値を記録するため
+// 無駄な再同期にはならない。
+onVfsChange((path) => {
+  if (path === SITE_PACKAGES_DIR || path.startsWith(`${SITE_PACKAGES_DIR}/`)) {
+    sitePackagesVersion++
+  }
+})
+
 // --- rootfs（dpkg / aptで導入した.deb）の同期 ---
 
 const MAX_ROOTFS_FILES = 20000
@@ -561,40 +782,12 @@ const MAX_ROOTFS_BYTES = 512 * 1024 * 1024
 async function collectRootfs(): Promise<
   { files: FileTree; links: Record<string, string> } | undefined
 > {
-  const files: FileTree = {}
-  const links: Record<string, string> = {}
-  let total = 0
-  let count = 0
-  const walk = async (dir: string, prefix: string): Promise<void> => {
-    let entries
-    try {
-      entries = await zenfsPromises.readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      if (prefix === '' && entry.name === '.browser-ide') continue
-      const path = `${dir}/${entry.name}`
-      const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
-      if (entry.isDirectory()) {
-        await walk(path, rel)
-      } else if (entry.isSymbolicLink()) {
-        const target = await zenfsPromises.readlink(path).catch(() => null)
-        if (target != null) links[rel] = target as unknown as string
-      } else if (entry.isFile()) {
-        if (++count > MAX_ROOTFS_FILES) {
-          throw new Error(`rootfsのファイル数が上限（${MAX_ROOTFS_FILES}）を超えています`)
-        }
-        const data = new Uint8Array(await zenfsPromises.readFile(path))
-        total += data.length
-        if (total > MAX_ROOTFS_BYTES) {
-          throw new Error('rootfsの合計サイズが上限を超えています')
-        }
-        files[rel] = data
-      }
-    }
-  }
-  await walk(ROOTFS_DIR, '')
+  const { files, links } = await collectFiles(ROOTFS_DIR, {
+    maxFiles: MAX_ROOTFS_FILES,
+    maxBytes: MAX_ROOTFS_BYTES,
+    exclude: (name, prefix) => prefix === '' && name === '.browser-ide',
+    recordLinks: true
+  })
   if (Object.keys(files).length === 0 && Object.keys(links).length === 0) {
     return undefined
   }
@@ -719,10 +912,11 @@ async function runTool(
     interrupt: () => {
       interrupted = true
       if (options.onInterrupt != null) options.onInterrupt(stdin)
-      else options.worker.terminate()
+      else options.worker.cancelActive()
     }
   })
   try {
+    if (ctx.interrupted?.() === true) return { code: 130 }
     const result = await options.worker.call(
       {
         ...options.request,
@@ -779,9 +973,9 @@ async function runTool(
 
 // --- 各コマンド ---
 
-async function runClang(ctx: ExternalContext): Promise<number> {
+async function runClangInner(ctx: ExternalContext): Promise<number> {
   const files = await collectTree(ctx.cwd)
-  const before = digestTree(files)
+  const before = await digestTree(files)
   const result = await runTool({
     worker: clangWorker,
     ctx,
@@ -818,11 +1012,21 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
     ctx.writeErr(`${ctx.command}: wasmバイナリではありません\n`)
     return 126
   }
+  return withToolLock(wasmWorker, ctx, () => 130, (lockedCtx) =>
+    runWasmExec(lockedCtx, path, wasm)
+  )
+}
+
+async function runWasmExec(
+  ctx: ExternalContext,
+  path: string,
+  wasm: Uint8Array
+): Promise<number> {
   const files = await collectTree(ctx.cwd)
   // 実行ファイル自体はpreopenに含めない（書き戻しで壊さないため）
   const rel = path.startsWith(`${ctx.cwd}/`) ? path.slice(ctx.cwd.length + 1) : null
   if (rel != null) delete files[rel]
-  const before = digestTree(files)
+  const before = await digestTree(files)
   const result = await runTool({
     worker: wasmWorker,
     ctx,
@@ -887,11 +1091,23 @@ async function runElf(
     )
     return 126
   }
+  return withToolLock(elfWorker, ctx, () => 130, (lockedCtx) =>
+    runElfExec(lockedCtx, command, args, path, elf)
+  )
+}
+
+async function runElfExec(
+  ctx: ExternalContext,
+  command: string,
+  args: string[],
+  path: string,
+  elf: Uint8Array
+): Promise<number> {
   const files = await collectTree(ctx.cwd)
   // 実行ファイル自体はcwdツリーに含めない（書き戻しで壊さないため）
   const rel = path.startsWith(`${ctx.cwd}/`) ? path.slice(ctx.cwd.length + 1) : null
   if (rel != null) delete files[rel]
-  const before = digestTree(files)
+  const before = await digestTree(files)
   const rootfs = await collectRootfs()
   const env = { ...ctx.env }
   if (rootfs != null) {
@@ -940,9 +1156,9 @@ async function runElfCommand(ctx: ExternalContext): Promise<number> {
   return (await runElf(ctx, ctx.args[0], ctx.args.slice(1), true)) ?? 126
 }
 
-async function runPython(ctx: ExternalContext): Promise<number> {
+async function runPythonInner(ctx: ExternalContext): Promise<number> {
   const files = await collectTree(ctx.cwd)
-  const before = digestTree(files)
+  const before = await digestTree(files)
   // site-packagesはWorker再生成後・pip更新後の初回だけ全体を同期する
   const generation = pythonWorker.peekGeneration()
   const needSiteSync =
@@ -953,13 +1169,14 @@ async function runPython(ctx: ExternalContext): Promise<number> {
     ? await collectSitePackages()
     : null
   const sitePackagesDigest =
-    sitePackagesBefore != null ? digestTree(sitePackagesBefore) : null
+    sitePackagesBefore != null ? await digestTree(sitePackagesBefore) : null
   const interruptSab = stdinChannelSupported() ? new SharedArrayBuffer(4) : undefined
   const interruptView = interruptSab != null ? new Int32Array(interruptSab) : null
   const isRepl = ctx.args.length === 0
   let interruptCount = 0
   let lastInterruptAt = 0
   let finished = false
+  let graceTimer: ReturnType<typeof setTimeout> | null = null
   const result = await runTool({
     worker: pythonWorker,
     ctx,
@@ -981,21 +1198,25 @@ async function runPython(ctx: ExternalContext): Promise<number> {
       if (interruptView != null) Atomics.store(interruptView, 0, 2)
       stdin?.interrupt()
       if (isRepl) {
-        if (interruptCount >= 2 && now - lastInterruptAt < 2000) pythonWorker.terminate()
+        if (interruptCount >= 2 && now - lastInterruptAt < 2000) pythonWorker.cancelActive()
       } else {
-        setTimeout(() => {
-          if (!finished) pythonWorker.terminate()
+        if (graceTimer != null) clearTimeout(graceTimer)
+        graceTimer = setTimeout(() => {
+          graceTimer = null
+          if (!finished) pythonWorker.cancelActive()
         }, 1000)
       }
       lastInterruptAt = now
     }
   })
   finished = true
+  if (graceTimer != null) clearTimeout(graceTimer)
+  graceTimer = null
   await writeBackTree(ctx.cwd, before, result.files, true)
   if (result.sitePackages != null) {
     // pip install/uninstall: 永続化して、次回は再同期不要にする
     const digest =
-      sitePackagesDigest ?? digestTree(await collectSitePackages())
+      sitePackagesDigest ?? (await digestTree(await collectSitePackages()))
     await writeBackSitePackages(digest, result.sitePackages)
     sitePackagesVersion++
     syncedSitePackages = { generation, version: sitePackagesVersion }
@@ -1008,6 +1229,14 @@ async function runPython(ctx: ExternalContext): Promise<number> {
 /** pip / pip3 コマンド（python -m pip へ委譲）。 */
 async function runPip(ctx: ExternalContext): Promise<number> {
   return runPython({ ...ctx, command: 'python', args: ['-m', 'pip', ...ctx.args] })
+}
+
+function runClang(ctx: ExternalContext): Promise<number> {
+  return withToolLock(clangWorker, ctx, () => 130, runClangInner)
+}
+
+function runPython(ctx: ExternalContext): Promise<number> {
+  return withToolLock(pythonWorker, ctx, () => 130, runPythonInner)
 }
 
 /**
@@ -1038,18 +1267,27 @@ export const pythonCommandHandler = (ctx: ExternalContext) => runPython(ctx)
  * 書き込み時同期のいずれでも除外せず、上限も緩める。
  */
 async function runNode(ctx: ExternalContext): Promise<number> {
+  return withToolLock(nodeWorker, ctx, () => 130, (lockedCtx) =>
+    runNodeExec(lockedCtx, ctx.args)
+  )
+}
+
+async function runNodeExec(
+  ctx: ExternalContext,
+  args: string[]
+): Promise<number> {
   const files = await collectTree(ctx.cwd, {
     includeNodeModules: true,
     maxFiles: 20000,
     maxBytes: 256 * 1024 * 1024
   })
-  const before = digestTree(files)
+  const before = await digestTree(files)
   const result = await runTool({
     worker: nodeWorker,
     ctx,
     fsSync: { cwd: ctx.cwd, before, allowNodeModules: true },
     request: {
-      args: ctx.args,
+      args,
       cwd: ctx.cwd,
       env: ctx.env,
       files
@@ -1060,6 +1298,7 @@ async function runNode(ctx: ExternalContext): Promise<number> {
 }
 
 export const nodeCommandHandler = (ctx: ExternalContext) => runNode(ctx)
+
 export const pipCommandHandler = (ctx: ExternalContext) => runPip(ctx)
 
 export function terminateClangWorkers(): void {

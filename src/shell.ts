@@ -76,6 +76,8 @@ export interface ExternalContext {
   write(text: string): void
   writeErr(text: string): void
   attachProcess(proc: RunningProcess | null): void
+  /** 実行開始前（キュー待機・収集中）にCtrl+Cを受けたか（ツール直列化用）。 */
+  interrupted?(): boolean
   /**
    * stdin/stdoutともターミナル直結のときだけ渡されるTUI用入出力。
    * パイプ/リダイレクト時はundefined（TUIは成立しない）。

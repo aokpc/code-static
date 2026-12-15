@@ -172,9 +172,19 @@ async function startClangd(
   const loadArduinoAssets = async (
     write: (path: string, content: string) => void
   ): Promise<void> => {
+    // 並行呼び出しで別のincludeが増えた場合、進行中の取得完了後に
+    // 不足分を改めて取得する（1回のawaitで済ませると取りこぼす）
+    for (;;) {
+      const includes = collectIncludes()
+      const missing = includes.filter((inc) => !loadedIncludes.has(inc))
+      if (arduinoAssetsLoaded && missing.length === 0) return
+      if (arduinoAssetsLoading != null) {
+        await arduinoAssetsLoading.catch(() => {})
+        continue
+      }
+      break
+    }
     const includes = collectIncludes()
-    const missing = includes.filter((inc) => !loadedIncludes.has(inc))
-    if (arduinoAssetsLoaded && missing.length === 0) return
     arduinoAssetsLoading ??= (async () => {
       onProgress('clangd: Arduinoヘッダを取得中…')
       const headers = await fetchArduinoHeaderTexts(includes)
