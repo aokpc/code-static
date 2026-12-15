@@ -76,6 +76,7 @@ import {
   userLibraryExamples
 } from '../arduino/arduino-examples'
 import { parsePlotLine } from '../arduino/arduino-serial-ui'
+import { registerDiagramEditor } from '../arduino/diagram-editor'
 import {
   EMPTY_SKETCH,
   arduinoCommandHandler,
@@ -1267,6 +1268,14 @@ const arduinoExtension: BuiltinExtension = {
           extensions: ['.ino']
         }
       ],
+      customEditors: [
+        {
+          viewType: 'browser-ide.diagramEditor',
+          displayName: 'Diagram Editor',
+          selector: [{ filenamePattern: 'diagram.json' }],
+          priority: 'default'
+        }
+      ],
       configuration: {
         title: 'Browser IDE Arduino',
         properties: {
@@ -1310,6 +1319,7 @@ const arduinoExtension: BuiltinExtension = {
       arduinoNewExampleCommand()
     ),
     ...registerArduinoView(api),
+    ...registerDiagramEditor(api),
     registerExternalCommand({
       names: ['arduino'],
       helpLines: [

@@ -2067,6 +2067,27 @@ https://aokpc.github.io）判定を
 （localhostのみhttp可）、認証情報付きURLは拒否。
 ローカル検証はエミュレーター側 `npm run serve`（localhost許可
 config＋本番相当ヘッダを返す）へ向ける。
+- diagram.jsonエディター（src/arduino/diagram-editor.ts、Arduino
+拡張配下のカスタムエディタ `browser-ide.diagramEditor`、
+filenamePattern `diagram.json` 既定）: 部品追加・削除・ドラッグ
+移動、ピン2クリックで接続追加、配線クリック選択・削除・色編集、
+属性編集。CustomTextEditorとしてTextDocumentへWorkspaceEditで
+反映し、保存/dirty/undoはVSCode標準。パース済みオブジェクトを
+直接書き換えるため未知フィールド・未対応部品・接続の色/経路は
+保持される。部品表示は自前描画（HTML+SVG）: @wokwi/elementsは
+約2.24MBで、配線編集にはピン座標が別途必要なため表示だけ借りても
+二重管理になる。自前なら追加ダウンロードなしでピン座標を単一
+定義から使える。対応部品はエミュレーター側parts.jsと同じ範囲
+（Uno/Nano、LED、ボタン、ポテンショメータ、LCD1602、サーボ、
+抵抗）。未対応部品は警告表示で保持し、接続ピン名からピンを
+生成する。編集結果は保存すればそのまま「エミュレーターで実行」
+のdiagram.json優先投入に使われる。検証: ヘッドレスChrome＋
+実CDNで開く→サーボ追加→uno:9接続→ドラッグ移動→色属性変更→
+保存→JSON反映（未知フィールド・未対応部品・経路保持）→再オープン
+保持、blinkサンプル編集後エミュレーター実行でコンパイル・
+パネル実行中表示（localhostオリジンは本番エミュレーターの
+allowedParents外のためシリアル中継は本番オリジンでの既存検証に
+依る）、pageerrorなし。Safari実機は未検証。
 - シリアル中継: エミュレーターのserialOutputを共有シリアル
 リスナへ流し、既存モニタ／プロッタ／シェルモニタで表示する。
 入力は物理ポート優先、未接続時はエミュレーターへ送る。

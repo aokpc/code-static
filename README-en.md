@@ -263,6 +263,11 @@ input becomes EOF while piped/redirected input still works).
   display live on the IDE side; the emulator shows only the circuit
   editor UI via `?ui=circuit`. Serial output is relayed to the
   monitor/plotter
+- `diagram.json` editor: opening diagram.json shows a custom editor
+  for adding/deleting/dragging parts, adding/deleting pin connections,
+  and editing attributes (color, resistance, label, ...). Saving is
+  the normal file save and round-trips with text editing. Unsupported
+  parts and unknown fields are preserved
 
 ### git
 
