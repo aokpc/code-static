@@ -1411,3 +1411,226 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 - 共同編集・プレビュー・git・LSPへの変更通知遅延。
 - Safariのevictionとpersist許可状況。
 - OPFS上の大量ファイルに対するZenFS互換層の起動時間。
+
+## 教育機関フィルタリング対策: pages.dev / workers.dev のみ構成への移行手順
+
+移行自体は未実施。本節は手順書であり、実施はユーザーの指示による。
+
+### 背景と前提
+
+- 現行構成: IDE `https://staticode.f5.si/`（GitHub Pages）、
+プレビュー `https://swprev.staticode.f5.si/`（GitHub Pages＋
+Cloudflare Workerでヘッダ付加）、aptプロキシ
+`https://apt-proxy.staticode.f5.si/`（Cloudflare Worker）。
+- f5.siはダイナミックDNS系カテゴリに分類され、学校フィルタ
+（i-FILTER等）にブロックされる可能性が高い。github.ioも
+学校でブロックされた事例がある。
+- pages.dev / workers.dev のカテゴリ判定は未知であり、
+通る保証はない。workers.devは任意プロキシ用途に使えるため
+判定が厳しい可能性もある。移行前に学校端末での実機確認と、
+管理者へのカテゴリ照会・ホワイトリスト申請が前提である。
+実機で通らない場合は移行しても無意味なため、手順の最初に
+確認を置く。
+
+### 構成案
+
+| コンポーネント | 現行 | 移行後 |
+| --- | --- | --- |
+| IDE本体 | staticode.f5.si（GitHub Pages） | `<ide-project>.pages.dev`（Cloudflare Pages） |
+| プレビュー | swprev.staticode.f5.si（Pages＋Worker） | `<preview-project>.pages.dev`（別Pagesプロジェクト） |
+| aptプロキシ | apt-proxy.staticode.f5.si（Worker） | `<worker>.<account-subdomain>.workers.dev`（既存Workerのworkers.dev URL） |
+| エミュレーター（avr-circuit-emu） | GitHub Pages（カスタムドメイン予定） | `<emu-project>.pages.dev`（Pages化する場合） |
+
+- pages.devのプロジェクト名は全アカウントで一意。希望名が
+取れない場合は別名になる。URLはプロジェクト作成時に確定する。
+- workers.devの `<account-subdomain>` はアカウント共通で、
+ダッシュボードのWorkers & Pages → Your subdomainで変更可能。
+変更すると全Workerのworkers.dev URLが一括で変わり、旧URLから
+の転送はない。移行前に確定させること。
+- IDE・プレビュー・エミュレーターは別オリジンに分ける
+（プレビュー分離とエミュレーターのGPL分離が前提のため、
+同一Pagesプロジェクトへの同居はしない）。
+
+### 手順0: フィルタ通過確認（移行前）
+
+1. 空のPagesプロジェクトと空のWorkerを1つずつ作り、
+pages.dev / workers.dev のURLを用意する。
+2. 学校端末・学校ネットワークで両URLを開き、ブロック画面に
+ならないか確認する。ブロック時はカテゴリ名を控える。
+3. 通らない場合は、管理者にカテゴリ照会とホワイトリスト申請を
+行う。申請時はURL一覧（IDE・プレビュー・apt・エミュレーター）
+と用途（プログラミング学習）を添える。
+4. CDN（jsDelivr、unpkg、registry.npmjs.org、PyPI、
+files.pythonhosted.org、Open VSX、y-webrtc公開シグナリング、
+cors.isomorphic-git.org等）も実行時に必要になるため、
+可能ならこれらも学校端末で確認する。IDE本体が通っても
+CDNがブロックされればツールチェーンは動かない。
+
+### 手順1: IDE本体をCloudflare Pagesへ
+
+1. ダッシュボード Workers & Pages → Create → Pages →
+Connect to Git で `aokpc/code-static` を接続する。
+2. ビルド設定: Production branch `main`、Build command
+`npm run typecheck && npm run build`（現行GitHub Actionsと
+同じく型エラーで止める）、Build output directory `dist`、
+Root directory `/`。Nodeバージョンは環境変数
+`NODE_VERSION=24` 等で固定する（現行ActionsはNode 24）。
+3. サブモジュール（apt-proxy-worker、preview-host）は
+IDEビルドに不要（src/publicから参照しない）ため、
+取得されなくても問題ない。取得される場合も無害。
+4. `public/CNAME`（staticode.f5.si）はPagesでは無視されるが、
+GitHub Pages併存中は残置する。完全移行後に削除する。
+5. COOP/COEP: Pagesは `_headers` ファイルで静的ヘッダを設定
+できるが、現行のcoi-serviceworker方式をそのまま使うのが
+安全である。理由: SWはChromium/Firefoxに
+`COEP: credentialless`、WebKitに `COEP: require-corp` と
+ブラウザ別に出し分けており、静的 `_headers` の単一値では
+再現できない。`require-corp` 固定にするとCORP無しの
+クロスオリジン資源（拡張機能アイコン等）がChromiumでも
+ブロックされ、`credentialless` 固定にするとSafariで
+cross-origin isolationが成立せずclangd・対話stdinが壊れる。
+したがって `_headers` にCOOP/COEPは書かず、SW方式を維持する。
+`_headers` を使うなら `Cache-Control: no-cache` を
+`/` と `/coi-serviceworker.js` に付ける用途に限る
+（現行SWの自己修復・更新検知と競合しない範囲）。
+6. Pagesの制限確認: 1ファイル25MiB上限に対し現行distの
+最大ファイルは約8MBで問題ない。ファイル数上限
+（無料プラン20,000）も現行dist規模では問題ない見込みだが、
+初回デプロイ時に確認する。
+7. デプロイ後、`https://<ide-project>.pages.dev/` で起動、
+crossOriginIsolated、clang/Python/Node実行、プレビュー、
+aptを一通り確認する（プレビュー・aptは手順2・3の
+既定値変更前でも設定で上書きして先行確認できる）。
+
+### 手順2: プレビューを別Pagesプロジェクトへ
+
+1. `aokpc/code-static-prev-host` をPagesプロジェクトとして
+Connect to Gitする。ビルドなし（静的ファイルのみ）、
+Build output directoryは `/`（リポジトリルート）。
+2. ヘッダ: 現行は前段Worker（preview-host/worker.js）が
+全応答に `Cross-Origin-Resource-Policy: cross-origin` と
+`Cross-Origin-Embedder-Policy: require-corp`、HTML/JSに
+`Cache-Control: no-cache` を付けている。Pagesでは
+`_headers` で静的ファイル分を代替する。
+
+```
+/*
+Cross-Origin-Resource-Policy: cross-origin
+Cross-Origin-Embedder-Policy: require-corp
+/*.html
+Cache-Control: no-cache
+/*.js
+Cache-Control: no-cache
+```
+
+プレビューSWが合成する `/preview/<id>/...` 応答は
+`_headers` の対象外だが、sw.js自身がCOEP/CORPを付けて
+いるため問題ない。controller文書（index.html）と
+sw.js自体の応答にCORP/COEPが付くことが必須条件で、
+`_headers` はそれを満たす。
+3. `preview-host/config.js` の `allowedParents` に
+`https://<ide-project>.pages.dev` を追加する
+（併存期間はstaticode.f5.siも残す）。
+4. preview-hostの `CNAME`（swprev.staticode.f5.si）は
+GitHub Pages併存中は残置し、完全移行後に削除する。
+前段Worker（preview-host-headers）と橙雲DNSは、
+旧URLを止める段階で撤去する。
+5. IDE既定値 `browser-ide.preview.hostUrl` の既定を
+`https://<preview-project>.pages.dev/` に変更する
+（変更箇所: src/preview/preview-server.ts の
+hostUrlSetting既定値と、src/core/builtin-extensions.ts の
+設定定義default）。設定で上書きしている既存ユーザーは
+その値が優先される。
+
+### 手順3: aptプロキシをworkers.dev URLへ
+
+1. 既存Worker（code-static-apt-cors、Git連携デプロイ済み）の
+workers.dev URLをダッシュボードで確認する。
+apt-proxy-worker/wrangler.toml は `workers_dev = true`
+のため、workers.devルートは有効なはずだが、ダッシュボード
+側で無効化されていないか確認する。無効なら
+Workers & Pages → 対象Worker → 設定 → ドメインとルートで
+workers.devを有効化する。
+2. `curl https://<worker>.<account-subdomain>.workers.dev/deb.debian.org/debian/dists/stable/main/binary-amd64/Packages.gz`
+等で200と `Access-Control-Allow-Origin: *`、
+`Cross-Origin-Resource-Policy: cross-origin` を確認する。
+3. IDE既定値 `browser-ide.apt.mirrorUrl` の既定を
+`https://<worker>.<account-subdomain>.workers.dev/deb.debian.org/debian`
+に変更する（変更箇所: src/core/builtin-extensions.ts の
+設定定義defaultと取得時フォールバック）。
+4. カスタムドメイン apt-proxy.staticode.f5.si は併存期間は
+残し、旧URLを止める段階で外す。
+
+### 手順4: エミュレーター（avr-circuit-emu）のPages化
+
+1. `aokpc/avr-circuit-emu` をPagesプロジェクトとして
+Connect to Gitする。ビルドは現行GitHub Actions相当
+（CircuitJS取得＋Viteビルド）をBuild commandに設定し、
+出力ディレクトリを合わせる。ビルド時に外部取得が
+必要な点は現行Actionsと同じ。
+2. IDE側iframe埋め込みのため、エミュレーター応答にも
+`Cross-Origin-Resource-Policy: cross-origin` と
+`Cross-Origin-Embedder-Policy: require-corp` が必要
+（Safari require-corp前提）。`_headers` で付ける。
+3. エミュレーター側の許可オリジン（postMessage受け付け）に
+`https://<ide-project>.pages.dev` を追加し、
+本番設定からlocalhostを外す。
+4. IDE側のエミュレーターURL設定既定を
+`https://<emu-project>.pages.dev/` にする
+（統合実装時の設定キーに合わせる）。
+
+### データ移行の注意
+
+- オリジンが変わるため、IndexedDBの内容は一切引き継がれない:
+ワークスペース（/home）、VSCode設定・キーバインド、
+インストール済み拡張、gitトークン（browser-ide-secrets）、
+フォルダハンドル、Arduinoライブラリ、site-packages、
+node_modules、rootfs。旧オリジンのデータは消えずに残るが、
+新オリジンからは見えない。
+- 移行前バックアップ手段:
+- ワークスペースをgit pushしておく（最も確実）。
+- フォルダアップロードの逆操作に相当するzip書き出しが
+ある場合はそれを使う。無ければ `/mnt` 実フォルダへ
+コピーするか、git cloneで復元する。
+- 設定はsettings.jsonをコピーして新オリジンで貼り直す。
+- gitトークンは新オリジンで再設定する（移行対象にしない）。
+- 学校端末のように端末ごとに初回起動になる環境では、
+`?initgitrepo=` 等の初回clone導線と組み合わせると
+ワークスペース復元が楽になる。
+
+### 旧URLとの併存・切り戻し
+
+- 併存: GitHub Pages（staticode / swprev）とPages
+（pages.dev）は同一リポジトリから並行デプロイできる。
+既定値（preview.hostUrl、apt.mirrorUrl、allowedParents）は
+両オリジンを許可する形にしておけば、どちらのURLから
+開いても動く。ただしデータはオリジンごとに別々であり、
+併存は「どちらでも開ける」だけで同期はされない。
+- 切り替え順序: 手順0確認 → Pages/Worker用意 →
+allowedParents追加 → IDE既定値変更 → 実機確認 →
+旧URL案内停止。既定値変更はコード変更のため、
+GitHub Pages側にも同時に反映される点に注意
+（旧URLで開いてもプレビュー/aptは新URLを指す。
+新URLがフィルタで通らない環境では旧URL利用者も
+影響を受けるため、既定値変更は実機確認後に行う）。
+- 切り戻し: IDE既定値を旧URLに戻してpushすれば戻る。
+PagesプロジェクトとWorkerは残しておいてよい。
+CNAME・橙雲DNS・前段Workerを撤去するまでは
+旧構成がそのまま生きている。
+
+### 未検証要素
+
+- pages.dev / workers.dev が対象校のフィルタを通るか
+（実機・管理者確認が前提。通る保証はない）。
+- CDN群（jsDelivr、unpkg、npm registry、PyPI、Open VSX、
+シグナリング等）が学校ネットワークで通るか。
+- Cloudflare Pagesビルドで本リポジトリ（dist約52MB、
+最大ファイル約8MB）が制限内に収まるか、ビルド時間。
+- `_headers` によるプレビュー静的ヘッダ代替で、
+Safari require-corp埋め込みが現行Worker方式と
+同等に動くか。
+- coi-serviceworker方式がPages配信（キャッシュ挙動の違い）
+でも自己修復・更新検知を含め現行同等に動くか。
+- PagesのプレビューURL（`<hash>.<project>.pages.dev`）が
+生成されるため、プレビューデプロイURLの扱い
+（allowedParentsに含めない＝同期不可、でよいか）。
