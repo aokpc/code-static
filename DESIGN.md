@@ -3,6 +3,38 @@
 目標: 静的配信のみ（サーバなし）で、仮想シェル / 仮想FS / Chromeフォルダ編集・同期 /
 C(clang) / Python / clangd相当 / Python拡張相当 / git を実現する。
 
+## 索引
+
+- 前提となる事実
+- エディタ基盤の選択（最重要の分岐）
+- 仮想FS（中心設計）
+- 仮想シェル
+- 言語機能（拡張相当）【Phase 4で実装】
+- git【完了 2026-12-13】
+- フェーズ計画
+- PWA / キャッシュ【Phase 6で実装】
+- 決定事項（2026-12-13）
+- JS/HTML/CSS言語サポート【Phase 7で実装】
+- プレビュー配信（SW疑似HTTPサーバー）【Phase 7で実装】
+- 日本語化・拡張機能・内蔵機能の拡張化【Phase 8で実装】
+- /home構造・シェル拡張・コピペ【2026-12-14】
+- builtinファイル供給・Python import解決【2026-12-14】
+- pip永続化・bash/sh【2026-12-14】
+- メモリ使用量の調査と対策【2026-12-14】
+- Arduino（ATmega328P）【2026-12-14】
+- Arduinoビュー / 右クリックフォルダマウント【2026-12-14】
+- Arduino向けclangd【2026-12-14】
+- SWキャッシュ不具合修正 / which / seed README更新【2026-12-14】
+- Arduinoライブラリインポート【2026-12-14】
+- Safari / SharedArrayBuffer未対応環境【2026-12-14】
+- Safariでclangdが弾かれる問題の再調査【2026-12-14】
+- Safariで新SWが効かない問題【2026-12-14】
+- SafariでSandbox access violationが量産される問題【2026-12-14】
+- Arduino example / シリアルモニタ・プロッタ【2026-12-14】
+- Node.js実行: BrowserPod削除と独自実装の検討【2026-12-15】
+- セキュリティ監査修正（2026-12-15）
+- SW・性能・保守監査修正（2026-12-15）
+
 ## 前提となる事実
 
 - 本家VSCode拡張（vscode-clangd、Python拡張/Pylance）はそのままでは動かない。
@@ -1012,3 +1044,37 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   自己包含・循環リンクを拒否する。
 - デバッグ情報: 招待リンクのルーム/パスワードとプレビュー
   セッションIDを伏字化してから表示・コピーする。
+
+## SW・性能・保守監査修正（2026-12-15）
+
+- SW更新: プリキャッシュ（コアファイル）が1つでも失敗したらinstallを
+  失敗させ、旧SW・旧キャッシュを保持する（不完全な世代のactivate防止）。
+  activate時は直前世代の/assets/だけ残し、旧タブの遅延チャンクを
+  旧世代フォールバックで供給する（強制リロード回避）。容量は最大約2世代分。
+  世代ハッシュはdist全ファイル内容ベース（同サイズ変更でも切り替わる）。
+- CDNツールチェーンURLはsrc/toolchain.ts、MIME表はsrc/mime.tsに
+  単一定義化し、viteプラグインでSWへ注入する。preview-host/mime.js
+  （サブモジュール複製）とはビルド時検査で一致を確認する。
+  vite成果物パッチ（Webview SW/index、言語拡張map除去）と
+  プリキャッシュ対象・プレースホルダ残存もビルド時検証し、
+  不成立ならビルド失敗させる。dev時もSW配信時に差し替える。
+- /mntポーリング: 再入防止、マウント0件・非表示中は停止、上限超過分を
+  削除と誤判定しない。mount/unmountは直列化。判定はmtime+sizeのみで
+  同サイズ・同mtimeの外部変更は検知できない（全読みハッシュは行わない）。
+- SCM: getStatusesはstatusMatrixコード表だけで判定しgit.walkの
+  二重ハッシュをやめた。更新は変更が属するリポジトリ限定、発見は
+  候補直下の変更・git操作・手動更新時のみ。外部gitの
+  .git/index・HEAD・refs変更も拾う。
+- 共同編集パネルは初回のみHTML設定し以後postMessage差分更新
+  （カーソル移動で再生成せず、下書き・フォーカスを保持）。
+  シリアルモニタはrAFバッチ+テキストノード追記、プロッタ描画もrAF集約。
+- Arduinoオブジェクトキャッシュのキーにコンパイラ資産バージョン・
+  include順序・ローカルファイルを含め、総量32MB上限で古い順に削除。
+- LSP didChangeはサーバ申告が増分同期の場合に差分だけ送る。
+- 外部由来JSONはsrc/validate.tsで入口検証。走査/上限/base64/MIME/
+  Worker postMessageは共通モジュールへ集約（段階的）。
+- SW・preview-host・apt-proxy-workerにcheckJs型検査を導入
+  （tsconfig.checkjs.json。strictなし、実バグ検出目的）。
+- 残件: site-packagesをpip以外で直接編集した場合の再同期は
+  tools.ts側のバージョン管理に依存するため未対応（並行作業と競合回避）。
+  src階層化とメッセージカタログ集約は後回し決定済み。

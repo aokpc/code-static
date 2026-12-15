@@ -125,8 +125,10 @@ function flushText() {
   outputLength += pendingText.length
   pendingText = ''
   // 出力欄が際限なく伸びないよう上限を設ける（切り捨て時のみ全文再設定）
-  if (outputLength > 500000) {
-    output.textContent = output.textContent.slice(-400000)
+  const MAX_OUTPUT_CHARS = 500000
+  const KEEP_OUTPUT_CHARS = 400000
+  if (outputLength > MAX_OUTPUT_CHARS) {
+    output.textContent = output.textContent.slice(-KEEP_OUTPUT_CHARS)
     outputLength = output.textContent.length
   }
   if (document.getElementById('autoscroll').checked) {

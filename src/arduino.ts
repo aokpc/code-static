@@ -375,6 +375,7 @@ class SerialTransport implements StkTransport {
       waiter.reject(new Error('シリアルポートを閉じました'))
     }
     this.waiters = []
+    // 以下はベストエフォートの後始末。既に閉じている等の失敗は無視する
     try {
       await this.reader?.cancel()
     } catch {}

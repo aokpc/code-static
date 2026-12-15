@@ -31,6 +31,8 @@ import { onVfsChange, zenfsPromises } from './vfs'
 const pfs = zenfsPromises
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024
 const CHANGE_DEBOUNCE_MS = 300
+/** #import= URL転送の上限（URL長制限のため。これを超えたら同一オリジン版で開く） */
+const MAX_IMPORT_URL_BYTES = 700 * 1024
 
 export interface PreviewSessionInfo {
   id: string
@@ -661,7 +663,7 @@ async function prepareExternal(
   // コピーして開くと確認画面を挟み、URLも別セッションになる）。
   const { files } = await collectFiles(session.root)
   const total = files.reduce((sum, f) => sum + f.data.byteLength, 0)
-  if (total > 700 * 1024) {
+  if (total > MAX_IMPORT_URL_BYTES) {
     await registerSameOrigin(session).catch(() => {})
     return {
       url: sameOriginUrl(session.id),

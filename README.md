@@ -502,6 +502,7 @@ git clone --recurse-submodules https://github.com/aokpc/code-static.git
 npm install
 npm run dev        # http://localhost:5173 （COOP/COEPヘッダ付き）
 npm run typecheck
+npx tsc -p tsconfig.checkjs.json  # SW / preview-host / apt-proxy-worker の素JS型検査
 npm run build      # dist/ に出力（約52MB。SWのバージョン/プリキャッシュ一覧を注入）
 python3 scripts/generate-icons.py  # アイコンPNG再生成（PIL使用）
 npm run preview
@@ -526,7 +527,8 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 - `src/workspace.ts` … 初期化入口。初期ファイル群は `src/sample-workspace/` 配下の実ファイルとして定義し、`import.meta.glob`（?raw）で取り込む
 - `src/shell.ts` … UI非依存の最小シェル本体
 - `src/tools.ts` … clang / wasm実行 / ELF実行 / python のメインスレッド側（Worker管理・FS同期）
-- `src/workers/` … clang.worker / wasm.worker / elf.worker / python.worker
+- `src/workers/` … clang.worker / wasm.worker / elf.worker / python.worker /
+  arduino.worker（post.ts はpostMessage共通処理、fs-sync.ts は書き込み時同期）
 - `src/stdin-channel.ts` … SABブロッキングstdinチャネル
 - `src/tool-protocol.ts` … メイン⇄Workerの共通プロトコル
 - `src/terminal.ts` … 疑似ターミナルと既定ターミナル用バックエンド
@@ -544,11 +546,35 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 - `public/lsp/clangd.worker.js` … clangd.wasm実行用classic Worker
   （CDNからclangd本体とsysrootヘッダを取得してMEMFSへ展開）
 - `public/coi-serviceworker.js` … Service Worker（COOP/COEP後付け + PWAキャッシュ。
-  ビルド時にviteプラグインがバージョンとプリキャッシュ一覧を注入）
+  ビルド時にviteプラグインがバージョン・プリキャッシュ一覧・
+  ツールチェーンURL・MIME表を注入。プリキャッシュ失敗時はinstallを
+  失敗させ旧世代を保持し、直前世代のassetsは旧タブの遅延チャンク用に残す）
 - `src/preview-server.ts` … プレビュー配信の実体（セッション管理、
   同一オリジン版のSW連携、別オリジンホストへの差分同期、ファイル変更検知）
 - `src/preview-ui.ts` … プレビュー配信のUI（Webviewタブ、再読み込みボタン、
   配信中通知、ステータスバー、フォルダ選択）
+- `src/collab.ts` … 共同編集（Yjs + y-webrtc。ファイル同期・チャット・
+  共有ターミナル・カーソル表示）
+- `src/arduino.ts` / `src/arduino-assets.ts` / `src/arduino-libs.ts` /
+  `src/arduino-examples.ts` / `src/arduino-serial-ui.ts` … Arduino
+  （ATmega328P）コンパイル・書き込み・ライブラリ管理・example・
+  シリアルモニタ/プロッタ
+- `src/deb.ts` … .deb手動インストール（dpkg / aptコマンド、rootfs管理）
+- `src/builtin-files.ts` … builtinファイル供給（/sysroot・
+  /typeshed-fallback・/arduino・/libraries の読み取り専用FS）
+- `src/upload.ts` … ファイル/フォルダのアップロード取り込み
+- `src/extensions-view.ts` … 拡張機能ビューの内蔵拡張一覧・有効化UI
+- `src/debug.ts` … デバッグ情報表示・拡張記録のバックアップ/復旧
+- `src/lightweight.ts` … 軽量設定プリセット
+- `src/cache.ts` … キャッシュ全削除コマンド
+- `src/git-auth-host.ts` … gitトークンの送信先ホスト紐付け
+- `src/integrity.ts` … CDN取得物のSHA-256照合・上限付き読み取り
+- 共通基盤: `src/toolchain.ts`（CDNツールチェーンURLの単一定義。
+  SWへはビルド時注入）、`src/mime.ts`（MIME表の単一定義）、
+  `src/bytes.ts`（base64変換）、`src/walk.ts`（ZenFS走査）、
+  `src/limits.ts`（同期上限・除外ディレクトリ）、
+  `src/validate.ts`（外部由来JSONの境界検証）、
+  `src/lru-cache.ts`（バイト数上限LRU）
 - `preview-host/` … 別オリジンプレビューホスト（SW + コントローラページ +
   前段Cloudflare Worker。Gitサブモジュール aokpc/code-static-prev-host。
   そのリポジトリがそのままPages配信され、CNAME=swprev.staticode.f5.si 同梱。
@@ -568,6 +594,24 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 
 検証用に `window.__browserIde`（mountDirectoryHandle / fs / vscode）を公開している。
 
+## 互換性前提
+
+- ビルドtargetは `esnext`（vite.config.ts）。トランスパイルで古い
+  ブラウザ向けに落としていないため、対象は現行のChrome / Edge /
+  Firefox / Safari（いずれも直近のメジャーバージョン想定）。
+  具体的にはES2022以降の構文・API、Service Worker、Cache Storage、
+  IndexedDB、WebAssembly、モジュールWorkerが前提。
+- 機能ごとの追加前提: フォルダを開く=File System Access API
+  （Chrome / Edgeのみ）、Arduino書き込み=WebSerial（同）、
+  clangd・対話stdin=SharedArrayBuffer（cross-origin isolation必須。
+  SafariはCOEP require-corpで成立させるがclangdは共有メモリ
+  postMessage可否で判定）、共同編集=WebRTC。
+- 開発環境: Node.jsはVite 8 / TypeScript 7の要求に従う
+  （package.jsonにenginesは未記載。Node 20.19+ / 22.12+ が目安）。
+  依存はpackage.jsonでバージョン固定（@codingame系は完全固定、
+  その他はキャレット範囲）。更新時はSWツールチェーン
+  （src/toolchain.ts）のバージョンとSHA-256照合値を合わせて確認する。
+
 ## 既知の制約
 
 - extension host iframeは同一オリジン（GitHub Pagesは単一ドメインのため）。
@@ -583,7 +627,9 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   非対応ブラウザではコマンド実行時にその旨を表示する。
 - 外部変更の検知はポーリングのため最大3秒遅れる。.git / node_modules 配下と
   5000件を超える分は対象外。自分の書き込み直後（約6秒以内）の外部変更は
-  二重通知抑制に巻き込まれて通知されないことがある。
+  二重通知抑制に巻き込まれて通知されないことがある。判定は
+  mtime+sizeのみのため、同サイズ・同mtimeの外部変更は検知できない。
+  非表示タブではポーリングを止め、再表示時に検知する。
 - clang / python / LSP の初回ロードはCDN依存
   （一度取得すればSWキャッシュでオフラインでも使える）。
   ブラウザ実機での実CDN取得は未検証（検証は同バージョン資産のローカル差し替え）。
