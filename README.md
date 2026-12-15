@@ -112,14 +112,13 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   （`~/.local/rootfs`）へ展開し、`/usr/bin`等がPATHから実行できる
   （例: nano、jq。動的リンクはrootfs内の共有ライブラリ＋同梱glibcで
   解決）。`dpkg -l` 一覧、`dpkg -r <名前>` 削除。
-  `apt install ./<file.deb>` も同じ。`apt install <名前>` は自動取得を
-  試みるが、公式ミラーはCORSを許可していないため現状は失敗し、
+  `apt install ./<file.deb>` も同じ。`apt install <名前>` は
+  `apt-proxy-worker/` のCloudflare Worker用CORSプロキシ
+  （デプロイ済み `https://apt-proxy.staticode.f5.si/deb.debian.org/debian`、
+  設定 `browser-ide.apt.mirrorUrl` の既定値）経由で自動取得する。
+  公式ミラーはCORSを許可していないため直接は取得できず、失敗時は
   packages.debian.orgへのリンクと手動導入案内を表示する
-  （取得先は設定 `browser-ide.apt.mirrorUrl` で差し替え可能。
-  `apt-proxy-worker/` のCloudflare Worker用CORSプロキシを
-  `https://apt-proxy.f5.si/deb.debian.org/debian` のような
-  プロキシ経由URLで指定すれば自動取得できる。デプロイ手順は
-  [apt-proxy-worker/README.md](apt-proxy-worker/README.md)）。
+  （デプロイ手順は [apt-proxy-worker/README.md](apt-proxy-worker/README.md)）。
   maintainer scriptは実行しない。依存不足は警告＋リンク表示。
   nano・less等の対話型TUIも編集画面で動く（nano 8.4＋
   libncursesw6/libtinfo6、less 668で確認。terminfoは
@@ -335,7 +334,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   新規作成・削除も反映し、配信対象フォルダ外の変更ではリロードしない）。
   「プレビュー配信を停止」で終了
   - 既定は別オリジン版: 設定 `browser-ide.preview.hostUrl`
-    （既定 `https://sw-preview.f5.si/`）のプレビューホストへ
+    （既定 `https://swprev.staticode.f5.si/`）のプレビューホストへ
     ファイル群をpostMessageで同期し、そちらのSWが配信する。
     配信コンテンツのJSはIDEオリジン（ワークスペース）へアクセスできない。
     ホストの構成とデプロイ手順は [preview-host/README.md](preview-host/README.md)
@@ -518,7 +517,7 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   配信中通知、ステータスバー、フォルダ選択）
 - `preview-host/` … 別オリジンプレビューホスト（SW + コントローラページ。
   別リポジトリ aokpc/code-static-prev-host へそのままデプロイする。
-  CNAME=sw-preview.f5.si 同梱、手順は preview-host/README.md）
+  CNAME=swprev.staticode.f5.si 同梱、手順は preview-host/README.md）
 - `apt-proxy-worker/` … apt自動取得用CORSプロキシ（Cloudflare Worker単一ファイル。
   許可リスト方式で公式ミラーのみ中継。デプロイは運用者が行う。
   手順は apt-proxy-worker/README.md）
@@ -590,4 +589,5 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   実フォルダピッカー（showDirectoryPicker）と権限再付与、
   公共CORSプロキシ経由のgit clone/push、GitHub Pages実機配信、
   PWAインストール（beforeinstallprompt）の実機挙動、
-  sw-preview.f5.si 実機配信（DNS/Pages有効化後）。
+  swprev.staticode.f5.si 実機配信（DNS/Pages設定済み・200確認済み、
+  プレビュー同期の実機確認待ち）。

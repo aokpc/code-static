@@ -5,7 +5,7 @@
 // CORS等で失敗したらpackages.debian.orgへのリンクと手動導入案内を出す
 // （取得先ミラーは設定 browser-ide.apt.mirrorUrl で差し替え可能。
 // apt-proxy-worker/ のCORSプロキシ経由URL
-// https://apt-proxy.f5.si/deb.debian.org/debian 等を指定すれば自動取得できる）。
+// 既定値はデプロイ済みの https://apt-proxy.staticode.f5.si/deb.debian.org/debian）。
 // 手動持ち込みの.debはarアーカイブを展開し、ZenFSの永続rootfs
 // （/home/user/.local/rootfs）へ重ねてインストールする。ELF実行時に
 // rootfsがゲストFSへマウントされ、/usr/bin等がPATHから実行できる
@@ -326,11 +326,24 @@ export async function readDebControl(
   }
 }
 
+/** 依存未インストール警告（リンク案内付き）。失敗時にのみ表示する */
+function warnMissingDeps(ctx: ExternalContext, missing: string[]): void {
+  if (missing.length === 0) return
+  ctx.writeErr(`  警告: 依存パッケージが未インストールです: ${missing.join(', ')}\n`)
+  for (const dep of missing) {
+    ctx.writeErr(`    ${dep}: https://packages.debian.org/stable/${dep}\n`)
+  }
+  ctx.writeErr('    .debを持ち込んで dpkg -i で入れてください（apt install <名前> の自動取得も試せます）\n')
+}
+
 export async function installDebBytes(
   ctx: ExternalContext,
   bytes: Uint8Array,
   sourceName: string,
-  alsoInstalling: ReadonlySet<string> = new Set()
+  alsoInstalling: ReadonlySet<string> = new Set(),
+  // apt自動取得では依存も続けて取得するため、途中では警告せず
+  // 最終的に失敗した場合にのみ呼び出し側で警告する
+  warnMissing = true
 ): Promise<DebControl> {
   if (bytes.length > MAX_DEB_BYTES) {
     throw new Error(`${sourceName}: .debが大きすぎます（上限${MAX_DEB_BYTES / 1024 / 1024}MB）`)
@@ -412,16 +425,16 @@ export async function installDebBytes(
   if (hasScripts) {
     ctx.write('  注意: maintainer scriptは実行していません\n')
   }
-  const missing = control.depends.filter(
-    (dep) =>
-      !(dep in registry) && !BUNDLED_PACKAGES.has(dep) && !alsoInstalling.has(dep)
-  )
-  if (missing.length > 0) {
-    ctx.writeErr(`  警告: 依存パッケージが未インストールです: ${missing.join(', ')}\n`)
-    for (const dep of missing) {
-      ctx.writeErr(`    ${dep}: https://packages.debian.org/stable/${dep}\n`)
-    }
-    ctx.writeErr('    .debを持ち込んで dpkg -i で入れてください（apt install <名前> の自動取得も試せます）\n')
+  if (warnMissing) {
+    warnMissingDeps(
+      ctx,
+      control.depends.filter(
+        (dep) =>
+          !(dep in registry) &&
+          !BUNDLED_PACKAGES.has(dep) &&
+          !alsoInstalling.has(dep)
+      )
+    )
   }
   return control
 }
@@ -472,7 +485,7 @@ async function listPackages(ctx: ExternalContext): Promise<number> {
 // --- apt自動取得（試行→失敗時リンク案内） ---
 
 /** 取得先ミラー（設定 browser-ide.apt.mirrorUrl から反映される） */
-let aptMirrorUrl = 'https://deb.debian.org/debian'
+let aptMirrorUrl = 'https://apt-proxy.staticode.f5.si/deb.debian.org/debian'
 export function setAptMirrorUrl(url: string): void {
   const normalized = url.trim().replace(/\/+$/, '')
   if (normalized !== '' && normalized !== aptMirrorUrl) {
@@ -515,8 +528,8 @@ async function fetchPackageIndex(): Promise<Map<string, PackageIndexEntry>> {
 function manualInstallGuide(ctx: ExternalContext, name: string): void {
   ctx.writeErr(
     [
-      `自動取得できませんでした（公式ミラーはCORSを許可していないため、ブラウザから直接取得できません）。`,
-      `設定 browser-ide.apt.mirrorUrl にCORSプロキシ経由URL（例: https://apt-proxy.f5.si/deb.debian.org/debian）を指定すると自動取得できます。`,
+      `自動取得できませんでした（取得先に接続できないか、応答が不正です）。`,
+      `設定 browser-ide.apt.mirrorUrl の値を確認してください（既定: https://apt-proxy.staticode.f5.si/deb.debian.org/debian。公式ミラーはCORSを許可していないため直接は取得できません）。`,
       `手動でダウンロードして持ち込むこともできます:`,
       `  https://packages.debian.org/stable/${name}`,
       `ダウンロードした.debをワークスペースへ置き、次でインストールできます:`,
@@ -533,6 +546,7 @@ async function aptInstallRemote(
   const registry = await readRegistry()
   const queue = [...names]
   const visited = new Set<string>()
+  const installed: DebControl[] = []
   let failed: string | null = null
   while (queue.length > 0) {
     const name = queue.shift()!
@@ -548,7 +562,9 @@ async function aptInstallRemote(
       const response = await fetch(`${aptMirrorUrl}/${entry.filename}`)
       if (!response.ok) throw new Error(`取得に失敗: HTTP ${response.status}`)
       const bytes = new Uint8Array(await response.arrayBuffer())
-      await installDebBytes(ctx, bytes, entry.filename)
+      installed.push(
+        await installDebBytes(ctx, bytes, entry.filename, new Set(), false)
+      )
       queue.push(...entry.depends)
     } catch (e) {
       ctx.writeErr(`${name}: ${e instanceof Error ? e.message : String(e)}\n`)
@@ -557,6 +573,18 @@ async function aptInstallRemote(
     }
   }
   if (failed != null) {
+    // 依存が未インストールのまま終わる場合にのみ警告する
+    const current = await readRegistry()
+    const missing = [
+      ...new Set(
+        installed.flatMap((control) =>
+          control.depends.filter(
+            (dep) => !(dep in current) && !BUNDLED_PACKAGES.has(dep)
+          )
+        )
+      )
+    ]
+    warnMissingDeps(ctx, missing)
     manualInstallGuide(ctx, failed)
     return 1
   }
@@ -671,8 +699,7 @@ export async function aptCommand(ctx: ExternalContext): Promise<number> {
     } catch (e) {
       ctx.writeErr(
         `apt update: ${e instanceof Error ? e.message : String(e)}\n` +
-          '公式ミラーはCORSを許可していないため、ブラウザから直接取得できません。' +
-          '設定 browser-ide.apt.mirrorUrl にCORSプロキシ経由URL（例: https://apt-proxy.f5.si/deb.debian.org/debian）を指定するか、' +
+          '設定 browser-ide.apt.mirrorUrl の値を確認してください（既定: https://apt-proxy.staticode.f5.si/deb.debian.org/debian。公式ミラーはCORSを許可していないため直接は取得できません）。' +
           '.debを手動で持ち込んで dpkg -i で入れてください\n'
       )
       return 1

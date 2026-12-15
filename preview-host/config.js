@@ -6,6 +6,7 @@
  * IDEをカスタムドメインで配信する場合はそのオリジンも追加する。 */
 var PreviewHostConfig = {
   allowedParents: [
+    'https://staticode.f5.si',
     'https://aokpc.github.io',
     'http://localhost:5173',
     'http://127.0.0.1:5173'

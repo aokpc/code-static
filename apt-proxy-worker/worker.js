@@ -5,11 +5,11 @@
 // このWorkerが中継し、CORS/CORPヘッダを付けて返す。
 //
 // URL形式: https://<このWorkerのホスト>/<上流ホスト>/<パス...>
-//   例: https://apt-proxy.f5.si/deb.debian.org/debian/dists/stable/main/binary-amd64/Packages.gz
-//       https://apt-proxy.f5.si/deb.debian.org/debian/pool/main/h/hello/hello_2.10-3_amd64.deb
+//   例: https://apt-proxy.staticode.f5.si/deb.debian.org/debian/dists/stable/main/binary-amd64/Packages.gz
+//       https://apt-proxy.staticode.f5.si/deb.debian.org/debian/pool/main/h/hello/hello_2.10-3_amd64.deb
 //
 // IDE側の設定 browser-ide.apt.mirrorUrl には
-//   https://apt-proxy.f5.si/deb.debian.org/debian
+//   https://apt-proxy.staticode.f5.si/deb.debian.org/debian
 // のように「プロキシ + 上流ホスト + ミラーパス」を指定する。
 //
 // オープンプロキシ化防止のため、上流ホストは下記の許可リストのみ、

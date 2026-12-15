@@ -464,9 +464,9 @@ const elfExtension: BuiltinExtension = {
         properties: {
           'browser-ide.apt.mirrorUrl': {
             type: 'string',
-            default: 'https://deb.debian.org/debian',
+            default: 'https://apt-proxy.staticode.f5.si/deb.debian.org/debian',
             description:
-              'apt install <名前> の自動取得先ミラー（Packages索引と.debの取得元）。公式ミラーはCORSを許可していないため直接は取得できず、手動導入案内になる。apt-proxy-workerのCORSプロキシ経由URL（例: https://apt-proxy.f5.si/deb.debian.org/debian）を指定すれば自動取得できる'
+              'apt install <名前> の自動取得先ミラー（Packages索引と.debの取得元）。既定はデプロイ済みのapt-proxy-worker経由URL。公式ミラーはCORSを許可していないため直接は取得できず、手動導入案内になる'
           }
         }
       }
@@ -477,7 +477,7 @@ const elfExtension: BuiltinExtension = {
       setAptMirrorUrl(
         api.workspace
           .getConfiguration('browser-ide.apt')
-          .get<string>('mirrorUrl', 'https://deb.debian.org/debian')
+          .get<string>('mirrorUrl', 'https://apt-proxy.staticode.f5.si/deb.debian.org/debian')
       )
     }
     applyMirror()
@@ -734,7 +734,7 @@ const previewServerExtension: BuiltinExtension = {
         properties: {
           'browser-ide.preview.hostUrl': {
             type: 'string',
-            default: 'https://sw-preview.f5.si/',
+            default: 'https://swprev.staticode.f5.si/',
             description:
               '別オリジンプレビューホストのURL。設定するとプレビュー配信を別オリジンで行い、配信コンテンツをIDEから隔離する。空にすると同一オリジン版を使う。接続できない場合は同一オリジン版へのフォールバックを確認する（preview-host/README.md参照）'
           }

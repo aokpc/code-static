@@ -8,7 +8,7 @@ GitHub Pages（カスタムドメイン）にそのまま置ける。
 
 同一オリジン版（IDE本体のSWが `./preview/<id>/` を配信）では、配信コンテンツの
 JSがIDEと同一オリジンで動くため、ワークスペース（IndexedDB）やIDEのDOMへ
-アクセスできてしまう。別ドメイン（例 `sw-preview.f5.si`）に置けばブラウザの
+アクセスできてしまう。別ドメイン（例 `swprev.staticode.f5.si`）に置けばブラウザの
 同一オリジンポリシーで隔離される。
 
 注意: `aokpc.github.io` 配下の別リポジトリは同一オリジンなので隔離にならない。
@@ -16,14 +16,14 @@ JSがIDEと同一オリジンで動くため、ワークスペース（IndexedDB
 
 ## 仕組み
 
-1. IDEが設定 `browser-ide.preview.hostUrl`（例 `https://sw-preview.f5.si/`）を
+1. IDEが設定 `browser-ide.preview.hostUrl`（例 `https://swprev.staticode.f5.si/`）を
    読んで、このホストの `index.html` を credentialless な隠しiframeで読み込む
    （IDEのCOEP下で別オリジンを埋め込むための属性。ストレージは
    分離パーティションに入る）
 2. コントローラ（controller.js）がSW（sw.js）を登録し、準備完了をIDEへ通知
 3. IDEがフォルダのファイル群をpostMessageで送り、コントローラが
    Cache Storage（`browser-ide-preview-<セッションID>`）へ格納
-4. プレビューURL `https://sw-preview.f5.si/preview/<セッションID>/` を
+4. プレビューURL `https://swprev.staticode.f5.si/preview/<セッションID>/` を
    SWがCache Storageから配信（index.html既定、MIME正確、404、Range対応）
 5. ライブリロード: IDEが変更ファイルを送ってキャッシュを更新し、
    BroadcastChannelでプレビューページ（SWがHTMLに注入するスクリプト）へ
@@ -36,17 +36,18 @@ JSがIDEと同一オリジンで動くため、ワークスペース（IndexedDB
 
 1. 別リポジトリ（aokpc/code-static-prev-host）の直下に、この `preview-host/` の
    中身を置く（`index.html` / `controller.js` / `sw.js` / `mime.js` /
-   `config.js` / `CNAME`）。CNAMEには `sw-preview.f5.si` が入っている
+   `config.js` / `CNAME`）。CNAMEには `swprev.staticode.f5.si` が入っている
 2. `config.js` の `allowedParents` を自分のIDEオリジンに合わせる
-   （既定: `https://aokpc.github.io` とローカル開発用localhost。
+   （既定: `https://staticode.f5.si` と移行期間用に残した旧オリジン
+   `https://aokpc.github.io`、ローカル開発用localhost。
    第三者がこのドメイン上に任意コンテンツをホストできないようにするため必須）
 3. DNSにサブドメインのCNAMEレコードを追加する
-   （例: `sw-preview.f5.si` → `aokpc.github.io`）
+   （例: `swprev.staticode.f5.si` → `aokpc.github.io`）
 4. リポジトリの Settings → Pages で Source をブランチ（main / root）にし、
-   Custom domain が `sw-preview.f5.si` になっていることを確認して
+   Custom domain が `swprev.staticode.f5.si` になっていることを確認して
    Enforce HTTPS を有効化（証明書発行に時間がかかる場合がある）
 5. IDE側の設定 `browser-ide.preview.hostUrl` の既定値は
-   `https://sw-preview.f5.si/`。空にすると同一オリジン版を使う。
+   `https://swprev.staticode.f5.si/`。空にすると同一オリジン版を使う。
    接続できない場合はIDEが同一オリジン版へのフォールバックを確認する
 
 ## 隔離できること / できないこと

@@ -120,11 +120,15 @@ xterm.js + 自作シェル。プロセスは存在しないので
   試み、失敗時はpackages.debian.orgリンク＋手動案内（公式ミラーは
   ACAOなしで直接取得不可。設定browser-ide.apt.mirrorUrlで差し替え可能。
   apt-proxy-worker/ にCloudflare Worker用CORSプロキシを用意した:
-  URL形式 https://apt-proxy.f5.si/<上流ホスト>/<パス>、上流は公式ミラーの
+  URL形式 https://apt-proxy.staticode.f5.si/<上流ホスト>/<パス>、上流は公式ミラーの
   許可リストのみ、GET/HEADのみ、ACAO:*＋CORP:cross-origin付与、
   エッジキャッシュはpool配下30日・dists配下5分・その他1時間。
-  mirrorUrlへ https://apt-proxy.f5.si/deb.debian.org/debian を指定すれば
-  既存の取得経路のまま自動取得できる。デプロイは運用者操作で未実施）。
+  mirrorUrlの既定値はデプロイ済みプロキシ
+  https://apt-proxy.staticode.f5.si/deb.debian.org/debian で、
+  既存の取得経路のまま自動取得できる。2026-12-15に
+  staticode.f5.si（IDE）/ swprev.staticode.f5.si（プレビュー）/
+  apt-proxy.staticode.f5.si（Worker）へドメイン移行し、
+  Packages.gz取得・ACAO/CORP・許可外403・POST 405を実測確認済み）。
   mirrorUrl変更時は索引キャッシュを破棄する。
   maintainer script不実行、amd64/all以外は拒否、依存不足は警告＋リンク
 - 共同編集（Yjs + y-webrtc）: 内蔵拡張browser-ide.collab、yjs/y-webrtcは
@@ -302,7 +306,7 @@ iframe宛てはCOEP require-corp（COOPなし）にすることでWebviewタブ�
   ライブリロードはHTMLへ注入するロングポーリングスクリプト。
   配信コンテンツのJSはIDEと同一オリジンで動くため、ワークスペースへ
   アクセスし得る（信頼できる自分のコード用）
-- 別オリジン版（既定 https://sw-preview.f5.si/）: preview-host/ を
+- 別オリジン版（既定 https://swprev.staticode.f5.si/）: preview-host/ を
   別リポジトリ（aokpc/code-static-prev-host）+カスタムドメインで配信し、
   IDEからpostMessageでファイル群を送ってホスト側Cache Storageへ格納、
   ホストのSWが配信する。配信コンテンツはIDEオリジンへアクセスできない。

@@ -22,16 +22,16 @@ https://<Workerのホスト>/<上流ホスト>/<パス...>
 例:
 
 ```
-https://apt-proxy.f5.si/deb.debian.org/debian/dists/stable/main/binary-amd64/Packages.gz
-https://apt-proxy.f5.si/deb.debian.org/debian/pool/main/h/hello/hello_2.10-3_amd64.deb
-https://apt-proxy.f5.si/archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz
+https://apt-proxy.staticode.f5.si/deb.debian.org/debian/dists/stable/main/binary-amd64/Packages.gz
+https://apt-proxy.staticode.f5.si/deb.debian.org/debian/pool/main/h/hello/hello_2.10-3_amd64.deb
+https://apt-proxy.staticode.f5.si/archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz
 ```
 
 IDE側の設定 `browser-ide.apt.mirrorUrl` には、ミラーのベース部分までを
 指定する:
 
 ```
-https://apt-proxy.f5.si/deb.debian.org/debian
+https://apt-proxy.staticode.f5.si/deb.debian.org/debian
 ```
 
 IDEはこの後ろに `/dists/stable/main/binary-amd64/Packages.gz` と
@@ -72,8 +72,9 @@ Cloudflareエッジキャッシュ（`cf.cacheEverything` + ステータス別TT
 
 ### 方法A: wrangler
 
-前提: Node.js、Cloudflareアカウント。`f5.si` のカスタムドメインを使う
-場合は、そのゾーンが同じCloudflareアカウントで管理されていること。
+前提: Node.js、Cloudflareアカウント。カスタムドメインを使う場合は、
+そのゾーンが同じCloudflareアカウントで管理されていること
+（本番は staticode.f5.si をCloudflareへNS委譲済み）。
 
 ```sh
 cd apt-proxy-worker
@@ -82,7 +83,7 @@ npx wrangler deploy
 ```
 
 これで `https://apt-proxy.<アカウントのサブドメイン>.workers.dev` が
-払い出される。カスタムドメイン `apt-proxy.f5.si` を使う場合は、
+払い出される。カスタムドメイン `apt-proxy.staticode.f5.si` を使う場合は、
 `wrangler.toml` の `[[routes]]` のコメントを外してから再デプロイする
 （DNSレコードはCloudflareが自動作成する）。
 
@@ -92,24 +93,25 @@ npx wrangler deploy
 2. 名前を `apt-proxy` にしてデプロイ（初期コードのまま一度デプロイ）
 3. 「コードを編集」で `worker.js` の中身を全て貼り付けてデプロイ
 4. カスタムドメイン: Workerの 設定 → ドメインとルート →
-   カスタムドメインを追加 → `apt-proxy.f5.si`
-   （f5.siゾーンが同じアカウントにある場合。DNSは自動作成）
+   カスタムドメインを追加 → `apt-proxy.staticode.f5.si`
+   （staticode.f5.siゾーンが同じアカウントにある場合。DNSは自動作成）
 
 ### 動作確認
 
 ```sh
-curl -I https://apt-proxy.f5.si/deb.debian.org/debian/dists/stable/main/binary-amd64/Packages.gz
+curl -I https://apt-proxy.staticode.f5.si/deb.debian.org/debian/dists/stable/main/binary-amd64/Packages.gz
 # Access-Control-Allow-Origin: * と
 # Cross-Origin-Resource-Policy: cross-origin が付いていること
-curl -I https://apt-proxy.f5.si/example.com/   # 403になること
+curl -I https://apt-proxy.staticode.f5.si/example.com/   # 403になること
 ```
 
 ### IDE側の設定
 
-IDEの設定（Ctrl+,）で次を指定する:
+既定値がこのプロキシ経由URLになっているため、通常は設定不要。
+自前プロキシへ差し替える場合のみIDEの設定（Ctrl+,）で指定する:
 
 ```json
-"browser-ide.apt.mirrorUrl": "https://apt-proxy.f5.si/deb.debian.org/debian"
+"browser-ide.apt.mirrorUrl": "https://apt-proxy.staticode.f5.si/deb.debian.org/debian"
 ```
 
 設定後、ターミナルで `apt update` → `apt install hello` 等が自動取得で
