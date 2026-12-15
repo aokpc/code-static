@@ -105,6 +105,8 @@ interface PreviewSession extends PreviewSessionInfo {
   changeTimer: ReturnType<typeof setTimeout> | undefined
   flushing: boolean
   flushAgain: boolean
+  /** 停止済み（flush継続でホストへ再同期しないため） */
+  stopped: boolean
 }
 
 const sessions = new Map<string, PreviewSession>() // root -> session
@@ -421,13 +423,24 @@ function hostChannel(hostUrl: string): HostChannel {
     origin: new URL(hostUrl).origin,
     ready: Promise.resolve()
   }
-  channel.ready = connectHost(hostUrl).then((connected) => {
-    channel.target = connected.target
-    channel.iframe = connected.iframe
-  })
+  channel.ready = connectHost(hostUrl).then(
+    (connected) => {
+      channel.target = connected.target
+      channel.iframe = connected.iframe
+    },
+    (error) => {
+      // 失敗チャネルを残すと以後ずっと同じ失敗を返すため外す
+      if (hostChannels.get(hostUrl) === channel) {
+        hostChannels.delete(hostUrl)
+      }
+      throw error
+    }
+  )
   hostChannels.set(hostUrl, channel)
   return channel
 }
+
+let hostSendSeq = 0
 
 async function hostSend(
   session: PreviewSession,
@@ -437,19 +450,31 @@ async function hostSend(
   const channel = hostChannel(session.hostUrl)
   await channel.ready
   const ackType = `${String(message.type)}-ack`
+  // 同種メッセージを並行送信してもackを取り違えないよう連番を付ける
+  // （旧ホストはseqを返さないため、その場合は従来どおり受理する）
+  const seq = ++hostSendSeq
   await new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('プレビューホストの応答がありません')), 30000)
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== channel.origin || event.source !== channel.target) return
-      const data = event.data as { type?: string; id?: string; error?: string }
+      const data = event.data as {
+        type?: string
+        id?: string
+        seq?: number
+        error?: string
+      }
       if (data?.type !== ackType || data.id !== session.id) return
+      if (data.seq != null && data.seq !== seq) return
       clearTimeout(timer)
       window.removeEventListener('message', onMessage)
       if (data.error) reject(new Error(data.error))
       else resolve()
     }
+    const timer = setTimeout(() => {
+      window.removeEventListener('message', onMessage)
+      reject(new Error('プレビューホストの応答がありません'))
+    }, 30000)
     window.addEventListener('message', onMessage)
-    channel.target.postMessage(message, channel.origin, transfer)
+    channel.target.postMessage({ ...message, seq }, channel.origin, transfer)
   })
 }
 
@@ -518,6 +543,7 @@ async function flushChanges(session: PreviewSession): Promise<void> {
   session.flushing = true
   try {
     do {
+      if (session.stopped) break
       session.flushAgain = false
       const changedPaths = [...session.pendingPaths]
       session.pendingPaths.clear()
@@ -536,6 +562,7 @@ async function flushChanges(session: PreviewSession): Promise<void> {
           }
         }
         await diffSyncToHost(session, force)
+        if (session.stopped) return
       } else {
         // 同一オリジン版は都度ZenFSから読むのでライブリロード通知のみ
         notifySameOriginChanged(session)
@@ -567,13 +594,31 @@ function onFileChanged(path: string): void {
 
 // --- セッション開始・停止 ---
 
-async function startSession(
+const startingSessions = new Map<string, Promise<PreviewSessionInfo>>()
+
+function startSession(
   api: typeof vscode,
   root: string,
   options: PreviewStartOptions = {}
 ): Promise<PreviewSessionInfo> {
   const existing = sessions.get(root)
-  if (existing) return toInfo(existing)
+  if (existing) return Promise.resolve(toInfo(existing))
+  const starting = startingSessions.get(root)
+  if (starting) return starting
+  const promise = startSessionInner(api, root, options).finally(() => {
+    if (startingSessions.get(root) === promise) {
+      startingSessions.delete(root)
+    }
+  })
+  startingSessions.set(root, promise)
+  return promise
+}
+
+async function startSessionInner(
+  api: typeof vscode,
+  root: string,
+  options: PreviewStartOptions = {}
+): Promise<PreviewSessionInfo> {
   const hostUrl = options.forceSameOrigin ? '' : hostUrlSetting(api)
   const id = sessionIdFor(root)
   const session: PreviewSession = {
@@ -587,7 +632,8 @@ async function startSession(
     pendingPaths: new Set(),
     changeTimer: undefined,
     flushing: false,
-    flushAgain: false
+    flushAgain: false,
+    stopped: false
   }
   if (session.mode === 'host') {
     try {
@@ -626,8 +672,12 @@ async function startSession(
 }
 
 async function stopSession(root: string): Promise<boolean> {
+  // 開始処理中なら完了を待ってから止める（開始完了後に残らないように）
+  const starting = startingSessions.get(root)
+  if (starting) await starting.catch(() => {})
   const session = sessions.get(root)
   if (!session) return false
+  session.stopped = true
   sessions.delete(root)
   if (session.changeTimer) clearTimeout(session.changeTimer)
   session.pendingPaths.clear()
@@ -733,10 +783,13 @@ export function registerPreviewServer(api: typeof vscode = vscode): vscode.Dispo
     dispose: () => {
       for (const disposable of disposables.reverse()) disposable.dispose()
       uninstallSwReadHandler()
-      // 全セッションを停止する（同一オリジン: SW登録解除、別オリジン: ホストへ通知）
-      void serverApi.stopAll()
-      for (const channel of hostChannels.values()) channel.iframe?.remove()
-      hostChannels.clear()
+      // 全セッションを停止する（同一オリジン: SW登録解除、別オリジン: ホストへ通知）。
+      // チャネルを先に閉じると停止通知の送信で新しいiframeを作ってしまうため、
+      // 停止完了後に閉じる
+      void serverApi.stopAll().finally(() => {
+        for (const channel of hostChannels.values()) channel.iframe?.remove()
+        hostChannels.clear()
+      })
       if (activeApi === serverApi) activeApi = undefined
     }
   }

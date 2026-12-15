@@ -575,22 +575,31 @@ if (typeof window === 'undefined') {
         (url.pathname === scopePath || url.pathname === scopePath + 'index.html')
       )
     })
-    let lastResult = null
-    for (const client of ideClients) {
-      const result = await new Promise((resolve) => {
-        const channel = new MessageChannel()
-        const timer = setTimeout(() => resolve(null), 8000)
-        channel.port1.onmessage = (event) => {
-          clearTimeout(timer)
-          resolve(event.data)
-        }
-        client.postMessage(message, [channel.port2])
-      })
-      if (result == null) continue
-      lastResult = result
-      if (result.status !== 503) return result
-    }
-    return lastResult
+    // 全タブへ並行に問い合わせる（直列だと応答しないタブ1つで
+    // 8秒×タブ数待たされる）。503でない最初の応答を優先する
+    const results = await Promise.all(
+      ideClients.map(
+        (client) =>
+          new Promise((resolve) => {
+            const channel = new MessageChannel()
+            const timer = setTimeout(() => {
+              channel.port1.close()
+              resolve(null)
+            }, 8000)
+            channel.port1.onmessage = (event) => {
+              clearTimeout(timer)
+              channel.port1.close()
+              resolve(event.data)
+            }
+            client.postMessage(message, [channel.port2])
+          })
+      )
+    )
+    return (
+      results.find((result) => result != null && result.status !== 503) ??
+      results.find((result) => result != null) ??
+      null
+    )
   }
 
   const LIVERELOAD_SNIPPET =
@@ -603,14 +612,21 @@ if (typeof window === 'undefined') {
   async function servePreview(request, id, relPath) {
     // ライブリロードのロングポーリング
     if (relPath.endsWith('__browser_ide_livereload__')) {
-      const changed = await Promise.race([
-        new Promise((resolve) => {
-          let waiters = livereloadWaiters.get(id)
-          if (!waiters) livereloadWaiters.set(id, (waiters = new Set()))
-          waiters.add(() => resolve(true))
-        }),
-        new Promise((resolve) => setTimeout(() => resolve(false), 25000))
-      ])
+      const changed = await new Promise((resolve) => {
+        let waiters = livereloadWaiters.get(id)
+        if (!waiters) livereloadWaiters.set(id, (waiters = new Set()))
+        const waiter = () => {
+          clearTimeout(timer)
+          resolve(true)
+        }
+        const timer = setTimeout(() => {
+          // タイムアウトしたwaiterを残さない（蓄積防止）
+          waiters.delete(waiter)
+          if (waiters.size === 0) livereloadWaiters.delete(id)
+          resolve(false)
+        }, 25000)
+        waiters.add(waiter)
+      })
       return new Response(changed ? 'reload' : '', {
         status: changed ? 200 : 204,
         headers: previewHeaders('text/plain; charset=utf-8', request)

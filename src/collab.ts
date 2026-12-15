@@ -99,7 +99,11 @@ interface Session {
   terminalViewWrite: vscode.EventEmitter<string> | null
   terminalViewShown: number
   disposables: vscode.Disposable[]
-  applyingRemote: boolean
+  /** リモート反映中のパス→件数（真偽値1個だと並行反映で先に終わった
+   * 方が解除してしまい、残りの反映がローカル編集として再送される） */
+  applyingRemote: Map<string, number>
+  /** ローカル変更のデバウンスタイマー（停止時に掃除する） */
+  pendingTimers: Map<string, ReturnType<typeof setTimeout>>
   knownPaths: Set<string>
   textObservers: Map<string, () => void>
   decorations: Map<number, vscode.TextEditorDecorationType>
@@ -111,6 +115,30 @@ interface Session {
 }
 
 let session: Session | null = null
+/** startCollabの世代。開始中の停止・二重開始で古い開始処理を無効化する。 */
+let collabGeneration = 0
+let collabStarting = false
+
+function beginApplyingRemote(s: Session, rel: string): void {
+  s.applyingRemote.set(rel, (s.applyingRemote.get(rel) ?? 0) + 1)
+}
+function endApplyingRemote(s: Session, rel: string): void {
+  const count = (s.applyingRemote.get(rel) ?? 1) - 1
+  if (count <= 0) s.applyingRemote.delete(rel)
+  else s.applyingRemote.set(rel, count)
+}
+function isApplyingRemote(s: Session, rel: string): boolean {
+  return (s.applyingRemote.get(rel) ?? 0) > 0
+}
+
+/** チャットへ追加し、上限を超えた古い分を切り捨てる（無制限蓄積防止）。 */
+function pushChat(s: Session, message: ChatMessage): void {
+  s.doc.transact(() => {
+    s.chat.push([message])
+    const overflow = s.chat.length - MAX_RENDERED_MESSAGES
+    if (overflow > 0) s.chat.delete(0, overflow)
+  })
+}
 
 export function collabActive(): boolean {
   return session != null
@@ -344,8 +372,9 @@ async function applyRemoteText(s: Session, rel: string): Promise<void> {
   const open = vscode.workspace.textDocuments.find(
     (doc) => doc.uri.toString() === uri.toString()
   )
-  s.applyingRemote = true
+  beginApplyingRemote(s, safeRel)
   try {
+    if (session !== s) return
     if (open != null) {
       if (open.getText() !== content) {
         const edit = new vscode.WorkspaceEdit()
@@ -378,7 +407,7 @@ async function applyRemoteText(s: Session, rel: string): Promise<void> {
   } catch (e) {
     console.warn(`共同編集: ${rel} の反映に失敗:`, e)
   } finally {
-    s.applyingRemote = false
+    endApplyingRemote(s, safeRel)
   }
 }
 
@@ -391,13 +420,14 @@ async function applyRemoteBinary(s: Session, rel: string): Promise<void> {
   const encoded = s.binary.get(rel)
   if (typeof encoded !== 'string') return
   if (encoded.length > Math.ceil((MAX_BINARY_BYTES * 4) / 3) + 4) return
-  s.applyingRemote = true
+  beginApplyingRemote(s, safeRel)
   try {
+    if (session !== s) return
     await writeBytes(`${SHARE_ROOT}/${safeRel}`, fromBase64(encoded))
   } catch (e) {
     console.warn(`共同編集: ${rel} の反映に失敗:`, e)
   } finally {
-    s.applyingRemote = false
+    endApplyingRemote(s, safeRel)
   }
 }
 
@@ -406,7 +436,7 @@ function observeText(s: Session, rel: string): void {
   const ytext = s.files.get(rel)
   if (!(ytext instanceof s.Y.Text)) return
   const observer = () => {
-    if (!s.applyingRemote) void applyRemoteText(s, rel)
+    if (session === s) void applyRemoteText(s, rel)
   }
   ytext.observe(observer)
   s.textObservers.set(rel, () => ytext.unobserve(observer))
@@ -438,9 +468,9 @@ function syncKnownPaths(s: Session): void {
       s.textObservers.delete(rel)
       const safeRel = normalizeRemoteRel(rel)
       if (safeRel == null) continue
-      s.applyingRemote = true
+      beginApplyingRemote(s, safeRel)
       void deletePath(`${SHARE_ROOT}/${safeRel}`).finally(() => {
-        s.applyingRemote = false
+        endApplyingRemote(s, safeRel)
       })
     }
   }
@@ -754,7 +784,7 @@ export function openChatPanel(): void {
           renderPanel(s)
         }
       } else if (message.type === 'chat' && typeof message.text === 'string') {
-        s.chat.push([{ name: s.name, text: message.text, at: Date.now() }])
+        pushChat(s, { name: s.name, text: message.text, at: Date.now() })
       } else if (
         message.type === 'file' &&
         typeof message.name === 'string' &&
@@ -790,15 +820,13 @@ function sendChatFile(
     )
     return false
   }
-  s.chat.push([
-    {
+  pushChat(s, {
       name: s.name,
       text: `📎 ${name}`,
       at: Date.now(),
       kind: 'file',
-      file: { name, size, data }
-    }
-  ])
+    file: { name, size, data }
+  })
   return true
 }
 
@@ -866,8 +894,7 @@ export function sendRangeToChatCommand(): void {
   if (text.length > MAX_CHAT_RANGE_CHARS) {
     text = text.slice(0, MAX_CHAT_RANGE_CHARS) + '\n…（省略）'
   }
-  s.chat.push([
-    {
+  pushChat(s, {
       name: s.name,
       text: `📄 ${path}:${selection.start.line + 1}-${selection.end.line + 1}`,
       at: Date.now(),
@@ -876,10 +903,9 @@ export function sendRangeToChatCommand(): void {
         path,
         startLine: selection.start.line,
         endLine: selection.end.line,
-        text
-      }
+      text
     }
-  ])
+  })
   openChatPanel()
 }
 
@@ -978,6 +1004,12 @@ async function openChatRange(s: Session, index: number): Promise<void> {
 
 function updateDecorations(s: Session): void {
   const states = s.provider.awareness.getStates()
+  for (const [clientId, decoration] of [...s.decorations]) {
+    if (!states.has(clientId)) {
+      decoration.dispose()
+      s.decorations.delete(clientId)
+    }
+  }
   for (const editor of vscode.window.visibleTextEditors) {
     const rel = relOf(editor.document.uri.path)
     const byClient = new Map<number, vscode.Range[]>()
@@ -1026,6 +1058,20 @@ function updateDecorations(s: Session): void {
 }
 
 export async function startCollab(options: CollabOptions = {}): Promise<void> {
+  if (collabStarting) return
+  collabStarting = true
+  const generation = ++collabGeneration
+  try {
+    await startCollabInner(options, generation)
+  } finally {
+    if (generation === collabGeneration) collabStarting = false
+  }
+}
+
+async function startCollabInner(
+  options: CollabOptions,
+  generation: number
+): Promise<void> {
   if (session != null) {
     void vscode.window.showInformationMessage(
       `既に共同編集中です（ルーム: ${session.room}）`
@@ -1069,6 +1115,7 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
       opts: Record<string, unknown>
     ) => Provider
   }
+  if (generation !== collabGeneration) return
   const doc = new Y.Doc()
   const provider = new WebrtcProvider(room, doc, {
     ...(signaling.length > 0 ? { signaling } : {}),
@@ -1104,7 +1151,8 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
     terminalViewWrite: null,
     terminalViewShown: 0,
     disposables: [],
-    applyingRemote: false,
+    applyingRemote: new Map(),
+    pendingTimers: new Map(),
     knownPaths: new Set(),
     textObservers: new Map(),
     decorations: new Map(),
@@ -1148,19 +1196,19 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
   })
 
   // ローカルのファイル変更を共有へ反映（デバウンス）
-  const pending = new Map<string, ReturnType<typeof setTimeout>>()
+  const pending = s.pendingTimers
   s.disposables.push(
     onVfsChange((path, type) => {
-      if (s.applyingRemote) return
       const rel = relOf(path)
       if (rel == null || isSkipped(rel)) return
+      if (isApplyingRemote(s, rel)) return
       const existing = pending.get(rel)
       if (existing != null) clearTimeout(existing)
       pending.set(
         rel,
         setTimeout(() => {
           pending.delete(rel)
-          if (session !== s || s.applyingRemote) return
+          if (session !== s || isApplyingRemote(s, rel)) return
           if (type === 'deleted') {
             if (s.files.has(rel)) s.files.delete(rel)
             if (s.binary.has(rel)) s.binary.delete(rel)
@@ -1175,8 +1223,8 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
   // エディタの未保存編集も文字単位で同期
   s.disposables.push(
     vscode.workspace.onDidChangeTextDocument((event) => {
-      if (s.applyingRemote) return
       const rel = relOf(event.document.uri.path)
+      if (rel != null && isApplyingRemote(s, rel)) return
       // 保護対象は共有へ出さない（リモートが同名キーを作っていても
       // ローカル内容をそこへ流し込まない）
       if (rel == null || !isShareableRel(rel)) return
@@ -1205,6 +1253,7 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
   // （Yjsのマージで最終的に収束する）。
   syncKnownPaths(s)
   const localFiles = await scanWorkspace()
+  if (session !== s) return
   let excluded = 0
   for (const { rel, data } of localFiles) {
     if (s.files.has(rel) || s.binary.has(rel)) continue
@@ -1216,6 +1265,7 @@ export async function startCollab(options: CollabOptions = {}): Promise<void> {
       continue
     }
     await pushLocalFile(s, rel)
+    if (session !== s) return
   }
   updateStatusBar(s)
   const invite = inviteLink(s)
@@ -1240,7 +1290,7 @@ function inviteLink(s: Session): string {
 
 export function sendChatMessage(text: string): boolean {
   if (session == null || text.trim() === '') return false
-  session.chat.push([{ name: session.name, text, at: Date.now() }])
+  pushChat(session, { name: session.name, text, at: Date.now() })
   return true
 }
 
@@ -1313,6 +1363,7 @@ export async function shareTerminalCommand(options?: {
           { title: '共有ターミナル: 参加者の入力権限' }
         )
   if (choice == null) return
+  if (session !== s || s.terminalHost) return
   s.terminalHost = true
   // 入力許可の判定はホスト側ローカル状態のみで行う。共有ドキュメント側の
   // allowInputは参加者への表示用（参加者が書き換えても許可にはならない）
@@ -1407,6 +1458,8 @@ export function openSharedTerminalCommand(): void {
     },
     handleInput: (data: string) => {
       if (!allowInput || s.terminalHost) return
+      // ホストが処理していない入力が溜まり過ぎたら送らない
+      if (s.terminalInput.length > 1000) return
       s.terminalInput.push([{ from: s.name, data }])
     }
   }
@@ -1477,8 +1530,13 @@ function observeSharedTerminal(s: Session): void {
 }
 
 export function stopCollab(): void {
+  // 開始処理中（session未割当）でも世代を進めて開始を無効化する
+  collabGeneration++
+  collabStarting = false
   const s = session
   if (s == null) return
+  for (const timer of s.pendingTimers.values()) clearTimeout(timer)
+  s.pendingTimers.clear()
   stopTerminalSharing(s)
   s.terminalView?.dispose()
   session = null
