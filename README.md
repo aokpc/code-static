@@ -500,7 +500,7 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 - `src/vfs.ts` … ZenFS初期化・マウント、VSCode向けFSプロバイダ、
   シェル用FSアダプタ、外部変更ポーリング
 - `src/folder.ts` … フォルダを開く / 前回のフォルダを再度開く（ハンドル永続化）
-- `src/workspace.ts` … サンプルファイルと初期化入口
+- `src/workspace.ts` … 初期化入口。初期ファイル群は `src/sample-workspace/` 配下の実ファイルとして定義し、`import.meta.glob`（?raw）で取り込む
 - `src/shell.ts` … UI非依存の最小シェル本体
 - `src/tools.ts` … clang / wasm実行 / ELF実行 / python のメインスレッド側（Worker管理・FS同期）
 - `src/workers/` … clang.worker / wasm.worker / elf.worker / python.worker
