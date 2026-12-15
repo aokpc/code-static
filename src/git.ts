@@ -544,8 +544,186 @@ const GIT_HELP = [
   '  clone [--depth N] <url> [dir]',
   '  fetch [remote] / pull [remote] [branch] / push [-u] [-f] [remote] [branch]',
   '  stash [push|pop|apply|list|drop] / tag [name]',
+  '  rev-parse [--abbrev-ref] [ref] / show [ref]',
+  '各コマンドの詳細は git <command> -h（または git help <command>）。',
   'clone/fetch/pull/pushは公共CORSプロキシ経由。PATはセッション内のみ保持。'
 ].join('\n')
+
+/** サブコマンド別ヘルプ（git <command> -h / git help <command>）。 */
+const GIT_SUBCOMMAND_HELP: Record<string, string> = {
+  init: [
+    '使い方: git init [-b <branch>] [dir]',
+    '空のリポジトリを作成します。dir省略時はカレントディレクトリ。',
+    '  -b, --initial-branch <branch>  初期ブランチ名（既定: main）'
+  ].join('\n'),
+  status: [
+    '使い方: git status [-s]',
+    '作業ツリーとステージの状態を表示します。',
+    '  -s, --short  短い形式で表示'
+  ].join('\n'),
+  add: [
+    '使い方: git add [-f] <path>...',
+    '       git add -A',
+    '変更をステージします。. で配下全部。',
+    '  -A, --all    すべての変更をステージ',
+    '  -f, --force  .gitignore対象も強制的に追加'
+  ].join('\n'),
+  commit: [
+    '使い方: git commit -m <message> [-a] [--amend]',
+    'ステージ済みの変更をコミットします。エディタ起動は未対応のため -m が必須です。',
+    '  -m, --message <message>  コミットメッセージ（複数指定で段落区切り）',
+    '  -a, --all                追跡中ファイルの変更をすべてステージしてからコミット',
+    '      --amend              直前のコミットを書き換える'
+  ].join('\n'),
+  log: [
+    '使い方: git log [--oneline] [-n <N>] [path]',
+    'コミット履歴を表示します。path指定でそのファイルの履歴に絞ります。',
+    '      --oneline       1行形式で表示',
+    '  -n, --max-count <N> 表示件数の上限'
+  ].join('\n'),
+  diff: [
+    '使い方: git diff [--staged] [path]',
+    '差分を表示します。既定は作業ツリーとステージの差分。',
+    '      --staged, --cached  ステージとHEADの差分を表示'
+  ].join('\n'),
+  branch: [
+    '使い方: git branch [-a] [name]',
+    '       git branch -d <name>',
+    '引数なしでブランチ一覧、name指定でブランチ作成、-dで削除します。',
+    '  -a, --all  リモート追跡ブランチも表示',
+    '  -r         リモート追跡ブランチを表示',
+    '  -d, -D     ブランチを削除'
+  ].join('\n'),
+  checkout: [
+    '使い方: git checkout [-b] <branch>',
+    '       git checkout -- <path>...',
+    'ブランチを切り替えます。origin/main形式のリモートブランチは追跡設定付きで作成します。',
+    '-- の後はパス指定となり、ステージ版の内容で作業ツリーを上書きします。',
+    '  -b  ブランチを新規作成して切り替える'
+  ].join('\n'),
+  switch: [
+    '使い方: git switch [-c] <branch>',
+    'ブランチを切り替えます。',
+    '  -c  ブランチを新規作成して切り替える'
+  ].join('\n'),
+  merge: [
+    '使い方: git merge <branch>',
+    '       git merge --abort',
+    '指定ブランチを現在のブランチへマージします。競合時はマーカー入りファイルは生成されません。',
+    '      --abort  マージを中止して戻す'
+  ].join('\n'),
+  restore: [
+    '使い方: git restore [--staged] <path>...',
+    '作業ツリーの変更を破棄します。',
+    '      --staged  ステージを解除する（作業ツリーはそのまま）'
+  ].join('\n'),
+  reset: [
+    '使い方: git reset [--hard|--mixed] [HEAD]',
+    'HEADへ戻します。HEAD以外へのresetは未対応です。',
+    '      --hard   作業ツリーとステージをHEADの状態に戻す',
+    '      --mixed  ステージだけ解除する（既定）'
+  ].join('\n'),
+  rm: [
+    '使い方: git rm [--cached] <path>...',
+    'ファイルを削除してステージします。',
+    '      --cached  作業ツリーのファイルは残し、追跡だけ外す'
+  ].join('\n'),
+  mv: [
+    '使い方: git mv <from> <to>',
+    'ファイルを移動・リネームしてステージします。toがディレクトリならその中へ移動します。'
+  ].join('\n'),
+  config: [
+    '使い方: git config [--list] [key] [value]',
+    'リポジトリ設定を表示・変更します。keyのみで表示、keyとvalueで設定。',
+    '  -l, --list  設定をすべて表示',
+    '例: git config user.name "Your Name" / git config user.email "you@example.com"'
+  ].join('\n'),
+  remote: [
+    '使い方: git remote [-v]',
+    '       git remote add <name> <url>',
+    '       git remote remove <name>',
+    'リモートの一覧・追加・削除をします。',
+    '  -v, --verbose  URLも表示'
+  ].join('\n'),
+  clone: [
+    '使い方: git clone [--depth <N>] [-b <branch>] [--single-branch] <url> [dir]',
+    'リポジトリを複製します。公共CORSプロキシ経由で取得します。',
+    '      --depth <N>      履歴の深さを制限',
+    '  -b <branch>          チェックアウトするブランチ',
+    '      --single-branch  指定ブランチだけ取得'
+  ].join('\n'),
+  fetch: [
+    '使い方: git fetch [remote] [branch]',
+    'リモートから取得します（作業ツリーは変更しません）。remote既定はorigin。',
+    '公共CORSプロキシ経由。認証はPAT（保存済みトークンまたは入力）を使います。'
+  ].join('\n'),
+  pull: [
+    '使い方: git pull [remote] [branch]',
+    'リモートから取得して現在のブランチへマージします。remote既定はorigin。',
+    '作者情報（user.name / user.email）の設定が必要です。公共CORSプロキシ経由。'
+  ].join('\n'),
+  push: [
+    '使い方: git push [-u] [-f] [remote] [branch]',
+    '現在のブランチをリモートへ送ります。remote既定はorigin。公共CORSプロキシ経由。',
+    '  -u, --set-upstream  追跡ブランチを設定',
+    '  -f, --force         強制push'
+  ].join('\n'),
+  stash: [
+    '使い方: git stash [push [message]|pop|apply|list|drop]',
+    '作業中の変更を退避・復元します。引数なしはpushと同じです。',
+    '  push [message]  変更を退避',
+    '  pop             退避を復元して削除',
+    '  apply           退避を復元（残す）',
+    '  list            退避の一覧',
+    '  drop            退避を削除'
+  ].join('\n'),
+  tag: [
+    '使い方: git tag [name]',
+    '引数なしでタグ一覧、name指定で現在のHEADにタグを作成します。'
+  ].join('\n'),
+  'rev-parse': [
+    '使い方: git rev-parse [--abbrev-ref] [ref]',
+    'ref（既定: HEAD）をコミットIDに解決して表示します。',
+    '      --abbrev-ref  現在のブランチ名を表示'
+  ].join('\n'),
+  show: [
+    '使い方: git show [ref]',
+    'コミット（既定: HEAD）の作者とメッセージを表示します。'
+  ].join('\n'),
+  help: [
+    '使い方: git help [command]',
+    '全体ヘルプ、または指定コマンドのヘルプを表示します。git <command> -h でも同じです。'
+  ].join('\n'),
+  version: ['使い方: git version', 'バージョンを表示します（git --version でも同じ）。'].join(
+    '\n'
+  )
+}
+
+/**
+ * 引数列に -h / --help があるか（-- 以降はパス指定として数えない。
+ * 値を取るオプションの直後の値は数えない）。
+ */
+function hasHelpFlag(args: string[]): boolean {
+  const valueOptions = new Set([
+    '-m',
+    '--message',
+    '-b',
+    '--initial-branch',
+    '-n',
+    '--max-count',
+    '--depth'
+  ])
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--') return false
+    if (valueOptions.has(arg)) {
+      i++
+      continue
+    }
+    if (arg === '-h' || arg === '--help') return true
+  }
+  return false
+}
 
 interface ParsedArgs {
   flags: Set<string>
@@ -619,9 +797,36 @@ export async function runGitCommand(ctx: ExternalContext): Promise<number> {
   const write = (text: string) => ctx.write(text)
   const line = (text = '') => write(text + '\n')
   try {
-    if (sub == null || sub === '--help' || sub === '-h' || sub === 'help') {
+    if (sub == null || sub === '--help' || sub === '-h') {
       line(GIT_HELP)
       return sub == null ? 1 : 0
+    }
+    if (sub === 'help') {
+      const target = rest[0]
+      if (target == null || target === '-h' || target === '--help') {
+        line(target == null ? GIT_HELP : GIT_SUBCOMMAND_HELP.help)
+        return 0
+      }
+      const help = GIT_SUBCOMMAND_HELP[target]
+      if (help == null) {
+        throw new GitError(
+          `git: '${target}' is not a git command（未対応。git --help を参照）`,
+          1
+        )
+      }
+      line(help)
+      return 0
+    }
+    if (hasHelpFlag(rest)) {
+      const help = GIT_SUBCOMMAND_HELP[sub === '--version' ? 'version' : sub]
+      if (help == null) {
+        throw new GitError(
+          `git: '${sub}' is not a git command（未対応。git --help を参照）`,
+          1
+        )
+      }
+      line(help)
+      return 0
     }
     if (sub === '--version' || sub === 'version') {
       line('git version 2.x (isomorphic-git 1.45.10, browser-ide)')
