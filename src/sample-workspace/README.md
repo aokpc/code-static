@@ -24,6 +24,8 @@
   `pip install <pkg>` で入れたパッケージは永続化され、再訪後も
   importできます（pure Python / Pyodide向けwheelのみ）。
   `pip list` / `pip uninstall <pkg>` も可
+- Node.js: `node main.js` / `node` でREPL（独自互換実装PoC。
+  CommonJS・純JSパッケージのみ、npmコマンドは未対応）
 - スクリプト: `bash script.sh [args]` / `sh -c '...'` /
   `echo 'echo hi' | bash`（if/for等の複数行構文は未対応）
 - Linux ELF実行: `./prog.elf` / `elf <file>` でx86-64 ELF
@@ -105,6 +107,10 @@ Service Workerキャッシュでオフラインでも使えます（目安）:
   [clangd-wasm](https://github.com/decompme/clangd-wasm-core)
 - Python: [Pyodide](https://github.com/pyodide/pyodide) /
   [basedpyright](https://github.com/detachhead/basedpyright)
+- Node.js実行: [memfs](https://github.com/streamich/memfs) /
+  [buffer](https://github.com/feross/buffer) /
+  [events](https://github.com/browserify/events) /
+  [path-browserify](https://github.com/browserify/path-browserify)
 - git: [isomorphic-git](https://isomorphic-git.org/)
 - Linux ELF実行: [@specy/x86（blink）](https://github.com/Specy/x86-js)
 - Arduino: [avr-gcc-wasm](https://github.com/horang-corp/avr-gcc-wasm) /

@@ -1,0 +1,1951 @@
+// 独自Node.js互換ランタイム（PoC）。
+//
+// 専用Worker上でV8が直接JSを実行し、Node API互換層を自前で被せる。
+// - fs: memfs（Apache-2.0）のインメモリFSへcwdスナップショットを投入し、
+//   書き込み・削除・リネームをフックして書き込み時同期（fs-sync）へ流す
+// - 標準モジュール: events / path-browserify / buffer（いずれもMIT）の
+//   polyfillと、自作シム（process / console / util / stream / assert /
+//   url / querystring / string_decoder / os / tty / readline / timers /
+//   crypto一部 / module）
+// - モジュールローダ: CommonJS自前解決（node_modules探索、
+//   package.jsonのmain/exports、循環参照、require.cache）
+// - stdinはSABチャネル（対話・パイプ両対応）、Ctrl+Cはホスト側の
+//   Worker terminateで止める
+// 未対応（理由付きエラー）: net / http / https / dgram / cluster /
+// child_process / worker_threads / dns / tls / zlib / vm、ESM（.mjs、
+// import文）、ネイティブアドオン（.node）。
+import './node-globals'
+import bufferPackage from 'buffer'
+
+const Buffer = bufferPackage.Buffer
+import EventEmitter from 'events'
+import { memfs, type Volume } from 'memfs'
+import path from 'path-browserify'
+import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
+import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
+import { WriteSyncReporter } from './fs-sync'
+import streamShim from './node-stream-shim'
+
+function post(message: ToolResponse, transfer?: Transferable[]): void {
+  ;(self as unknown as Worker).postMessage(message, transfer ?? [])
+}
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+class ProcessExit extends Error {
+  constructor(readonly code: number) {
+    super(`process.exit(${code})`)
+    this.name = 'ProcessExit'
+  }
+}
+
+function unsupported(name: string): Error {
+  const e = new Error(
+    `モジュール '${name}' はこの環境では未対応です（独自Node.js実装PoCの範囲外）`
+  ) as Error & { code?: string }
+  e.code = 'ERR_NOT_SUPPORTED'
+  return e
+}
+
+// --- util.inspect / format（サブセット） ---
+
+function inspectValue(value: unknown, depth = 0, seen = new Set<unknown>()): string {
+  if (value === null) return 'null'
+  if (value === undefined) return 'undefined'
+  if (typeof value === 'string') return `'${value.replace(/'/g, "\\'")}'`
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  if (typeof value === 'bigint') return `${value}n`
+  if (typeof value === 'symbol') return value.toString()
+  if (typeof value === 'function') {
+    return `[Function${value.name ? `: ${value.name}` : ' (anonymous)'}]`
+  }
+  if (value instanceof Error) return value.stack ?? `${value.name}: ${value.message}`
+  if (value instanceof Date) return value.toISOString()
+  if (value instanceof RegExp) return value.toString()
+  if (Buffer.isBuffer(value)) {
+    const hex = [...(value as Uint8Array).subarray(0, 50)]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join(' ')
+    return `<Buffer ${hex}${value.length > 50 ? ' ...' : ''}>`
+  }
+  if (value instanceof Uint8Array) {
+    return `Uint8Array(${value.length}) [ ${[...value.subarray(0, 20)].join(', ')}${value.length > 20 ? ', ...' : ''} ]`
+  }
+  if (seen.has(value)) return '[Circular]'
+  if (depth > 3) return Array.isArray(value) ? '[Array]' : '[Object]'
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) {
+      if (value.length === 0) return '[]'
+      const items = value
+        .slice(0, 100)
+        .map((item) => inspectValue(item, depth + 1, seen))
+      return `[ ${items.join(', ')}${value.length > 100 ? ', ...' : ''} ]`
+    }
+    if (value instanceof Map) {
+      const items = [...value.entries()].map(
+        ([k, v]) =>
+          `${inspectValue(k, depth + 1, seen)} => ${inspectValue(v, depth + 1, seen)}`
+      )
+      return `Map(${value.size}) { ${items.join(', ')} }`
+    }
+    if (value instanceof Set) {
+      const items = [...value.values()].map((v) =>
+        inspectValue(v, depth + 1, seen)
+      )
+      return `Set(${value.size}) { ${items.join(', ')} }`
+    }
+    const proto = Object.getPrototypeOf(value) as { constructor?: { name?: string } } | null
+    const ctorName =
+      proto != null && proto !== Object.prototype ? proto.constructor?.name : null
+    const entries = Object.entries(value as Record<string, unknown>).map(
+      ([k, v]) =>
+        `${/^[A-Za-z_$][\w$]*$/.test(k) ? k : inspectValue(k)}: ${inspectValue(v, depth + 1, seen)}`
+    )
+    const body = entries.length === 0 ? '{}' : `{ ${entries.join(', ')} }`
+    return ctorName != null && ctorName !== 'Object' ? `${ctorName} ${body}` : body
+  } finally {
+    seen.delete(value)
+  }
+}
+
+function formatArgs(args: unknown[]): string {
+  if (args.length === 0) return ''
+  const [first, ...rest] = args
+  if (typeof first !== 'string') {
+    return args.map((a) => (typeof a === 'string' ? a : inspectValue(a))).join(' ')
+  }
+  let i = 0
+  const out = first.replace(/%[%sdifjoO]/g, (spec) => {
+    if (spec === '%%') return '%'
+    if (i >= rest.length) return spec
+    const value = rest[i++]
+    switch (spec) {
+      case '%s':
+        return typeof value === 'object' && value !== null
+          ? inspectValue(value)
+          : String(value)
+      case '%d':
+        return String(Number(value))
+      case '%i':
+        return String(parseInt(String(value), 10))
+      case '%f':
+        return String(parseFloat(String(value)))
+      case '%j':
+        try {
+          return JSON.stringify(value) ?? 'undefined'
+        } catch {
+          return '[Circular]'
+        }
+      default:
+        return inspectValue(value)
+    }
+  })
+  const extra = rest
+    .slice(i)
+    .map((a) => (typeof a === 'string' ? a : inspectValue(a)))
+  return extra.length > 0 ? `${out} ${extra.join(' ')}` : out
+}
+
+// --- streamシム（最小限） ---
+
+type AnyFn = (...args: any[]) => void
+
+class ShimStream extends EventEmitter {
+  readable = false
+  writable = false
+  destroyed = false
+  pipe<T extends ShimStream>(dest: T): T {
+    this.on('data', ((chunk: unknown) => {
+      dest.write(chunk as never)
+    }) as AnyFn)
+    this.on('end', (() => {
+      dest.end()
+    }) as AnyFn)
+    return dest
+  }
+  write(_chunk: unknown, _enc?: unknown, cb?: (err?: Error) => void): boolean {
+    if (typeof _enc === 'function') cb = _enc as (err?: Error) => void
+    cb?.()
+    return true
+  }
+  end(chunk?: unknown, cb?: () => void): this {
+    if (chunk != null && typeof chunk !== 'function') this.write(chunk)
+    if (typeof chunk === 'function') cb = chunk as () => void
+    this.emit('finish')
+    cb?.()
+    return this
+  }
+  destroy(err?: Error): this {
+    this.destroyed = true
+    if (err != null) this.emit('error', err)
+    this.emit('close')
+    return this
+  }
+}
+
+class ShimReadable extends ShimStream {
+  override readable = true
+  private buffer: unknown[] = []
+  private ended = false
+  private flowing = false
+  constructor(private readImpl?: (size: number) => void) {
+    super()
+  }
+  push(chunk: unknown): boolean {
+    if (chunk === null) {
+      if (!this.ended) {
+        this.ended = true
+        queueMicrotask(() => this.emit('end'))
+      }
+      return false
+    }
+    if (this.flowing) this.emit('data', chunk)
+    else {
+      this.buffer.push(chunk)
+      queueMicrotask(() => this.emit('readable'))
+    }
+    return true
+  }
+  read(size?: number): unknown {
+    if (this.buffer.length === 0) {
+      this.readImpl?.(size ?? 16384)
+    }
+    return this.buffer.shift() ?? null
+  }
+  resume(): this {
+    this.flowing = true
+    const buffered = this.buffer
+    this.buffer = []
+    for (const chunk of buffered) this.emit('data', chunk)
+    if (this.ended) queueMicrotask(() => this.emit('end'))
+    else this.readImpl?.(16384)
+    return this
+  }
+  pause(): this {
+    this.flowing = false
+    return this
+  }
+  override on(event: string | symbol, listener: AnyFn): this {
+    super.on(event, listener)
+    if (event === 'data') this.resume()
+    return this
+  }
+  setEncoding(_enc: string): this {
+    return this
+  }
+  static from(iterable: Iterable<unknown> | AsyncIterable<unknown>): ShimReadable {
+    const stream = new ShimReadable()
+    void (async () => {
+      for await (const chunk of iterable as AsyncIterable<unknown>) {
+        stream.push(chunk)
+      }
+      stream.push(null)
+    })()
+    return stream
+  }
+}
+
+class ShimWritable extends ShimStream {
+  override writable = true
+  constructor(
+    private writeImpl?: (
+      chunk: unknown,
+      cb: (err?: Error) => void
+    ) => void
+  ) {
+    super()
+  }
+  override write(
+    chunk: unknown,
+    enc?: unknown,
+    cb?: (err?: Error) => void
+  ): boolean {
+    if (typeof enc === 'function') cb = enc as (err?: Error) => void
+    if (this.writeImpl != null) this.writeImpl(chunk, cb ?? (() => {}))
+    else cb?.()
+    return true
+  }
+}
+
+class ShimTransform extends ShimReadable {
+  override writable = true
+  constructor(
+    private transformImpl?: (
+      chunk: unknown,
+      push: (chunk: unknown) => void,
+      cb: (err?: Error) => void
+    ) => void
+  ) {
+    super()
+  }
+  override write(
+    chunk: unknown,
+    enc?: unknown,
+    cb?: (err?: Error) => void
+  ): boolean {
+    if (typeof enc === 'function') cb = enc as (err?: Error) => void
+    if (this.transformImpl != null) {
+      this.transformImpl(chunk, (c) => this.push(c), cb ?? (() => {}))
+    } else {
+      this.push(chunk)
+      cb?.()
+    }
+    return true
+  }
+  override end(chunk?: unknown, cb?: () => void): this {
+    if (chunk != null && typeof chunk !== 'function') this.write(chunk)
+    this.push(null)
+    this.emit('finish')
+    if (typeof chunk === 'function') (chunk as () => void)()
+    cb?.()
+    return this
+  }
+}
+
+function streamPipeline(
+  ...args: unknown[]
+): void {
+  const cb = args[args.length - 1] as (err?: Error) => void
+  const streams = args.slice(0, -1) as ShimStream[]
+  let current = streams[0]
+  for (const next of streams.slice(1)) {
+    current.pipe(next)
+    current = next
+  }
+  current.on('finish', (() => cb()) as AnyFn)
+  current.on('end', (() => cb()) as AnyFn)
+  for (const s of streams) {
+    s.on('error', ((err: Error) => cb(err)) as AnyFn)
+  }
+}
+
+// --- 実行コンテキスト ---
+
+interface RunContext {
+  id: number
+  cwd: string
+  env: Record<string, string>
+  stdin: StdinSource | null
+  stdinSab?: SharedArrayBuffer
+  stdinIsTty: boolean
+  reporter: WriteSyncReporter
+  vol: Volume
+  fs: ReturnType<typeof memfs>['fs']
+  exitCode: number
+  /** イベントループを生かす要素（タイマー・readline・stdin購読）の数 */
+  keepAlive: number
+  processObj: Record<string, unknown> & EventEmitter
+  stdout: ShimWritable & { isTTY: boolean; fd: number }
+  stderr: ShimWritable & { isTTY: boolean; fd: number }
+  stdinStream: ShimReadable & { isTTY: boolean; fd: number }
+  consoleObj: Record<string, (...args: unknown[]) => void>
+  moduleCache: Map<string, { exports: unknown }>
+  mainModule: { exports: unknown } | null
+  startedAt: number
+}
+
+let ctx: RunContext | null = null
+
+function emitStdout(data: Uint8Array): void {
+  if (ctx == null) return
+  post({ type: 'stdout', id: ctx.id, data: new Uint8Array(data) })
+}
+
+function emitStderr(data: Uint8Array): void {
+  if (ctx == null) return
+  post({ type: 'stderr', id: ctx.id, data: new Uint8Array(data) })
+}
+
+function makeOutputStream(
+  emit: (data: Uint8Array) => void,
+  isTTY: boolean,
+  fd: number
+): ShimWritable & { isTTY: boolean; fd: number } {
+  const stream = new ShimWritable((chunk, cb) => {
+    const bytes =
+      typeof chunk === 'string'
+        ? encoder.encode(chunk)
+        : chunk instanceof Uint8Array
+          ? chunk
+          : encoder.encode(String(chunk))
+    emit(bytes)
+    cb()
+  }) as ShimWritable & { isTTY: boolean; fd: number }
+  stream.isTTY = isTTY
+  stream.fd = fd
+  return stream
+}
+
+/**
+ * stdinストリーム。SABチャネルをAtomics.waitAsyncで非同期に汲み上げ、
+ * 'data'イベントとして流す（Workerスレッドを塞がない）。
+ * SABが無い場合は確定済みバイト列（パイプ入力）を流してEOFにする。
+ */
+function makeStdinStream(
+  sab: SharedArrayBuffer | undefined,
+  buffered: BufferedStdin | null,
+  isTTY: boolean
+): ShimReadable & { isTTY: boolean; fd: number } {
+  const stream = new ShimReadable() as ShimReadable & {
+    isTTY: boolean
+    fd: number
+  }
+  stream.isTTY = isTTY
+  stream.fd = 0
+  let pumping = false
+  let counted = false
+  let stopped = false
+  const releaseKeepAlive = () => {
+    if (counted && ctx != null) ctx.keepAlive--
+    counted = false
+  }
+  ;(stream as unknown as Record<string, unknown>).__releaseKeepAlive = () => {
+    stopped = true
+    releaseKeepAlive()
+  }
+  const startPump = () => {
+    if (pumping || stopped) return
+    pumping = true
+    if (!counted && ctx != null) {
+      counted = true
+      ctx.keepAlive++
+    }
+    void (async () => {
+      try {
+        if (sab != null) {
+          const header = new Int32Array(sab, 0, 4)
+          const data = new Uint8Array(sab, 16, 64 * 1024)
+          let readPos = 0
+          for (;;) {
+            if (stopped) break
+            const writePos = Atomics.load(header, 0)
+            const available = writePos - readPos
+            if (available > 0) {
+              const n = Math.min(available, 64 * 1024)
+              const out = new Uint8Array(n)
+              for (let i = 0; i < n; i++) {
+                out[i] = data[(readPos + i) % (64 * 1024)]
+              }
+              readPos += n
+              Atomics.store(header, 3, readPos)
+              Atomics.notify(header, 3)
+              stream.push(Buffer.from(out))
+              continue
+            }
+            if (Atomics.load(header, 1) === 1) break
+            const waitAsync = (
+              Atomics as {
+                waitAsync?: (
+                  array: Int32Array,
+                  index: number,
+                  value: number
+                ) => { async: boolean; value: Promise<string> | string }
+              }
+            ).waitAsync
+            if (waitAsync != null) {
+              const result = waitAsync.call(Atomics, header, 0, writePos)
+              if (result.async) await result.value
+            } else {
+              await new Promise((r) => setTimeout(r, 10))
+            }
+          }
+        } else if (buffered != null) {
+          for (;;) {
+            const chunk = buffered.read(65536)
+            if (chunk.length === 0) break
+            stream.push(Buffer.from(chunk))
+          }
+        }
+      } finally {
+        pumping = false
+        if (!stopped) stream.push(null)
+        releaseKeepAlive()
+      }
+    })()
+  }
+  const originalResume = stream.resume.bind(stream)
+  stream.resume = () => {
+    startPump()
+    return originalResume()
+  }
+  const originalOn = stream.on.bind(stream)
+  stream.on = (event: string | symbol, listener: AnyFn) => {
+    const result = originalOn(event, listener)
+    if (event === 'data' || event === 'readable') startPump()
+    return result
+  }
+  return stream
+}
+
+// --- fs（memfs）＋書き込み時同期フック ---
+
+function relToCwd(absPath: string): string | null {
+  if (ctx == null) return null
+  const normalized = path.normalize(absPath)
+  if (normalized === ctx.cwd) return ''
+  if (normalized.startsWith(`${ctx.cwd}/`)) {
+    return normalized.slice(ctx.cwd.length + 1)
+  }
+  return null
+}
+
+function toAbs(p: unknown): string {
+  const s = String(p)
+  return path.isAbsolute(s) ? path.normalize(s) : path.resolve(ctx!.cwd, s)
+}
+
+/**
+ * memfsのfsへ書き込み系メソッドのフックを被せる。
+ * cwd配下の変更だけをWriteSyncReporterへ流す（cwd外は同期対象外）。
+ */
+function hookFs(fs: RunContext['fs']): void {
+  const anyFs = fs as unknown as Record<string, unknown>
+  const reporter = () => ctx!.reporter
+  const readBack = (abs: string) => () => {
+    try {
+      return new Uint8Array(fs.readFileSync(abs) as Uint8Array)
+    } catch {
+      return null
+    }
+  }
+  const notifyWrite = (p: unknown) => {
+    const abs = toAbs(p)
+    const rel = relToCwd(abs)
+    if (rel != null && rel !== '') reporter().write(rel, readBack(abs))
+  }
+  const notifyDelete = (p: unknown) => {
+    const rel = relToCwd(toAbs(p))
+    if (rel != null && rel !== '') reporter().delete(rel)
+  }
+  const notifyRename = (from: unknown, to: unknown) => {
+    const absTo = toAbs(to)
+    const relFrom = relToCwd(toAbs(from))
+    const relTo = relToCwd(absTo)
+    if (relFrom != null && relTo != null && relTo !== '') {
+      reporter().rename(relFrom, relTo, readBack(absTo))
+    } else if (relTo != null && relTo !== '') {
+      notifyWrite(to)
+    } else if (relFrom != null && relFrom !== '') {
+      notifyDelete(from)
+    }
+  }
+
+  // fd -> パス（writeSync/closeSyncの通知用）
+  const fdPaths = new Map<number, string>()
+  const wrapSync = (name: string, after: (...args: unknown[]) => void) => {
+    const original = anyFs[name] as ((...args: unknown[]) => unknown) | undefined
+    if (typeof original !== 'function') return
+    anyFs[name] = (...args: unknown[]) => {
+      const result = original.apply(fs, args)
+      after(...args)
+      return result
+    }
+  }
+  const wrapAsync = (name: string, after: (...args: unknown[]) => void) => {
+    const original = anyFs[name] as ((...args: unknown[]) => unknown) | undefined
+    if (typeof original !== 'function') return
+    anyFs[name] = (...args: unknown[]) => {
+      const cb = args[args.length - 1]
+      if (typeof cb === 'function') {
+        args[args.length - 1] = (...cbArgs: unknown[]) => {
+          if (cbArgs[0] == null) after(...args)
+          ;(cb as (...a: unknown[]) => void)(...cbArgs)
+        }
+      }
+      return original.apply(fs, args)
+    }
+  }
+
+  for (const name of ['writeFileSync', 'appendFileSync', 'truncateSync']) {
+    wrapSync(name, (p) => {
+      notifyWrite(p)
+      const rel = relToCwd(toAbs(p))
+      if (rel != null) reporter().flushPath(rel)
+    })
+  }
+  for (const name of ['writeFile', 'appendFile', 'truncate']) {
+    wrapAsync(name, (p) => notifyWrite(p))
+  }
+  wrapSync('unlinkSync', (p) => notifyDelete(p))
+  wrapAsync('unlink', (p) => notifyDelete(p))
+  wrapSync('renameSync', (from, to) => notifyRename(from, to))
+  wrapAsync('rename', (from, to) => notifyRename(from, to))
+  wrapSync('rmSync', (p) => notifyDelete(p))
+  wrapAsync('rm', (p) => notifyDelete(p))
+  wrapSync('copyFileSync', (_src, dest) => notifyWrite(dest))
+  wrapAsync('copyFile', (_src, dest) => notifyWrite(dest))
+  wrapSync('cpSync', (_src, dest) => notifyWrite(dest))
+
+  const originalOpenSync = anyFs.openSync as (
+    p: unknown,
+    flags?: unknown,
+    mode?: unknown
+  ) => number
+  anyFs.openSync = (p: unknown, flags?: unknown, mode?: unknown) => {
+    const fd = originalOpenSync.call(fs, p, flags, mode)
+    fdPaths.set(fd, toAbs(p))
+    if (typeof flags === 'string' && /[wa+]/.test(flags)) notifyWrite(p)
+    return fd
+  }
+  const originalOpen = anyFs.open as (...args: unknown[]) => void
+  anyFs.open = (...args: unknown[]) => {
+    const cb = args[args.length - 1] as (err: unknown, fd?: number) => void
+    args[args.length - 1] = (err: unknown, fd?: number) => {
+      if (err == null && fd != null) {
+        fdPaths.set(fd, toAbs(args[0]))
+        if (typeof args[1] === 'string' && /[wa+]/.test(args[1])) {
+          notifyWrite(args[0])
+        }
+      }
+      cb(err, fd)
+    }
+    originalOpen.apply(fs, args)
+  }
+  for (const name of ['writeSync', 'ftruncateSync']) {
+    wrapSync(name, (fd) => {
+      const abs = fdPaths.get(fd as number)
+      if (abs != null) notifyWrite(abs)
+    })
+  }
+  wrapSync('closeSync', (fd) => {
+    const abs = fdPaths.get(fd as number)
+    if (abs != null) {
+      notifyWrite(abs)
+      const rel = relToCwd(abs)
+      if (rel != null) reporter().flushPath(rel)
+      fdPaths.delete(fd as number)
+    }
+  })
+  wrapAsync('close', (fd) => {
+    const abs = fdPaths.get(fd as number)
+    if (abs != null) {
+      notifyWrite(abs)
+      fdPaths.delete(fd as number)
+    }
+  })
+
+  const originalCreateWriteStream = anyFs.createWriteStream as (
+    p: unknown,
+    opts?: unknown
+  ) => EventEmitter
+  anyFs.createWriteStream = (p: unknown, opts?: unknown) => {
+    const stream = originalCreateWriteStream.call(fs, p, opts)
+    stream.on('close', (() => {
+      notifyWrite(p)
+      const rel = relToCwd(toAbs(p))
+      if (rel != null) reporter().flushPath(rel)
+    }) as AnyFn)
+    return stream
+  }
+
+  // fs.promises
+  const promises = anyFs.promises as Record<string, unknown> | undefined
+  if (promises != null) {
+    const wrapPromise = (name: string, after: (...args: unknown[]) => void) => {
+      const original = promises[name] as
+        | ((...args: unknown[]) => Promise<unknown>)
+        | undefined
+      if (typeof original !== 'function') return
+      promises[name] = async (...args: unknown[]) => {
+        const result = await original.apply(promises, args)
+        after(...args)
+        return result
+      }
+    }
+    wrapPromise('writeFile', (p) => notifyWrite(p))
+    wrapPromise('appendFile', (p) => notifyWrite(p))
+    wrapPromise('unlink', (p) => notifyDelete(p))
+    wrapPromise('rename', (from, to) => notifyRename(from, to))
+    wrapPromise('rm', (p) => notifyDelete(p))
+    wrapPromise('copyFile', (_src, dest) => notifyWrite(dest))
+    wrapPromise('truncate', (p) => notifyWrite(p))
+  }
+}
+
+/** スナップショットをmemfsへ投入する。 */
+function populateFs(files: FileTree): void {
+  const { vol, cwd } = ctx!
+  vol.mkdirSync(cwd, { recursive: true })
+  vol.mkdirSync('/tmp', { recursive: true })
+  vol.mkdirSync('/home/user', { recursive: true })
+  for (const [rel, data] of Object.entries(files)) {
+    const abs = `${cwd}/${rel}`
+    vol.mkdirSync(path.dirname(abs), { recursive: true })
+    vol.writeFileSync(abs, data)
+  }
+}
+
+/** 終了時にcwd配下全体を回収する（書き戻しの保険）。 */
+function collectFs(): FileTree {
+  const { vol, cwd } = ctx!
+  const out: FileTree = {}
+  const walk = (dir: string, prefix: string) => {
+    let entries: string[]
+    try {
+      entries = vol.readdirSync(dir) as string[]
+    } catch {
+      return
+    }
+    for (const name of entries) {
+      const abs = `${dir}/${name}`
+      const rel = prefix === '' ? name : `${prefix}/${name}`
+      const stat = vol.lstatSync(abs)
+      if (stat.isDirectory()) walk(abs, rel)
+      else if (stat.isFile()) {
+        out[rel] = new Uint8Array(vol.readFileSync(abs) as Uint8Array)
+      }
+    }
+  }
+  walk(cwd, '')
+  return out
+}
+
+// --- process / console / timers ---
+
+const originalSetTimeout = globalThis.setTimeout.bind(globalThis)
+const originalClearTimeout = globalThis.clearTimeout.bind(globalThis)
+const originalSetInterval = globalThis.setInterval.bind(globalThis)
+const originalClearInterval = globalThis.clearInterval.bind(globalThis)
+
+function installTimers(): void {
+  const g = globalThis as unknown as Record<string, unknown>
+  const active = new Set<unknown>()
+  g.setTimeout = (cb: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    if (ctx != null) ctx.keepAlive++
+    const id = originalSetTimeout(() => {
+      active.delete(id)
+      if (ctx != null) ctx.keepAlive--
+      cb(...args)
+    }, ms)
+    active.add(id)
+    // NodeのTimeoutオブジェクト相当（unref/refを生やす）
+    const timer = id as unknown as Record<string, unknown>
+    if (typeof timer === 'object' && timer !== null) {
+      timer.unref = () => timer
+      timer.ref = () => timer
+      timer.hasRef = () => true
+      timer.refresh = () => timer
+    }
+    return id
+  }
+  g.clearTimeout = (id: unknown) => {
+    if (active.delete(id) && ctx != null) ctx.keepAlive--
+    originalClearTimeout(id as ReturnType<typeof setTimeout>)
+  }
+  g.setInterval = (cb: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    if (ctx != null) ctx.keepAlive++
+    const id = originalSetInterval(() => cb(...args), ms)
+    active.add(id)
+    return id
+  }
+  g.clearInterval = (id: unknown) => {
+    if (active.delete(id) && ctx != null) ctx.keepAlive--
+    originalClearInterval(id as ReturnType<typeof setInterval>)
+  }
+  g.setImmediate = (cb: (...args: unknown[]) => void, ...args: unknown[]) => {
+    if (ctx != null) ctx.keepAlive++
+    const id = originalSetTimeout(() => {
+      active.delete(id)
+      if (ctx != null) ctx.keepAlive--
+      cb(...args)
+    }, 0)
+    active.add(id)
+    return id
+  }
+  g.clearImmediate = g.clearTimeout
+}
+
+function makeConsole(): RunContext['consoleObj'] {
+  const timers = new Map<string, number>()
+  const counters = new Map<string, number>()
+  let indent = ''
+  const writeOut = (text: string) => emitStdout(encoder.encode(`${text}\n`))
+  const writeErr = (text: string) => emitStderr(encoder.encode(`${text}\n`))
+  return {
+    log: (...args) => writeOut(indent + formatArgs(args)),
+    info: (...args) => writeOut(indent + formatArgs(args)),
+    debug: (...args) => writeOut(indent + formatArgs(args)),
+    warn: (...args) => writeErr(indent + formatArgs(args)),
+    error: (...args) => writeErr(indent + formatArgs(args)),
+    dir: (value) => writeOut(indent + inspectValue(value)),
+    trace: (...args) => {
+      writeErr(`Trace: ${formatArgs(args)}`)
+      writeErr(new Error().stack ?? '')
+    },
+    assert: (condition, ...args) => {
+      if (!condition) {
+        writeErr(`Assertion failed${args.length > 0 ? `: ${formatArgs(args)}` : ''}`)
+      }
+    },
+    time: (label = 'default') => {
+      timers.set(String(label), performance.now())
+    },
+    timeEnd: (label = 'default') => {
+      const start = timers.get(String(label))
+      if (start != null) {
+        writeOut(`${String(label)}: ${(performance.now() - start).toFixed(3)}ms`)
+        timers.delete(String(label))
+      }
+    },
+    timeLog: (label = 'default', ...args) => {
+      const start = timers.get(String(label))
+      if (start != null) {
+        writeOut(
+          `${String(label)}: ${(performance.now() - start).toFixed(3)}ms ${formatArgs(args)}`
+        )
+      }
+    },
+    count: (label = 'default') => {
+      const next = (counters.get(String(label)) ?? 0) + 1
+      counters.set(String(label), next)
+      writeOut(`${String(label)}: ${next}`)
+    },
+    countReset: (label = 'default') => {
+      counters.delete(String(label))
+    },
+    group: (...args) => {
+      if (args.length > 0) writeOut(indent + formatArgs(args))
+      indent += '  '
+    },
+    groupCollapsed: (...args) => {
+      if (args.length > 0) writeOut(indent + formatArgs(args))
+      indent += '  '
+    },
+    groupEnd: () => {
+      indent = indent.slice(0, -2)
+    },
+    clear: () => emitStdout(encoder.encode('\x1b[2J\x1b[H')),
+    table: (value) => writeOut(indent + inspectValue(value))
+  }
+}
+
+function makeProcess(argv: string[]): RunContext['processObj'] {
+  const proc = new EventEmitter() as RunContext['processObj']
+  const c = ctx!
+  Object.assign(proc, {
+    argv,
+    argv0: 'node',
+    execPath: '/usr/local/bin/node',
+    execArgv: [],
+    env: { ...c.env },
+    version: 'v22.0.0',
+    versions: { node: '22.0.0', v8: '12.0.0', modules: '127' },
+    platform: 'linux',
+    arch: 'x64',
+    pid: 1,
+    ppid: 0,
+    title: 'node',
+    stdin: c.stdinStream,
+    stdout: c.stdout,
+    stderr: c.stderr,
+    cwd: () => c.cwd,
+    chdir: (dir: string) => {
+      const abs = toAbs(dir)
+      const stat = c.vol.statSync(abs)
+      if (!stat.isDirectory()) {
+        throw new Error(`ENOTDIR: not a directory, chdir '${dir}'`)
+      }
+      c.cwd = abs
+    },
+    exit: (code?: number) => {
+      throw new ProcessExit(code ?? c.exitCode)
+    },
+    nextTick: (cb: (...args: unknown[]) => void, ...args: unknown[]) => {
+      queueMicrotask(() => cb(...args))
+    },
+    hrtime: Object.assign(
+      (start?: [number, number]) => {
+        const now = performance.now() / 1000
+        const sec = Math.floor(now)
+        const nsec = Math.floor((now - sec) * 1e9)
+        if (start == null) return [sec, nsec]
+        let dSec = sec - start[0]
+        let dNsec = nsec - start[1]
+        if (dNsec < 0) {
+          dSec--
+          dNsec += 1e9
+        }
+        return [dSec, dNsec]
+      },
+      { bigint: () => BigInt(Math.floor(performance.now() * 1e6)) }
+    ),
+    uptime: () => (Date.now() - c.startedAt) / 1000,
+    memoryUsage: () => ({
+      rss: 0,
+      heapTotal: 0,
+      heapUsed: 0,
+      external: 0,
+      arrayBuffers: 0
+    }),
+    cpuUsage: () => ({ user: 0, system: 0 }),
+    kill: () => {
+      throw unsupported('process.kill')
+    },
+    abort: () => {
+      throw new ProcessExit(134)
+    },
+    emitWarning: (warning: unknown) => {
+      emitStderr(encoder.encode(`(node) Warning: ${String(warning)}\n`))
+    },
+    on: proc.on.bind(proc),
+    once: proc.once.bind(proc),
+    off: proc.off.bind(proc),
+    removeListener: proc.removeListener.bind(proc),
+    emit: proc.emit.bind(proc)
+  })
+  Object.defineProperty(proc, 'exitCode', {
+    get: () => c.exitCode,
+    set: (value: number) => {
+      c.exitCode = value
+    }
+  })
+  return proc
+}
+
+// --- 標準モジュール ---
+
+function makeUtil(): Record<string, unknown> {
+  return {
+    format: (...args: unknown[]) => formatArgs(args),
+    inspect: (value: unknown) => inspectValue(value),
+    promisify: (fn: (...args: unknown[]) => void) =>
+      (...args: unknown[]) =>
+        new Promise((resolve, reject) => {
+          fn(...args, (err: unknown, ...values: unknown[]) => {
+            if (err != null) reject(err as Error)
+            else resolve(values.length <= 1 ? values[0] : values)
+          })
+        }),
+    callbackify: (fn: (...args: unknown[]) => Promise<unknown>) =>
+      (...args: unknown[]) => {
+        const cb = args.pop() as (err: unknown, value?: unknown) => void
+        fn(...args).then(
+          (value) => cb(null, value),
+          (err) => cb(err)
+        )
+      },
+    inherits: (ctor: { prototype: object }, superCtor: { prototype: object }) => {
+      Object.setPrototypeOf(ctor.prototype, superCtor.prototype)
+      ;(ctor as unknown as Record<string, unknown>).super_ = superCtor
+    },
+    deprecate: (fn: unknown) => fn,
+    debuglog: () => () => {},
+    isDeepStrictEqual: (a: unknown, b: unknown) =>
+      JSON.stringify(a) === JSON.stringify(b),
+    types: {
+      isDate: (v: unknown) => v instanceof Date,
+      isRegExp: (v: unknown) => v instanceof RegExp,
+      isPromise: (v: unknown) => v instanceof Promise,
+      isNativeError: (v: unknown) => v instanceof Error,
+      isArrayBuffer: (v: unknown) => v instanceof ArrayBuffer,
+      isTypedArray: (v: unknown) => ArrayBuffer.isView(v),
+      isMap: (v: unknown) => v instanceof Map,
+      isSet: (v: unknown) => v instanceof Set
+    },
+    TextEncoder,
+    TextDecoder,
+    parseArgs: () => {
+      throw unsupported('util.parseArgs')
+    }
+  }
+}
+
+function makeAssert(): Record<string, unknown> & ((...args: unknown[]) => void) {
+  const fail = (message?: unknown): never => {
+    throw new Error(
+      typeof message === 'string' ? message : 'Assertion failed'
+    )
+  }
+  const assert = ((value: unknown, message?: unknown) => {
+    if (!value) fail(message)
+  }) as Record<string, unknown> & ((...args: unknown[]) => void)
+  assert.ok = assert
+  assert.equal = (a: unknown, b: unknown, message?: unknown) => {
+    if (a != b) fail(message ?? `${inspectValue(a)} != ${inspectValue(b)}`)
+  }
+  assert.strictEqual = (a: unknown, b: unknown, message?: unknown) => {
+    if (!Object.is(a, b)) {
+      fail(message ?? `${inspectValue(a)} !== ${inspectValue(b)}`)
+    }
+  }
+  assert.notStrictEqual = (a: unknown, b: unknown, message?: unknown) => {
+    if (Object.is(a, b)) fail(message)
+  }
+  assert.deepEqual = (a: unknown, b: unknown, message?: unknown) => {
+    if (JSON.stringify(a) !== JSON.stringify(b)) fail(message)
+  }
+  assert.deepStrictEqual = assert.deepEqual
+  assert.throws = (fn: () => void, _expected?: unknown, message?: unknown) => {
+    try {
+      fn()
+    } catch {
+      return
+    }
+    fail(message ?? 'Missing expected exception')
+  }
+  assert.doesNotThrow = (fn: () => void) => fn()
+  assert.rejects = async (fn: () => Promise<unknown>) => {
+    try {
+      await fn()
+    } catch {
+      return
+    }
+    fail('Missing expected rejection')
+  }
+  assert.fail = fail
+  assert.ifError = (err: unknown) => {
+    if (err != null) throw err as Error
+  }
+  assert.match = (value: string, regexp: RegExp, message?: unknown) => {
+    if (!regexp.test(value)) fail(message)
+  }
+  assert.doesNotMatch = (value: string, regexp: RegExp, message?: unknown) => {
+    if (regexp.test(value)) fail(message)
+  }
+  assert.strict = assert
+  return assert
+}
+
+function makeReadline(): Record<string, unknown> {
+  class Interface extends EventEmitter {
+    private buffer = ''
+    private closed = false
+    private questionCb: ((answer: string) => void) | null = null
+    constructor(
+      private options: {
+        input?: ShimReadable & { isTTY?: boolean }
+        output?: ShimWritable
+        prompt?: string
+        terminal?: boolean
+      } = {}
+    ) {
+      super()
+      const input = options.input ?? ctx!.stdinStream
+      // stdin購読自体がkeepAliveを数えるため、二重に数えない
+      if (input !== ctx!.stdinStream && ctx != null) ctx.keepAlive++
+      input.on('data', ((chunk: unknown) => {
+        this.buffer +=
+          typeof chunk === 'string' ? chunk : decoder.decode(chunk as Uint8Array)
+        let index: number
+        while ((index = this.buffer.indexOf('\n')) >= 0) {
+          const line = this.buffer.slice(0, index).replace(/\r$/, '')
+          this.buffer = this.buffer.slice(index + 1)
+          this.handleLine(line)
+        }
+      }) as AnyFn)
+      input.on('end', (() => {
+        if (this.buffer !== '') {
+          const line = this.buffer.replace(/\r$/, '')
+          this.buffer = ''
+          this.handleLine(line)
+        }
+        this.close()
+      }) as AnyFn)
+    }
+    private handleLine(line: string): void {
+      if (this.questionCb != null) {
+        const cb = this.questionCb
+        this.questionCb = null
+        cb(line)
+      } else {
+        this.emit('line', line)
+      }
+    }
+    question(query: string, cb?: (answer: string) => void): Promise<string> | void {
+      this.options.output?.write(query)
+      if (cb != null) {
+        this.questionCb = cb
+        return
+      }
+      return new Promise((resolve) => {
+        this.questionCb = resolve
+      })
+    }
+    setPrompt(prompt: string): void {
+      this.options.prompt = prompt
+    }
+    prompt(): void {
+      this.options.output?.write(this.options.prompt ?? '> ')
+    }
+    write(data: string): void {
+      this.options.output?.write(data)
+    }
+    pause(): this {
+      return this
+    }
+    resume(): this {
+      return this
+    }
+    close(): void {
+      if (this.closed) return
+      this.closed = true
+      const input = this.options.input ?? ctx!.stdinStream
+      if (input === ctx!.stdinStream) {
+        const release = (input as unknown as Record<string, unknown>).__releaseKeepAlive as (() => void) | undefined
+        release?.()
+      } else if (ctx != null) {
+        ctx.keepAlive--
+      }
+      this.emit('close')
+    }
+  }
+  return {
+    createInterface: (options: ConstructorParameters<typeof Interface>[0]) =>
+      new Interface(options),
+    Interface,
+    clearLine: () => true,
+    clearScreenDown: () => true,
+    cursorTo: () => true,
+    moveCursor: () => true,
+    emitKeypressEvents: () => {}
+  }
+}
+
+function makeCrypto(): Record<string, unknown> {
+  return {
+    randomBytes: (size: number, cb?: (err: unknown, buf: unknown) => void) => {
+      const buf = Buffer.alloc(size)
+      crypto.getRandomValues(buf as Uint8Array<ArrayBuffer>)
+      if (cb != null) {
+        queueMicrotask(() => cb(null, buf))
+        return undefined
+      }
+      return buf
+    },
+    randomFillSync: (buf: Uint8Array) => {
+      crypto.getRandomValues(buf as Uint8Array<ArrayBuffer>)
+      return buf
+    },
+    randomUUID: () => crypto.randomUUID(),
+    randomInt: (max: number) => Math.floor(Math.random() * max),
+    getRandomValues: (buf: Uint8Array) => crypto.getRandomValues(buf as Uint8Array<ArrayBuffer>),
+    createHash: () => {
+      throw unsupported('crypto.createHash')
+    },
+    createHmac: () => {
+      throw unsupported('crypto.createHmac')
+    },
+    subtle: crypto.subtle,
+    constants: {}
+  }
+}
+
+const UNSUPPORTED_MODULES = new Set([
+  'net',
+  'http',
+  'https',
+  'http2',
+  'dgram',
+  'cluster',
+  'child_process',
+  'worker_threads',
+  'dns',
+  'tls',
+  'zlib',
+  'vm',
+  'inspector',
+  'perf_hooks',
+  'v8',
+  'async_hooks',
+  'diagnostics_channel',
+  'wasi'
+])
+
+function builtinModule(name: string): unknown {
+  const c = ctx!
+  switch (name) {
+    case 'fs':
+      return c.fs
+    case 'fs/promises':
+      return c.fs.promises
+    case 'path':
+      return path
+    case 'events':
+      return EventEmitter
+    case 'buffer':
+      return { Buffer, constants: { MAX_LENGTH: 2 ** 31 - 1 } }
+    case 'process':
+      return c.processObj
+    case 'console':
+      return c.consoleObj
+    case 'util':
+      return makeUtil()
+    case 'assert':
+    case 'assert/strict':
+      return makeAssert()
+    case 'stream':
+      return streamShim
+    case 'stream/promises':
+      return {
+        pipeline: (...args: unknown[]) =>
+          new Promise((resolve, reject) => {
+            streamPipeline(...args, (err?: Error) =>
+              err != null ? reject(err) : resolve(undefined)
+            )
+          }),
+        finished: (stream: ShimStream) =>
+          new Promise((resolve, reject) => {
+            stream.on('finish', (() => resolve(undefined)) as AnyFn)
+            stream.on('end', (() => resolve(undefined)) as AnyFn)
+            stream.on('error', ((err: Error) => reject(err)) as AnyFn)
+          })
+      }
+    case 'url':
+      return {
+        URL,
+        URLSearchParams,
+        parse: (urlString: string) => {
+          try {
+            const u = new URL(urlString)
+            return {
+              protocol: u.protocol,
+              hostname: u.hostname,
+              port: u.port,
+              pathname: u.pathname,
+              search: u.search,
+              hash: u.hash,
+              href: u.href,
+              query: u.search.replace(/^\?/, '')
+            }
+          } catch {
+            return { pathname: urlString, href: urlString }
+          }
+        },
+        format: (obj: { href?: string }) => obj.href ?? '',
+        fileURLToPath: (url: string | URL) =>
+          decodeURIComponent(new URL(url).pathname),
+        pathToFileURL: (p: string) => new URL(`file://${p}`)
+      }
+    case 'querystring':
+      return {
+        parse: (qs: string) =>
+          Object.fromEntries(new URLSearchParams(qs).entries()),
+        stringify: (obj: Record<string, unknown>) =>
+          new URLSearchParams(
+            Object.entries(obj).map(([k, v]) => [k, String(v)])
+          ).toString(),
+        escape: encodeURIComponent,
+        unescape: decodeURIComponent
+      }
+    case 'string_decoder':
+      return {
+        StringDecoder: class {
+          private decoder = new TextDecoder()
+          constructor(private encoding = 'utf8') {}
+          write(buf: Uint8Array): string {
+            return this.decoder.decode(buf, { stream: true })
+          }
+          end(buf?: Uint8Array): string {
+            return buf != null ? this.decoder.decode(buf) : ''
+          }
+        }
+      }
+    case 'os':
+      return {
+        platform: () => 'linux',
+        arch: () => 'x64',
+        type: () => 'Linux',
+        release: () => '0.0.0',
+        hostname: () => 'browser-ide',
+        homedir: () => '/home/user',
+        tmpdir: () => '/tmp',
+        EOL: '\n',
+        cpus: () =>
+          Array.from({ length: navigator.hardwareConcurrency || 1 }, () => ({
+            model: 'browser',
+            speed: 0,
+            times: { user: 0, nice: 0, sys: 0, idle: 0, irq: 0 }
+          })),
+        totalmem: () => 0,
+        freemem: () => 0,
+        uptime: () => (Date.now() - c.startedAt) / 1000,
+        userInfo: () => ({
+          username: 'user',
+          uid: 1000,
+          gid: 1000,
+          shell: '/bin/sh',
+          homedir: '/home/user'
+        }),
+        networkInterfaces: () => ({}),
+        constants: { signals: {}, errno: {} }
+      }
+    case 'tty':
+      return {
+        isatty: (fd: number) =>
+          fd === 0 ? c.stdinIsTty : fd === 1 || fd === 2 ? c.stdinIsTty : false,
+        ReadStream: ShimReadable,
+        WriteStream: ShimWritable
+      }
+    case 'timers':
+      return {
+        setTimeout: globalThis.setTimeout,
+        clearTimeout: globalThis.clearTimeout,
+        setInterval: globalThis.setInterval,
+        clearInterval: globalThis.clearInterval,
+        setImmediate: (globalThis as Record<string, unknown>).setImmediate,
+        clearImmediate: (globalThis as Record<string, unknown>).clearImmediate
+      }
+    case 'timers/promises':
+      return {
+        setTimeout: (ms: number, value?: unknown) =>
+          new Promise((resolve) =>
+            globalThis.setTimeout(() => resolve(value), ms)
+          ),
+        setImmediate: (value?: unknown) =>
+          new Promise((resolve) =>
+            originalSetTimeout(() => resolve(value), 0)
+          )
+      }
+    case 'readline':
+      return makeReadline()
+    case 'crypto':
+      return makeCrypto()
+    case 'module':
+      return {
+        createRequire: (from: string) =>
+          makeRequire(
+            from.startsWith('file://')
+              ? path.dirname(decodeURIComponent(new URL(from).pathname))
+              : path.dirname(from)
+          ),
+        builtinModules: [...BUILTIN_NAMES],
+        Module: class {
+          static builtinModules = [...BUILTIN_NAMES]
+          static createRequire = (from: string) =>
+            makeRequire(path.dirname(from))
+        }
+      }
+    case 'constants':
+      return (c.fs as unknown as Record<string, unknown>).constants ?? {}
+    default:
+      if (UNSUPPORTED_MODULES.has(name)) throw unsupported(name)
+      return undefined
+  }
+}
+
+const BUILTIN_NAMES = new Set([
+  'fs',
+  'fs/promises',
+  'path',
+  'events',
+  'buffer',
+  'process',
+  'console',
+  'util',
+  'assert',
+  'assert/strict',
+  'stream',
+  'stream/promises',
+  'url',
+  'querystring',
+  'string_decoder',
+  'os',
+  'tty',
+  'timers',
+  'timers/promises',
+  'readline',
+  'crypto',
+  'module',
+  'constants',
+  ...UNSUPPORTED_MODULES
+])
+
+// --- CommonJSモジュールローダ ---
+
+function isFile(p: string): boolean {
+  try {
+    return ctx!.vol.statSync(p).isFile()
+  } catch {
+    return false
+  }
+}
+
+function isDirectory(p: string): boolean {
+  try {
+    return ctx!.vol.statSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+function readJsonFile(p: string): Record<string, unknown> | null {
+  try {
+    return JSON.parse(
+      decoder.decode(ctx!.vol.readFileSync(p) as Uint8Array)
+    ) as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+/** ファイルとして解決（拡張子補完・.node拒否）。 */
+function loadAsFile(p: string): string | null {
+  if (isFile(p)) {
+    if (p.endsWith('.node')) {
+      throw new Error(
+        `ネイティブアドオン '${p}' はこの環境では実行できません（純JSパッケージのみ対応）`
+      )
+    }
+    return p
+  }
+  for (const ext of ['.js', '.json']) {
+    if (isFile(p + ext)) return p + ext
+  }
+  if (isFile(`${p}.node`)) {
+    throw new Error(
+      `ネイティブアドオン '${p}.node' はこの環境では実行できません（純JSパッケージのみ対応）`
+    )
+  }
+  return null
+}
+
+/** package.jsonのexports解決（conditions: node/require/default、*パターン対応）。 */
+function resolveExports(
+  exportsField: unknown,
+  subpath: string
+): string | null {
+  const pick = (value: unknown): string | null => {
+    if (typeof value === 'string') return value
+    if (value != null && typeof value === 'object') {
+      const obj = value as Record<string, unknown>
+      for (const condition of ['node', 'require', 'default']) {
+        if (condition in obj) {
+          const picked = pick(obj[condition])
+          if (picked != null) return picked
+        }
+      }
+    }
+    return null
+  }
+  if (typeof exportsField === 'string') {
+    return subpath === '.' ? exportsField : null
+  }
+  if (exportsField == null || typeof exportsField !== 'object') return null
+  const obj = exportsField as Record<string, unknown>
+  const keys = Object.keys(obj)
+  if (!keys.some((k) => k.startsWith('.'))) {
+    // 条件オブジェクトそのもの（"."相当）
+    return subpath === '.' ? pick(obj) : null
+  }
+  if (subpath in obj) return pick(obj[subpath])
+  // "./features/*.js" のようなパターン
+  for (const key of keys) {
+    const star = key.indexOf('*')
+    if (star < 0) continue
+    const prefix = key.slice(0, star)
+    const suffix = key.slice(star + 1)
+    if (subpath.startsWith(prefix) && subpath.endsWith(suffix)) {
+      const matched = subpath.slice(prefix.length, subpath.length - suffix.length)
+      const target = pick(obj[key])
+      if (target != null) return target.replace('*', matched)
+    }
+  }
+  return null
+}
+
+/** ディレクトリとして解決（package.json main/exports、index）。 */
+function loadAsDirectory(dir: string): string | null {
+  const pkg = readJsonFile(`${dir}/package.json`)
+  if (pkg != null) {
+    if (pkg.exports != null) {
+      const target = resolveExports(pkg.exports, '.')
+      if (target != null) {
+        const resolved = loadAsFile(path.resolve(dir, target))
+        if (resolved != null) return resolved
+      }
+    }
+    if (typeof pkg.main === 'string') {
+      const mainPath = path.resolve(dir, pkg.main)
+      const resolved = loadAsFile(mainPath) ?? loadAsDirectory(mainPath)
+      if (resolved != null) return resolved
+    }
+  }
+  return loadAsFile(`${dir}/index`)
+}
+
+/** bare specifierをnode_modules探索で解決する。 */
+function resolveBare(request: string, parentDir: string): string | null {
+  const parts = request.split('/')
+  const packageName = request.startsWith('@')
+    ? parts.slice(0, 2).join('/')
+    : parts[0]
+  const subpathParts = parts.slice(packageName.split('/').length)
+  const subpath = subpathParts.length === 0 ? '.' : `./${subpathParts.join('/')}`
+
+  let dir = parentDir
+  for (;;) {
+    if (path.basename(dir) !== 'node_modules') {
+      const candidate = `${dir === '/' ? '' : dir}/node_modules/${packageName}`
+      if (isDirectory(candidate)) {
+        const pkg = readJsonFile(`${candidate}/package.json`)
+        if (pkg?.exports != null) {
+          const target = resolveExports(pkg.exports, subpath)
+          if (target != null) {
+            const resolved = loadAsFile(path.resolve(candidate, target))
+            if (resolved != null) return resolved
+          }
+          throw new Error(
+            `Package subpath '${subpath}' is not defined by "exports" in ${candidate}/package.json`
+          )
+        }
+        if (subpath === '.') {
+          const resolved = loadAsDirectory(candidate)
+          if (resolved != null) return resolved
+        } else {
+          const target = path.resolve(candidate, subpath)
+          const resolved = loadAsFile(target) ?? loadAsDirectory(target)
+          if (resolved != null) return resolved
+        }
+      }
+    }
+    if (dir === '/') return null
+    dir = path.dirname(dir)
+  }
+}
+
+function resolveRequest(request: string, parentDir: string): string {
+  const bare = request.startsWith('node:') ? request.slice(5) : request
+  if (BUILTIN_NAMES.has(bare)) return `builtin:${bare}`
+  let resolved: string | null = null
+  if (
+    request.startsWith('./') ||
+    request.startsWith('../') ||
+    request === '.' ||
+    request === '..' ||
+    path.isAbsolute(request)
+  ) {
+    const target = path.resolve(parentDir, request)
+    resolved = loadAsFile(target) ?? loadAsDirectory(target)
+  } else {
+    resolved = resolveBare(request, parentDir)
+  }
+  if (resolved == null) {
+    const e = new Error(
+      `Cannot find module '${request}'\nRequire stack:\n- ${parentDir}`
+    ) as Error & { code?: string }
+    e.code = 'MODULE_NOT_FOUND'
+    throw e
+  }
+  return resolved
+}
+
+interface ModuleRecord {
+  exports: unknown
+  filename: string
+  loaded: boolean
+}
+
+function loadModule(filename: string): unknown {
+  const c = ctx!
+  if (filename.startsWith('builtin:')) {
+    return builtinModule(filename.slice('builtin:'.length))
+  }
+  const cached = c.moduleCache.get(filename) as ModuleRecord | undefined
+  if (cached != null) return cached.exports
+
+  const record: ModuleRecord = { exports: {}, filename, loaded: false }
+  // 循環参照のため実行前にキャッシュへ入れる
+  c.moduleCache.set(filename, record)
+
+  if (filename.endsWith('.json')) {
+    record.exports = JSON.parse(
+      decoder.decode(c.vol.readFileSync(filename) as Uint8Array)
+    ) as unknown
+    record.loaded = true
+    return record.exports
+  }
+  if (filename.endsWith('.mjs')) {
+    throw new Error(
+      `ESM（.mjs）はこの環境では未対応です: ${filename}（CommonJS形式で書いてください）`
+    )
+  }
+  const source = decoder
+    .decode(c.vol.readFileSync(filename) as Uint8Array)
+    .replace(/^#!.*\n/, '\n')
+  const dirname = path.dirname(filename)
+  const localRequire = makeRequire(dirname)
+  const moduleObj = {
+    exports: record.exports,
+    filename,
+    id: filename,
+    path: dirname,
+    loaded: false,
+    children: [] as unknown[],
+    paths: [] as string[]
+  }
+  const wrapper = new Function(
+    'exports',
+    'require',
+    'module',
+    '__filename',
+    '__dirname',
+    source
+  ) as (...args: unknown[]) => void
+  try {
+    wrapper.call(
+      record.exports,
+      record.exports,
+      localRequire,
+      moduleObj,
+      filename,
+      dirname
+    )
+  } catch (e) {
+    c.moduleCache.delete(filename)
+    throw e
+  }
+  record.exports = moduleObj.exports
+  record.loaded = true
+  moduleObj.loaded = true
+  return record.exports
+}
+
+function makeRequire(parentDir: string): {
+  (request: string): unknown
+  resolve: (request: string) => string
+  cache: Map<string, { exports: unknown }>
+  main: { exports: unknown } | null
+} {
+  const req = ((request: string) =>
+    loadModule(resolveRequest(request, parentDir))) as {
+    (request: string): unknown
+    resolve: (request: string) => string
+    cache: Map<string, { exports: unknown }>
+    main: { exports: unknown } | null
+  }
+  req.resolve = (request: string) => resolveRequest(request, parentDir)
+  req.cache = ctx!.moduleCache
+  req.main = ctx!.mainModule
+  return req
+}
+
+// --- REPL ---
+
+function runRepl(): void {
+  const c = ctx!
+  if (c.stdin == null) {
+    throw new Error(
+      '対話入力はこの環境では使えません（SharedArrayBuffer未対応）'
+    )
+  }
+  const g = globalThis as unknown as Record<string, unknown>
+  g.require = makeRequire(c.cwd)
+  g.module = { exports: {} }
+  g.exports = (g.module as { exports: unknown }).exports
+  g.__dirname = c.cwd
+  g.__filename = '[repl]'
+  emitStdout(
+    encoder.encode(
+      'Welcome to Node.js v22.0.0 (browser-ide独自実装PoC).\nType ".help" for more information.\n'
+    )
+  )
+  let pending = ''
+  for (;;) {
+    emitStdout(encoder.encode(pending === '' ? '> ' : '... '))
+    c.reporter.flushNow()
+    const line = c.stdin.readLine()
+    if (line == null) {
+      emitStdout(encoder.encode('\n'))
+      return
+    }
+    const trimmed = line.trim()
+    if (pending === '' && trimmed === '.exit') return
+    if (pending === '' && trimmed === '.help') {
+      emitStdout(encoder.encode('.exit  REPLを終了\n.help  このヘルプ\n'))
+      continue
+    }
+    pending = pending === '' ? line : `${pending}\n${line}`
+    // let/const宣言をvarへ寄せて次回評価でも参照できるようにする
+    const code = pending.replace(
+      /^(\s*)(let|const)\s+/gm,
+      '$1var '
+    )
+    let result: unknown
+    try {
+      result = (0, eval)(code) as unknown
+    } catch (e) {
+      if (
+        e instanceof SyntaxError &&
+        /unexpected end|Unexpected token/.test(e.message) &&
+        pending.split('\n').length < 20 &&
+        /[{[(]$/.test(trimmed)
+      ) {
+        continue
+      }
+      pending = ''
+      emitStderr(
+        encoder.encode(
+          `${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`
+        )
+      )
+      continue
+    }
+    pending = ''
+    if (result !== undefined) {
+      emitStdout(encoder.encode(`${inspectValue(result)}\n`))
+    }
+  }
+}
+
+// --- 実行エントリ ---
+
+async function waitEventLoopIdle(): Promise<void> {
+  const c = ctx!
+  // beforeExitを通知し、新たにスケジュールされたら待ち続ける
+  for (;;) {
+    while (c.keepAlive > 0) {
+      await new Promise((r) => originalSetTimeout(r, 10))
+    }
+    // マイクロタスクを流し切ってから判定する
+    await Promise.resolve()
+    if (c.keepAlive > 0) continue
+    const before = c.keepAlive
+    c.processObj.emit('beforeExit', c.exitCode)
+    await Promise.resolve()
+    if (c.keepAlive === before) return
+  }
+}
+
+async function run(request: ToolRequest): Promise<void> {
+  // memfsの相対パス解決はprocess.cwd()基準。chdirに追随させるため
+  // ctx.cwdを参照するprocess相当オブジェクトを渡す
+  const { fs, vol } = memfs(undefined, {
+    cwd: request.cwd,
+    process: {
+      cwd: () => ctx?.cwd ?? request.cwd,
+      platform: 'linux',
+      env: request.env,
+      pid: 1,
+      getuid: () => 1000,
+      getgid: () => 1000
+    } as never
+  })
+  const reporter = new WriteSyncReporter((changes, transfer) => {
+    post({ type: 'fsync', id: request.id, changes }, transfer)
+  })
+  const stdin: StdinSource | null =
+    request.stdinSab != null
+      ? new StdinReader(request.stdinSab)
+      : request.stdinBytes != null
+        ? new BufferedStdin(request.stdinBytes)
+        : null
+
+  ctx = {
+    id: request.id,
+    cwd: request.cwd,
+    env: request.env,
+    stdin,
+    stdinSab: request.stdinSab,
+    stdinIsTty: request.stdinIsTty,
+    reporter,
+    vol,
+    fs,
+    exitCode: 0,
+    keepAlive: 0,
+    processObj: null as unknown as RunContext['processObj'],
+    stdout: null as unknown as RunContext['stdout'],
+    stderr: null as unknown as RunContext['stderr'],
+    stdinStream: null as unknown as RunContext['stdinStream'],
+    consoleObj: null as unknown as RunContext['consoleObj'],
+    moduleCache: new Map(),
+    mainModule: null,
+    startedAt: Date.now()
+  }
+  const c = ctx
+  c.stdout = makeOutputStream(emitStdout, request.stdinIsTty, 1)
+  c.stderr = makeOutputStream(emitStderr, request.stdinIsTty, 2)
+  c.stdinStream = makeStdinStream(
+    request.stdinSab,
+    request.stdinBytes != null ? new BufferedStdin(request.stdinBytes) : null,
+    request.stdinIsTty
+  )
+  c.consoleObj = makeConsole()
+  c.processObj = makeProcess(['node'])
+
+  populateFs(request.files)
+  hookFs(fs)
+  installTimers()
+
+  const g = globalThis as unknown as Record<string, unknown>
+  g.process = c.processObj
+  g.Buffer = Buffer
+  g.console = c.consoleObj
+  g.global = globalThis
+
+  const onUnhandled = (event: PromiseRejectionEvent) => {
+    c.exitCode = 1
+    const reason = event.reason as unknown
+    emitStderr(
+      encoder.encode(
+        `${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}\n`
+      )
+    )
+  }
+  self.addEventListener('unhandledrejection', onUnhandled)
+
+  let code = 0
+  try {
+    code = await executeArgs(request.args)
+  } catch (e) {
+    if (e instanceof ProcessExit) {
+      code = e.code
+    } else {
+      code = 1
+      const uncaught = c.processObj.listenerCount('uncaughtException')
+      if (uncaught > 0) {
+        c.processObj.emit('uncaughtException', e)
+        code = c.exitCode === 0 ? 1 : c.exitCode
+      } else {
+        emitStderr(
+          encoder.encode(
+            `${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`
+          )
+        )
+      }
+    }
+  } finally {
+    self.removeEventListener('unhandledrejection', onUnhandled)
+  }
+  try {
+    c.processObj.emit('exit', code)
+  } catch {
+    // exitハンドラの例外は無視する（Nodeも同様に握り潰す）
+  }
+  reporter.flushNow()
+  const files = collectFs()
+  const transfer = Object.values(files)
+    .map((data) => data.buffer)
+    .filter((b): b is ArrayBuffer => b instanceof ArrayBuffer)
+  post({ type: 'done', id: request.id, code, files }, transfer)
+  ctx = null
+}
+
+async function executeArgs(args: string[]): Promise<number> {
+  const c = ctx!
+  const rest = [...args]
+  let evalCode: string | null = null
+  let printEval = false
+  while (rest.length > 0) {
+    const arg = rest[0]
+    if (arg === '-v' || arg === '--version') {
+      emitStdout(encoder.encode('v22.0.0\n'))
+      return 0
+    }
+    if (arg === '-h' || arg === '--help') {
+      emitStdout(
+        encoder.encode(
+          [
+            '使い方: node [options] [script.js] [args...]',
+            '  node                  REPL（対話）',
+            '  node script.js        スクリプト実行',
+            '  node -e <code>        コードを評価',
+            '  node -p <code>        コードを評価して結果を表示',
+            '  node -v               バージョン表示',
+            '独自Node.js互換実装（PoC）。CommonJSのみ、純JSパッケージのみ対応。',
+            ''
+          ].join('\n')
+        )
+      )
+      return 0
+    }
+    if (arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print') {
+      printEval = arg === '-p' || arg === '--print'
+      evalCode = rest[1] ?? ''
+      rest.splice(0, 2)
+      break
+    }
+    if (arg === '--') {
+      rest.shift()
+      break
+    }
+    if (arg.startsWith('-') && arg !== '-') {
+      emitStderr(encoder.encode(`node: 不明なオプション: ${arg}\n`))
+      return 9
+    }
+    break
+  }
+
+  if (evalCode != null) {
+    ;(c.processObj as Record<string, unknown>).argv = ['node', ...rest]
+    const g = globalThis as unknown as Record<string, unknown>
+    g.require = makeRequire(c.cwd)
+    g.module = { exports: {} }
+    g.exports = (g.module as { exports: unknown }).exports
+    g.__dirname = c.cwd
+    g.__filename = '[eval]'
+    const result = (0, eval)(evalCode) as unknown
+    if (printEval && result !== undefined) {
+      emitStdout(encoder.encode(`${inspectValue(result)}\n`))
+    }
+    await waitEventLoopIdle()
+    return c.exitCode
+  }
+
+  if (rest.length === 0) {
+    if (!c.stdinIsTty) {
+      // パイプ入力はスクリプトとして実行する（実Nodeと同じ）
+      if (c.stdin == null) return 0
+      const chunks: Uint8Array[] = []
+      for (;;) {
+        const chunk = c.stdin.read(65536)
+        if (chunk.length === 0) break
+        chunks.push(chunk)
+      }
+      const source = decoder.decode(
+        chunks.reduce((acc, chunk) => {
+          const merged = new Uint8Array(acc.length + chunk.length)
+          merged.set(acc)
+          merged.set(chunk, acc.length)
+          return merged
+        }, new Uint8Array(0))
+      )
+      const g = globalThis as unknown as Record<string, unknown>
+      g.require = makeRequire(c.cwd)
+      g.module = { exports: {} }
+      g.exports = (g.module as { exports: unknown }).exports
+      g.__dirname = c.cwd
+      g.__filename = '[stdin]'
+      ;(0, eval)(source)
+      await waitEventLoopIdle()
+      return c.exitCode
+    }
+    runRepl()
+    return c.exitCode
+  }
+
+  const scriptArg = rest[0]
+  const scriptPath = path.resolve(c.cwd, scriptArg)
+  const resolved = loadAsFile(scriptPath) ?? loadAsDirectory(scriptPath)
+  if (resolved == null) {
+    emitStderr(
+      encoder.encode(
+        `Error: Cannot find module '${scriptPath}'\n    at node (browser-ide独自実装)\n`
+      )
+    )
+    return 1
+  }
+  ;(c.processObj as Record<string, unknown>).argv = [
+    'node',
+    resolved,
+    ...rest.slice(1)
+  ]
+  c.mainModule = { exports: {} }
+  loadModule(resolved)
+  await waitEventLoopIdle()
+  return c.exitCode
+}
+
+self.addEventListener('message', (event: MessageEvent<ToolRequest>) => {
+  const request = event.data
+  if (request.type !== 'run') return
+  run(request).catch((e) => {
+    post({
+      type: 'error',
+      id: request.id,
+      message: e instanceof Error ? e.message : String(e)
+    })
+    ctx = null
+  })
+})

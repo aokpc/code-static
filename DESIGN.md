@@ -1004,6 +1004,51 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   実Node互換・実プロセス・bashは失われるが、配布とライセンスを
   自分で握れる。詳細な段階計画は検討報告を参照。
 
+## Node.js実行: 独自実装PoC【2026-12-15】
+
+- 専用Worker（src/workers/node.worker.ts）＋内蔵拡張
+  `browser-ide.node`＋シェル外部コマンド `node`。遅延ロード
+  （Workerチャンク約263KB）で、使わない利用者はダウンロードしない。
+- fs: memfs 4.80.1（Apache-2.0）へcwdスナップショットを投入。
+  collectTreeにnode_modules込み・上限緩和（20000ファイル・256MB）の
+  経路を追加し、書き込み時同期・終了時書き戻しでもnode_modulesを
+  許可した（他実行系は従来どおり除外）。memfsの相対パス解決は
+  process.cwd()基準のため、ctx.cwdを参照するprocess相当を渡して
+  chdirに追随させる。書き込み系メソッド（sync/async/promises、
+  fd経由、createWriteStream）をフックしてWriteSyncReporterへ流す。
+- memfs依存（@jsonjoy.com/fs-node系）が参照するnode:buffer/events/
+  path/stream/urlは、vite.configのresolve.aliasでbuffer / events /
+  path-browserify（いずれもMIT）と自作stream/urlシムへ向ける。
+  streamシムはmemfsの旧式コンストラクタ呼び出しに合わせ関数
+  コンストラクタで実装。依存追加はmemfs / events / path-browserify
+  の3件（bufferは既存）。
+- 標準モジュール: process / Buffer / console / timers（自作）、
+  path / events（polyfill）、util / assert / stream / url /
+  querystring / string_decoder / os / tty / readline / crypto（一部）/
+  module（自作シム）。net / http / https / dgram / cluster /
+  child_process / worker_threads / dns / tls / zlib / vm等は
+  理由付きエラー。
+- モジュールローダ: CommonJS自前解決（相対・絶対・bare、
+  node_modules探索、package.jsonのmain/exports（node/require/default
+  条件と*パターン）、.js/.json、循環参照、require.cache、
+  node:スキーム）。ESMとネイティブアドオンは理由付きエラー。
+- stdin: SABチャネルをAtomics.waitAsyncで汲み上げて'data'イベント化。
+  readlineはその上に実装し、closeでkeepAliveを解放して終了できる
+  ようにした（stdin購読自体がkeepAliveを数える）。REPLはブロッキング
+  readLine＋間接eval（let/constはvarへ寄せて変数保持）。
+  Ctrl+Cはホスト側のWorker terminate。SABが無い環境は対話入力不可の
+  警告＋EOF（パイプ入力はstdinBytesで動作）。
+- イベントループ存続はタイマー・stdin購読のkeepAlive数で判定し、
+  beforeExitを通知する。
+- 検証: ヘッドレスChrome（dist配信、COOP/COEP付き）で
+  node -v、node hello.js（argv・fs読み書き・lodash require・
+  タイマー・終了コード3）、実行中の書き込み/削除/リネーム同期
+  （readline待ちの間にmid.txt反映・ren.txt消失を確認）、対話readline、
+  パイプstdin、node -e、REPL（変数保持・.exit）、pageerrorなし。
+  Python回帰はVMからCDN到達不可（pyodide.mjs 504）で未確認。
+  次段階: 自前npmインストーラ、ESM基本形、http疑似サーバ＋
+  プレビュー連携、child_process委譲。
+
 ## セキュリティ監査修正（2026-12-15）
 
 - 共同編集: 受信チャット/awarenessは型検証を通してから描画する

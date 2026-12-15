@@ -94,12 +94,14 @@ import {
   dpkgCommandHandler,
   elfCommandHandler,
   elfPathHandler,
+  nodeCommandHandler,
   pipCommandHandler,
   pythonCommandHandler,
   rootfsPathHandler,
   setIdleShutdownMinutes,
   terminateClangWorkers,
   terminateElfWorker,
+  terminateNodeWorker,
   terminatePythonWorker,
   wasmCommandHandler
 } from './tools'
@@ -558,6 +560,25 @@ const pythonExtension: BuiltinExtension = {
       handler: pipCommandHandler
     }),
     { dispose: terminatePythonWorker }
+  ]
+}
+
+const nodeExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'node',
+    displayName: 'Browser IDE Node.js',
+    description:
+      'シェルのnode（独自Node.js互換実装、Worker内。CommonJS・純JSパッケージのみ）'
+  }),
+  activate: () => [
+    registerExternalCommand({
+      names: ['node'],
+      helpLines: [
+        '  node [script.js]     Node.js互換実行（引数なしでREPL、-e評価も可）'
+      ],
+      handler: nodeCommandHandler
+    }),
+    { dispose: terminateNodeWorker }
   ]
 }
 
@@ -1161,6 +1182,7 @@ const builtinExtensions: BuiltinExtension[] = [
   clangExtension,
   elfExtension,
   pythonExtension,
+  nodeExtension,
   clangdExtension,
   pyrightExtension,
   gitExtension,

@@ -16,6 +16,7 @@ import { deletePath, writeBytes, zenfsPromises } from './vfs'
 import clangWorkerUrl from './workers/clang.worker?worker&url'
 import elfWorkerUrl from './workers/elf.worker?worker&url'
 import pythonWorkerUrl from './workers/python.worker?worker&url'
+import nodeWorkerUrl from './workers/node.worker?worker&url'
 import wasmWorkerUrl from './workers/wasm.worker?worker&url'
 import { createModuleWorker } from './worker-blob'
 
@@ -191,6 +192,7 @@ const clangWorker = new ToolWorker(() => createModuleWorker(clangWorkerUrl))
 const wasmWorker = new ToolWorker(() => createModuleWorker(wasmWorkerUrl))
 const elfWorker = new ToolWorker(() => createModuleWorker(elfWorkerUrl))
 const pythonWorker = new ToolWorker(() => createModuleWorker(pythonWorkerUrl))
+const nodeWorker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl))
 
 /** アイドル時Worker停止までの時間（ms）。0以下で無効。設定から反映される。 */
 let idleShutdownMs = 10 * 60_000
@@ -201,20 +203,33 @@ export function getToolWorkerStates(): Record<string, string> {
     clang: clangWorker.state,
     wasm: wasmWorker.state,
     elf: elfWorker.state,
-    python: pythonWorker.state
+    python: pythonWorker.state,
+    node: nodeWorker.state
   }
 }
 
 export function setIdleShutdownMinutes(minutes: number): void {
   idleShutdownMs = minutes > 0 ? minutes * 60_000 : 0
-  for (const worker of [clangWorker, wasmWorker, pythonWorker, elfWorker]) {
+  for (const worker of [clangWorker, wasmWorker, pythonWorker, elfWorker, nodeWorker]) {
     worker.refreshIdleTimer()
   }
 }
 
 // --- ファイルツリーの収集と書き戻し ---
 
-async function collectTree(cwd: string): Promise<FileTree> {
+interface CollectOptions {
+  /** node_modulesを含める（Node実行用。永続化先がワークスペースのため） */
+  includeNodeModules?: boolean
+  maxFiles?: number
+  maxBytes?: number
+}
+
+async function collectTree(
+  cwd: string,
+  options: CollectOptions = {}
+): Promise<FileTree> {
+  const maxFiles = options.maxFiles ?? MAX_FILES
+  const maxBytes = options.maxBytes ?? MAX_TOTAL_BYTES
   const out: FileTree = {}
   let total = 0
   let count = 0
@@ -226,7 +241,12 @@ async function collectTree(cwd: string): Promise<FileTree> {
       return
     }
     for (const entry of entries) {
-      if (EXCLUDE_DIRS.has(entry.name)) continue
+      if (
+        EXCLUDE_DIRS.has(entry.name) &&
+        !(options.includeNodeModules === true && entry.name === 'node_modules')
+      ) {
+        continue
+      }
       const path = `${dir}/${entry.name}`
       const rel = prefix === '' ? entry.name : `${prefix}/${entry.name}`
       if (entry.isDirectory()) {
@@ -238,13 +258,13 @@ async function collectTree(cwd: string): Promise<FileTree> {
         // ディレクトリへのシンボリックリンクは辿らない（循環防止）
         continue
       } else {
-        if (++count > MAX_FILES) {
-          throw new Error(`ファイル数が上限（${MAX_FILES}）を超えています`)
+        if (++count > maxFiles) {
+          throw new Error(`ファイル数が上限（${maxFiles}）を超えています`)
         }
         const data = new Uint8Array(await zenfsPromises.readFile(path))
         total += data.length
-        if (total > MAX_TOTAL_BYTES) {
-          throw new Error(`合計サイズが上限（${MAX_TOTAL_BYTES / 1024 / 1024}MB）を超えています`)
+        if (total > maxBytes) {
+          throw new Error(`合計サイズが上限（${maxBytes / 1024 / 1024}MB）を超えています`)
         }
         out[rel] = data
       }
@@ -283,12 +303,20 @@ function digestTree(tree: FileTree): TreeDigest {
  * 書き戻し相対パスとして安全か（cwd外・絶対・除外ディレクトリを弾く）。
  * ゲスト（ELF/Python/wasm）が作ったパスは信頼しない。
  */
-function isSafeWriteBackRel(rel: string): boolean {
+function isSafeWriteBackRel(
+  rel: string,
+  allowNodeModules = false
+): boolean {
   if (rel === '' || rel.startsWith('/') || rel.includes('\0')) return false
   return rel
     .split('/')
     .every(
-      (part) => part !== '' && part !== '.' && part !== '..' && !EXCLUDE_DIRS.has(part)
+      (part) =>
+        part !== '' &&
+        part !== '.' &&
+        part !== '..' &&
+        (!EXCLUDE_DIRS.has(part) ||
+          (allowNodeModules && part === 'node_modules'))
     )
 }
 
@@ -310,9 +338,10 @@ async function hasSymlinkAncestor(base: string, rel: string): Promise<boolean> {
 async function writeBackFile(
   base: string,
   rel: string,
-  data: Uint8Array
+  data: Uint8Array,
+  allowNodeModules = false
 ): Promise<boolean> {
-  if (!isSafeWriteBackRel(rel)) return false
+  if (!isSafeWriteBackRel(rel, allowNodeModules)) return false
   if (await hasSymlinkAncestor(base, rel)) return false
   const dest = `${base}/${rel}`
   const lst = await zenfsPromises.lstat(dest).catch(() => null)
@@ -321,8 +350,12 @@ async function writeBackFile(
   return true
 }
 
-async function deleteBackFile(base: string, rel: string): Promise<boolean> {
-  if (!isSafeWriteBackRel(rel)) return false
+async function deleteBackFile(
+  base: string,
+  rel: string,
+  allowNodeModules = false
+): Promise<boolean> {
+  if (!isSafeWriteBackRel(rel, allowNodeModules)) return false
   if (await hasSymlinkAncestor(base, rel)) return false
   await deletePath(`${base}/${rel}`)
   return true
@@ -338,28 +371,37 @@ async function writeBackTree(
   cwd: string,
   before: TreeDigest,
   after: FileTree | undefined,
-  deleteMissing = false
+  deleteMissing = false,
+  allowNodeModules = false
 ): Promise<void> {
   if (after == null) return
   for (const [rel, data] of Object.entries(after)) {
-    if (!isSafeWriteBackRel(rel)) continue
+    if (!isSafeWriteBackRel(rel, allowNodeModules)) continue
     if (before.get(rel) === digestBytes(data)) continue
-    await writeBackFile(cwd, rel, data)
+    await writeBackFile(cwd, rel, data, allowNodeModules)
   }
   if (deleteMissing) {
     for (const rel of before.keys()) {
       if (rel in after) continue
-      await deleteBackFile(cwd, rel)
+      await deleteBackFile(cwd, rel, allowNodeModules)
     }
   }
 }
 
 /** 書き込み時同期の相対パスとして安全か（cwd外・除外ディレクトリを弾く）。 */
-function isSyncableRelPath(rel: string): boolean {
+function isSyncableRelPath(
+  rel: string,
+  allowNodeModules = false
+): boolean {
   if (rel === '' || rel.startsWith('/') || rel.includes('\\')) return false
   const parts = rel.split('/')
   return parts.every(
-    (part) => part !== '' && part !== '.' && part !== '..' && !EXCLUDE_DIRS.has(part)
+    (part) =>
+      part !== '' &&
+      part !== '.' &&
+      part !== '..' &&
+      (!EXCLUDE_DIRS.has(part) ||
+        (allowNodeModules && part === 'node_modules'))
   )
 }
 
@@ -372,34 +414,36 @@ function isSyncableRelPath(rel: string): boolean {
 async function applyFsSync(
   cwd: string,
   before: TreeDigest,
-  changes: FileSyncChange[]
+  changes: FileSyncChange[],
+  allowNodeModules = false
 ): Promise<void> {
+  const syncable = (rel: string) => isSyncableRelPath(rel, allowNodeModules)
   for (const change of changes) {
     if (change.kind === 'write') {
-      if (!isSyncableRelPath(change.path)) continue
+      if (!syncable(change.path)) continue
       const digest = digestBytes(change.data)
       if (before.get(change.path) === digest) continue
-      if (await writeBackFile(cwd, change.path, change.data)) {
+      if (await writeBackFile(cwd, change.path, change.data, allowNodeModules)) {
         before.set(change.path, digest)
       }
     } else if (change.kind === 'delete') {
-      if (!isSyncableRelPath(change.path)) continue
+      if (!syncable(change.path)) continue
       // 既知のファイルだけ消す（ディレクトリ削除通知で、ゲストに見えて
       // いない除外ファイルまで再帰削除しないため）
       if (!before.has(change.path)) continue
-      if (await deleteBackFile(cwd, change.path)) {
+      if (await deleteBackFile(cwd, change.path, allowNodeModules)) {
         before.delete(change.path)
       }
     } else {
-      if (!isSyncableRelPath(change.to)) continue
+      if (!syncable(change.to)) continue
       if (change.data != null) {
         const digest = digestBytes(change.data)
         if (before.get(change.to) !== digest) {
-          await writeBackFile(cwd, change.to, change.data)
+          await writeBackFile(cwd, change.to, change.data, allowNodeModules)
         }
         before.set(change.to, digest)
       } else if (
-        isSyncableRelPath(change.from) &&
+        syncable(change.from) &&
         !(await hasSymlinkAncestor(cwd, change.from)) &&
         !(await hasSymlinkAncestor(cwd, change.to))
       ) {
@@ -414,10 +458,10 @@ async function applyFsSync(
       }
       if (
         change.from !== change.to &&
-        isSyncableRelPath(change.from) &&
+        syncable(change.from) &&
         before.has(change.from)
       ) {
-        if (await deleteBackFile(cwd, change.from)) {
+        if (await deleteBackFile(cwd, change.from, allowNodeModules)) {
           before.delete(change.from)
         }
       }
@@ -581,7 +625,7 @@ interface RunOptions {
    * 書き込み時同期の適用先。Workerから届くfsync変更をZenFSへ適用し、
    * before（実行前ダイジェスト）を適用済み状態へ更新する。
    */
-  fsSync?: { cwd: string; before: TreeDigest }
+  fsSync?: { cwd: string; before: TreeDigest; allowNodeModules?: boolean }
 }
 
 /**
@@ -655,7 +699,14 @@ async function runTool(
     const target = options.fsSync
     if (target == null) return
     fsSyncChain = fsSyncChain
-      .then(() => applyFsSync(target.cwd, target.before, changes))
+      .then(() =>
+        applyFsSync(
+          target.cwd,
+          target.before,
+          changes,
+          target.allowNodeModules === true
+        )
+      )
       .catch((e) => {
         console.warn('[browser-ide] 書き込み時同期の適用に失敗', e)
       })
@@ -980,6 +1031,35 @@ export const rootfsPathHandler = async (
   return runElf(ctx, ctx.command, ctx.args, true, path)
 }
 export const pythonCommandHandler = (ctx: ExternalContext) => runPython(ctx)
+
+/**
+ * 独自Node.js互換ランタイム（node.worker）で実行する。
+ * node_modulesはワークスペース内に永続化されるため、収集・書き戻し・
+ * 書き込み時同期のいずれでも除外せず、上限も緩める。
+ */
+async function runNode(ctx: ExternalContext): Promise<number> {
+  const files = await collectTree(ctx.cwd, {
+    includeNodeModules: true,
+    maxFiles: 20000,
+    maxBytes: 256 * 1024 * 1024
+  })
+  const before = digestTree(files)
+  const result = await runTool({
+    worker: nodeWorker,
+    ctx,
+    fsSync: { cwd: ctx.cwd, before, allowNodeModules: true },
+    request: {
+      args: ctx.args,
+      cwd: ctx.cwd,
+      env: ctx.env,
+      files
+    }
+  })
+  await writeBackTree(ctx.cwd, before, result.files, true, true)
+  return result.code
+}
+
+export const nodeCommandHandler = (ctx: ExternalContext) => runNode(ctx)
 export const pipCommandHandler = (ctx: ExternalContext) => runPip(ctx)
 
 export function terminateClangWorkers(): void {
@@ -993,4 +1073,8 @@ export function terminatePythonWorker(): void {
 
 export function terminateElfWorker(): void {
   elfWorker.terminate()
+}
+
+export function terminateNodeWorker(): void {
+  nodeWorker.terminate()
 }
