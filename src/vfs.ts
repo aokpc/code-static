@@ -506,11 +506,18 @@ export async function copyPath(from: string, to: string): Promise<void> {
 }
 
 // --- 初期化 ---
-let initialized = false
+let initPromise: Promise<void> | null = null
 
-export async function initVfs(sampleFiles: Record<string, string>): Promise<void> {
-  if (initialized) return
-  initialized = true
+export function initVfs(sampleFiles: Record<string, string>): Promise<void> {
+  // 並行呼び出しは同じ初期化を共有し、失敗時は次回再試行できるようにする
+  initPromise ??= initVfsInner(sampleFiles).catch((e) => {
+    initPromise = null
+    throw e
+  })
+  return initPromise
+}
+
+async function initVfsInner(sampleFiles: Record<string, string>): Promise<void> {
   await configure({
     mounts: {
       '/home': { backend: IndexedDB, storeName: 'browser-ide-home' },

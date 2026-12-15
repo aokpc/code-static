@@ -138,6 +138,8 @@ class ShellSession {
   private rawInput = false
   /** 初期プロンプト表示済みか（既知コマンド更新時の再描画可否判定用） */
   private started = false
+  private startCalled = false
+  private disposed = false
 
   setDimensions(cols: number, rows: number): void {
     if (cols > 0 && rows > 0) this.dimensions = { cols, rows }
@@ -173,6 +175,8 @@ class ShellSession {
   }
 
   start(): void {
+    if (this.startCalled || this.disposed) return
+    this.startCalled = true
     this.applyColorSetting()
     // rootfs/PATHの既知コマンドを先読みして、打ち始めから色が合うようにする
     void this.shell.refreshPathCommands(true)
@@ -183,6 +187,7 @@ class ShellSession {
   private async init(): Promise<void> {
     try {
       const historyText = await shellFileSystem.read(BASH_HISTORY_PATH)
+      if (this.disposed) return
       const lines = historyText.split('\n').filter((l) => l.trim() !== '')
       this.history = lines.slice(-MAX_HISTORY_LINES)
       // ファイル自体も際限なく育たないよう、大きすぎたら切り詰めて書き直す
@@ -206,10 +211,12 @@ class ShellSession {
     }
     try {
       const rc = await shellFileSystem.read(BASHRC_PATH)
+      if (this.disposed) return
       await this.shell.execScript(rc, io)
     } catch {
       // .bashrc が無ければ何もしない
     }
+    if (this.disposed) return
     this.started = true
     this.write(BANNER + this.shell.prompt())
     if (this.line !== '') this.redrawLine()
@@ -234,6 +241,8 @@ class ShellSession {
 
   /** 拡張無効化時の後始末: 実行中プロセスを割り込み、入力待ちを解放する。 */
   dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
     activeSessions.delete(this)
     const index = liveSessions.indexOf(this)
     if (index >= 0) liveSessions.splice(index, 1)
@@ -248,6 +257,7 @@ class ShellSession {
   }
 
   input(data: string): void {
+    if (this.disposed) return
     if (this.running && this.rawInput) {
       // TUI rawモード: 矢印キー・制御文字・貼り付けをそのままゲストへ。
       // Ctrl+Cも割り込みではなくバイトとして届く（nanoの^C等）。
@@ -587,7 +597,7 @@ class ShellSession {
       pending.resolve(line)
     } else if (this.process != null) {
       this.process.writeStdin(withNewline ? line + '\n' : line)
-    } else {
+    } else if (this.queuedStdin.length < 1000) {
       this.queuedStdin.push(withNewline ? line + '\n' : line)
     }
   }
@@ -636,6 +646,18 @@ class ShellSession {
       },
       readLine: () =>
         new Promise<string | null>((resolve, reject) => {
+          if (this.disposed) {
+            const error = new Error('interrupted')
+            error.name = 'AbortError'
+            reject(error)
+            return
+          }
+          // 前の待ちを上書きして未解決のまま残さない
+          if (this.pendingReadLine != null) {
+            const error = new Error('interrupted')
+            error.name = 'AbortError'
+            this.pendingReadLine.reject(error)
+          }
           this.pendingReadLine = { resolve, reject }
         }),
       writeRaw: (text) => this.write(text),
@@ -649,6 +671,14 @@ class ShellSession {
     } finally {
       // TUIが異常終了した場合も端末状態を必ず戻す
       this.setRawInput(false)
+      if (this.disposed) {
+        this.running = false
+        this.process = null
+        this.pendingReadLine = null
+        this.pendingCommands = []
+        this.queuedStdin = []
+        return
+      }
       this.running = false
       this.process = null
       this.pendingReadLine = null

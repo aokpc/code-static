@@ -115,12 +115,19 @@ export async function openFolderCommand(): Promise<void> {
   let handle: FileSystemDirectoryHandle
   try {
     handle = await picker({ mode: 'readwrite' })
-  } catch {
-    return // ユーザーがキャンセル
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return
+    await vscode.window.showErrorMessage(
+      `フォルダ選択に失敗しました: ${e instanceof Error ? e.message : String(e)}`
+    )
+    return
   }
   try {
     const mountPoint = await mountAndAddFolder(handle, handle.name)
-    await idbSet(LAST_FOLDER_KEY, { handle, name: handle.name } satisfies SavedFolder)
+    // 保存失敗でマウント自体を失敗扱いにしない
+    await idbSet(LAST_FOLDER_KEY, { handle, name: handle.name } satisfies SavedFolder).catch(
+      (e) => console.warn('フォルダハンドルの保存に失敗:', e)
+    )
     await vscode.window.showInformationMessage(
       `フォルダ「${handle.name}」を ${mountPoint} にマウントしました。編集は実フォルダへ直接反映されます。`
     )
@@ -193,12 +200,19 @@ export async function unmountFolderCommand(
     if (!mountPoint) return
   }
   const name = mountPoint.replace(/^\/mnt\//, '')
+  try {
+    await unmountDirectoryHandle(mountPoint)
+  } catch (e) {
+    await vscode.window.showErrorMessage(
+      `マウント解除に失敗しました: ${e instanceof Error ? e.message : String(e)}`
+    )
+    return
+  }
   const folders = vscode.workspace.workspaceFolders ?? []
   const index = folders.findIndex((f) => f.uri.path === mountPoint)
   if (index >= 0) {
     vscode.workspace.updateWorkspaceFolders(index, 1)
   }
-  await unmountDirectoryHandle(mountPoint)
   await vscode.window.showInformationMessage(
     `フォルダ「${name}」のマウントを解除しました（実フォルダの内容はそのままです）。`
   )

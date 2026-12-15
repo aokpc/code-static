@@ -479,7 +479,33 @@ export class Shell {
     return false
   }
 
-  async exec(line: string, io: ShellIO): Promise<void> {
+  private execTail: Promise<unknown> = Promise.resolve()
+  private execDepth = 0
+
+  /**
+   * 対話実行は直列化する（.bashrc実行中に打ったコマンドや、同一シェルへの
+   * 並行execでcwd/env/lastExitが交錯しないように）。スクリプト内部の
+   * 行実行はexecInnerを直接使い、再入デッドロックを避ける。
+   */
+  exec(line: string, io: ShellIO): Promise<void> {
+    const run = this.execTail.then(
+      () => this.execInner(line, io),
+      () => this.execInner(line, io)
+    )
+    this.execTail = run.catch(() => {})
+    return run
+  }
+
+  private async execInner(line: string, io: ShellIO): Promise<void> {
+    this.execDepth++
+    try {
+      await this.execInnerBody(line, io)
+    } finally {
+      this.execDepth--
+    }
+  }
+
+  private async execInnerBody(line: string, io: ShellIO): Promise<void> {
     const tokens = parseTokens(line)
     if (tokens.length === 0) return
     // ; && || で区切ったシーケンス
@@ -542,13 +568,31 @@ export class Shell {
     io: ShellIO,
     options: { errexit?: boolean } = {}
   ): Promise<void> {
+    // 外部からの呼び出し（.bashrc等）は対話実行と直列化する。
+    // 実行中コマンドからのsource等は再入として直接実行する
+    if (this.execDepth === 0) {
+      const run = this.execTail.then(
+        () => this.execScriptInner(text, io, options),
+        () => this.execScriptInner(text, io, options)
+      )
+      this.execTail = run.catch(() => {})
+      return run
+    }
+    return this.execScriptInner(text, io, options)
+  }
+
+  private async execScriptInner(
+    text: string,
+    io: ShellIO,
+    options: { errexit?: boolean } = {}
+  ): Promise<void> {
     this.scriptDepth++
     try {
       const lines = text.replace(/\\\r?\n/g, '').split('\n')
       for (const rawLine of lines) {
         const line = rawLine.trim()
         if (line === '' || line.startsWith('#')) continue
-        await this.exec(line, io)
+        await this.execInner(line, io)
         if (options.errexit && this.lastExit !== 0) break
       }
     } finally {
@@ -597,17 +641,32 @@ export class Shell {
       }
       // 出力先: パイプ途中 or リダイレクトならキャプチャ、それ以外はターミナルへ
       const capture = !isLast || stage.stdoutFile != null
+      // パイプ/リダイレクトのキャプチャは上限付き（巨大出力でメモリを
+      // 使い切らない）。超過分は切り捨て、後で警告する
+      const MAX_CAPTURE_CHARS = 32 * 1024 * 1024
       let captured = ''
       let capturedErr = ''
+      let captureTruncated = false
+      const appendCapped = (current: string, text: string): string => {
+        if (current.length >= MAX_CAPTURE_CHARS) {
+          captureTruncated = true
+          return current
+        }
+        if (current.length + text.length > MAX_CAPTURE_CHARS) {
+          captureTruncated = true
+          return current + text.slice(0, MAX_CAPTURE_CHARS - current.length)
+        }
+        return current + text
+      }
       const writeBase = capture
         ? (text: string) => {
-            captured += text
+            captured = appendCapped(captured, text)
           }
         : (text: string) => io.write(text)
       const writeErrBase =
         stage.stderrFile != null
           ? (text: string) => {
-              capturedErr += text
+              capturedErr = appendCapped(capturedErr, text)
             }
           : (text: string) => io.writeErr(text)
       const write = stage.stdoutToStderr ? writeErrBase : writeBase
@@ -651,6 +710,11 @@ export class Shell {
           io.writeErr(`${file.path}: ${errorMessage(e)}\n`)
           return 1
         }
+      }
+      if (captureTruncated) {
+        io.writeErr(
+          '警告: 出力が大きすぎるため32MBで切り捨てました（パイプ/リダイレクト）\n'
+        )
       }
       stdinBytes = new TextEncoder().encode(captured)
     }

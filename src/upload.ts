@@ -20,6 +20,7 @@ export interface UploadFileEntry {
 export interface UploadResult {
   copied: number
   skipped: number
+  failed: number
   totalBytes: number
 }
 
@@ -62,6 +63,7 @@ export async function uploadFolderFiles(
 ): Promise<UploadResult> {
   let copied = 0
   let skipped = 0
+  let failed = 0
   let totalBytes = 0
   for (const [index, file] of files.entries()) {
     if (options.token?.isCancellationRequested) break
@@ -77,12 +79,18 @@ export async function uploadFolderFiles(
       skipped++
       continue
     }
-    await writeBytes(dest, file.data)
-    copied++
-    totalBytes += file.data.length
+    try {
+      await writeBytes(dest, file.data)
+      copied++
+      totalBytes += file.data.length
+    } catch (e) {
+      // 1件の失敗で全体を止めず、件数を数えて続ける
+      failed++
+      console.warn(`アップロード失敗 (${rel}):`, e)
+    }
   }
   options.onProgress?.(files.length, files.length, '')
-  return { copied, skipped, totalBytes }
+  return { copied, skipped, failed, totalBytes }
 }
 
 function pickFolderFiles(): Promise<File[] | null> {
@@ -105,6 +113,16 @@ function pickFolderFiles(): Promise<File[] | null> {
       finish(input.files != null && input.files.length > 0 ? [...input.files] : null)
     })
     input.addEventListener('cancel', () => finish(null))
+    // cancelイベント非対応ブラウザでは、ダイアログを閉じてフォーカスが
+    // 戻った時点で未選択ならキャンセルとみなす（未解決のまま残さない）
+    const onFocus = (): void => {
+      setTimeout(() => {
+        if (!settled && (input.files == null || input.files.length === 0)) {
+          finish(null)
+        }
+      }, 500)
+    }
+    window.addEventListener('focus', onFocus, { once: true })
     input.click()
   })
 }
@@ -129,22 +147,14 @@ export async function uploadFolderCommand(target?: vscode.Uri): Promise<void> {
   }
 
   const picked = await pickFolderFiles()
-  if (picked == null) return
+  if (picked == null || picked.length === 0) return
 
-  const entries: UploadFileEntry[] = []
-  let totalBytes = 0
-  for (const file of picked) {
-    const relativePath = file.webkitRelativePath || file.name
-    const data = new Uint8Array(await file.arrayBuffer())
-    entries.push({ relativePath, data })
-    totalBytes += data.length
-  }
-  if (entries.length === 0) return
-
-  if (entries.length > WARN_FILE_COUNT || totalBytes > WARN_TOTAL_BYTES) {
+  // 全ファイルをメモリへ読む前に、件数・合計サイズで警告する
+  const totalBytes = picked.reduce((sum, file) => sum + file.size, 0)
+  if (picked.length > WARN_FILE_COUNT || totalBytes > WARN_TOTAL_BYTES) {
     const sizeMb = (totalBytes / 1024 / 1024).toFixed(1)
     const answer = await vscode.window.showWarningMessage(
-      `${entries.length}ファイル（${sizeMb}MB）をアップロードします。続けますか？`,
+      `${picked.length}ファイル（${sizeMb}MB）をアップロードします。続けますか？`,
       { modal: true },
       '続ける'
     )
@@ -154,9 +164,10 @@ export async function uploadFolderCommand(target?: vscode.Uri): Promise<void> {
   // 既存ファイルとの衝突確認
   let overwrite = true
   const collisions: string[] = []
-  for (const entry of entries) {
-    const dest = `${destDir.replace(/\/$/, '')}/${entry.relativePath}`
-    if (await pathExists(dest)) collisions.push(entry.relativePath)
+  for (const file of picked) {
+    const relativePath = file.webkitRelativePath || file.name
+    const dest = `${destDir.replace(/\/$/, '')}/${relativePath}`
+    if (await pathExists(dest)) collisions.push(relativePath)
     if (collisions.length >= 5) break
   }
   if (collisions.length > 0) {
@@ -177,25 +188,45 @@ export async function uploadFolderCommand(target?: vscode.Uri): Promise<void> {
       cancellable: true
     },
     async (progress, token) => {
+      // 1件ずつ読んで書く（全件をメモリに保持しない）
+      let copied = 0
+      let skipped = 0
+      let failed = 0
+      let copiedBytes = 0
       let lastPercent = 0
-      return uploadFolderFiles(destDir, entries, {
-        overwrite,
-        token,
-        onProgress: (done, total, currentPath) => {
-          const percent = total === 0 ? 100 : Math.floor((done / total) * 100)
-          progress.report({
-            increment: percent - lastPercent,
-            message: `${done}/${total} ${currentPath}`
-          })
-          lastPercent = percent
+      for (const [index, file] of picked.entries()) {
+        if (token.isCancellationRequested) break
+        const relativePath = file.webkitRelativePath || file.name
+        const percent = Math.floor((index / picked.length) * 100)
+        progress.report({
+          increment: percent - lastPercent,
+          message: `${index}/${picked.length} ${relativePath}`
+        })
+        lastPercent = percent
+        try {
+          const data = new Uint8Array(await file.arrayBuffer())
+          const one = await uploadFolderFiles(
+            destDir,
+            [{ relativePath, data }],
+            { overwrite }
+          )
+          copied += one.copied
+          skipped += one.skipped
+          failed += one.failed
+          copiedBytes += one.totalBytes
+        } catch (e) {
+          failed++
+          console.warn(`アップロード失敗 (${relativePath}):`, e)
         }
-      })
+      }
+      return { copied, skipped, failed, totalBytes: copiedBytes }
     }
   )
   const sizeMb = (result.totalBytes / 1024 / 1024).toFixed(1)
   await vscode.window.showInformationMessage(
     `アップロード完了: ${result.copied}ファイル（${sizeMb}MB）` +
       (result.skipped > 0 ? `、スキップ${result.skipped}件` : '') +
+      (result.failed > 0 ? `、失敗${result.failed}件` : '') +
       ` → ${destDir}`
   )
 }

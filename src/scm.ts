@@ -42,6 +42,7 @@ const fileDecorations = new Map<string, vscode.FileDecoration>()
 const decorationEmitter = new vscode.EventEmitter<vscode.Uri | vscode.Uri[] | undefined>()
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 let scmActive = false
+let scmGeneration = 0
 let scmApi: typeof vscode = vscode
 let refreshing = false
 // 更新スコープ。以前はファイル変更のたびに全リポジトリ発見＋全status
@@ -158,7 +159,9 @@ function createRepoState(root: string): RepoState {
 }
 
 async function refreshRepo(state: RepoState): Promise<void> {
+  const generation = scmGeneration
   const statuses = await getStatuses(state.root)
+  if (!scmActive || generation !== scmGeneration) return
   const staged: ResourceState[] = []
   const changes: ResourceState[] = []
   const untracked: ResourceState[] = []
@@ -198,6 +201,7 @@ async function refreshRepo(state: RepoState): Promise<void> {
   state.untracked.resourceStates = untracked
   state.sc.count = staged.length + changes.length + untracked.length
   const branch = await currentBranch(state.root)
+  if (!scmActive || generation !== scmGeneration) return
   state.sc.statusBarCommands = [
     {
       command: 'browser-ide.git.checkoutBranch',
@@ -209,10 +213,12 @@ async function refreshRepo(state: RepoState): Promise<void> {
 }
 
 async function refreshAll(): Promise<void> {
-  if (refreshing) return // pendingに溜まっている分は完了後に処理される
+  if (refreshing || !scmActive) return // pendingに溜まっている分は完了後に処理される
   refreshing = true
+  const generation = scmGeneration
   try {
     for (;;) {
+      if (!scmActive || generation !== scmGeneration) break
       const all = pendingAll
       const discovery = pendingDiscovery || all
       const dirty = new Set(pendingRoots)
@@ -221,6 +227,7 @@ async function refreshAll(): Promise<void> {
       pendingRoots.clear()
       if (discovery) {
         const roots = await discoverRoots()
+        if (!scmActive || generation !== scmGeneration) break
         for (const [root, state] of [...repos]) {
           if (!roots.includes(root)) {
             state.sc.dispose()
@@ -310,6 +317,7 @@ async function ensureAuthor(root: string) {
 }
 
 export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
+  scmGeneration++
   scmActive = true
   scmApi = api
   const disposables: vscode.Disposable[] = []
@@ -508,6 +516,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
 
   return {
     dispose: () => {
+      scmGeneration++
       scmActive = false
       if (refreshTimer != null) clearTimeout(refreshTimer)
       refreshTimer = null

@@ -33,10 +33,17 @@ class InstalledExtensionsProvider implements vscode.TreeDataProvider<Node> {
   private readonly emitter = new vscode.EventEmitter<void>()
   readonly onDidChangeTreeData = this.emitter.event
   private cache: Node[] | null = null
+  private disposed = false
+
+  dispose(): void {
+    this.disposed = true
+    this.emitter.dispose()
+  }
 
   constructor(private readonly getBuiltins: () => BuiltinExtensionInfo[]) {}
 
   refresh(): void {
+    if (this.disposed) return
     this.cache = null
     this.emitter.fire()
   }
@@ -131,6 +138,7 @@ export function registerInstalledExtensionsView(
   getBuiltins: () => BuiltinExtensionInfo[]
 ): vscode.Disposable[] {
   const provider = new InstalledExtensionsProvider(getBuiltins)
+  let disposed = false
   const disposables: vscode.Disposable[] = [
     api.window.registerTreeDataProvider(
       'browser-ide.installedExtensionsView',
@@ -160,19 +168,31 @@ export function registerInstalledExtensionsView(
           listener: () => void
         ) => vscode.Disposable
       }
-      if (management.onDidInstallExtensions) {
-        disposables.push(
-          management.onDidInstallExtensions(() => provider.refresh())
-        )
+      // dispose後に購読が成立したらその場で外す（disposablesは
+      // 呼び出し側で既にdispose済みの可能性がある）
+      const subscribe = (
+        register:
+          | ((listener: () => void) => vscode.Disposable)
+          | undefined
+      ): void => {
+        if (register == null) return
+        const disposable = register(() => provider.refresh())
+        if (disposed) disposable.dispose()
+        else disposables.push(disposable)
       }
-      if (management.onDidUninstallExtension) {
-        disposables.push(
-          management.onDidUninstallExtension(() => provider.refresh())
-        )
-      }
+      subscribe(management.onDidInstallExtensions)
+      subscribe(management.onDidUninstallExtension)
     } catch {
       // 購読できなくても手動更新で足りる
     }
   })()
-  return disposables
+  return [
+    {
+      dispose: () => {
+        disposed = true
+        provider.dispose()
+        for (const disposable of disposables.reverse()) disposable.dispose()
+      }
+    }
+  ]
 }
