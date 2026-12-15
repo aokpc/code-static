@@ -1955,14 +1955,22 @@ default・取得時フォールバック、src/deb/deb.ts初期値、
 i18n案内文ja/en）、`browser-ide.arduino.emulatorUrl`
 （builtin-extensions.ts設定default、
 src/arduino/arduino.ts DEFAULT_EMULATOR_URL、i18n説明ja/en）。
-- aptプロキシのworkers.dev URLは未有効（実測2026-12-16:
-`apt-proxy.211601aok.workers.dev` と
-`code-static-apt-cors.211601aok.workers.dev` はいずれも
-NXDOMAIN。カスタムドメイン側は200）。ダッシュボードで
-対象Workerのworkers.devルート有効化と正確なWorker名の
-確認がアカウント側作業として必要。workers.dev
-サブドメイン（211601aok）は変更すると全WorkerのURLが
-変わるため、変更する場合は既定値切り替え前に確定させる。
+- aptプロキシのworkers.dev URLは確定済み（2026-12-16）:
+`https://code-static-apt-cors.aokpcgithub.workers.dev`
+（Worker名 `code-static-apt-cors`、workers.devサブドメインは
+`211601aok` から `aokpcgithub` へ変更済み・ユーザー実施）。
+実測確認済み: Packages.gz 200、`Access-Control-Allow-Origin: *`、
+`Cross-Origin-Resource-Policy: cross-origin`、
+`Cache-Control: max-age=300`、allowlist外（example.com）は403。
+`browser-ide.apt.mirrorUrl` 既定値の切り替え先は
+`https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`。
+切り替えタイミング: apt単体はURL確定・実測済みのため技術的には
+先行切り替え可能。ただし既定値変更は現行staticode.f5.si利用者にも
+即反映され、workers.devが学校フィルタを通るか未確認の間は、
+通らない環境でapt自動取得が壊れる。したがって手順どおり
+フィルタ通過確認（手順0）後に、プレビュー・エミュレーター既定値と
+合わせて一括切り替えするのが安全。フィルタ確認が済めば、
+周辺移行の完了を待たずaptだけ先行してもよい。
 - 旧版凍結の準備: タグ候補 `legacy-2026-12`（移行時点の
 mainへ打つ）、配信は `gh-pages` ブランチへ凍結ビルドを
 固定pushしGitHub PagesのSourceをそのブランチへ切り替える
