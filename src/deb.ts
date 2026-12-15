@@ -386,7 +386,9 @@ function isSafeRootfsRel(rel: string): boolean {
 /**
  * シンボリックリンク先をrootfs相対へ解決する。絶対パスはゲストルート
  * （=rootfs）基準として解釈し、相対パスはリンクのあるディレクトリ基準。
- * rootfsの外へ出る場合はnull。
+ * .. でrootfsの外へ出ようとする分はゲストカーネル同様ルートで
+ * クランプする（IDE側FSへは決して抜けない）。レジストリ置き場
+ * （.browser-ide）を指す場合のみnull。
  */
 function resolveLinkTarget(linkRel: string, target: string): string | null {
   if (target === '' || target.includes('\0')) return null
@@ -397,8 +399,7 @@ function resolveLinkTarget(linkRel: string, target: string): string | null {
   for (const part of target.split('/')) {
     if (part === '' || part === '.') continue
     if (part === '..') {
-      if (parts.length === 0) return null
-      parts.pop()
+      parts.pop() // ルートより上はクランプ
       continue
     }
     parts.push(part)
@@ -542,7 +543,7 @@ export async function installDebBytes(
     if (entry.type === '2') {
       if (entry.linkname == null || resolveLinkTarget(rel, entry.linkname) == null) {
         throw new Error(
-          `${control.package}: rootfs外を指すシンボリックリンクを含むため中止: ${rel} -> ${entry.linkname ?? ''}`
+          `${control.package}: 不正なシンボリックリンクを含むため中止: ${rel} -> ${entry.linkname ?? ''}`
         )
       }
     } else if (entry.type === '1') {
