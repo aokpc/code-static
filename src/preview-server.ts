@@ -95,6 +95,8 @@ interface FileStat {
 interface PreviewSession extends PreviewSessionInfo {
   /** 別オリジン版の差分同期用スナップショット（相対パス -> size/mtime）。 */
   snapshot: Map<string, FileStat>
+  /** 同一オリジン版としてSWへ登録済みか（フォールバック登録の解除用） */
+  sameOriginRegistered: boolean
   pendingPaths: Set<string>
   changeTimer: ReturnType<typeof setTimeout> | undefined
   flushing: boolean
@@ -126,7 +128,33 @@ function hostUrlSetting(api: typeof vscode): string {
     .get<string>('hostUrl', 'https://swprev.staticode.f5.si/')
     .trim()
   if (!value) return ''
-  return value.endsWith('/') ? value : `${value}/`
+  // スキーム検証: javascript:/data: 等をiframe srcやwindow.openへ
+  // 渡さない。https（localhostのみhttp可）以外は設定エラーにする
+  // （黙って同一オリジン版へ落とすとセキュリティ境界が下がるため）
+  let parsed: URL
+  try {
+    parsed = new URL(value)
+  } catch {
+    throw new Error(
+      `設定 browser-ide.preview.hostUrl がURLとして不正です: ${value}`
+    )
+  }
+  const isLocalhost = ['localhost', '127.0.0.1', '[::1]'].includes(
+    parsed.hostname
+  )
+  if (
+    parsed.protocol !== 'https:' &&
+    !(parsed.protocol === 'http:' && isLocalhost)
+  ) {
+    throw new Error(
+      `設定 browser-ide.preview.hostUrl はhttps（localhostのみhttp可）で指定してください: ${value}`
+    )
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('設定 browser-ide.preview.hostUrl に認証情報を含めないでください')
+  }
+  const normalized = parsed.href
+  return normalized.endsWith('/') ? normalized : `${normalized}/`
 }
 
 function randomSessionId(): string {
@@ -263,9 +291,12 @@ async function registerSameOrigin(session: PreviewSession): Promise<void> {
   const controller = await swController()
   if (!controller) throw new Error('Service Workerが有効になっていません')
   controller.postMessage({ type: 'preview-register', id: session.id, root: session.root })
+  session.sameOriginRegistered = true
 }
 
 async function unregisterSameOrigin(session: PreviewSession): Promise<void> {
+  if (!session.sameOriginRegistered) return
+  session.sameOriginRegistered = false
   const controller = await swController()
   controller?.postMessage({ type: 'preview-unregister', id: session.id })
 }
@@ -278,6 +309,16 @@ function notifySameOriginChanged(session: PreviewSession): void {
 
 // SWからのファイル問い合わせに応答する
 function swReadHandler(event: MessageEvent): void {
+  // 送信元がこのオリジンのSWであることを確認する（同一オリジンで
+  // 動くプレビューコンテンツ等からの偽装問い合わせに応答しない）
+  const source = event.source as ServiceWorker | null
+  if (
+    source == null ||
+    typeof source.scriptURL !== 'string' ||
+    !source.scriptURL.startsWith(`${window.location.origin}/`)
+  ) {
+    return
+  }
   const data = event.data as
     | { type?: string; root?: string; path?: string }
     | undefined
@@ -326,14 +367,21 @@ function closeHostChannel(hostUrl: string): void {
   hostChannels.delete(hostUrl)
 }
 
-function waitControllerReady(origin: string, timeoutMs: number): Promise<boolean> {
+function waitControllerReady(
+  origin: string,
+  timeoutMs: number,
+  expectedSource: () => Window | null
+): Promise<boolean> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       window.removeEventListener('message', onMessage)
       resolve(false)
     }, timeoutMs)
     const onMessage = (event: MessageEvent) => {
-      if (event.origin !== origin) return
+      // オリジンだけでなく送信元ウィンドウも一致させる（プレビュー
+      // コンテンツはホストと同一オリジンで動くため、オリジンだけでは
+      // コントローラへのなりすましを防げない）
+      if (event.origin !== origin || event.source !== expectedSource()) return
       if ((event.data as { type?: string })?.type === 'preview-controller-ready') {
         clearTimeout(timer)
         window.removeEventListener('message', onMessage)
@@ -358,7 +406,7 @@ async function connectHost(hostUrl: string): Promise<HostChannel> {
   iframe.setAttribute('credentialless', '')
   iframe.src = `${hostUrl}index.html`
   document.body.appendChild(iframe)
-  if (await waitControllerReady(origin, 5000)) {
+  if (await waitControllerReady(origin, 5000, () => iframe.contentWindow)) {
     return { target: iframe.contentWindow as Window, origin, ready: Promise.resolve(), iframe }
   }
   iframe.remove()
@@ -393,7 +441,7 @@ async function hostSend(
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('プレビューホストの応答がありません')), 30000)
     const onMessage = (event: MessageEvent) => {
-      if (event.origin !== channel.origin) return
+      if (event.origin !== channel.origin || event.source !== channel.target) return
       const data = event.data as { type?: string; id?: string; error?: string }
       if (data?.type !== ackType || data.id !== session.id) return
       clearTimeout(timer)
@@ -536,6 +584,7 @@ async function startSession(
     hostUrl,
     url: hostUrl ? `${hostUrl}preview/${id}/` : sameOriginUrl(id),
     snapshot: new Map(),
+    sameOriginRegistered: false,
     pendingPaths: new Set(),
     changeTimer: undefined,
     flushing: false,
@@ -583,9 +632,10 @@ async function stopSession(root: string): Promise<boolean> {
   sessions.delete(root)
   if (session.changeTimer) clearTimeout(session.changeTimer)
   session.pendingPaths.clear()
-  if (session.mode === 'same') {
-    await unregisterSameOrigin(session).catch(() => {})
-  } else {
+  // 同一オリジンフォールバック登録（prepareExternal）も含め、
+  // モードによらずSW登録を解除する（残ると停止後も配信され続ける）
+  await unregisterSameOrigin(session).catch(() => {})
+  if (session.mode === 'host') {
     await hostSend(session, { type: 'preview-stop', id: session.id }).catch(() => {})
     // そのホストを使うセッションが無くなったら隠しiframeも片付ける
     // （残すと別オリジンのレンダラが常駐し続ける）

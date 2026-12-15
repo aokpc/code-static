@@ -428,8 +428,35 @@ if (typeof window === 'undefined') {
     }
   }
 
+  // IDEトップページからのメッセージだけ受け付ける。同一オリジンの
+  // プレビューコンテンツ（preview/<id>/配下）からSWへ直接postMessage
+  // して任意rootを登録・解除できると、ワークスペース外のファイルまで
+  // 配信対象にできてしまうため、送信元クライアントのURLで判定する
+  function isIdeClient(event) {
+    const source = event.source
+    if (!source || typeof source.url !== 'string') return false
+    try {
+      const url = new URL(source.url)
+      const scopePath = new URL(self.registration.scope).pathname
+      return (
+        url.origin === self.location.origin &&
+        (url.pathname === scopePath || url.pathname === scopePath + 'index.html')
+      )
+    } catch (e) {
+      return false
+    }
+  }
+
   self.addEventListener('message', (event) => {
     const data = event.data || {}
+    if (
+      (data.type === 'preview-register' ||
+        data.type === 'preview-unregister' ||
+        data.type === 'preview-changed') &&
+      !isIdeClient(event)
+    ) {
+      return
+    }
     if (data.type === 'browser-ide-sw-info') {
       // デバッグ情報・自己修復用: このSWの世代とCOEPモードを返す。
       // 旧SW（このハンドラが無い版）は応答しないため、ページ側は
@@ -445,6 +472,14 @@ if (typeof window === 'undefined') {
         })
       }
     } else if (data.type === 'preview-register') {
+      if (
+        typeof data.id !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(data.id) ||
+        typeof data.root !== 'string' ||
+        !data.root.startsWith('/')
+      ) {
+        return
+      }
       previewSessions.set(data.id, data.root)
       previewRegistryLoaded = true
       event.waitUntil(savePreviewRegistry())

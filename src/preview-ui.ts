@@ -126,6 +126,9 @@ function previewTabHtml(session: PreviewSessionInfo): string {
     vscode.postMessage({ type: 'openExternal' })
   })
   window.addEventListener('message', (event) => {
+    // VSCode Webviewホスト（親）からの指示だけ受ける。プレビュー
+    // iframe内のコンテンツからの偽装status/reloadを無視する
+    if (event.source !== window.parent) return
     const data = event.data
     if (data && data.type === 'status') status.textContent = data.text
     if (data && data.type === 'reload') {
