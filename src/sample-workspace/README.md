@@ -63,6 +63,22 @@
   今後対応予定）、ネイティブアドオン（`.node`）、
   installスクリプトの実行（警告のみ表示されます）
 
+## Python ctypes example
+
+`ctypes-example/` に、Cで書いた関数をPythonから呼び出すサンプルが
+あります。ターミナルで:
+
+```sh
+cd ctypes-example
+clang -shared foo.c -o foo.so
+python main.py
+```
+
+`clang -shared` はEmscripten互換のサイドモジュール（.so形式のwasm）を
+生成し、Python（Pyodide）の `ctypes.CDLL` で読み込めます。
+C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
+同一メモリ空間で動くため、C側のバグはPython全体を落とします。
+
 ## フォルダ
 
 - フォルダを開く: Ctrl+K Ctrl+O、またはエクスプローラ右クリック
@@ -84,6 +100,11 @@
   `arduino new [名前]` が使えます
 - .inoはC++として診断・補完・定義ジャンプが効きます。
   書き込みはWebSerial対応ブラウザ（Chrome/Edgeデスクトップ）のみ
+- `blink/` にBlinkスケッチ（`blink.ino`）と回路定義
+  （`diagram.json`、13番ピン→220Ω→LED→GND）があります。
+  「エミュレーターで実行」またはシェルの
+  `arduino emulate blink/blink.ino` で、LED点滅とシリアル出力を
+  エミュレーター上で確認できます
 
 ## 共同編集
 
