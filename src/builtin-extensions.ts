@@ -1155,45 +1155,6 @@ const arduinoExtension: BuiltinExtension = {
   ]
 }
 
-const nodeExtension: BuiltinExtension = {
-  manifest: manifest({
-    name: 'node',
-    displayName: 'Browser IDE Node.js (BrowserPod)',
-    description:
-      'シェルのnode / npm（実Node.js 22、BrowserPodのmicroVMで実行。Powered by BrowserPod）',
-    contributes: {
-      commands: [
-        {
-          command: 'browser-ide.node.repl',
-          title: 'Browser IDE: Node.js REPLを開く'
-        },
-        {
-          command: 'browser-ide.node.openBrowserPod',
-          title: 'Browser IDE: BrowserPodについて'
-        }
-      ]
-    }
-  }),
-  activate: (api) => {
-    // BrowserPod本体はCDNから遅延ロードする（node/npm実行時まで
-    // ダウンロードしない）。登録だけ先に済ませる
-    const disposables: vscode.Disposable[] = []
-    let disposed = false
-    void import('./node-pod').then((nodePod) => {
-      if (disposed) return
-      disposables.push(...nodePod.registerNodeExtension(api))
-    })
-    return [
-      {
-        dispose: () => {
-          disposed = true
-          for (const disposable of disposables) disposable.dispose()
-        }
-      }
-    ]
-  }
-}
-
 const builtinExtensions: BuiltinExtension[] = [
   coreExtension,
   shellExtension,
@@ -1207,8 +1168,7 @@ const builtinExtensions: BuiltinExtension[] = [
   previewUiExtension,
   workspaceExtension,
   collabExtension,
-  arduinoExtension,
-  nodeExtension
+  arduinoExtension
 ]
 
 interface ExtensionState {

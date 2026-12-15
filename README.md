@@ -230,25 +230,6 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   ライブラリはincludeパス追加＋ソース（src配下等）もコンパイル対象に
   なり、clangdの補完・定義ジャンプ対象にもなる。同梱ライブラリ
   （Wire/SPI/Servo等）よりユーザーライブラリが優先される
-- Node.js実行（PoC）: `node script.js` / `node -v` / `npm install <pkg>` /
-  `node`（REPL）。内蔵拡張 `browser-ide.node` が、実Node.js 22を
-  wasmのLinux-likeカーネル上で実行するmicroVM
-  [BrowserPod](https://browserpod.io)（Powered by BrowserPod）を
-  CDNから遅延ロードして実行する（使わない場合はダウンロードしない。
-  本体はCommunity Licenceの条件によりCDNロードのままで、
-  自己ホスティングはしない）。初回はランタイム取得
-  （bpnode.wasm gzip約13MB等）に時間がかかる。npmは
-  opinionatedFetch経由でregistryへ届くためAPIキー不要。
-  cwd配下は実行前にPod内へ投入し、実行中もポーリング監視
-  （250ms間隔＋デバウンス200ms）で書き込み・削除・リネームを
-  ワークスペースへ反映、終了時にも回収する。`node_modules` は
-  Pod内FS（永続化）にだけ置きワークスペースへは同期しない
-  （package.json / package-lock.jsonは同期されるので復元可能）。
-  ネイティブアドオンは動かない。スクリプト実行中の対話stdinは
-  渡せない（パイプ/リダイレクト入力は可）。REPLは専用オーバーレイで
-  対話する。httpサーバはPod内で起動できるが、ページから開くには
-  BrowserPod EdgeのPortal（APIキー）が必要で、現状は未対応。
-  SharedArrayBuffer／cross-origin isolationが無い環境では使えない
 - Python実行: `python main.py` / `python -c '...'` / `python -m module` /
   `python`（REPL）。Pyodide 314.0.8 を専用WorkerでCDNから遅延ロード。
   input()対話、traceback、終了コード、実行前後のcwd配下FS同期に対応。

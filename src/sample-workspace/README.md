@@ -105,7 +105,6 @@ Service Workerキャッシュでオフラインでも使えます（目安）:
   [clangd-wasm](https://github.com/decompme/clangd-wasm-core)
 - Python: [Pyodide](https://github.com/pyodide/pyodide) /
   [basedpyright](https://github.com/detachhead/basedpyright)
-- Node.js実行: Powered by [BrowserPod](https://browserpod.io)
 - git: [isomorphic-git](https://isomorphic-git.org/)
 - Linux ELF実行: [@specy/x86（blink）](https://github.com/Specy/x86-js)
 - Arduino: [avr-gcc-wasm](https://github.com/horang-corp/avr-gcc-wasm) /

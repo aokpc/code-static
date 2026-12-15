@@ -948,55 +948,18 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   pageerrorなし。実機シリアル（モニタ/プロッタ/書き込み）と
   実CDN直接取得は未検証。
 
-## Node.js実行（BrowserPod PoC）【2026-12-15】
+## Node.js実行: BrowserPod削除と独自実装の検討【2026-12-15】
 
-- 方式選定: Node公式wasmビルドは無く、blink＋Linux NodeはV8 JIT・
-  スレッド・サイズ（バイナリ約122MB）で見送り、QuickJS等はNode互換に
-  ならない。実Node.js 22＋npmが動くBrowserPod
-  （@leaningtech/browserpod 4.3.1）を採用した。商用含め無料の
-  Community Licence、条件は「Powered by BrowserPod」帰属表示
-  （ステータスバー・REPLオーバーレイ・README）と本体のCDNロード
-  （自己ホスティング・vendoringはEnterprise Licenceが必要）。
-  内蔵拡張 `browser-ide.node`（src/node-pod.ts、無効化可能）として
-  遅延ロードし、シェル外部コマンド `node` / `npm` を登録する。
-- ネットワーク: APIキー無しのfetchネットワーク＋opinionatedFetchで
-  npm registryへ届く（registryはACAO: *）。Portal（Pod内サーバの
-  公開URL）とTCPはEdge（APIキー）が必要なため未対応。Pod内では
-  express等のhttpサーバが起動し、Pod内curlでは応答を確認したが、
-  ページ側プレビュー基盤（SW疑似HTTP）へは直接つなげない。
-- FS同期: 実行前にcwd配下（.git / node_modules除く、上限5000ファイル/
-  64MB）をPod内（/workspace→/home/user/workspace等）へ投入し、
-  終了後に差分回収する。実行中書き込み同期は、BrowserPodにFS監視APIが
-  無くfs.watchもPod内でイベントが届かなかったため、Pod内でポーリング
-  監視プロセス（node、250ms間隔、node_modules/.git除外）を回し、
-  CHG/DELをデバウンス200msでZenFSへ反映する（書き込み・削除・
-  リネーム対応）。node_modulesはPod内FS（storageKey
-  `browser-ide-node-v1` でOPFS/IndexedDBに永続化）にだけ置き、
-  ZenFSへ同期しない。package-lock.jsonは同期される。
-- 対話入力: createCustomTerminalに入力APIが無い
-  （Terminal.writeは出力専用）ため、スクリプト実行中の対話stdinは
-  渡せない。パイプ/リダイレクトは一時ファイル経由。REPLは
-  createDefaultTerminalをworkbench上のオーバーレイに載せて対話する。
-  Ctrl+Cはkill APIが無いためPod内pkillで割り込む。
-- 環境変数: BrowserPod既定のHOME / TERM等をenvで上書きすると
-  npmが `node:https:` エラーで起動に失敗した（HOMEやTERMを含む
-  複数envで再現）。そのためHOME / PWD / OLDPWD / USER / TERM /
-  PATH / SHELL / LANG / LC_ALLはPodへ渡さず、ユーザーがexportした
-  その他の変数だけを渡す。色なし実行時はNO_COLOR=1を付ける。
-- 制約: 終了時回収はPod内 `find` の改行区切り一覧を使うため、
-  改行を含むファイル名は回収できない。実行中監視は250ms
-  ポーリング＋200msデバウンスなので、close相当の即時反映ではない。
-- 実測（ヘッドレスChrome、CDNはNode中継で実物取得）: Pod起動約5〜6秒、
-  初回 `node -v` はランタイム取得込みで約27秒（IDE内、リダイレクト
-  経由）。bpnode.wasmは33.4MB（gzip約13MB）、kernel.wasm gzip約0.35MB、
-  browserpod.js gzip約0.23MB。npm install lodashはIDE内で約49〜58秒、
-  単体検証で約39秒、express（65パッケージ）約57秒
-  （いずれも中継経由のため実環境より遅い見込み）。
-  メモリはメインスレッドJSヒープのみ実測（CDP
-  Performance.getMetrics）: Node起動前used約75MB、初回
-  `node -v` 後約94MB、REPL後約85MB。Worker/wasm側の常駐は
-  この値に含まれず、総常駐量は未検証。
-  Safari実機・実CDN直接取得も未検証。
+- BrowserPod PoCは削除した（src/node-pod.ts、内蔵拡張
+  `browser-ide.node`、シェルのnode / npm、帰属表示）。独自実装が
+  入るまでnode / npmコマンドは未提供（未知コマンド扱い）。
+- 独自実装の方向: Worker上のNode API互換層サブセット＋自前npm
+  インストーラ。cwdスナップショット＋Worker内MEMFS＋書き込み時
+  同期（fs-sync基盤）を軸に、CommonJS require解決とESM変換、
+  process / Buffer / path / events / stream / util等の標準モジュール、
+  npm registry（ACAO: *）からの純JSパッケージ取得を段階実装する。
+  実Node互換・実プロセス・bashは失われるが、配布とライセンスを
+  自分で握れる。詳細な段階計画は検討報告を参照。
 
 ## セキュリティ監査修正（2026-12-15）
 
