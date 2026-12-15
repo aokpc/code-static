@@ -459,6 +459,10 @@ SHA-256照合値を合わせて確認する。
 到達確認は `node scripts/qa-cdn-smoke.mjs`。理由と範囲は
 [DESIGN.md](DESIGN.md) の「ヘッドレスChrome QA標準手順」節を参照。
 
+実行基盤の次期方針（同一非同期FS基盤＋同時実行への移行）は
+[docs/async-vfs-adoption.md](docs/async-vfs-adoption.md) を参照。
+方針のみで実装は未開始。
+
 ## デプロイ
 
 ### IDE本体（GitHub Pages）

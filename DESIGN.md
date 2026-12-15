@@ -2257,3 +2257,11 @@ Jupyter関連の既存部品を実物で確認した（2026-12-15、Open VSX / n
   カーネル再起動で変数リセット→ターミナルpython回帰、まで確認
 - 未検証: Safari実機、jupyter-renderers拡張との併用、
   大きなノートブック（画像出力多数）での性能
+
+## async-vfs-runtime取り込み方針【2026-12-15】
+
+別プロジェクトasync-vfs-runtime（同一非同期FS基盤＋同時実行）の
+取り込み方針を [docs/async-vfs-adoption.md](docs/async-vfs-adoption.md)
+に定めた。方針のみで実装は未開始。推奨はIDEリポジトリへの
+移管統合を実施は部分採用の順序で行う形。OPFS化凍結はこの
+取り込みでは解除せず、Java・LLVM自前ビルドは判断事項として分離する。
