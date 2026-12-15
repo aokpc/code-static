@@ -21,7 +21,7 @@ import {
 } from '../core/integrity'
 import type { ExternalContext } from '../shell/shell'
 import { ROOTFS_DIR } from '../shell/tool-protocol'
-import { deletePath, writeBytes, zenfsPromises } from '../core/vfs'
+import { deletePath, refreshRootfsLinks, writeBytes, zenfsPromises } from '../core/vfs'
 import { FZSTD_URL, XZ_DECOMPRESS_URL } from '../core/toolchain'
 
 const REGISTRY_PATH = `${ROOTFS_DIR}/.browser-ide/packages.json`
@@ -327,13 +327,17 @@ export async function installedPackages(): Promise<Registry> {
   return readRegistry()
 }
 
+// Debianの既定PATH相当。usr/games（sl等のゲーム置き場）も含める
+// （含めないと apt install sl しても名前で実行できない）
 const ROOTFS_BIN_DIRS = [
   'usr/local/bin',
   'usr/bin',
   'bin',
   'usr/local/sbin',
   'usr/sbin',
-  'sbin'
+  'sbin',
+  'usr/games',
+  'usr/local/games'
 ]
 
 /** rootfsのbinディレクトリから実行ファイルを探す（PATH解決用） */
@@ -654,6 +658,8 @@ export async function installDebBytes(
   }
   await writeRegistry(registry)
   notifyRootfsChanged()
+  // /usr 等のシンボリック展開を即時反映する（コマンド終了直後の ls /usr 用）
+  await refreshRootfsLinks().catch(() => {})
   ctx.write(
     t('deb.installed', {
       name: control.package,
@@ -713,6 +719,7 @@ async function removePackage(
   delete registry[name]
   await writeRegistry(registry)
   notifyRootfsChanged()
+  await refreshRootfsLinks().catch(() => {})
   ctx.write(t('deb.removed', { name, version: pkg.version, removed }))
   return 0
 }

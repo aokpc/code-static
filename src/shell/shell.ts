@@ -365,7 +365,10 @@ export class Shell {
   env: Record<string, string> = {
     HOME: '/home/user',
     PWD: '/home/user/workspace',
-    USER: 'user'
+    USER: 'user',
+    // rootfsは / へシンボリック展開される（/usr -> ~/.local/rootfs/usr）。
+    // sl等の置き場 /usr/games も含める（Debian既定PATH相当）
+    PATH: '/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/games:/usr/local/games'
   }
   /** alias定義（~/.bashrcやaliasコマンドで設定）。 */
   aliases = new Map<string, string>()

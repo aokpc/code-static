@@ -5,6 +5,11 @@
 //   /home        IndexedDB（永続化。実体は /home/user/workspace、
 //                /home/user/.bashrc・.bash_history もここ）
 //   /workspace   /home/user/workspace へのシンボリックリンク
+//   /usr, /etc等 rootfs（/home/user/.local/rootfs）のトップレベルを
+//                / へシンボリック展開したもの（refreshRootfsLinks）。
+//                apt/dpkgで入れた内容がシェル・エディタからも
+//                /usr/bin/... の形で見える。ELFゲストへは従来どおり
+//                rootfs全体を別経路で供給する（tools.ts/elf.worker）
 //   /workspace.code-workspace
 //                /home/user/workspace.code-workspace へのシンボリックリンク
 //   /tmp         InMemory
@@ -43,6 +48,7 @@ import {
 } from './builtin-files'
 import { EXCLUDE_DIRS_KEEP_PYCACHE } from './limits'
 import type { ShellFileSystem } from '../shell/shell'
+import { ROOTFS_DIR } from '../shell/tool-protocol'
 
 export const WORKSPACE_DIR = '/workspace'
 export const WORKSPACE_FILE = vscode.Uri.file('/workspace.code-workspace')
@@ -75,7 +81,87 @@ export function aliasPaths(path: string): string[] {
     if (path === a || path.startsWith(`${a}/`)) result.push(b + path.slice(a.length))
     if (path === b || path.startsWith(`${b}/`)) result.push(a + path.slice(b.length))
   }
+  // rootfs展開（/usr ⇔ /home/user/.local/rootfs/usr 等）も両表記で通知する
+  const top = path.split('/')[1] ?? ''
+  if (rootfsTopNames.has(top)) {
+    result.push(ROOTFS_DIR + path)
+  } else if (path === ROOTFS_DIR || path.startsWith(`${ROOTFS_DIR}/`)) {
+    const rel = path.slice(ROOTFS_DIR.length)
+    if (rel !== '' && rootfsTopNames.has(rel.split('/')[1] ?? '')) {
+      result.push(rel)
+    }
+  }
   return result
+}
+
+/** / へ展開済みのrootfsトップレベル名（usr / etc / lib 等）。 */
+const rootfsTopNames = new Set<string>()
+/** 自分が張った展開リンク（後始末・上書き回避の判定用） */
+const rootfsLinks = new Set<string>()
+/** rootfs側に同名があっても展開しない名前（既存マウント・builtinと衝突） */
+const RESERVED_ROOT_NAMES = new Set([
+  'home',
+  'workspace',
+  'workspace.code-workspace',
+  'tmp',
+  'mnt',
+  'sysroot',
+  'typeshed-fallback',
+  'arduino',
+  'libraries',
+  '.browser-ide'
+])
+
+/**
+ * rootfsのトップレベルを / へシンボリック展開する。
+ * 既存の実体・他人のリンクは上書きしない。rootfsから消えた
+ * トップレベルの展開リンクだけを外す。起動時とapt/dpkgの
+ * インストール・削除後に呼ぶ。
+ */
+export async function refreshRootfsLinks(): Promise<void> {
+  let names: string[] = []
+  try {
+    names = (await pfs.readdir(ROOTFS_DIR)).filter(
+      (name) => !RESERVED_ROOT_NAMES.has(name)
+    )
+  } catch {
+    names = [] // rootfs未作成
+  }
+  const wanted = new Set(names)
+  for (const name of [...rootfsLinks]) {
+    if (wanted.has(name)) continue
+    const link = `/${name}`
+    const target = await pfs.readlink(link).catch(() => null)
+    if (target === `${ROOTFS_DIR}/${name}`) {
+      await pfs.unlink(link).catch(() => {})
+      notifyChange(link, FileChangeType.DELETED)
+    }
+    rootfsLinks.delete(name)
+    rootfsTopNames.delete(name)
+  }
+  for (const name of names) {
+    const link = `/${name}`
+    const lst = await pfs.lstat(link).catch(() => null)
+    if (lst != null) {
+      // 既存が自分の展開リンクなら維持、それ以外は触らない
+      const target = lst.isSymbolicLink()
+        ? await pfs.readlink(link).catch(() => null)
+        : null
+      if (target === `${ROOTFS_DIR}/${name}`) {
+        rootfsLinks.add(name)
+        rootfsTopNames.add(name)
+      }
+      continue
+    }
+    try {
+      await pfs.symlink(`${ROOTFS_DIR}/${name}`, link)
+      rootfsLinks.add(name)
+      rootfsTopNames.add(name)
+      notifyChange(link, FileChangeType.ADDED)
+    } catch {
+      // 競合等は次回更新に任せる
+    }
+  }
 }
 
 const pfs = fs.promises
@@ -153,6 +239,8 @@ function isHandled(path: string): boolean {
     path === '/' ||
     path === '/workspace.code-workspace' ||
     /^\/(workspace|home|tmp|mnt)(\/|$)/.test(path) ||
+    // rootfs展開（/usr・/etc等。refreshRootfsLinksで確定した分）
+    rootfsTopNames.has(path.split('/')[1] ?? '') ||
     isBuiltinPath(path)
   )
 }

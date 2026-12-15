@@ -100,6 +100,7 @@ import {
   restoreLightweightPresetCommand
 } from './lightweight'
 import { findRootfsCommand, listRootfsCommands, setAptMirrorUrl } from '../deb/deb'
+import { manCommand } from '../deb/man'
 import {
   aptCommandHandler,
   clangCommandHandler,
@@ -627,6 +628,11 @@ const elfExtension: BuiltinExtension = {
           t('help.dpkg')
         ],
         handler: dpkgCommandHandler
+      }),
+      registerExternalCommand({
+        names: ['man'],
+        helpLines: [t('help.man')],
+        handler: manCommand
       }),
       registerExternalCommand({
         names: ['apt', 'apt-get'],

@@ -1332,7 +1332,7 @@ async function runElfExec(
   const env = { ...ctx.env }
   if (rootfs != null) {
     // rootfsのbinとmultiarchライブラリを検索対象にする
-    env.PATH = `/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin${env.PATH ? `:${env.PATH}` : ''}`
+    env.PATH = `/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/games:/usr/local/games${env.PATH ? `:${env.PATH}` : ''}`
     env.LD_LIBRARY_PATH = `/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/local/lib${env.LD_LIBRARY_PATH ? `:${env.LD_LIBRARY_PATH}` : ''}`
   }
   // TUI（ncurses等）向け端末環境。blinkのfakettyはTIOCGWINSZが
@@ -1618,7 +1618,9 @@ export const rootfsPathHandler = async (
 ): Promise<number | null> => {
   const path = await findRootfsCommand(ctx.command)
   if (path == null) return null
-  return runElf(ctx, ctx.command, ctx.args, true, path)
+  // ELFでないもの（ps2pdf等のshebangスクリプト）はnullを返し、
+  // シェルの名前解決スクリプト実行へ回す（126で止めない）
+  return runElf(ctx, ctx.command, ctx.args, false, path)
 }
 export const pythonCommandHandler = (ctx: ExternalContext) => runPython(ctx)
 

@@ -206,7 +206,13 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   持ち込みELFの実行が前提
 - **dpkg / apt**: `dpkg -i <file.deb>` でDebian/Ubuntuの.deb
   （amd64/all、xz/zst/gz対応）を永続rootfs（`~/.local/rootfs`）へ展開し、
-  nano・jq等がPATHから実行できる（TUIも動作）。
+  nano・jq等がPATHから実行できる（TUIも動作。`/usr/games` の `sl` 等も
+  名前で実行できる）。rootfsのトップレベルは `/` へシンボリック展開され、
+  シェル・エディタからも `/usr/bin/...`・`/etc/...` の形で見える
+  （実体は `~/.local/rootfs` 配下のまま。既存の `/home`・`/workspace`・
+  `/tmp`・`/mnt` 等と同名のものは展開しない）。
+  `man [節] <名前>` でrootfs内のmanページ（`usr/share/man`）を表示できる
+  （man-db/groffは使わずroffを最小整形。`-w` でパス表示、`MANPATH` 対応）
   `apt install <名前>` はCloudflare Worker用CORSプロキシ
   （サブモジュール `apt-proxy-worker/`、既定
   `https://apt-proxy.staticode.f5.si/deb.debian.org/debian`、

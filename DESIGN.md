@@ -181,7 +181,23 @@ xterm.js + 自作シェル。プロセスは存在しないので
   apt-proxy.staticode.f5.si（Worker）へドメイン移行し、
   Packages.gz取得・ACAO/CORP・許可外403・POST 405を実測確認済み）。
   mirrorUrl変更時は索引キャッシュを破棄する。
-  maintainer script不実行、amd64/all以外は拒否、依存不足は警告＋リンク
+  maintainer script不実行、amd64/all以外は拒否、依存不足は警告＋リンク。
+  PATH解決対象はDebian既定PATH相当（usr/local/bin・usr/bin・bin・
+  usr/local/sbin・usr/sbin・sbin・usr/games・usr/local/games。
+  usr/gamesが無いと `apt install sl` しても名前で実行できなかった）。
+  シェルの既定PATHも同じ並びで、ELFゲストのPATH補完も同様。
+  rootfsのトップレベルは起動時とinstall/remove後に `/` へ
+  シンボリック展開する（vfs.ts refreshRootfsLinks。/usr -> 
+  ~/.local/rootfs/usr 等。既存実体・他人のリンクは上書きせず、
+  home/workspace/tmp/mnt/sysroot/typeshed-fallback/arduino/librariesは
+  展開しない）。VSCode FSプロバイダの担当判定と変更通知の別名
+  （/usr/... ⇔ ~/.local/rootfs/usr/...）も展開に追従する。
+  ELFゲストへのrootfs供給（systemFiles配置）とLD_LIBRARY_PATH補完は
+  従来どおり別経路で、展開リンクとは独立。
+  manコマンド（src/deb/man.ts）はman-db/groffを使わず、rootfsの
+  usr/local/share/man・usr/share/man（MANPATHで上書き可）から
+  man<節>/<名前>.<節>[.gz] を探し、roff（manマクロ）を最小整形して
+  表示する（.so参照追跡、-wパス表示、節指定対応。表・数式は素テキスト）
 - 共同編集（Yjs + y-webrtc）: 内蔵拡張browser-ide.collab、yjs/y-webrtcは
   開始時に遅延ロード（チャンク約110KB）。同期モデルはY.Doc内の
   files: Y.Map<path, Y.Text>（テキスト512KBまで、文字単位）、
