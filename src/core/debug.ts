@@ -9,6 +9,7 @@
 // あわせて、gallery（Open VSX）経由で入れた拡張の記録を自前の
 // IndexedDBへバックアップし、起動時に標準記録（extensions.json）から
 // 消えていたら再登録する。VSIX経由はvsix.ts側に同等の仕組みがある。
+import { t } from '../i18n'
 import { isRecord } from './validate'
 import * as vscode from 'vscode'
 import { getClangdDiagnostics, getLspStates } from '../lsp'
@@ -267,10 +268,10 @@ export async function syncExtensionBackup(
       await management.installFromLocation(api.Uri.parse(backup.location))
       debugLog(`拡張機能: ${backup.id} の再登録に成功しました`)
       void api.window.showInformationMessage(
-        `拡張機能「${backup.id}」のインストール記録が消えていたため再登録しました。反映にはリロードが必要な場合があります。`,
-        '今すぐリロード'
+        t('debug.reregistered', { id: backup.id }),
+        t('common.reloadNow')
       ).then((action) => {
-        if (action === '今すぐリロード') window.location.reload()
+        if (action === t('common.reloadNow')) window.location.reload()
       })
     } catch (e) {
       debugLog(`拡張機能: ${backup.id} の再登録に失敗: ${String(e)}`)
@@ -690,11 +691,11 @@ export async function showDebugInfoCommand(
   try {
     await api.env.clipboard.writeText(text)
     void api.window.showInformationMessage(
-      'デバッグ情報を出力パネルに表示し、クリップボードへコピーしました。'
+      t('debug.infoCopied')
     )
   } catch {
     void api.window.showInformationMessage(
-      'デバッグ情報を出力パネルに表示しました（クリップボードコピーに失敗）。'
+      t('debug.infoShown')
     )
   }
 }

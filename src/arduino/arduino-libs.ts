@@ -5,6 +5,7 @@
 // 遅延取得し、Cache Storageに24時間キャッシュする。インストール先は
 // ZenFS永続領域 /home/user/.local/arduino/libraries/<名前>。
 // 依存ライブラリ（dependencies）も解決して入れる。
+import { t } from '../i18n'
 import { isRecord, parseJsonRecord } from '../core/validate'
 import { decompressCapped, fetchBytesCapped, sha256Hex } from '../core/integrity'
 import { extractZip } from '../core/vsix'
@@ -54,7 +55,7 @@ type Registry = Record<string, InstalledLibrary>
 let indexPromise: Promise<LibraryIndexEntry[]> | null = null
 
 async function gunzip(data: Uint8Array): Promise<Uint8Array> {
-  return decompressCapped(data, 'gzip', 64 * 1024 * 1024, 'ライブラリ索引展開')
+  return decompressCapped(data, 'gzip', 64 * 1024 * 1024, t('arduino.lib.indexExtractLabel'))
 }
 
 async function fetchWithRetry(url: string): Promise<Response> {
@@ -68,9 +69,10 @@ async function fetchWithRetry(url: string): Promise<Response> {
     }
   }
   throw new Error(
-    `取得に失敗しました: ${url}（${
-      lastError instanceof Error ? lastError.message : String(lastError)
-    }）`
+    t('arduino.lib.fetchFailed', {
+      url,
+      detail: lastError instanceof Error ? lastError.message : String(lastError)
+    })
   )
 }
 
@@ -90,16 +92,16 @@ async function fetchIndexBytes(): Promise<Uint8Array> {
   }
   let bytes: Uint8Array
   try {
-    bytes = await fetchBytesCapped(INDEX_URL, 32 * 1024 * 1024, 'ライブラリ索引')
+    bytes = await fetchBytesCapped(INDEX_URL, 32 * 1024 * 1024, t('arduino.lib.indexLabel'))
   } catch {
     // リトライ付き取得へフォールバック（上限は同じ）
     const response = await fetchWithRetry(INDEX_URL)
     if (!response.ok) {
-      throw new Error(`ライブラリ索引の取得に失敗: HTTP ${response.status}`)
+      throw new Error(t('arduino.lib.indexHttp', { status: response.status }))
     }
     bytes = new Uint8Array(await response.arrayBuffer())
     if (bytes.length > 32 * 1024 * 1024) {
-      throw new Error('ライブラリ索引が大きすぎます')
+      throw new Error(t('arduino.lib.indexTooLarge'))
     }
   }
   try {
@@ -298,10 +300,10 @@ async function verifyChecksum(
   // 索引経由ではチェックサム必須（無い・形式不正は素通りさせない）
   const match = /^SHA-256:([0-9a-fA-F]{64})$/.exec(checksum ?? '')
   if (match == null) {
-    throw new Error('索引にSHA-256チェックサムが無いためインストールを中止しました')
+    throw new Error(t('arduino.lib.noChecksum'))
   }
   if ((await sha256Hex(bytes)) !== match[1].toLowerCase()) {
-    throw new Error('ダウンロードしたzipのSHA-256が索引と一致しません')
+    throw new Error(t('arduino.lib.checksumMismatch'))
   }
 }
 
@@ -317,12 +319,12 @@ async function installFromZipBytes(
     maxTotalBytes: MAX_LIB_BYTES
   })
   if (extracted.size > MAX_LIB_FILES) {
-    throw new Error(`ファイル数が上限（${MAX_LIB_FILES}）を超えています`)
+    throw new Error(t('arduino.lib.tooManyFiles', { max: MAX_LIB_FILES }))
   }
   let total = 0
   for (const data of extracted.values()) total += data.length
   if (total > MAX_LIB_BYTES) {
-    throw new Error(`ライブラリが大きすぎます（${total}バイト）`)
+    throw new Error(t('arduino.lib.tooLarge', { bytes: total }))
   }
   // トップフォルダ1つに包まれている場合は剥がす
   const names = [...extracted.keys()]
@@ -350,7 +352,7 @@ async function installFromZipBytes(
     : {}
   const name = props.name || fallbackName
   if (name === '__proto__' || name === 'constructor' || name === 'prototype') {
-    throw new Error(`ライブラリ名が不正です: ${name}`)
+    throw new Error(t('arduino.lib.badName', { name }))
   }
   const dir = sanitizeDirName(name)
   const destDir = `${ARDUINO_LIBRARIES_DIR}/${dir}`
@@ -392,7 +394,12 @@ async function installFromZipBytes(
     throw e
   }
   log(
-    `インストール完了: ${name} ${installed.version}（${files.size}ファイル）→ ${destDir}`
+    t('arduino.lib.installedLog', {
+      name,
+      version: installed.version,
+      count: files.size,
+      dest: destDir
+    })
   )
   return installed
 }
@@ -407,17 +414,20 @@ export async function installLibraryByName(
   seen = new Set<string>()
 ): Promise<InstalledLibrary> {
   if (seen.has(name.toLowerCase())) {
-    throw new Error(`依存が循環しています: ${name}`)
+    throw new Error(t('arduino.lib.circularDep', { name }))
   }
   seen.add(name.toLowerCase())
   const index = await loadLibraryIndex()
   const entry =
     index.find((e) => e.name.toLowerCase() === name.toLowerCase()) ??
     (await searchLibraries(name, 1))[0]
-  if (!entry) throw new Error(`ライブラリが見つかりません: ${name}`)
+  if (!entry) throw new Error(t('arduino.lib.notFound', { name }))
   if (!architecturesOk(entry)) {
     throw new Error(
-      `${entry.name} は architectures=${(entry.architectures ?? []).join(',')} で、ATmega328P（avr）には対応していません`
+      t('arduino.lib.archUnsupported', {
+        name: entry.name,
+        archs: (entry.architectures ?? []).join(',')
+      })
     )
   }
   // 依存を先に入れる
@@ -426,19 +436,25 @@ export async function installLibraryByName(
     if (installed.some((lib) => lib.name.toLowerCase() === dep.name.toLowerCase())) {
       continue
     }
-    log(`依存ライブラリをインストール: ${dep.name}`)
+    log(t('arduino.lib.installingDep', { name: dep.name }))
     await installLibraryByName(dep.name, log, seen)
   }
-  log(`ダウンロード中: ${entry.name} ${entry.version}（${entry.size ?? '?'}バイト）`)
+  log(
+    t('arduino.lib.downloading', {
+      name: entry.name,
+      version: entry.version,
+      size: entry.size ?? '?'
+    })
+  )
   // 索引のURLはhttpsのみ（チェックサム照合と併せて差し替えを防ぐ）
   let downloadUrl: URL
   try {
     downloadUrl = new URL(entry.url)
   } catch {
-    throw new Error(`索引のダウンロードURLが不正です: ${entry.url}`)
+    throw new Error(t('arduino.lib.badIndexUrl', { url: entry.url }))
   }
   if (downloadUrl.protocol !== 'https:') {
-    throw new Error(`索引のダウンロードURLがhttpsではありません: ${entry.url}`)
+    throw new Error(t('arduino.lib.indexUrlHttps', { url: entry.url }))
   }
   let bytes: Uint8Array | null = null
   let lastError: unknown = null
@@ -447,7 +463,7 @@ export async function installLibraryByName(
       bytes = await fetchBytesCapped(
         downloadUrl.href,
         MAX_LIB_BYTES,
-        `${entry.name} のzip`
+        t('arduino.lib.zipLabel', { name: entry.name })
       )
     } catch (error) {
       lastError = error
@@ -456,11 +472,15 @@ export async function installLibraryByName(
   }
   if (bytes == null) {
     throw new Error(
-      `ダウンロード失敗: ${entry.url}（${lastError instanceof Error ? lastError.message : String(lastError)}）`
+      t('arduino.lib.downloadFailed', {
+          url: entry.url,
+          detail:
+            lastError instanceof Error ? lastError.message : String(lastError)
+        })
     )
   }
   if (entry.size != null && entry.size > 0 && bytes.length !== entry.size) {
-    throw new Error('ダウンロードしたzipのサイズが索引と一致しません')
+    throw new Error(t('arduino.lib.sizeMismatch'))
   }
   await verifyChecksum(bytes, entry.checksum)
   return installFromZipBytes(bytes, entry.name, 'index', log)
@@ -483,12 +503,13 @@ export async function installLibraryFromZipFile(
   for (const dep of installed.depends) {
     const all = await installedLibraries()
     if (all.some((lib) => lib.name.toLowerCase() === dep.toLowerCase())) continue
-    log(`依存ライブラリをインストール: ${dep}`)
+    log(t('arduino.lib.installingDep', { name: dep }))
     await installLibraryByName(dep, log).catch((error) => {
       log(
-        `警告: 依存 ${dep} を入れられませんでした: ${
-          error instanceof Error ? error.message : String(error)
-        }`
+        t('arduino.lib.depFailed', {
+          dep,
+          detail: error instanceof Error ? error.message : String(error)
+        })
       )
     })
   }

@@ -1,3 +1,4 @@
+import { t } from '../i18n'
 import {
   SimpleTerminalBackend,
   SimpleTerminalProcess,
@@ -66,7 +67,7 @@ export function isShellEnabled(): boolean {
   return shellEnabled
 }
 
-const BANNER = 'browser-ide shell — help でコマンド一覧（~ は永続化されます）\r\n'
+const banner = (): string => t('shell.banner')
 
 /** 生成済みセッション（シェル拡張の無効化時に全て止める） */
 /** コマンド履歴の保持上限（メモリ・~/.bash_history共通）。 */
@@ -218,7 +219,7 @@ class ShellSession {
     }
     if (this.disposed) return
     this.started = true
-    this.write(BANNER + this.shell.prompt())
+    this.write(banner() + this.shell.prompt())
     if (this.line !== '') this.redrawLine()
   }
 
@@ -751,7 +752,7 @@ export class ShellTerminalBackend extends SimpleTerminalBackend {
       async start(): Promise<undefined> {
         if (!shellEnabled) {
           dataEmitter.fire(
-            'シェル拡張（browser-ide.terminal）が無効化されています。拡張機能ビューで有効化してください。\r\n'
+            t('shell.disabled')
           )
           return undefined
         }

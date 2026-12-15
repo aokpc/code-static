@@ -5,6 +5,7 @@
 // ステージ済み / 変更 / 未追跡 グループを表示する。
 // 更新は vfs の変更イベント + git操作通知をデバウンスして行う。
 // isomorphic-git はリポジトリが見つかったときだけ遅延ロードされる。
+import { t } from '../i18n'
 import * as vscode from 'vscode'
 import {
   commitRepo,
@@ -86,7 +87,7 @@ function makeResource(
     },
     command: {
       command: 'browser-ide.git.openDiff',
-      title: '差分を開く',
+      title: t('scm.openDiff'),
       arguments: [root, status.filepath, group, kind]
     }
   }
@@ -134,10 +135,10 @@ async function discoverRoots(): Promise<string[]> {
 
 function createRepoState(root: string): RepoState {
   const sc = scmApi.scm.createSourceControl('git', 'Git', vscode.Uri.file(root))
-  sc.inputBox.placeholder = 'メッセージ（Ctrl+Enterでコミット）'
+  sc.inputBox.placeholder = t('scm.commitPlaceholder')
   sc.acceptInputCommand = {
     command: 'browser-ide.git.commit',
-    title: 'コミット',
+    title: t('scm.commit'),
     arguments: [root]
   }
   sc.quickDiffProvider = {
@@ -150,9 +151,9 @@ function createRepoState(root: string): RepoState {
       return contentUri(root, filepath, 'head')
     }
   }
-  const staged = sc.createResourceGroup('index', 'ステージ済みの変更')
-  const changes = sc.createResourceGroup('changes', '変更')
-  const untracked = sc.createResourceGroup('untracked', '未追跡')
+  const staged = sc.createResourceGroup('index', t('scm.stagedGroup'))
+  const changes = sc.createResourceGroup('changes', t('scm.changesGroup'))
+  const untracked = sc.createResourceGroup('untracked', t('scm.untrackedGroup'))
   staged.hideWhenEmpty = true
   untracked.hideWhenEmpty = true
   return { root, sc, staged, changes, untracked }
@@ -206,7 +207,7 @@ async function refreshRepo(state: RepoState): Promise<void> {
     {
       command: 'browser-ide.git.checkoutBranch',
       title: `$(git-branch) ${branch ?? 'HEAD detached'}`,
-      tooltip: 'ブランチを切り替える',
+      tooltip: t('scm.switchBranch'),
       arguments: [state.root]
     }
   ]
@@ -299,13 +300,13 @@ async function ensureAuthor(root: string) {
   if (author != null) return author
   const name = await vscode.window.showInputBox({
     title: 'git user.name',
-    prompt: 'コミット作者名（.git/configに保存されます）',
+    prompt: t('scm.authorNamePrompt'),
     ignoreFocusOut: true
   })
   if (!name) return null
   const email = await vscode.window.showInputBox({
     title: 'git user.email',
-    prompt: 'コミット作者メールアドレス（.git/configに保存されます）',
+    prompt: t('scm.authorEmailPrompt'),
     ignoreFocusOut: true
   })
   if (!email) return null
@@ -359,7 +360,12 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
           : contentUri(root, filepath, 'index')
       const modified =
         group === 'staged' ? contentUri(root, filepath, 'index') : fileUri
-      const title = `${filepath.split('/').pop()} (${group === 'staged' ? 'HEAD ↔ ステージ済み' : 'ステージ済み ↔ 作業ツリー'})`
+      const title =
+        group === 'staged'
+          ? t('scm.diffTitleStaged', { file: filepath.split('/').pop() ?? filepath })
+          : t('scm.diffTitleWorking', {
+              file: filepath.split('/').pop() ?? filepath
+            })
       await vscode.commands.executeCommand('vscode.diff', original, modified, title)
     }
   ))
@@ -397,13 +403,13 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
     if (root == null || state == null) return
     const message = state.sc.inputBox.value.trim()
     if (message === '') {
-      void vscode.window.showWarningMessage('コミットメッセージを入力してください')
+      void vscode.window.showWarningMessage(t('scm.needCommitMessage'))
       return
     }
     const statuses = await getStatuses(root)
     if (!statuses.some((s) => s.staged != null)) {
       void vscode.window.showWarningMessage(
-        'ステージ済みの変更がありません（ファイルの「+」でステージしてください）'
+        t('scm.noStaged')
       )
       return
     }
@@ -412,10 +418,12 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
     try {
       const oid = await commitRepo(root, message, author)
       state.sc.inputBox.value = ''
-      void vscode.window.showInformationMessage(`コミットしました: ${oid.slice(0, 7)}`)
+      void vscode.window.showInformationMessage(t('scm.committed', { oid: oid.slice(0, 7) }))
     } catch (e) {
       void vscode.window.showErrorMessage(
-        `コミット失敗: ${e instanceof Error ? e.message : String(e)}`
+        t('scm.commitFailed', {
+          detail: e instanceof Error ? e.message : String(e)
+        })
       )
     }
     scheduleRefresh({ roots: [root] })
@@ -442,7 +450,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
           .map((name) => ({ label: `$(cloud) ${name}`, ref: name, remote: true }))
       ]
       const picked = await vscode.window.showQuickPick(items, {
-        title: 'ブランチを切り替える'
+        title: t('scm.switchBranch')
       })
       if (picked == null || picked.ref === current) return
       try {
@@ -460,7 +468,9 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
         notifyChange(root, FileChangeType.UPDATED)
       } catch (e) {
         void vscode.window.showErrorMessage(
-          `チェックアウト失敗: ${e instanceof Error ? e.message : String(e)}`
+          t('scm.checkoutFailed', {
+            detail: e instanceof Error ? e.message : String(e)
+          })
         )
       }
       scheduleRefresh({ roots: [root] })

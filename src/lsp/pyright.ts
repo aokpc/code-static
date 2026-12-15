@@ -6,6 +6,7 @@
 //   typeshedをクライアント側で供給する必要があり見送り）
 // - jsDelivrから遅延ロードし、blob URL化してWorkerを起動する。distには同梱しない
 // - ワークスペースの.pyは initializationOptions.files で仮想FSへ供給する
+import { t } from '../i18n'
 import * as vscode from 'vscode'
 import { verifySha256 } from '../core/integrity'
 import type { LspServerDefinition, StartedServer } from './bridge'
@@ -62,7 +63,9 @@ async function fetchWorkerText(
 ): Promise<string> {
   const response = await fetchWithTimeout(PYRIGHT_WORKER_URL, {}, 60_000)
   if (!response.ok) {
-    throw new Error(`Pyrightの取得に失敗: ${response.status} ${PYRIGHT_WORKER_URL}`)
+    throw new Error(
+      t('pyright.fetchFailed', { status: response.status, url: PYRIGHT_WORKER_URL })
+    )
   }
   const total = Number(response.headers.get('content-length')) || 0
   if (response.body == null || total === 0) return response.text()
@@ -78,7 +81,7 @@ async function fetchWorkerText(
     const percent = Math.floor((loaded / total) * 100)
     if (percent !== lastPercent) {
       lastPercent = percent
-      onProgress(`Pyright: ダウンロード中 ${percent}%`)
+      onProgress(t('pyright.downloadingPct', { percent }))
     }
   }
   const out = new Uint8Array(loaded)
@@ -93,14 +96,14 @@ async function fetchWorkerText(
 async function startPyright(
   onProgress: (message: string) => void
 ): Promise<StartedServer> {
-  onProgress('Pyright: ワークスペースを収集中…')
+  onProgress(t('pyright.collecting'))
   const { files } = await collectWorkspaceFiles(PYRIGHT_EXTENSIONS, [
     'pyrightconfig.json',
     'pyproject.toml'
   ])
   Object.assign(files, await collectSitePackagesFiles())
 
-  onProgress('Pyright: ダウンロード中…（初回のみ約3MB）')
+  onProgress(t('pyright.downloading'))
   const workerText = await fetchWorkerText(onProgress)
   await verifySha256(
     new TextEncoder().encode(workerText),
@@ -124,7 +127,7 @@ async function startPyright(
   const createWorker = (): Worker => {
     const worker = new Worker(blobUrl)
     worker.onerror = (event) => {
-      reportError(event.message || 'Pyright Workerエラー')
+      reportError(event.message || t('pyright.workerError'))
     }
     if (disposed) {
       worker.terminate()

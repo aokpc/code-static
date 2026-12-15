@@ -3,6 +3,7 @@
 // 資産はjsDelivr CDNから遅延ロードし、SWツールチェーンキャッシュ対象。
 
 export { ARDUINO_CDN_BASE } from '../core/toolchain'
+import { t } from '../i18n'
 import { asStringArray, isRecord } from '../core/validate'
 import { ARDUINO_CDN_BASE } from '../core/toolchain'
 import { fetchWithTimeout } from '../core/net'
@@ -18,9 +19,9 @@ let manifestPromise: Promise<ArduinoManifest> | null = null
 export function fetchArduinoManifest(): Promise<ArduinoManifest> {
   manifestPromise ??= fetchWithTimeout(new URL('assets/manifest.json', ARDUINO_CDN_BASE))
     .then(async (res) => {
-      if (!res.ok) throw new Error(`manifest取得失敗: HTTP ${res.status}`)
+      if (!res.ok) throw new Error(t('arduino.assets.manifestHttp', { status: res.status }))
       const raw: unknown = await res.json()
-      if (!isRecord(raw)) throw new Error('Arduino manifestの形式が不正です')
+      if (!isRecord(raw)) throw new Error(t('arduino.assets.manifestInvalid'))
       const objectGroups: Record<string, string[]> = {}
       if (isRecord(raw.objectGroups)) {
         for (const [name, files] of Object.entries(raw.objectGroups)) {
@@ -96,7 +97,7 @@ export async function fetchArduinoHeaderTexts(
   const entries = await Promise.all(
     paths.map(async (path) => {
       const res = await fetchWithTimeout(new URL(`assets/fs${path}`, ARDUINO_CDN_BASE))
-      if (!res.ok) throw new Error(`資産取得失敗 ${path}: HTTP ${res.status}`)
+      if (!res.ok) throw new Error(t('arduino.assets.fetchHttp', { path, status: res.status }))
       return [path, await res.text()] as const
     })
   )

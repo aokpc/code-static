@@ -38,8 +38,16 @@
         var el = document.getElementById('loading-msg')
         var loading = document.getElementById('loading')
         if (el && loading && !loading.classList.contains('done')) {
-          el.textContent = '読み込みに失敗しました: ' + (e.message || '不明なエラー') +
-            '（再読み込みしても直らない場合は、ネットワーク接続を確認してください）'
+          var lang = null
+          try {
+            lang = localStorage.getItem('browser-ide.locale') ||
+              new URLSearchParams(location.search).get('lang')
+          } catch (ignored) {}
+          el.textContent = lang === 'en'
+            ? 'Failed to load: ' + (e.message || 'unknown error') +
+              ' (if reloading does not help, check your network connection)'
+            : '読み込みに失敗しました: ' + (e.message || '不明なエラー') +
+              '（再読み込みしても直らない場合は、ネットワーク接続を確認してください）'
         }
       }, true)
     </script>

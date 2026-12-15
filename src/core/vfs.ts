@@ -15,6 +15,7 @@
 //
 // VSCode側はオーバーレイFSプロバイダ（優先度1）として登録し、
 // シェルも同じZenFSを共有する。どちらで変更しても onDidChangeFile を発火する。
+import { t } from '../i18n'
 import {
   InMemory,
   configure,
@@ -159,7 +160,7 @@ function isHandled(path: string): boolean {
 /** builtin（/sysroot・/typeshed-fallback）は読み取り専用。 */
 function readonlyError(path: string): FileSystemProviderError {
   return FileSystemProviderError.create(
-    `${path} はbuiltinファイルのため読み取り専用です`,
+    t('vfs.builtinReadonly', { path }),
     FileSystemProviderErrorCode.NoPermissions
   )
 }
@@ -471,12 +472,12 @@ export async function copyPath(from: string, to: string): Promise<void> {
     ancestors: ReadonlySet<string>
   ): Promise<void> => {
     if (depth > MAX_COPY_DEPTH) {
-      throw new Error(`cp: ディレクトリが深すぎます（上限${MAX_COPY_DEPTH}）: ${src}`)
+      throw new Error(t('vfs.cpTooDeep', { max: MAX_COPY_DEPTH, src }))
     }
     const st = await pfs.stat(src)
     if (!st.isDirectory()) {
       if (++state.files > MAX_COPY_FILES) {
-        throw new Error(`cp: ファイル数が上限（${MAX_COPY_FILES}）を超えています`)
+        throw new Error(t('vfs.cpTooMany', { max: MAX_COPY_FILES }))
       }
       await pfs.mkdir(parentOf(dst), { recursive: true })
       await pfs.writeFile(dst, await pfs.readFile(src))
@@ -489,11 +490,11 @@ export async function copyPath(from: string, to: string): Promise<void> {
       canonicalPath(dst)
     ])
     if (dstReal === srcReal || dstReal.startsWith(`${srcReal}/`)) {
-      throw new Error(`cp: '${src}' を自分自身（${dst}）へコピーできません`)
+      throw new Error(t('vfs.cpSelf', { src, dst }))
     }
     // シンボリックリンクで祖先へ戻る循環も拒否する
     if (ancestors.has(srcReal)) {
-      throw new Error(`cp: 循環するシンボリックリンクです: ${src}`)
+      throw new Error(t('vfs.cpCircularLink', { src }))
     }
     const nextAncestors = new Set(ancestors)
     nextAncestors.add(srcReal)

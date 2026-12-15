@@ -1,6 +1,7 @@
 // コンパイル済みwasm（./a.out等）をWASIシムで実行するWorker。
 // stdinはSharedArrayBufferチャネルでブロッキング読み取りする（scanf対話対応）。
 // cwd配下のファイルはpreopenディレクトリ '.' として渡し、変更分を返す。
+import { setLocaleOverride, t } from '../i18n'
 import { postToMain, serialMessageHandler } from './post'
 import {
   Directory,
@@ -277,9 +278,10 @@ function flattenDirectory(contents: Map<string, Inode>, prefix: string, out: Fil
 self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
   const req = event.data
   if (req.type !== 'run') return
+  setLocaleOverride(req.locale ?? null)
   const { id } = req
   try {
-    if (req.wasm == null) throw new Error('wasmバイナリがありません')
+    if (req.wasm == null) throw new Error(t('worker.wasm.noBinary'))
     const sync = new WriteSyncReporter((changes, transfer) =>
       post({ type: 'fsync', id, changes }, transfer)
     )

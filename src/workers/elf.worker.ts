@@ -11,6 +11,7 @@
 // TCSETSは無視されるためraw切替はゲストから検知できない。TUI対応は
 // 代替画面シーケンス検出によるホスト側raw入力切替（tools.ts/terminal.ts）と、
 // ここでのバイト単位入力送出で成立させる。
+import { setLocaleOverride, t } from '../i18n'
 import { postToMain, serialMessageHandler } from './post'
 import { base64ToBytes } from '../core/bytes'
 import { BufferedStdin, StdinReader, type StdinSource } from '../shell/stdin-channel'
@@ -351,7 +352,7 @@ async function loadEmulator(id: number): Promise<X86Emulator> {
     post({
       type: 'progress',
       id,
-      message: 'ELFエミュレータ（blink）をダウンロード中…（初回のみ）'
+      message: t('worker.elf.downloading')
     })
     // 入口と相対チャンク（JS）のSHA-256を照合してからimportする。
     // wasm資産はライブラリがimport.meta.url相対で取得するため対象外
@@ -413,7 +414,10 @@ async function loadEmulator(id: number): Promise<X86Emulator> {
           if (current == null || current.warnedSyscalls.has(event.name)) return
           current.warnedSyscalls.add(event.name)
           const data = new TextEncoder().encode(
-            `警告: 未実装syscall ${event.name} (${event.number}) はENOSYSを返します\n`
+            t('worker.elf.unimplementedSyscall', {
+              name: event.name,
+              number: event.number
+            })
           )
           post({ type: 'stderr', id: current.id, data }, [
             data.buffer as ArrayBuffer
@@ -692,9 +696,10 @@ function normalizePath(path: string): string | null {
 self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
   const req = event.data
   if (req.type !== 'run') return
+  setLocaleOverride(req.locale ?? null)
   const { id } = req
   try {
-    if (req.wasm == null) throw new Error('ELFバイナリがありません')
+    if (req.wasm == null) throw new Error(t('worker.elf.noBinary'))
     const emulator = await loadEmulator(id)
     const mod = await modulePromise!
     const sync = new WriteSyncReporter((changes, transfer) =>
@@ -732,7 +737,7 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
       const missing = info.missing.filter((soname) => !rootfsSonames.has(soname))
       if (missing.length > 0) {
         const data = new TextEncoder().encode(
-          `警告: 共有ライブラリが見つかりません: ${missing.join(', ')}\n`
+          t('worker.elf.missingLibs', { missing: missing.join(', ') })
         )
         post({ type: 'stderr', id, data }, [data.buffer as ArrayBuffer])
       }
@@ -780,7 +785,7 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
       let code = stop?.exitCode ?? 1
       if (stop?.kind === 'load-fail') {
         const data = new TextEncoder().encode(
-          `${req.args[0]}: ELFを読み込めません: ${stop.details}\n`
+          t('worker.elf.loadFailed', { command: req.args[0], detail: stop.details })
         )
         post({ type: 'stderr', id, data }, [data.buffer as ArrayBuffer])
         code = 126

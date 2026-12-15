@@ -17,6 +17,7 @@
 // 未対応（理由付きエラー）: net / http / https / dgram / cluster /
 // child_process / worker_threads / dns / tls / zlib / vm、
 // ネイティブアドオン（.node）、CJSからのrequire(ESM)。
+import { setLocaleOverride, t } from '../i18n'
 import './node-globals'
 import * as acorn from 'acorn'
 import bufferPackage from 'buffer'
@@ -46,7 +47,7 @@ class ProcessExit extends Error {
 
 function unsupported(name: string): Error {
   const e = new Error(
-    `モジュール '${name}' はこの環境では未対応です（独自Node.js実装の範囲外）`
+    t('worker.node.unsupportedModule', { name })
   ) as Error & { code?: string }
   e.code = 'ERR_NOT_SUPPORTED'
   return e
@@ -1393,7 +1394,7 @@ function loadAsFile(p: string, extraExts: string[] = []): string | null {
   if (isFile(p)) {
     if (p.endsWith('.node')) {
       throw new Error(
-        `ネイティブアドオン '${p}' はこの環境では実行できません（純JSパッケージのみ対応）`
+        t('worker.node.nativeAddon', { path: p })
       )
     }
     return p
@@ -1403,7 +1404,7 @@ function loadAsFile(p: string, extraExts: string[] = []): string | null {
   }
   if (isFile(`${p}.node`)) {
     throw new Error(
-      `ネイティブアドオン '${p}.node' はこの環境では実行できません（純JSパッケージのみ対応）`
+      t('worker.node.nativeAddon', { path: `${p}.node` })
     )
   }
   return null
@@ -1581,7 +1582,7 @@ function loadModule(filename: string): unknown {
   if (moduleTypeOf(filename) === 'esm') {
     const e = new Error(
       `require() of ES Module ${filename} not supported. ` +
-        'ESMはimport()で読み込んでください'
+        t('worker.node.esmUseImport')
     ) as Error & { code?: string }
     e.code = 'ERR_REQUIRE_ESM'
     c.moduleCache.delete(filename)
@@ -1785,7 +1786,7 @@ function resolveSpecifier(
     return { kind: 'file', filename: resolved }
   }
   if (request.startsWith('data:')) {
-    throw new Error('data: URLのimportは未対応です')
+    throw new Error(t('worker.node.dataUrlUnsupported'))
   }
   const bare = request.startsWith('node:') ? request.slice(5) : request
   if (BUILTIN_NAMES.has(bare)) return { kind: 'builtin', name: bare }
@@ -2128,7 +2129,7 @@ async function dynamicImport(
   c.keepAlive++
   try {
     if (typeof spec !== 'string') {
-      throw new TypeError('import()の引数は文字列でなければなりません')
+      throw new TypeError(t('worker.node.importArgType'))
     }
     const resolved = resolveSpecifier(spec, path.dirname(parentFilename))
     if (resolved.kind === 'builtin') {
@@ -2171,7 +2172,7 @@ function runRepl(): void {
   const c = ctx!
   if (c.stdin == null) {
     throw new Error(
-      '対話入力はこの環境では使えません（SharedArrayBuffer未対応）'
+      t('worker.node.noInteractive')
     )
   }
   const g = globalThis as unknown as Record<string, unknown>
@@ -2182,7 +2183,7 @@ function runRepl(): void {
   g.__filename = '[repl]'
   emitStdout(
     encoder.encode(
-      'Welcome to Node.js v22.0.0 (browser-ide独自実装PoC).\nType ".help" for more information.\n'
+      t('worker.node.replWelcome')
     )
   )
   let pending = ''
@@ -2197,7 +2198,7 @@ function runRepl(): void {
     const trimmed = line.trim()
     if (pending === '' && trimmed === '.exit') return
     if (pending === '' && trimmed === '.help') {
-      emitStdout(encoder.encode('.exit  REPLを終了\n.help  このヘルプ\n'))
+      emitStdout(encoder.encode(t('worker.node.replHelp')))
       continue
     }
     pending = pending === '' ? line : `${pending}\n${line}`
@@ -2388,16 +2389,7 @@ async function executeArgs(args: string[]): Promise<number> {
     if (arg === '-h' || arg === '--help') {
       emitStdout(
         encoder.encode(
-          [
-            '使い方: node [options] [script.js] [args...]',
-            '  node                  REPL（対話）',
-            '  node script.js        スクリプト実行',
-            '  node -e <code>        コードを評価',
-            '  node -p <code>        コードを評価して結果を表示',
-            '  node -v               バージョン表示',
-            '独自Node.js互換実装。CommonJS / ESM、純JSパッケージのみ対応。',
-            ''
-          ].join('\n')
+          t('worker.node.help')
         )
       )
       return 0
@@ -2418,7 +2410,7 @@ async function executeArgs(args: string[]): Promise<number> {
       break
     }
     if (arg.startsWith('-') && arg !== '-') {
-      emitStderr(encoder.encode(`node: 不明なオプション: ${arg}\n`))
+      emitStderr(encoder.encode(t('worker.node.unknownOption', { arg })))
       return 9
     }
     break
@@ -2486,7 +2478,7 @@ async function executeArgs(args: string[]): Promise<number> {
   if (resolved == null) {
     emitStderr(
       encoder.encode(
-        `Error: Cannot find module '${scriptPath}'\n    at node (browser-ide独自実装)\n`
+        t('worker.node.cannotFindModule', { path: scriptPath })
       )
     )
     return 1
@@ -2509,6 +2501,7 @@ async function executeArgs(args: string[]): Promise<number> {
 self.addEventListener('message', (event: MessageEvent<ToolRequest>) => {
   const request = event.data
   if (request.type !== 'run') return
+  setLocaleOverride(request.locale ?? null)
   run(request).catch((e) => {
     post({
       type: 'error',

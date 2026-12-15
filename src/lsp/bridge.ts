@@ -1,5 +1,6 @@
 // LSPサーバ1つ分のセッション管理と、LSP⇄VSCode APIの変換。
 // 診断・補完・hover・定義ジャンプ・シグネチャヘルプを橋渡しする。
+import { t } from '../i18n'
 import * as vscode from 'vscode'
 import { isBuiltinPath } from '../core/builtin-files'
 import { REAL_WORKSPACE_DIR, WORKSPACE_DIR } from '../core/vfs'
@@ -340,7 +341,7 @@ export class LspSession {
     if (reason != null && this.state !== 'running' && this.state !== 'starting') {
       this.lastError = reason
       if (this.state !== 'unavailable') {
-        this.output.appendLine(`この環境では起動しません: ${reason}`)
+        this.output.appendLine(t('lsp.notStartingHere', { reason }))
         this.setState('unavailable', reason)
       }
     }
@@ -381,7 +382,7 @@ export class LspSession {
       // 実エラーを伝える（'LSP client disposed'に化けさせない）
       started.transport.onError?.((message) => {
         if (this.client !== client) return
-        this.output.appendLine(`サーバ異常終了: ${message}`)
+        this.output.appendLine(t('lsp.serverCrashed', { message }))
         if (this.state === 'running') {
           this.lastError = message
           this.disposeClient()
@@ -520,7 +521,10 @@ export class LspSession {
         if (isSupportedDocument(this.definition, document)) this.didOpen(document)
       }
       this.output.appendLine(
-        `${this.definition.displayName} 起動完了 (${Date.now() - startedAt}ms)`
+        t('lsp.startedIn', {
+          name: this.definition.displayName,
+          ms: Date.now() - startedAt
+        })
       )
       this.setState('running')
       this.semanticRefreshEmitter.fire()
@@ -530,7 +534,7 @@ export class LspSession {
         throw error
       }
       this.lastError = error instanceof Error ? error.message : String(error)
-      this.output.appendLine(`起動失敗: ${this.lastError}`)
+      this.output.appendLine(t('lsp.startFailedLog', { error: this.lastError ?? '' }))
       this.disposeClient()
       this.setState('error', this.lastError)
       throw error
@@ -901,7 +905,7 @@ export class LspSession {
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
       if (this.disposed || this.state !== 'running') return
-      this.output.appendLine('ファイル作成/削除のため再起動します')
+      this.output.appendLine(t('lsp.restartForFiles'))
       void this.restart()
         .then(() => {
           if (this.restartPendingAgain) {
@@ -940,7 +944,10 @@ export class LspSession {
       )
     } catch (error) {
       this.output.appendLine(
-        `${method} 失敗: ${error instanceof Error ? error.message : String(error)}`
+        t('lsp.methodFailed', {
+            method,
+            detail: error instanceof Error ? error.message : String(error)
+          })
       )
       return null
     }

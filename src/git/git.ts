@@ -10,6 +10,7 @@
 // ブラウザ内IndexedDB（ワークスペース外）に永続保存する。
 // 保存済み・環境変数・セッション内の各トークンは送信先ホストに紐付け、
 // 一致するhttps URLに対してだけ返す（src/git/git-auth-host.ts）。
+import { t, type PlainMessageKey } from '../i18n'
 import * as vscode from 'vscode'
 import type { ExternalContext } from '../shell/shell'
 import {
@@ -69,7 +70,7 @@ function httpWithStallTimeout(
         if (timer != null) clearTimeout(timer)
         timer = setTimeout(() => {
           controller.abort(
-            new Error('git: 取得がタイムアウトしました（60秒間応答なし）')
+            new Error(t('git.fetchTimeout'))
           )
         }, STALL_MS)
       }
@@ -393,10 +394,7 @@ export async function getAuthor(
   return { name, email }
 }
 
-const AUTHOR_HINT =
-  '作者情報が未設定です。次を実行してください:\n' +
-  '  git config user.name "Your Name"\n' +
-  '  git config user.email "you@example.com"\n'
+const authorHint = (): string => t('git.authorHint')
 
 // --- ステージ / コミット（シェルとSCMで共用） ---
 async function stageFileInner(root: string, filepath: string): Promise<void> {
@@ -589,34 +587,26 @@ export async function gitTokenConfigured(): Promise<boolean> {
   return Object.keys(await tokenDbGetAll()).length > 0
 }
 
-const TOKEN_WARNING =
-  'トークンはブラウザ内（IndexedDB）に平文相当で保存されます。' +
-  '共有端末では使わないでください。権限は最小限（Contents read/write等）にしてください。'
+const tokenWarning = (): string => t('git.tokenWarning')
 
 /** 「Browser IDE: Git HTTPSトークンを設定」コマンド本体。 */
 export async function setGitTokenCommand(): Promise<void> {
   const hostInput = await vscode.window.showInputBox({
-    title: 'Git HTTPSトークンを設定',
-    prompt:
-      'このトークンの送信先ホストを入力してください。' +
-      '保存したトークンはこのホストへのhttps接続にだけ送信され、' +
-      '他のホストへは送信されません',
+    title: t('git.tokenSetTitle'),
+    prompt: t('git.tokenHostPrompt'),
     value: DEFAULT_GIT_TOKEN_HOST,
     ignoreFocusOut: true,
     validateInput: (value) =>
       parseGitTokenHostInput(value) == null
-        ? 'ホスト名（例: github.com、git.example.com:8443）を入力してください'
+        ? t('git.tokenHostInvalid')
         : null
   })
   if (hostInput == null) return
   const host = parseGitTokenHostInput(hostInput)
   if (host == null) return
   const token = await vscode.window.showInputBox({
-    title: `Git HTTPSトークンを設定（${host}）`,
-    prompt:
-      `${host} 用のPersonal Access Tokenを入力してください。` +
-      TOKEN_WARNING +
-      ` clone/fetch/pull/pushで ${host} への認証にだけ自動使用されます`,
+    title: t('git.tokenSetTitleHost', { host }),
+    prompt: t('git.tokenPrompt', { host, warning: tokenWarning() }),
     password: true,
     ignoreFocusOut: true
   })
@@ -624,8 +614,7 @@ export async function setGitTokenCommand(): Promise<void> {
   await tokenDbSetForHost(host, token.trim())
   sessionTokens.clear()
   void vscode.window.showInformationMessage(
-    `Git HTTPSトークンを ${host} 用として保存しました（ブラウザ内IndexedDB）。` +
-      TOKEN_WARNING
+    t('git.tokenSaved', { host, warning: tokenWarning() })
   )
 }
 
@@ -634,20 +623,20 @@ export async function deleteGitTokenCommand(): Promise<void> {
   const configured = await gitTokenConfigured()
   if (!configured) {
     void vscode.window.showInformationMessage(
-      '保存済みのGit HTTPSトークンはありません'
+      t('git.tokenNone')
     )
     return
   }
   const action = await vscode.window.showWarningMessage(
-    '保存済みのGit HTTPSトークンをすべて（全ホスト分）削除しますか？',
+    t('git.tokenDeleteConfirm'),
     { modal: true },
-    '削除する'
+    t('git.tokenDelete')
   )
-  if (action !== '削除する') return
+  if (action !== t('git.tokenDelete')) return
   await tokenDbUpdate(() => null)
   sessionTokens.clear()
   void vscode.window.showInformationMessage(
-    'Git HTTPSトークンを削除しました'
+    t('git.tokenDeleted')
   )
 }
 
@@ -670,20 +659,19 @@ function makeAuth(env: Record<string, string>) {
     if (prompts >= 3) return undefined
     prompts++
     const token = await vscode.window.showInputBox({
-      title: `git認証（${origin.host}）`,
-      prompt:
-        'Personal Access Tokenを入力してください。' +
-        (note === 'other-host'
-          ? '保存済みトークンは送信先ホストが異なるため送信しません。'
-          : note === 'rejected'
-            ? '直前の認証が拒否されました。'
-            : '') +
-        `このホスト（${origin.host}）用のトークンだけを入力してください。` +
-        '他ホスト用のトークンは入力しないでください。' +
-        (origin.isHttps
-          ? '認証成功後にこのホスト専用として保存するか確認します（保存先はブラウザ内IndexedDB）。'
-          : 'httpのため平文相当で送信され、保存はされません（セッション内のみ）。') +
-        '公共CORSプロキシ（cors.isomorphic-git.org）経由で送信されます',
+      title: t('git.authTitle', { host: origin.host }),
+      prompt: t('git.authPrompt', {
+        host: origin.host,
+        note:
+          note === 'other-host'
+            ? t('git.authNoteOtherHost')
+            : note === 'rejected'
+              ? t('git.authNoteRejected')
+              : '',
+        storage: origin.isHttps
+          ? t('git.authStorageHttps')
+          : t('git.authStorageHttp')
+      }),
       password: true,
       ignoreFocusOut: true
     })
@@ -727,13 +715,11 @@ function makeAuth(env: Record<string, string>) {
       if (!isHttps) return
       if (gitTokenForHost(await tokenDbGetAll(), host) === token) return
       const action = await vscode.window.showInformationMessage(
-        `git認証（${host}）に成功しました。トークンを ${host} 専用として保存して次回から自動使用しますか？` +
-          '他のホストへは送信されません。' +
-          TOKEN_WARNING,
-        '保存する',
-        '保存しない'
+        t('git.authSuccessSave', { host, warning: tokenWarning() }),
+        t('git.save'),
+        t('git.dontSave')
       )
-      if (action === '保存する') await tokenDbSetForHost(host, token)
+      if (action === t('git.save')) await tokenDbSetForHost(host, token)
     },
     onAuthFailure: async (url: string) => {
       const origin = gitAuthOrigin(url)
@@ -765,179 +751,43 @@ function progressReporter(ctx: ExternalContext) {
 }
 
 // --- シェルの git コマンド ---
-const GIT_HELP = [
-  '使い方: git <command> [args]',
-  '  init [-b <branch>]        リポジトリを作成',
-  '  status [-s]               状態表示',
-  '  add [-f] <path>...        ステージ（. で全部）',
-  '  commit -m <msg> [-a]      コミット（--amend可）',
-  '  log [--oneline] [-n N]    履歴',
-  '  diff [--staged] [path]    差分',
-  '  branch [-a] [name] [-d <name>]  ブランチ一覧・作成・削除',
-  '  checkout [-b] <branch> / checkout -- <path>',
-  '  switch [-c] <branch>      ブランチ切替',
-  '  merge <branch> / merge --abort',
-  '  restore [--staged] <path> 変更を破棄 / ステージ解除',
-  '  reset [--hard|--mixed]    HEADへ戻す',
-  '  rm [--cached] <path> / mv <from> <to>',
-  '  config [key] [value]      設定（user.name / user.email 等）',
-  '  remote [-v] / remote add <name> <url> / remote remove <name>',
-  '  clone [--depth N] <url> [dir]',
-  '  fetch [remote] / pull [remote] [branch] / push [-u] [-f] [remote] [branch]',
-  '  stash [push|pop|apply|list|drop] / tag [name]',
-  '  rev-parse [--abbrev-ref] [ref] / show [ref]',
-  '各コマンドの詳細は git <command> -h（または git help <command>）。',
-  'clone/fetch/pull/pushは公共CORSプロキシ経由。PATはセッション内のみ保持。'
-].join('\n')
+function gitHelp(): string {
+  return t('git.help')
+}
 
 /** サブコマンド別ヘルプ（git <command> -h / git help <command>）。 */
-const GIT_SUBCOMMAND_HELP: Record<string, string> = {
-  init: [
-    '使い方: git init [-b <branch>] [dir]',
-    '空のリポジトリを作成します。dir省略時はカレントディレクトリ。',
-    '  -b, --initial-branch <branch>  初期ブランチ名（既定: main）'
-  ].join('\n'),
-  status: [
-    '使い方: git status [-s]',
-    '作業ツリーとステージの状態を表示します。',
-    '  -s, --short  短い形式で表示'
-  ].join('\n'),
-  add: [
-    '使い方: git add [-f] <path>...',
-    '       git add -A',
-    '変更をステージします。. で配下全部。',
-    '  -A, --all    すべての変更をステージ',
-    '  -f, --force  .gitignore対象も強制的に追加'
-  ].join('\n'),
-  commit: [
-    '使い方: git commit -m <message> [-a] [--amend]',
-    'ステージ済みの変更をコミットします。エディタ起動は未対応のため -m が必須です。',
-    '  -m, --message <message>  コミットメッセージ（複数指定で段落区切り）',
-    '  -a, --all                追跡中ファイルの変更をすべてステージしてからコミット',
-    '      --amend              直前のコミットを書き換える'
-  ].join('\n'),
-  log: [
-    '使い方: git log [--oneline] [-n <N>] [path]',
-    'コミット履歴を表示します。path指定でそのファイルの履歴に絞ります。',
-    '      --oneline       1行形式で表示',
-    '  -n, --max-count <N> 表示件数の上限'
-  ].join('\n'),
-  diff: [
-    '使い方: git diff [--staged] [path]',
-    '差分を表示します。既定は作業ツリーとステージの差分。',
-    '      --staged, --cached  ステージとHEADの差分を表示'
-  ].join('\n'),
-  branch: [
-    '使い方: git branch [-a] [name]',
-    '       git branch -d <name>',
-    '引数なしでブランチ一覧、name指定でブランチ作成、-dで削除します。',
-    '  -a, --all  リモート追跡ブランチも表示',
-    '  -r         リモート追跡ブランチを表示',
-    '  -d, -D     ブランチを削除'
-  ].join('\n'),
-  checkout: [
-    '使い方: git checkout [-b] <branch>',
-    '       git checkout -- <path>...',
-    'ブランチを切り替えます。origin/main形式のリモートブランチは追跡設定付きで作成します。',
-    '-- の後はパス指定となり、ステージ版の内容で作業ツリーを上書きします。',
-    '  -b  ブランチを新規作成して切り替える'
-  ].join('\n'),
-  switch: [
-    '使い方: git switch [-c] <branch>',
-    'ブランチを切り替えます。',
-    '  -c  ブランチを新規作成して切り替える'
-  ].join('\n'),
-  merge: [
-    '使い方: git merge <branch>',
-    '       git merge --abort',
-    '指定ブランチを現在のブランチへマージします。競合時はマーカー入りファイルは生成されません。',
-    '      --abort  マージを中止して戻す'
-  ].join('\n'),
-  restore: [
-    '使い方: git restore [--staged] <path>...',
-    '作業ツリーの変更を破棄します。',
-    '      --staged  ステージを解除する（作業ツリーはそのまま）'
-  ].join('\n'),
-  reset: [
-    '使い方: git reset [--hard|--mixed] [HEAD]',
-    'HEADへ戻します。HEAD以外へのresetは未対応です。',
-    '      --hard   作業ツリーとステージをHEADの状態に戻す',
-    '      --mixed  ステージだけ解除する（既定）'
-  ].join('\n'),
-  rm: [
-    '使い方: git rm [--cached] <path>...',
-    'ファイルを削除してステージします。',
-    '      --cached  作業ツリーのファイルは残し、追跡だけ外す'
-  ].join('\n'),
-  mv: [
-    '使い方: git mv <from> <to>',
-    'ファイルを移動・リネームしてステージします。toがディレクトリならその中へ移動します。'
-  ].join('\n'),
-  config: [
-    '使い方: git config [--list] [key] [value]',
-    'リポジトリ設定を表示・変更します。keyのみで表示、keyとvalueで設定。',
-    '  -l, --list  設定をすべて表示',
-    '例: git config user.name "Your Name" / git config user.email "you@example.com"'
-  ].join('\n'),
-  remote: [
-    '使い方: git remote [-v]',
-    '       git remote add <name> <url>',
-    '       git remote remove <name>',
-    'リモートの一覧・追加・削除をします。',
-    '  -v, --verbose  URLも表示'
-  ].join('\n'),
-  clone: [
-    '使い方: git clone [--depth <N>] [-b <branch>] [--single-branch] <url> [dir]',
-    'リポジトリを複製します。公共CORSプロキシ経由で取得します。',
-    '      --depth <N>      履歴の深さを制限',
-    '  -b <branch>          チェックアウトするブランチ',
-    '      --single-branch  指定ブランチだけ取得'
-  ].join('\n'),
-  fetch: [
-    '使い方: git fetch [remote] [branch]',
-    'リモートから取得します（作業ツリーは変更しません）。remote既定はorigin。',
-    '公共CORSプロキシ経由。認証はPAT（保存済みトークンまたは入力）を使います。'
-  ].join('\n'),
-  pull: [
-    '使い方: git pull [remote] [branch]',
-    'リモートから取得して現在のブランチへマージします。remote既定はorigin。',
-    '作者情報（user.name / user.email）の設定が必要です。公共CORSプロキシ経由。'
-  ].join('\n'),
-  push: [
-    '使い方: git push [-u] [-f] [remote] [branch]',
-    '現在のブランチをリモートへ送ります。remote既定はorigin。公共CORSプロキシ経由。',
-    '  -u, --set-upstream  追跡ブランチを設定',
-    '  -f, --force         強制push'
-  ].join('\n'),
-  stash: [
-    '使い方: git stash [push [message]|pop|apply|list|drop]',
-    '作業中の変更を退避・復元します。引数なしはpushと同じです。',
-    '  push [message]  変更を退避',
-    '  pop             退避を復元して削除',
-    '  apply           退避を復元（残す）',
-    '  list            退避の一覧',
-    '  drop            退避を削除'
-  ].join('\n'),
-  tag: [
-    '使い方: git tag [name]',
-    '引数なしでタグ一覧、name指定で現在のHEADにタグを作成します。'
-  ].join('\n'),
-  'rev-parse': [
-    '使い方: git rev-parse [--abbrev-ref] [ref]',
-    'ref（既定: HEAD）をコミットIDに解決して表示します。',
-    '      --abbrev-ref  現在のブランチ名を表示'
-  ].join('\n'),
-  show: [
-    '使い方: git show [ref]',
-    'コミット（既定: HEAD）の作者とメッセージを表示します。'
-  ].join('\n'),
-  help: [
-    '使い方: git help [command]',
-    '全体ヘルプ、または指定コマンドのヘルプを表示します。git <command> -h でも同じです。'
-  ].join('\n'),
-  version: ['使い方: git version', 'バージョンを表示します（git --version でも同じ）。'].join(
-    '\n'
-  )
+const GIT_SUBCOMMAND_HELP_KEYS: Record<string, PlainMessageKey> = {
+    init: 'git.help.init',
+    status: 'git.help.status',
+    add: 'git.help.add',
+    commit: 'git.help.commit',
+    log: 'git.help.log',
+    diff: 'git.help.diff',
+    branch: 'git.help.branch',
+    checkout: 'git.help.checkout',
+    switch: 'git.help.switch',
+    merge: 'git.help.merge',
+    restore: 'git.help.restore',
+    reset: 'git.help.reset',
+    rm: 'git.help.rm',
+    mv: 'git.help.mv',
+    config: 'git.help.config',
+    remote: 'git.help.remote',
+    clone: 'git.help.clone',
+    fetch: 'git.help.fetch',
+    pull: 'git.help.pull',
+    push: 'git.help.push',
+    stash: 'git.help.stash',
+    tag: 'git.help.tag',
+    'rev-parse': 'git.help.rev-parse',
+    show: 'git.help.show',
+    help: 'git.help.help',
+    version: 'git.help.version'
+}
+
+function gitSubcommandHelp(name: string): string | undefined {
+  const key = GIT_SUBCOMMAND_HELP_KEYS[name]
+  return key == null ? undefined : t(key)
 }
 
 /**
@@ -1058,19 +908,19 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
   const line = (text = '') => write(text + '\n')
   try {
     if (sub == null || sub === '--help' || sub === '-h') {
-      line(GIT_HELP)
+      line(gitHelp())
       return sub == null ? 1 : 0
     }
     if (sub === 'help') {
       const target = rest[0]
       if (target == null || target === '-h' || target === '--help') {
-        line(target == null ? GIT_HELP : GIT_SUBCOMMAND_HELP.help)
+        line(target == null ? gitHelp() : gitSubcommandHelp('help') ?? '')
         return 0
       }
-      const help = GIT_SUBCOMMAND_HELP[target]
+      const help = gitSubcommandHelp(target)
       if (help == null) {
         throw new GitError(
-          `git: '${target}' is not a git command（未対応。git --help を参照）`,
+          t('git.notACommand', { name: target }),
           1
         )
       }
@@ -1078,10 +928,10 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       return 0
     }
     if (hasHelpFlag(rest)) {
-      const help = GIT_SUBCOMMAND_HELP[sub === '--version' ? 'version' : sub]
+      const help = gitSubcommandHelp(sub === '--version' ? 'version' : sub)
       if (help == null) {
         throw new GitError(
-          `git: '${sub}' is not a git command（未対応。git --help を参照）`,
+          t('git.notACommand', { name: sub }),
           1
         )
       }
@@ -1119,7 +969,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
     if (sub === 'clone') {
       const { flags, options, operands } = parseArgs(rest, { depth: 'depth', b: 'branch' })
       const url = operands[0]
-      if (!url) throw new GitError('使い方: git clone [--depth N] <url> [dir]', 129)
+      if (!url) throw new GitError(t('git.cloneUsage'), 129)
       const name =
         operands[1] ?? url.replace(/\/+$/, '').split('/').pop()!.replace(/\.git$/, '')
       const dir = resolvePath(ctx.cwd, name)
@@ -1151,19 +1001,18 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
     const root = await findRepoRoot(ctx.cwd)
     if (root == null) {
       throw new GitError(
-        'fatal: not a git repository (or any of the parent directories): .git\n' +
-          'git init でリポジトリを作成できます'
+        t('git.notRepo')
       )
     }
     knownRepoRoots.add(canonicalRepoRoot(root))
     const rel = (path: string): string => {
       const r = repoRelative(root, resolvePath(ctx.cwd, path))
-      if (r == null) throw new GitError(`fatal: ${path}: リポジトリの外です`)
+      if (r == null) throw new GitError(t('git.outsideRepo', { path }))
       return r
     }
     const authorOrThrow = async (): Promise<Author> => {
       const author = await getAuthor(root, ctx.env)
-      if (author == null) throw new GitError(AUTHOR_HINT.trimEnd())
+      if (author == null) throw new GitError(authorHint().trimEnd())
       return author
     }
 
@@ -1221,7 +1070,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       case 'add': {
         const { flags, operands } = parseArgs(rest)
         if (operands.length === 0 && !flags.has('A') && !flags.has('all')) {
-          throw new GitError('使い方: git add [-f] <path>...（. で全部）', 129)
+          throw new GitError(t('git.addUsage'), 129)
         }
         const targets = flags.has('A') || flags.has('all') ? ['.'] : operands
         const statuses = await getStatusesInner(root)
@@ -1263,7 +1112,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
         const { flags, options } = parseArgs(rest, { m: 'message' })
         const messages = options.get('message') ?? options.get('m') ?? []
         if (messages.length === 0) {
-          throw new GitError('使い方: git commit -m <message>（エディタ起動は未対応）', 129)
+          throw new GitError(t('git.commitUsage'), 129)
         }
         if (flags.has('a') || flags.has('all')) {
           for (const s of await getStatusesInner(root)) {
@@ -1347,7 +1196,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       case 'branch': {
         const { flags, operands } = parseArgs(rest)
         if (flags.has('d') || flags.has('D')) {
-          if (!operands[0]) throw new GitError('使い方: git branch -d <name>', 129)
+          if (!operands[0]) throw new GitError(t('git.branchDeleteUsage'), 129)
           await git.deleteBranch({ fs, dir: root, ref: operands[0] })
           line(`Deleted branch ${operands[0]}.`)
           notifyGitChange(root)
@@ -1391,7 +1240,10 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
           return 0
         }
         const target = operands[0]
-        if (!target) throw new GitError(`使い方: git ${sub} [-${sub === 'switch' ? 'c' : 'b'}] <branch>`, 129)
+        if (!target) throw new GitError(
+          t('git.checkoutUsage', { sub, flag: sub === 'switch' ? 'c' : 'b' }),
+          129
+        )
         const before = await listTree(root)
         if (create) {
           await git.branch({ fs, dir: root, ref: target, checkout: true })
@@ -1434,7 +1286,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
           return 0
         }
         const theirs = operands[0]
-        if (!theirs) throw new GitError('使い方: git merge <branch>', 129)
+        if (!theirs) throw new GitError(t('git.mergeUsage'), 129)
         const author = await authorOrThrow()
         const before = await listTree(root)
         try {
@@ -1453,7 +1305,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
             const files = err.data?.filepaths ?? []
             for (const f of files) line(`CONFLICT (content): Merge conflict in ${f}`)
             line('Automatic merge failed; fix conflicts and then commit the result.')
-            line('（競合マーカー入りファイルは未生成。git merge --abort で戻せます）')
+            line(t('git.mergeConflictNote'))
             await notifyTreeDiff(root, before)
             return 1
           }
@@ -1464,7 +1316,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       }
       case 'restore': {
         const { flags, operands } = parseArgs(rest)
-        if (operands.length === 0) throw new GitError('使い方: git restore [--staged] <path>...', 129)
+        if (operands.length === 0) throw new GitError(t('git.restoreUsage'), 129)
         for (const target of operands) {
           const filepath = rel(target)
           if (flags.has('staged')) {
@@ -1484,7 +1336,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       case 'reset': {
         const { flags, operands } = parseArgs(rest)
         if (operands[0] != null && operands[0] !== 'HEAD') {
-          throw new GitError('git reset はHEADへの --hard / --mixed のみ対応しています')
+          throw new GitError(t('git.resetUnsupported'))
         }
         const before = await listTree(root)
         if (flags.has('hard')) {
@@ -1508,7 +1360,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       }
       case 'rm': {
         const { flags, operands } = parseArgs(rest)
-        if (operands.length === 0) throw new GitError('使い方: git rm [--cached] <path>...', 129)
+        if (operands.length === 0) throw new GitError(t('git.rmUsage'), 129)
         for (const target of operands) {
           const filepath = rel(target)
           await git.remove({ fs, dir: root, filepath })
@@ -1523,7 +1375,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       }
       case 'mv': {
         const { operands } = parseArgs(rest)
-        if (operands.length < 2) throw new GitError('使い方: git mv <from> <to>', 129)
+        if (operands.length < 2) throw new GitError(t('git.mvUsage'), 129)
         const from = rel(operands[0])
         let to = rel(operands[1])
         const toAbs = joinPath(root, to)
@@ -1560,7 +1412,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
           return 0
         }
         const [key, value] = operands
-        if (!key) throw new GitError('使い方: git config [--list] [key] [value]', 129)
+        if (!key) throw new GitError(t('git.configUsage'), 129)
         if (value == null) {
           const current = await git
             .getConfig({ fs, dir: root, path: key })
@@ -1577,14 +1429,14 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
         const { flags, operands } = parseArgs(rest)
         if (operands[0] === 'add') {
           if (!operands[1] || !operands[2]) {
-            throw new GitError('使い方: git remote add <name> <url>', 129)
+            throw new GitError(t('git.remoteAddUsage'), 129)
           }
           await git.addRemote({ fs, dir: root, remote: operands[1], url: operands[2] })
           notifyGitChange(root)
           return 0
         }
         if (operands[0] === 'remove' || operands[0] === 'rm') {
-          if (!operands[1]) throw new GitError('使い方: git remote remove <name>', 129)
+          if (!operands[1]) throw new GitError(t('git.remoteRemoveUsage'), 129)
           await git.deleteRemote({ fs, dir: root, remote: operands[1] })
           notifyGitChange(root)
           return 0
@@ -1645,7 +1497,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
         const { flags, operands } = parseArgs(rest)
         const remote = operands[0] ?? 'origin'
         const branch = operands[1] ?? (await currentBranchInner(root))
-        if (branch == null) throw new GitError('fatal: HEAD detached ではpushできません')
+        if (branch == null) throw new GitError(t('git.pushDetached'))
         const result = await git.push({
           fs,
           http,
@@ -1661,7 +1513,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
         })
         write('\n')
         if (result.ok) line(`To ${remote}: ${branch} -> ${branch}`)
-        else line(`push結果: ${JSON.stringify(result)}`)
+        else line(t('git.pushResult', { result: JSON.stringify(result) }))
         if (flags.has('u') || flags.has('set-upstream')) {
           await git.setConfig({ fs, dir: root, path: `branch.${branch}.remote`, value: remote })
           await git.setConfig({
@@ -1690,9 +1542,9 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
           line('Saved working directory and index state')
         } else if (op === 'pop' || op === 'apply' || op === 'drop') {
           await git.stash({ fs, dir: root, op })
-          line(`stash ${op} 完了`)
+          line(t('git.stashDone', { op }))
         } else {
-          throw new GitError(`git stash ${op} は未対応です（push/pop/apply/list/drop）`)
+          throw new GitError(t('git.stashUnsupported', { op }))
         }
         await notifyTreeDiff(root, before)
         return 0
@@ -1730,7 +1582,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       }
       default:
         throw new GitError(
-          `git: '${sub}' is not a git command（未対応。git --help を参照）`,
+          t('git.notACommand', { name: sub }),
           1
         )
     }

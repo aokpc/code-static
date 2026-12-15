@@ -7,6 +7,7 @@
 // - 選択したフォルダ名のサブフォルダとして入る（VSCodeのアップロードと同じ）
 // - .git 等も含めてすべてコピーする（選んだフォルダをそのまま持ってくる想定）
 // - 空ディレクトリはwebkitdirectoryの仕様で取得できないため作られない
+import { t } from '../i18n'
 import * as vscode from 'vscode'
 import { isBuiltinPath } from './builtin-files'
 import { WORKSPACE_DIR, writeBytes, zenfsPromises } from './vfs'
@@ -141,7 +142,7 @@ export async function uploadFolderCommand(target?: vscode.Uri): Promise<void> {
   }
   if (!isWritableDest(destDir)) {
     await vscode.window.showErrorMessage(
-      `アップロード先にできません: ${destDir}（/workspace・/home・/mnt配下のみ）`
+      t('upload.badDest', { dest: destDir })
     )
     return
   }
@@ -154,11 +155,11 @@ export async function uploadFolderCommand(target?: vscode.Uri): Promise<void> {
   if (picked.length > WARN_FILE_COUNT || totalBytes > WARN_TOTAL_BYTES) {
     const sizeMb = (totalBytes / 1024 / 1024).toFixed(1)
     const answer = await vscode.window.showWarningMessage(
-      `${picked.length}ファイル（${sizeMb}MB）をアップロードします。続けますか？`,
+      t('upload.confirmLarge', { count: picked.length, sizeMb }),
       { modal: true },
-      '続ける'
+      t('common.continue')
     )
-    if (answer !== '続ける') return
+    if (answer !== t('common.continue')) return
   }
 
   // 既存ファイルとの衝突確認
@@ -172,19 +173,19 @@ export async function uploadFolderCommand(target?: vscode.Uri): Promise<void> {
   }
   if (collisions.length > 0) {
     const answer = await vscode.window.showWarningMessage(
-      `既存ファイルと衝突します（例: ${collisions[0]}）。どうしますか？`,
+      t('upload.collision', { example: collisions[0] }),
       { modal: true },
-      '上書きする',
-      '既存をスキップする'
+      t('upload.overwrite'),
+      t('upload.skipExisting')
     )
     if (answer == null) return
-    overwrite = answer === '上書きする'
+    overwrite = answer === t('upload.overwrite')
   }
 
   const result = await vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
-      title: `フォルダをアップロード中: ${destDir}`,
+      title: t('upload.progress', { dest: destDir }),
       cancellable: true
     },
     async (progress, token) => {
@@ -224,9 +225,9 @@ export async function uploadFolderCommand(target?: vscode.Uri): Promise<void> {
   )
   const sizeMb = (result.totalBytes / 1024 / 1024).toFixed(1)
   await vscode.window.showInformationMessage(
-    `アップロード完了: ${result.copied}ファイル（${sizeMb}MB）` +
-      (result.skipped > 0 ? `、スキップ${result.skipped}件` : '') +
-      (result.failed > 0 ? `、失敗${result.failed}件` : '') +
+    t('upload.done', { count: result.copied, sizeMb }) +
+      (result.skipped > 0 ? t('upload.skipped', { count: result.skipped }) : '') +
+      (result.failed > 0 ? t('upload.failedCount', { count: result.failed }) : '') +
       ` → ${destDir}`
   )
 }

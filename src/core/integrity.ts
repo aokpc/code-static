@@ -8,6 +8,7 @@
 // 内容を配るケースは検出できる）。自己完結モジュールは照合したバイト列
 // そのものをblob URLでimportし、TOCTOUも無くす。
 
+import { t } from '../i18n'
 import { fetchWithTimeout } from './net'
 
 export async function sha256Hex(data: Uint8Array): Promise<string> {
@@ -25,7 +26,7 @@ export async function verifySha256(
   const actual = await sha256Hex(data)
   if (actual !== expectedHex.toLowerCase()) {
     throw new Error(
-      `${label} のSHA-256が期待値と一致しません（取得物が差し替えられた可能性があります）`
+      t('integrity.hashMismatch', { label })
     )
   }
 }
@@ -45,7 +46,7 @@ export async function readStreamCapped(
     total += value.length
     if (total > maxBytes) {
       await reader.cancel().catch(() => {})
-      throw new Error(`${label} が上限（${maxBytes}バイト）を超えています`)
+      throw new Error(t('integrity.tooLarge', { label, maxBytes }))
     }
     chunks.push(value)
   }
@@ -67,12 +68,14 @@ export async function fetchBytesCapped(
 ): Promise<Uint8Array> {
   const response = await fetchWithTimeout(url, init ?? {}, 60_000)
   if (!response.ok) {
-    throw new Error(`${label} の取得に失敗: HTTP ${response.status} ${url}`)
+    throw new Error(
+      t('integrity.fetchFailed', { label, status: response.status, url })
+    )
   }
   if (response.body == null) {
     const bytes = new Uint8Array(await response.arrayBuffer())
     if (bytes.length > maxBytes) {
-      throw new Error(`${label} が上限（${maxBytes}バイト）を超えています`)
+      throw new Error(t('integrity.tooLarge', { label, maxBytes }))
     }
     return bytes
   }

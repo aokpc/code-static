@@ -9,6 +9,7 @@
 //
 // 注意: ルーム名を知る者は誰でも読み書きできる。秘密情報を含む
 // フォルダを共有しないこと。
+import { currentLocale, t } from '../i18n'
 import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from '../core/bytes'
 import { EXCLUDE_DIRS, SYNC_MAX_FILES } from '../core/limits'
 import { walkZenfs } from '../core/walk'
@@ -209,7 +210,7 @@ interface ValidatedChatMessage {
 function validateChatMessage(raw: unknown): ValidatedChatMessage | null {
   if (raw == null || typeof raw !== 'object') return null
   const m = raw as Record<string, unknown>
-  const name = asText(m.name, MAX_CHAT_NAME_CHARS) || '(不明)'
+  const name = asText(m.name, MAX_CHAT_NAME_CHARS) || t('collab.unknownName')
   const text = asText(m.text, MAX_CHAT_TEXT_CHARS)
   const at = asFiniteNumber(m.at) ?? 0
   if (m.kind === 'file' && m.file != null && typeof m.file === 'object') {
@@ -517,9 +518,9 @@ async function pushLocalFile(s: Session, rel: string): Promise<void> {
 }
 
 function updateStatusBar(s: Session): void {
-  s.statusBar.text = `$(broadcast) 共同編集: ${s.room}（${s.peers + 1}人）`
+  s.statusBar.text = t('collab.statusText', { room: s.room, count: s.peers + 1 })
   s.statusBar.tooltip =
-    'クリックで共同編集メニュー。ルーム名を知る者は誰でも読み書きできます'
+    t('collab.statusTooltip')
 }
 
 function participants(s: Session): { name: string; color: string; self: boolean }[] {
@@ -588,7 +589,7 @@ function renderPanelNow(s: Session, state: PanelState): void {
   const people = peopleList
     .map(
       (p) =>
-        `<li><span style="color:${escapeHtml(p.color)}">●</span> ${escapeHtml(p.name)}${p.self ? '（自分）' : ''}</li>`
+        `<li><span style="color:${escapeHtml(p.color)}">●</span> ${escapeHtml(p.name)}${p.self ? escapeHtml(t('collab.selfSuffix')) : ''}</li>`
     )
     .join('')
   const allMessages = s.chat.toArray()
@@ -608,14 +609,14 @@ function renderPanelNow(s: Session, state: PanelState): void {
       if (m.kind === 'file' && m.file != null) {
         body = m.file.tooLarge
           ? `<div class="card">📎 <b>${escapeHtml(m.file.name)}</b> ` +
-            `<small>上限（${formatBytes(MAX_CHAT_FILE_BYTES)}）を超える添付のため受け付けません</small></div>`
+            `<small>${escapeHtml(t('collab.attachmentTooLargeCard', { max: formatBytes(MAX_CHAT_FILE_BYTES) }))}</small></div>`
           : `<div class="card">📎 <b>${escapeHtml(m.file.name)}</b> ` +
             `<small>${formatBytes(m.file.size)}</small><br>` +
-            `<button data-save="${index}">ワークスペースへ保存</button> ` +
-            `<button data-download="${index}">ダウンロード</button></div>`
+            `<button data-save="${index}">${escapeHtml(t('collab.saveToWorkspace'))}</button> ` +
+            `<button data-download="${index}">${escapeHtml(t('collab.download'))}</button></div>`
       } else if (m.kind === 'range' && m.range != null) {
         body =
-          `<div class="card range" data-range="${index}" title="クリックで該当行を開く">` +
+          `<div class="card range" data-range="${index}" title="${escapeHtml(t('collab.openRangeTitle'))}">` +
           `<div class="range-head">📄 ${escapeHtml(m.range.path)}:${m.range.startLine + 1}-${m.range.endLine + 1}</div>` +
           `<pre>${escapeHtml(m.range.text)}</pre></div>`
       } else {
@@ -643,7 +644,7 @@ function renderPanelNow(s: Session, state: PanelState): void {
   state.chatTail = chatTail
   if (!state.initialized) {
     state.initialized = true
-    s.panel.webview.html = `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+    s.panel.webview.html = `<!DOCTYPE html><html lang="${currentLocale()}"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; font-src data:">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
@@ -681,15 +682,15 @@ function renderPanelNow(s: Session, state: PanelState): void {
   .hint { font-size: 11px; opacity: .65; margin-top: 6px; }
   body.dragover { outline: 2px dashed var(--vscode-focusBorder, #007fd4); outline-offset: -6px; }
 </style></head><body>
-<h3>共同編集: ${escapeHtml(s.room)}</h3>
+<h3>${escapeHtml(t('collab.chatTitle', { room: s.room }))}</h3>
 <ul class="people" id="people"></ul>
 <div id="messages"></div>
 <div id="composer">
-  <button id="attach" class="secondary" title="ファイルを添付（512KBまで）">📎</button>
-  <textarea id="msg" placeholder="メッセージ（Enterで送信、Shift+Enterで改行）" rows="1"></textarea>
-  <button id="send">送信</button>
+  <button id="attach" class="secondary" title="${escapeHtml(t('collab.attachTitle'))}">📎</button>
+  <textarea id="msg" placeholder="${escapeHtml(t('collab.messagePlaceholder'))}" rows="1"></textarea>
+  <button id="send">${escapeHtml(t('collab.send'))}</button>
 </div>
-<div class="hint">ファイルはドラッグ＆ドロップでも添付できます（512KBまで）。エディタの選択範囲は右クリック「共同編集チャットへ選択範囲を送る」から送れます。</div>
+<div class="hint">${escapeHtml(t('collab.chatHint'))}</div>
 <input id="file" type="file" hidden>
 <script>
 const vscode = acquireVsCodeApi()
@@ -739,7 +740,7 @@ window.addEventListener('message', (event) => {
     window.innerHeight + window.scrollY >= document.body.scrollHeight - 80
   document.getElementById('people').innerHTML = msg.people
   document.getElementById('messages').innerHTML =
-    msg.messages || '<p>まだメッセージはありません</p>'
+    msg.messages || '<p>${escapeHtml(t('collab.noMessages'))}</p>'
   if (firstRender || nearBottom) window.scrollTo(0, document.body.scrollHeight)
   firstRender = false
 })
@@ -755,7 +756,7 @@ export function openChatPanel(): void {
   const s = session
   if (s == null) {
     void vscode.window.showWarningMessage(
-      '共同編集を開始していません（コマンド「共同編集: 共有を開始 / 参加」）'
+      t('collab.notStartedChat')
     )
     return
   }
@@ -767,7 +768,7 @@ export function openChatPanel(): void {
   }
   const panel = vscode.window.createWebviewPanel(
     'browser-ide.collab',
-    `共同編集: ${s.room}`,
+    t('collab.chatTitle', { room: s.room }),
     vscode.ViewColumn.Beside,
     { enableScripts: true }
   )
@@ -804,7 +805,11 @@ export function openChatPanel(): void {
         sendChatFile(s, message.name, message.size ?? 0, message.data)
       } else if (message.type === 'fileTooLarge') {
         void vscode.window.showWarningMessage(
-          `ファイル「${message.name ?? ''}」は上限（${formatBytes(MAX_CHAT_FILE_BYTES)}）を超えているため送れません（${formatBytes(message.size ?? 0)}）`
+          t('collab.fileTooLarge', {
+            name: message.name ?? '',
+            max: formatBytes(MAX_CHAT_FILE_BYTES),
+            size: formatBytes(message.size ?? 0)
+          })
         )
       } else if (message.type === 'saveFile' && message.index != null) {
         void saveChatFile(s, message.index)
@@ -827,7 +832,11 @@ function sendChatFile(
 ): boolean {
   if (size > MAX_CHAT_FILE_BYTES) {
     void vscode.window.showWarningMessage(
-      `ファイル「${name}」は上限（${formatBytes(MAX_CHAT_FILE_BYTES)}）を超えているため送れません（${formatBytes(size)}）`
+      t('collab.fileTooLarge', {
+        name,
+        max: formatBytes(MAX_CHAT_FILE_BYTES),
+        size: formatBytes(size)
+      })
     )
     return false
   }
@@ -845,7 +854,7 @@ function sendChatFile(
 export async function sendFileToChatCommand(): Promise<void> {
   const s = session
   if (s == null) {
-    void vscode.window.showWarningMessage('共同編集を開始していません')
+    void vscode.window.showWarningMessage(t('collab.notStarted'))
     return
   }
   // showOpenDialogはWeb構成で開かない場合があるため、ワークスペース内の
@@ -855,7 +864,7 @@ export async function sendFileToChatCommand(): Promise<void> {
   const candidates = files.filter((f) => f.data.length <= MAX_CHAT_FILE_BYTES)
   if (candidates.length === 0) {
     void vscode.window.showWarningMessage(
-      `添付できるファイルがありません（上限${formatBytes(MAX_CHAT_FILE_BYTES)}）`
+      t('collab.noAttachable', { max: formatBytes(MAX_CHAT_FILE_BYTES) })
     )
     return
   }
@@ -866,8 +875,8 @@ export async function sendFileToChatCommand(): Promise<void> {
       file: f
     })),
     {
-      title: `添付ファイルを選択（${formatBytes(MAX_CHAT_FILE_BYTES)}まで）`,
-      placeHolder: 'ワークスペース内のファイル'
+      title: t('collab.pickAttachment', { max: formatBytes(MAX_CHAT_FILE_BYTES) }),
+      placeHolder: t('collab.workspaceFiles')
     }
   )
   if (picked == null) return
@@ -885,12 +894,12 @@ export async function sendFileToChatCommand(): Promise<void> {
 export function sendRangeToChatCommand(): void {
   const s = session
   if (s == null) {
-    void vscode.window.showWarningMessage('共同編集を開始していません')
+    void vscode.window.showWarningMessage(t('collab.notStarted'))
     return
   }
   const editor = vscode.window.activeTextEditor
   if (editor == null) {
-    void vscode.window.showWarningMessage('エディタが開いていません')
+    void vscode.window.showWarningMessage(t('collab.noEditor'))
     return
   }
   const selection = editor.selection
@@ -903,7 +912,7 @@ export function sendRangeToChatCommand(): void {
       : selection
   )
   if (text.length > MAX_CHAT_RANGE_CHARS) {
-    text = text.slice(0, MAX_CHAT_RANGE_CHARS) + '\n…（省略）'
+    text = text.slice(0, MAX_CHAT_RANGE_CHARS) + t('collab.truncated')
   }
   pushChat(s, {
       name: s.name,
@@ -948,16 +957,18 @@ async function saveChatFile(s: Session, index: number): Promise<void> {
       // 同名が同時に作られた場合は次の候補へ
       if (String(e).includes('EEXIST')) continue
       void vscode.window.showErrorMessage(
-        `保存に失敗しました: ${e instanceof Error ? e.message : String(e)}`
+        t('collab.saveFailed', {
+          detail: e instanceof Error ? e.message : String(e)
+        })
       )
       return
     }
     void vscode.window.showInformationMessage(
-      `ワークスペースへ保存しました: ${target}`
+      t('collab.savedTo', { target })
     )
     return
   }
-  void vscode.window.showErrorMessage('保存先のファイル名を決められませんでした')
+  void vscode.window.showErrorMessage(t('collab.noSaveName'))
 }
 
 /** 添付ファイルをブラウザのダウンロードとして保存する。 */
@@ -990,7 +1001,7 @@ async function openChatRange(s: Session, index: number): Promise<void> {
   const safeRel = normalizeRemoteRel(message.range.path, { forWrite: false })
   if (safeRel == null) {
     void vscode.window.showWarningMessage(
-      `ファイルが見つかりません: ${message.range.path}（ワークスペース内に無い可能性があります）`
+      t('collab.rangeFileNotFound', { path: message.range.path })
     )
     return
   }
@@ -1008,7 +1019,7 @@ async function openChatRange(s: Session, index: number): Promise<void> {
     )
   } catch {
     void vscode.window.showWarningMessage(
-      `ファイルが見つかりません: ${message.range.path}（ワークスペース内に無い可能性があります）`
+      t('collab.rangeFileNotFound', { path: message.range.path })
     )
   }
 }
@@ -1085,7 +1096,7 @@ async function startCollabInner(
 ): Promise<void> {
   if (session != null) {
     void vscode.window.showInformationMessage(
-      `既に共同編集中です（ルーム: ${session.room}）`
+      t('collab.alreadyActive', { room: session.room })
     )
     return
   }
@@ -1093,8 +1104,8 @@ async function startCollabInner(
   let room = options.room
   if (room == null || room === '') {
     room = await vscode.window.showInputBox({
-      prompt: 'ルーム名（相手と同じ名前を指定。知る者は誰でも読み書きできます）',
-      placeHolder: '例: my-project-2026'
+      prompt: t('collab.roomPrompt'),
+      placeHolder: t('collab.roomPlaceholder')
     })
     if (room == null || room.trim() === '') return
     room = room.trim()
@@ -1102,7 +1113,7 @@ async function startCollabInner(
   let password = options.password === '' ? undefined : options.password
   if (password === undefined && options.password === undefined) {
     password = await vscode.window.showInputBox({
-      prompt: 'パスワード（任意。空欄可）',
+      prompt: t('collab.passwordPrompt'),
       password: true
     })
     if (password === undefined) return
@@ -1199,7 +1210,7 @@ async function startCollabInner(
       if (last != null && last.name !== s.name) {
         s.unread += event.changes.added.size
         void vscode.window.showInformationMessage(
-          `共同編集チャット ${last.name}: ${last.text}`
+          t('collab.chatNotification', { name: last.name, text: last.text })
         )
       }
     }
@@ -1281,14 +1292,14 @@ async function startCollabInner(
   updateStatusBar(s)
   const invite = inviteLink(s)
   const action = await vscode.window.showInformationMessage(
-    `共同編集を開始しました（ルーム: ${room}）。招待リンク: ${invite}` +
-      (excluded > 0 ? `（大容量のため除外: ${excluded}件）` : ''),
-    'リンクをコピー',
-    'チャットを開く'
+    t('collab.started', { room, invite }) +
+      (excluded > 0 ? t('collab.excludedLarge', { count: excluded }) : ''),
+    t('collab.copyLink'),
+    t('collab.openChat')
   )
-  if (action === 'リンクをコピー') {
+  if (action === t('collab.copyLink')) {
     await vscode.env.clipboard.writeText(invite)
-  } else if (action === 'チャットを開く') {
+  } else if (action === t('collab.openChat')) {
     openChatPanel()
   }
 }
@@ -1307,11 +1318,11 @@ export function sendChatMessage(text: string): boolean {
 
 export async function copyInviteLink(): Promise<void> {
   if (session == null) {
-    void vscode.window.showWarningMessage('共同編集を開始していません')
+    void vscode.window.showWarningMessage(t('collab.notStarted'))
     return
   }
   await vscode.env.clipboard.writeText(inviteLink(session))
-  void vscode.window.showInformationMessage('招待リンクをコピーしました')
+  void vscode.window.showInformationMessage(t('collab.inviteCopied'))
 }
 
 /** 共有ターミナルのスクロールバック上限（文字数）。超えたら先頭を切り捨てる。 */
@@ -1340,17 +1351,17 @@ export async function shareTerminalCommand(options?: {
   const s = session
   if (s == null) {
     void vscode.window.showWarningMessage(
-      '共同編集を開始していません。先に共同編集を開始してください'
+      t('collab.notStartedFirst')
     )
     return
   }
   if (s.terminalHost) {
-    void vscode.window.showInformationMessage('既にターミナルを共有中です')
+    void vscode.window.showInformationMessage(t('collab.terminalAlreadyShared'))
     return
   }
   if (!hasLiveShellSession()) {
     void vscode.window.showWarningMessage(
-      'シェルターミナルが開いていません。ターミナルを開いてから共有してください'
+      t('collab.noShellTerminal')
     )
     return
   }
@@ -1360,18 +1371,18 @@ export async function shareTerminalCommand(options?: {
       : await vscode.window.showQuickPick(
           [
             {
-              label: '閲覧のみ（推奨）',
-              description: '参加者は出力を見るだけ。入力はホストのみ',
+              label: t('collab.viewOnly'),
+              description: t('collab.viewOnlyDesc'),
               allowInput: false
             },
             {
-              label: '参加者の入力も許可',
+              label: t('collab.allowInput'),
               description:
-                '相手が自分のワークスペースでコマンドを実行できるようになる',
+                t('collab.allowInputDesc'),
               allowInput: true
             }
           ],
-          { title: '共有ターミナル: 参加者の入力権限' }
+          { title: t('collab.shareTerminalTitle') }
         )
   if (choice == null) return
   if (session !== s || s.terminalHost) return
@@ -1401,18 +1412,22 @@ export async function shareTerminalCommand(options?: {
   })
   notifyView()
   void vscode.window.showInformationMessage(
-    `ターミナル共有を開始しました（${choice.allowInput ? '参加者入力可' : '閲覧のみ'}）。出力は全参加者に見えます`
+    t('collab.terminalShared', {
+      mode: choice.allowInput
+        ? t('collab.participantInputOk')
+        : t('collab.viewOnlyShort')
+    })
   )
 }
 
 export function stopShareTerminalCommand(): void {
   const s = session
   if (s == null || !s.terminalHost) {
-    void vscode.window.showWarningMessage('ターミナルを共有していません')
+    void vscode.window.showWarningMessage(t('collab.terminalNotShared'))
     return
   }
   stopTerminalSharing(s)
-  void vscode.window.showInformationMessage('ターミナル共有を停止しました')
+  void vscode.window.showInformationMessage(t('collab.terminalShareStopped'))
 }
 
 function stopTerminalSharing(s: Session): void {
@@ -1435,13 +1450,13 @@ export function openSharedTerminalCommand(): void {
   const s = session
   if (s == null) {
     void vscode.window.showWarningMessage(
-      '共同編集を開始していません。先に共同編集を開始してください'
+      t('collab.notStartedFirst')
     )
     return
   }
   if (s.terminalMeta.get('active') !== true) {
     void vscode.window.showWarningMessage(
-      '共有中のターミナルがありません。ホストが「ターミナルを共有」を開始すると見られます'
+      t('collab.noSharedTerminal')
     )
     return
   }
@@ -1458,7 +1473,10 @@ export function openSharedTerminalCommand(): void {
       const text = s.terminalText.toString()
       s.terminalViewShown = text.length
       writeEmitter.fire(
-        `\x1b[36m— 共有ターミナル（ホスト: ${host}、${allowInput ? '入力可' : '閲覧のみ'}）—\x1b[0m\r\n`
+        `\x1b[36m${t('collab.sharedTerminalBanner', {
+          host,
+          mode: allowInput ? t('collab.inputOk') : t('collab.viewOnlyShort')
+        })}\x1b[0m\r\n`
       )
       if (text !== '') writeEmitter.fire(text)
     },
@@ -1476,7 +1494,7 @@ export function openSharedTerminalCommand(): void {
   }
   s.terminalViewWrite = writeEmitter
   s.terminalView = vscode.window.createTerminal({
-    name: `共有ターミナル（${host}）`,
+    name: t('collab.sharedTerminalName', { host }),
     pty
   })
   s.terminalView.show()
@@ -1504,11 +1522,13 @@ function observeSharedTerminal(s: Session): void {
     ) {
       void vscode.window
         .showInformationMessage(
-          `${asText(s.terminalMeta.get('host'), MAX_CHAT_NAME_CHARS)} がターミナル共有を開始しました`,
-          '共有ターミナルを開く'
+          t('collab.hostStartedSharing', {
+            host: asText(s.terminalMeta.get('host'), MAX_CHAT_NAME_CHARS)
+          }),
+          t('collab.openSharedTerminal')
         )
         .then((action) => {
-          if (action === '共有ターミナルを開く') openSharedTerminalCommand()
+          if (action === t('collab.openSharedTerminal')) openSharedTerminalCommand()
         })
     }
   })
@@ -1560,7 +1580,7 @@ export function stopCollab(): void {
   s.provider.destroy()
   s.doc.destroy()
   void vscode.window.showInformationMessage(
-    `共同編集を停止しました（ルーム: ${s.room}）`
+    t('collab.stopped', { room: s.room })
   )
 }
 
@@ -1570,12 +1590,17 @@ export async function collabMenu(): Promise<void> {
     return
   }
   const action = await vscode.window.showQuickPick(
-    ['チャットを開く', '招待リンクをコピー', '共同編集を停止'],
-    { placeHolder: `共同編集中: ${session.room}（${session.peers + 1}人）` }
+    [t('collab.openChat'), t('collab.copyInvite'), t('collab.stop')],
+    {
+      placeHolder: t('collab.menuPlaceholder', {
+        room: session.room,
+        count: session.peers + 1
+      })
+    }
   )
-  if (action === 'チャットを開く') openChatPanel()
-  else if (action === '招待リンクをコピー') await copyInviteLink()
-  else if (action === '共同編集を停止') stopCollab()
+  if (action === t('collab.openChat')) openChatPanel()
+  else if (action === t('collab.copyInvite')) await copyInviteLink()
+  else if (action === t('collab.stop')) stopCollab()
 }
 
 /** 招待リンク（#collab=room&pwd=...）で開かれたら参加を提案する */
@@ -1588,12 +1613,12 @@ export function checkInviteHash(): void {
   const password = params.get('pwd') ?? undefined
   void vscode.window
     .showInformationMessage(
-      `共同編集ルーム「${room}」への招待リンクです。参加するとワークスペースのファイルが同期されます（同名ファイルは相手側の内容で上書きされます）。`,
-      '参加する',
-      '参加しない'
+      t('collab.invitePrompt', { room }),
+      t('collab.join'),
+      t('collab.dontJoin')
     )
     .then((action) => {
-      if (action === '参加する') {
+      if (action === t('collab.join')) {
         void startCollab({ room, password })
       }
     })
@@ -1639,15 +1664,15 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
     if (s == null) {
       items.push(
         {
-          label: '状態',
-          description: '未接続',
-          tooltip: '共同編集は開始していません',
+          label: t('collab.view.state'),
+          description: t('collab.view.disconnected'),
+          tooltip: t('collab.view.notStartedTooltip'),
           icon: 'circle-slash',
           command: 'browser-ide.collab.start'
         },
         {
-          label: '共有を開始 / 参加',
-          description: 'ルーム名・パスワード入力',
+          label: t('collab.view.start'),
+          description: t('collab.view.startDesc'),
           icon: 'broadcast',
           command: 'browser-ide.collab.start'
         }
@@ -1656,36 +1681,40 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
       const people = participants(s)
       items.push(
         {
-          label: '状態',
-          description: `接続中: ${s.room}（${people.length}人）`,
+          label: t('collab.view.state'),
+          description: t('collab.view.connected', {
+            room: s.room,
+            count: people.length
+          }),
           tooltip:
-            'ルーム名を知る者は誰でも読み書きできます。秘密情報を含むフォルダを共有しないでください',
+            t('collab.view.connectedTooltip'),
           icon: 'broadcast',
           command: 'browser-ide.collab.menu'
         },
         {
-          label: '招待リンクをコピー',
+          label: t('collab.copyInvite'),
           icon: 'link',
           command: 'browser-ide.collab.copyInvite'
         },
         {
-          label: 'チャットを開く',
-          description: s.unread > 0 ? `未読 ${s.unread}件` : undefined,
+          label: t('collab.openChat'),
+          description:
+            s.unread > 0 ? t('collab.view.unread', { count: s.unread }) : undefined,
           icon: 'comment-discussion',
           command: 'browser-ide.collab.chat'
         },
         {
-          label: '共同編集を停止',
+          label: t('collab.stop'),
           icon: 'debug-stop',
           command: 'browser-ide.collab.stop'
         },
         ...(s.terminalHost
           ? [
               {
-                label: 'ターミナル共有を停止',
+                label: t('collab.view.stopTerminal'),
                 description: s.terminalAllowInput
-                  ? '参加者入力可で共有中'
-                  : '閲覧のみで共有中',
+                  ? t('collab.view.sharingInput')
+                  : t('collab.view.sharingViewOnly'),
                 icon: 'terminal',
                 command: 'browser-ide.collab.stopShareTerminal'
               }
@@ -1693,46 +1722,51 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
           : s.terminalMeta.get('active') === true
             ? [
                 {
-                  label: '共有ターミナルを開く',
-                  description: `ホスト: ${asText(s.terminalMeta.get('host'), MAX_CHAT_NAME_CHARS)}`,
+                  label: t('collab.openSharedTerminal'),
+                  description: t('collab.view.hostDesc', {
+                    host: asText(
+                      s.terminalMeta.get('host'),
+                      MAX_CHAT_NAME_CHARS
+                    )
+                  }),
                   icon: 'terminal',
                   command: 'browser-ide.collab.openSharedTerminal'
                 }
               ]
             : [
                 {
-                  label: 'ターミナルを共有',
-                  description: '自分のシェル出力を全参加者へ',
+                  label: t('collab.view.shareTerminal'),
+                  description: t('collab.view.shareTerminalDesc'),
                   tooltip:
-                    'ターミナル出力が全参加者に見えます。入力を許可すると相手が自分のワークスペースでコマンドを実行できます',
+                    t('collab.view.shareTerminalTooltip'),
                   icon: 'terminal',
                   command: 'browser-ide.collab.shareTerminal'
                 }
               ]),
         {
-          label: `参加者（${people.length}人）`,
+          label: t('collab.view.participants', { count: people.length }),
           icon: 'organization',
           command: 'browser-ide.collab.refreshView'
         }
       )
       for (const person of people) {
         items.push({
-          label: person.name + (person.self ? '（自分）' : ''),
+          label: person.name + (person.self ? t('collab.selfSuffix') : ''),
           icon: 'account',
           command: 'browser-ide.collab.refreshView'
         })
       }
     }
     items.push({
-      label: '表示名',
+      label: t('collab.view.displayName'),
       description:
         s != null
           ? s.name
           : configuredName.trim() !== ''
             ? configuredName
-            : '未設定（guest-xxxx）',
+            : t('collab.view.nameUnset'),
       tooltip:
-        'クリックして表示名を変更（設定 browser-ide.collab.name。接続中の変更は次回開始時に反映）',
+        t('collab.view.nameTooltip'),
       icon: 'edit',
       command: 'browser-ide.collab.setName'
     })
@@ -1745,7 +1779,7 @@ export async function collabSetNameCommand(): Promise<void> {
   const config = vscode.workspace.getConfiguration('browser-ide.collab')
   const current = config.get<string>('name', '')
   const name = await vscode.window.showInputBox({
-    prompt: '共同編集での表示名（空欄ならguest-xxxx）',
+    prompt: t('collab.namePrompt'),
     value: current
   })
   if (name == null) return
@@ -1753,8 +1787,8 @@ export async function collabSetNameCommand(): Promise<void> {
   notifyView()
   void vscode.window.showInformationMessage(
     session != null
-      ? '表示名を保存しました（次回の共同編集開始時に反映されます）'
-      : '表示名を保存しました'
+      ? t('collab.nameSavedNext')
+      : t('collab.nameSaved')
   )
 }
 

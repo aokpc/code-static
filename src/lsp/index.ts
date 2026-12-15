@@ -1,6 +1,7 @@
 // LSP有効化: 対象ファイルを開いたときの遅延起動、プロバイダ登録、
 // ステータスバー表示、再起動コマンド、設定による無効化。
 // clangd / Pyright はそれぞれ独立した内蔵拡張から registerLspServer で登録する。
+import { t } from '../i18n'
 import * as vscode from 'vscode'
 import { onVfsChange } from '../core/vfs'
 import {
@@ -61,22 +62,30 @@ export function registerLspServer(
     session.checkUnavailable()
     if (!isEnabled(definition)) {
       statusBar.text = `$(circle-slash) ${definition.displayName}`
-      statusBar.tooltip = `${definition.displayName} は設定で無効化されています`
+      statusBar.tooltip = t('lsp.disabledTooltip', { name: definition.displayName })
     } else if (session.state === 'starting') {
-      statusBar.text = `$(loading~spin) ${detail ?? `${definition.displayName} 起動中…`}`
-      statusBar.tooltip = detail ?? `${definition.displayName} を起動しています`
+      statusBar.text = `$(loading~spin) ${detail ?? t('lsp.starting', { name: definition.displayName })}`
+      statusBar.tooltip =
+        detail ?? t('lsp.startingTooltip', { name: definition.displayName })
     } else if (session.state === 'running') {
       statusBar.text = `$(check) ${definition.displayName}`
-      statusBar.tooltip = `${definition.displayName} 実行中（クリックで再起動）`
+      statusBar.tooltip = t('lsp.runningTooltip', { name: definition.displayName })
     } else if (session.state === 'error') {
       statusBar.text = `$(error) ${definition.displayName}`
-      statusBar.tooltip = `${definition.displayName} 起動失敗: ${session.lastError ?? ''}（クリックで再試行）`
+      statusBar.tooltip = t('lsp.failedTooltip', {
+        name: definition.displayName,
+        error: session.lastError ?? ''
+      })
     } else if (session.state === 'unavailable') {
       statusBar.text = `$(circle-slash) ${definition.displayName}`
-      statusBar.tooltip = session.lastError ?? `${definition.displayName} はこの環境では使えません`
+      statusBar.tooltip =
+        session.lastError ??
+        t('lsp.unavailableTooltip', { name: definition.displayName })
     } else {
       statusBar.text = `$(circle-outline) ${definition.displayName}`
-      statusBar.tooltip = `${definition.displayName} 未起動（対象ファイルを開くと起動、クリックで今すぐ起動）`
+      statusBar.tooltip = t('lsp.notStartedTooltip', {
+        name: definition.displayName
+      })
     }
     statusBar.show()
   }
@@ -212,7 +221,10 @@ export function registerLspServer(
       async () => {
         if (!isEnabled(definition)) {
           await api.window.showInformationMessage(
-            `${definition.displayName} は設定 browser-ide.lsp.${definition.id}.enabled で無効化されています`
+            t('lsp.disabledBySetting', {
+              name: definition.displayName,
+              id: definition.id
+            })
           )
           return
         }
@@ -226,9 +238,10 @@ export function registerLspServer(
           await session.restart()
         } catch (error) {
           await api.window.showErrorMessage(
-            `${definition.displayName} の起動に失敗: ${
-              error instanceof Error ? error.message : String(error)
-            }`
+            t('lsp.startFailed', {
+              name: definition.displayName,
+              detail: error instanceof Error ? error.message : String(error)
+            })
           )
         }
       }

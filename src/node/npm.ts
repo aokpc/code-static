@@ -14,6 +14,7 @@
 // - binはnode_modules/.bin/<名前> のJSシムとして配置し、
 //   nodeローダ経由で実行する（./node_modules/.bin/<名前>、
 //   または名前だけでもシェルから実行可能。tools.ts参照）
+import { t } from '../i18n'
 import { FileChangeType } from '@codingame/monaco-vscode-files-service-override'
 import semver from 'semver'
 import { parseTar } from '../deb/deb'
@@ -113,7 +114,7 @@ function assertSupportedSpec(name: string, range: string): void {
     range.includes('://')
   ) {
     throw new Error(
-      `${name}@${range}: この指定形式は未対応です（レジストリのバージョン・範囲・dist-tagのみ）`
+      t('npm.unsupportedSpec', { name, range })
     )
   }
 }
@@ -151,18 +152,21 @@ class Registry {
       })
     } catch (e) {
       throw new Error(
-        `${name} のメタデータ取得に失敗: ${e instanceof Error ? e.message : String(e)}`
+        t('npm.metadataFailed', {
+          name,
+          detail: e instanceof Error ? e.message : String(e)
+        })
       )
     }
     if (response.status === 404) {
-      throw new Error(`${name} はレジストリに見つかりません（404）`)
+      throw new Error(t('npm.notInRegistry', { name }))
     }
     if (!response.ok) {
-      throw new Error(`${name} のメタデータ取得に失敗: HTTP ${response.status}`)
+      throw new Error(t('npm.metadataHttp', { name, status: response.status }))
     }
     const data = (await response.json()) as PackageMeta
     if (!isRecord(data) || !isRecord(data.versions)) {
-      throw new Error(`${name} のメタデータ形式が不正です`)
+      throw new Error(t('npm.metadataInvalid', { name }))
     }
     data['dist-tags'] ??= {}
     return data
@@ -242,7 +246,7 @@ async function resolveTree(
     }
     if (satisfied) continue
     if (placedByPath.size >= MAX_PACKAGES) {
-      throw new Error(`パッケージ数が上限（${MAX_PACKAGES}）を超えています`)
+      throw new Error(t('npm.tooManyPackages', { max: MAX_PACKAGES }))
     }
 
     let meta: PackageMeta
@@ -251,7 +255,10 @@ async function resolveTree(
     } catch (e) {
       if (req.optional) {
         warnings.push(
-          `任意依存 ${req.name} を取得できないため省略: ${e instanceof Error ? e.message : String(e)}`
+          t('npm.optionalSkippedFetch', {
+              name: req.name,
+              detail: e instanceof Error ? e.message : String(e)
+            })
         )
         continue
       }
@@ -259,9 +266,13 @@ async function resolveTree(
     }
     const version = pickVersion(meta, req.range, lockPreferred.get(req.name))
     if (version == null) {
-      const message = `${req.name}@${req.range} に一致するバージョンがありません（要求元: ${req.requester}）`
+      const message = t('npm.noMatchingVersion', {
+          name: req.name,
+          range: req.range,
+          requester: req.requester
+        })
       if (req.optional) {
-        warnings.push(`任意依存を省略: ${message}`)
+        warnings.push(t('npm.optionalSkipped', { message }))
         continue
       }
       throw new Error(message)
@@ -277,7 +288,11 @@ async function resolveTree(
     else if (nestedSlot != null && !placedByPath.has(nestedSlot)) slot = nestedSlot
     if (slot == null) {
       throw new Error(
-        `${req.name}@${req.range} の配置先が競合しています（要求元: ${req.requester}）`
+        t('npm.placementConflict', {
+            name: req.name,
+            range: req.range,
+            requester: req.requester
+          })
       )
     }
     const placed: Placed = {
@@ -291,17 +306,23 @@ async function resolveTree(
     placedByPath.set(slot, placed)
 
     if (versionMeta.deprecated != null && versionMeta.deprecated !== '') {
-      warnings.push(`${req.name}@${version} は非推奨です: ${versionMeta.deprecated}`)
+      warnings.push(
+        t('npm.deprecated', {
+          name: req.name,
+          version,
+          message: versionMeta.deprecated
+        })
+      )
     }
     if (versionMeta.hasInstallScript === true) {
       warnings.push(
-        `${req.name}@${version} のinstallスクリプトは実行しません（ネイティブビルド不可のため、動作しない場合があります）`
+        t('npm.installScriptSkipped', { name: req.name, version })
       )
     }
     const osList = versionMeta.os
     if (osList != null && osList.length > 0 && !osList.includes('linux') && !osList.some((o) => o.startsWith('!'))) {
       warnings.push(
-        `${req.name}@${version} は対応OS ${osList.join(', ')} 向けです（この環境では動作しない可能性があります）`
+        t('npm.osMismatch', { name: req.name, version, osList: osList.join(', ') })
       )
     }
 
@@ -344,11 +365,22 @@ async function resolveTree(
       .find((p) => p != null)
     if (visible == null) {
       warnings.push(
-        `${check.placed.name}@${check.placed.version} のpeer依存 ${check.name}@${check.range} が未インストールです`
+        t('npm.peerMissing', {
+          name: check.placed.name,
+          version: check.placed.version,
+          peer: check.name,
+          range: check.range
+        })
       )
     } else if (!semver.satisfies(visible.version, check.range, { includePrerelease: true })) {
       warnings.push(
-        `${check.placed.name}@${check.placed.version} のpeer依存 ${check.name}@${check.range} に対し ${visible.version} が配置されています`
+        t('npm.peerMismatch', {
+          name: check.placed.name,
+          version: check.placed.version,
+          peer: check.name,
+          range: check.range,
+          visible: visible.version
+        })
       )
     }
   }
@@ -397,12 +429,14 @@ export async function verifyIntegrity(
       )
       if (base64(digest) !== expected) {
         throw new Error(
-          `${label} のintegrity（${algo}）が一致しません（取得物が差し替えられた可能性があります）`
+          t('npm.integrityMismatch', { label, algo })
         )
       }
       return
     }
-    throw new Error(`${label} のintegrity形式に対応していません: ${dist.integrity}`)
+    throw new Error(
+      t('npm.integrityUnsupported', { label, integrity: dist.integrity })
+    )
   }
   if (dist.shasum != null && dist.shasum !== '') {
     const digest = new Uint8Array(
@@ -410,12 +444,12 @@ export async function verifyIntegrity(
     )
     if (hex(digest) !== dist.shasum.toLowerCase()) {
       throw new Error(
-        `${label} のshasum（sha1）が一致しません（取得物が差し替えられた可能性があります）`
+        t('npm.shasumMismatch', { label })
       )
     }
     return
   }
-  throw new Error(`${label} にintegrity情報がありません`)
+  throw new Error(t('npm.noIntegrity', { label }))
 }
 
 interface ExtractedPackage {
@@ -449,7 +483,7 @@ async function downloadAndExtract(placed: Placed): Promise<ExtractedPackage> {
     tarball,
     'gzip',
     MAX_EXTRACTED_BYTES,
-    `${label} 展開`
+    t('npm.extractLabel', { label })
   )
   const entries = parseTar(tar)
   const files: ExtractedPackage['files'] = []
@@ -463,7 +497,7 @@ async function downloadAndExtract(placed: Placed): Promise<ExtractedPackage> {
       rel.startsWith('/') ||
       rel.split('/').some((part) => part === '..' || part === '')
     ) {
-      throw new Error(`${label}: 不正なtarエントリパスです: ${entry.path}`)
+      throw new Error(t('npm.badTarPath', { label, path: entry.path }))
     }
     if (entry.type === '1' || entry.type === '2') {
       skippedLinks++
@@ -532,7 +566,10 @@ async function writeTree(
       totalBytes += file.data.length
       if (totalFiles > MAX_FILES || totalBytes > MAX_EXTRACTED_BYTES) {
         throw new Error(
-          `展開後の合計が上限（${MAX_FILES}ファイル / ${MAX_EXTRACTED_BYTES / 1024 / 1024}MB）を超えています`
+          t('npm.extractedTooLarge', {
+            maxFiles: MAX_FILES,
+            maxMb: MAX_EXTRACTED_BYTES / 1024 / 1024
+          })
         )
       }
       const dest = `${root}/${pkg.path}/${file.rel}`
@@ -541,12 +578,20 @@ async function writeTree(
     }
     if (ext.nativeFiles.length > 0) {
       ctx.writeErr(
-        `警告: ${pkg.name}@${pkg.version} はネイティブアドオン（${ext.nativeFiles.join(', ')}）を含みます。この環境では実行できません\n`
+        t('npm.nativeAddon', {
+          name: pkg.name,
+          version: pkg.version,
+          files: ext.nativeFiles.join(', ')
+        })
       )
     }
     if (ext.skippedLinks > 0) {
       ctx.writeErr(
-        `警告: ${pkg.name}@${pkg.version} のリンクエントリ${ext.skippedLinks}件を省略しました\n`
+        t('npm.linksSkipped', {
+          name: pkg.name,
+          version: pkg.version,
+          count: ext.skippedLinks
+        })
       )
     }
   }
@@ -676,7 +721,7 @@ async function install(
     }
   }
   if (Object.keys(dependencies).length + Object.keys(devDependencies).length === 0) {
-    ctx.writeErr('npm: package.jsonに依存がありません\n')
+    ctx.writeErr(t('npm.noDeps'))
     return 1
   }
 
@@ -708,7 +753,7 @@ async function install(
     rootRequirements,
     lockPreferredVersions(lock)
   )
-  for (const warning of warnings) ctx.writeErr(`警告: ${warning}\n`)
+  for (const warning of warnings) ctx.writeErr(t('npm.warning', { warning }))
 
   // 取得・照合・展開をすべて終えてから書き込む（失敗時に既存を壊さない）。
   // lockfileと同バージョンで配置済みのものは取得自体を省略する
@@ -778,7 +823,7 @@ async function install(
 
   if (options.quiet !== true) {
     ctx.write(
-      `added ${placed.length} package${placed.length === 1 ? '' : 's'}\n`
+      t('npm.added', { count: placed.length })
     )
   }
   return 0
@@ -788,7 +833,7 @@ async function uninstall(ctx: ExternalContext, names: string[]): Promise<number>
   const root = ctx.cwd
   const pkgJson = await readJson(`${root}/package.json`)
   if (pkgJson == null) {
-    ctx.writeErr('npm: package.jsonがありません\n')
+    ctx.writeErr(t('npm.noPackageJson'))
     return 1
   }
   const dependencies = stringRecord(pkgJson.dependencies)
@@ -805,7 +850,7 @@ async function uninstall(ctx: ExternalContext, names: string[]): Promise<number>
     }
   }
   if (removed === 0) {
-    ctx.writeErr(`npm: ${names.join(', ')} はpackage.jsonにありません\n`)
+    ctx.writeErr(t('npm.notInPackageJson', { names: names.join(', ') }))
     return 1
   }
   // 残りの依存で再解決して配置し直す（不要になった推移的依存も消える）
@@ -823,7 +868,7 @@ async function uninstall(ctx: ExternalContext, names: string[]): Promise<number>
         `${JSON.stringify(buildLockfile(pkgJson, []), null, 2)}\n`
       )
     )
-    ctx.write(`removed ${removed} package${removed === 1 ? '' : 's'}\n`)
+    ctx.write(t('npm.removed', { count: removed }))
     return 0
   }
   const code = await install(ctx, [], {
@@ -833,7 +878,7 @@ async function uninstall(ctx: ExternalContext, names: string[]): Promise<number>
     quiet: true
   })
   if (code === 0) {
-    ctx.write(`removed ${removed} package${removed === 1 ? '' : 's'}\n`)
+    ctx.write(t('npm.removed', { count: removed }))
   }
   return code
 }
@@ -872,16 +917,7 @@ async function list(ctx: ExternalContext): Promise<number> {
   return 0
 }
 
-const HELP = [
-  '使い方: npm <command> [args]',
-  '  npm install <pkg>[@version]  パッケージ導入（依存解決・integrity照合付き）',
-  '  npm install                  package.jsonから再現',
-  '  npm uninstall <pkg>          削除',
-  '  npm list                     インストール済み一覧',
-  '  オプション: -D/--save-dev, -E/--save-exact, --no-save',
-  '独自npm実装。installスクリプトは実行せず、純JSパッケージのみ動作します。',
-  ''
-].join('\n')
+const npmHelp = (): string => t('npm.help')
 
 export async function npmCommand(ctx: ExternalContext): Promise<number> {
   const [command, ...rest] = ctx.args
@@ -891,12 +927,12 @@ export async function npmCommand(ctx: ExternalContext): Promise<number> {
       case '-h':
       case '--help':
       case 'help':
-        ctx.write(HELP)
+        ctx.write(npmHelp())
         return 0
       case '-v':
       case '--version':
       case 'version':
-        ctx.write('10.0.0 (browser-ide独自実装)\n')
+        ctx.write(t('npm.version'))
         return 0
       case 'install':
       case 'i':
@@ -914,7 +950,7 @@ export async function npmCommand(ctx: ExternalContext): Promise<number> {
           else if (arg === '-S' || arg === '--save' || arg === '--ignore-scripts') {
             // 既定動作と同じ
           } else if (arg.startsWith('-')) {
-            ctx.writeErr(`npm: 不明なオプション: ${arg}\n`)
+            ctx.writeErr(t('npm.unknownOption', { arg }))
             return 1
           } else specs.push(arg)
         }
@@ -926,7 +962,7 @@ export async function npmCommand(ctx: ExternalContext): Promise<number> {
       case 'un': {
         const names = rest.filter((arg) => !arg.startsWith('-'))
         if (names.length === 0) {
-          ctx.writeErr('npm: 削除するパッケージ名を指定してください\n')
+          ctx.writeErr(t('npm.needRemoveName'))
           return 1
         }
         return await uninstall(ctx, names)
@@ -935,8 +971,8 @@ export async function npmCommand(ctx: ExternalContext): Promise<number> {
       case 'ls':
         return await list(ctx)
       default:
-        ctx.writeErr(`npm: 未対応のコマンドです: ${command}\n`)
-        ctx.writeErr(HELP)
+        ctx.writeErr(t('npm.unsupportedCommand', { command }))
+        ctx.writeErr(npmHelp())
         return 1
     }
   } catch (e) {

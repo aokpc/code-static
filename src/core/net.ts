@@ -4,6 +4,8 @@
 // AbortControllerで打ち切る。応答が完全に止まった取得でUIやWorkerが
 // 永久に待ち続けるのを防ぐ。
 
+import { t } from '../i18n'
+
 export const DEFAULT_STALL_TIMEOUT_MS = 30_000
 
 /**
@@ -27,7 +29,10 @@ export async function fetchWithTimeout(
     timer = setTimeout(() => {
       controller.abort(
         new Error(
-          `取得がタイムアウトしました（${Math.round(stallTimeoutMs / 1000)}秒間応答なし）: ${String(input)}`
+          t('net.stallTimeout', {
+            seconds: Math.round(stallTimeoutMs / 1000),
+            input: String(input)
+          })
         )
       )
     }, stallTimeoutMs)

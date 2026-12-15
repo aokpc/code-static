@@ -13,6 +13,7 @@
 // AVR向けフラグ（-mmcu=atmega328p等、コンパイル時と同一の定義・includeパス）
 // で解析する。資産取得はArduinoファイルがあるときだけ遅延ロードする。
 // 通常のC/C++は従来どおりwasm32-wasip1前提のフラグ。
+import { t } from '../i18n'
 import {
   arduinoClangFlags,
   fetchArduinoHeaderTexts,
@@ -46,13 +47,11 @@ export function clangdUnavailableReason(): string | null {
   // 無いと例外になるため、そこがpthread起動の実条件になる
   if (probe.sharedMemory && probe.sabCloneable) return null
   return (
-    'clangdはこのブラウザ環境では使えません（スレッド間共有に' +
-    'cross-origin isolationが必要です: ' +
-    `crossOriginIsolated=${probe.crossOriginIsolated}、` +
-    `共有wasmメモリ生成=${probe.sharedMemory}、postMessage共有=${probe.sabCloneable}、` +
-    `SharedArrayBufferグローバル=${probe.sabGlobal}` +
-    (probe.error ? `、${probe.error}` : '') +
-    '。診断・補完なしで編集・コンパイル・実行のみ利用できます）'
+    t('clangd.unavailable', {
+      sharedMemory: String(probe.sharedMemory),
+      sabCloneable: String(probe.sabCloneable),
+      sabGlobal: String(probe.sabGlobal)
+    })
   )
 }
 
@@ -131,7 +130,7 @@ async function startClangd(
 ): Promise<StartedServer> {
   const unavailable = clangdUnavailableReason()
   if (unavailable != null) throw new Error(unavailable)
-  onProgress('clangd: ワークスペースを収集中…')
+  onProgress(t('clangd.collecting'))
   const { files, roots } = await collectWorkspaceFiles(CLANGD_EXTENSIONS, [
     '.clangd',
     'compile_commands.json'
@@ -186,7 +185,7 @@ async function startClangd(
     }
     const includes = collectIncludes()
     arduinoAssetsLoading ??= (async () => {
-      onProgress('clangd: Arduinoヘッダを取得中…')
+      onProgress(t('clangd.fetchingArduinoHeaders'))
       const headers = await fetchArduinoHeaderTexts(includes)
       for (const [path, content] of Object.entries(headers)) {
         write(path, content)
@@ -250,7 +249,7 @@ async function startClangd(
 
   const ready = new Promise<void>((resolve, reject) => {
     const timer = setTimeout(
-      () => reject(new Error('clangdの起動がタイムアウトしました')),
+      () => reject(new Error(t('clangd.startTimeout'))),
       300000
     )
     worker.onmessage = (event: MessageEvent) => {
@@ -282,14 +281,14 @@ async function startClangd(
     }
     worker.onerror = (event) => {
       clearTimeout(timer)
-      const message = event.message || 'clangd Workerエラー'
+      const message = event.message || t('clangd.workerError')
       lastClangdError = message
       if (readyDone) errorHandler?.(message)
       else reject(new Error(message))
     }
   })
 
-  onProgress('clangd: ダウンロード中…（初回のみ約21MB）')
+  onProgress(t('clangd.downloading'))
   worker.postMessage({
     type: 'init',
     baseURL: CLANGD_BASE_URL,

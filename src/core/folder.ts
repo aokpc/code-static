@@ -1,6 +1,7 @@
 // Chromeのフォルダを開く（File System Access API）。
 // 選んだフォルダは /mnt/<名前> にZenFSマウントして直接編集する（edit-in-place）。
 // ハンドルはIndexedDBに保存し、再訪時に権限再付与して復元できる。
+import { t } from '../i18n'
 import * as vscode from 'vscode'
 import { uploadFolderFiles } from './upload'
 import {
@@ -108,7 +109,7 @@ export async function openFolderCommand(): Promise<void> {
   const picker = getPicker()
   if (picker == null) {
     await vscode.window.showErrorMessage(
-      'このブラウザは File System Access API に対応していないため、フォルダを開けません（Chrome / Edge で利用可能）。'
+      t('folder.unsupported')
     )
     return
   }
@@ -118,7 +119,7 @@ export async function openFolderCommand(): Promise<void> {
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') return
     await vscode.window.showErrorMessage(
-      `フォルダ選択に失敗しました: ${e instanceof Error ? e.message : String(e)}`
+      t('folder.pickFailed', { detail: e instanceof Error ? e.message : String(e) })
     )
     return
   }
@@ -129,11 +130,11 @@ export async function openFolderCommand(): Promise<void> {
       (e) => console.warn('フォルダハンドルの保存に失敗:', e)
     )
     await vscode.window.showInformationMessage(
-      `フォルダ「${handle.name}」を ${mountPoint} にマウントしました。編集は実フォルダへ直接反映されます。`
+      t('folder.mounted', { name: handle.name, mountPoint })
     )
   } catch (e) {
     await vscode.window.showErrorMessage(
-      `フォルダを開けませんでした: ${e instanceof Error ? e.message : String(e)}`
+      t('folder.openFailed', { detail: e instanceof Error ? e.message : String(e) })
     )
   }
 }
@@ -141,29 +142,29 @@ export async function openFolderCommand(): Promise<void> {
 export async function reopenFolderCommand(): Promise<void> {
   const saved = await idbGet<SavedFolder>(LAST_FOLDER_KEY).catch(() => null)
   if (saved == null) {
-    await vscode.window.showInformationMessage('前回開いたフォルダがありません。')
+    await vscode.window.showInformationMessage(t('folder.noPrevious'))
     return
   }
   if (mountedFolders().some((m) => m === `/mnt/${saved.name}`)) {
     await vscode.window.showInformationMessage(
-      `フォルダ「${saved.name}」は既にマウントされています。`
+      t('folder.alreadyMounted', { name: saved.name })
     )
     return
   }
   try {
     if (!(await ensurePermission(saved.handle))) {
       await vscode.window.showWarningMessage(
-        `フォルダ「${saved.name}」へのアクセス権限が許可されませんでした。`
+        t('folder.permissionDenied', { name: saved.name })
       )
       return
     }
     const mountPoint = await mountAndAddFolder(saved.handle, saved.name)
     await vscode.window.showInformationMessage(
-      `フォルダ「${saved.name}」を ${mountPoint} に再度マウントしました。`
+      t('folder.remounted', { name: saved.name, mountPoint })
     )
   } catch (e) {
     await vscode.window.showErrorMessage(
-      `フォルダを再度開けませんでした: ${e instanceof Error ? e.message : String(e)}`
+      t('folder.reopenFailed', { detail: e instanceof Error ? e.message : String(e) })
     )
   }
 }
@@ -183,7 +184,7 @@ export async function unmountFolderCommand(
   const mounts = mountedFolders()
   if (mounts.length === 0) {
     await vscode.window.showInformationMessage(
-      'マウント中のフォルダがありません。'
+      t('folder.noneMounted')
     )
     return
   }
@@ -195,7 +196,7 @@ export async function unmountFolderCommand(
   }
   if (!mountPoint) {
     mountPoint = await vscode.window.showQuickPick(mounts, {
-      placeHolder: 'マウント解除するフォルダを選択'
+      placeHolder: t('folder.pickUnmount')
     })
     if (!mountPoint) return
   }
@@ -204,7 +205,7 @@ export async function unmountFolderCommand(
     await unmountDirectoryHandle(mountPoint)
   } catch (e) {
     await vscode.window.showErrorMessage(
-      `マウント解除に失敗しました: ${e instanceof Error ? e.message : String(e)}`
+      t('folder.unmountFailed', { detail: e instanceof Error ? e.message : String(e) })
     )
     return
   }
@@ -214,7 +215,7 @@ export async function unmountFolderCommand(
     vscode.workspace.updateWorkspaceFolders(index, 1)
   }
   await vscode.window.showInformationMessage(
-    `フォルダ「${name}」のマウントを解除しました（実フォルダの内容はそのままです）。`
+    t('folder.unmounted', { name })
   )
 }
 
@@ -223,10 +224,10 @@ export async function promptReopenLastFolder(): Promise<void> {
   const saved = await idbGet<SavedFolder>(LAST_FOLDER_KEY).catch(() => null)
   if (saved == null) return
   const action = await vscode.window.showInformationMessage(
-    `前回開いたフォルダ「${saved.name}」があります。`,
-    '再度開く'
+    t('folder.previousExists', { name: saved.name }),
+    t('folder.reopen')
   )
-  if (action === '再度開く') {
+  if (action === t('folder.reopen')) {
     await reopenFolderCommand()
   }
 }

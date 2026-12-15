@@ -21,6 +21,7 @@
 // 変更だけをデバウンスして反映する。別オリジン版はスナップショット
 // （path -> size/mtime）との差分だけを再同期し、新規作成・削除も反映する。
 // 同一オリジン版は読み取りが都度ZenFS直結なので、ライブリロード通知のみ。
+import { t } from '../i18n'
 import { EXCLUDE_DIRS_KEEP_PYCACHE, SYNC_MAX_FILES } from '../core/limits'
 import { walkZenfs } from '../core/walk'
 import { parseJsonRecord } from '../core/validate'
@@ -142,7 +143,7 @@ function hostUrlSetting(api: typeof vscode): string {
     parsed = new URL(value)
   } catch {
     throw new Error(
-      `設定 browser-ide.preview.hostUrl がURLとして不正です: ${value}`
+      t('preview.hostUrlInvalid', { value })
     )
   }
   const isLocalhost = ['localhost', '127.0.0.1', '[::1]'].includes(
@@ -153,11 +154,11 @@ function hostUrlSetting(api: typeof vscode): string {
     !(parsed.protocol === 'http:' && isLocalhost)
   ) {
     throw new Error(
-      `設定 browser-ide.preview.hostUrl はhttps（localhostのみhttp可）で指定してください: ${value}`
+      t('preview.hostUrlHttps', { value })
     )
   }
   if (parsed.username || parsed.password) {
-    throw new Error('設定 browser-ide.preview.hostUrl に認証情報を含めないでください')
+    throw new Error(t('preview.hostUrlCredentials'))
   }
   const normalized = parsed.href
   return normalized.endsWith('/') ? normalized : `${normalized}/`
@@ -254,14 +255,14 @@ async function walkStats(root: string): Promise<Map<string, FileStat>> {
   for await (const entry of walkZenfs(root, EXCLUDE_DIRS_KEEP_PYCACHE)) {
     if (entry.directory) continue
     if (stats.size >= SYNC_MAX_FILES) {
-      throw new Error(`ファイル数が上限（${SYNC_MAX_FILES}）を超えています`)
+      throw new Error(t('preview.tooManyFiles', { max: SYNC_MAX_FILES }))
     }
     const stat = await pfs.stat(entry.path).catch(() => null)
     // ディレクトリへのシンボリックリンクは配信対象に含めない（循環防止）
     if (!stat || stat.isDirectory()) continue
     total += stat.size
     if (total > MAX_TOTAL_BYTES) {
-      throw new Error('合計サイズが上限（64MB）を超えています')
+      throw new Error(t('preview.tooLarge'))
     }
     stats.set(entry.rel, { size: stat.size, mtimeMs: stat.mtimeMs })
   }
@@ -290,7 +291,7 @@ async function swController(): Promise<ServiceWorker | null> {
 
 async function registerSameOrigin(session: PreviewSession): Promise<void> {
   const controller = await swController()
-  if (!controller) throw new Error('Service Workerが有効になっていません')
+  if (!controller) throw new Error(t('preview.swInactive'))
   controller.postMessage({ type: 'preview-register', id: session.id, root: session.root })
   session.sameOriginRegistered = true
 }
@@ -411,7 +412,7 @@ async function connectHost(hostUrl: string): Promise<HostChannel> {
     return { target: iframe.contentWindow as Window, origin, ready: Promise.resolve(), iframe }
   }
   iframe.remove()
-  throw new Error(`プレビューホストに接続できません: ${hostUrl}`)
+  throw new Error(t('preview.hostUnreachable', { hostUrl }))
 }
 
 function hostChannel(hostUrl: string): HostChannel {
@@ -471,7 +472,7 @@ async function hostSend(
     }
     const timer = setTimeout(() => {
       window.removeEventListener('message', onMessage)
-      reject(new Error('プレビューホストの応答がありません'))
+      reject(new Error(t('preview.hostNoResponse')))
     }, 30000)
     window.addEventListener('message', onMessage)
     channel.target.postMessage({ ...message, seq }, channel.origin, transfer)
@@ -718,7 +719,7 @@ async function prepareExternal(
     return {
       url: sameOriginUrl(session.id),
       warning:
-        'フォルダが大きいため、別オリジンホストへの新規タブ転送はできません。同一オリジン版を新規タブで開きました（パネル表示は別オリジンのままです）'
+        t('preview.externalTooLarge')
     }
   }
   const payload = {
@@ -769,12 +770,12 @@ export function registerPreviewServer(api: typeof vscode = vscode): vscode.Dispo
     api.commands.registerCommand('browser-ide.preview.stop', async () => {
       const list = serverApi.list()
       if (list.length === 0) {
-        void api.window.showInformationMessage('配信中のプレビューはありません')
+        void api.window.showInformationMessage(t('preview.noneServing'))
         return
       }
       const picked = await api.window.showQuickPick(
         list.map((s) => ({ label: s.root, description: s.url })),
-        { placeHolder: '停止するプレビューを選択' }
+        { placeHolder: t('preview.pickStop') }
       )
       if (picked) await serverApi.stop(picked.label)
     })

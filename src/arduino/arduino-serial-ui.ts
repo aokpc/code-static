@@ -8,6 +8,8 @@
 //   凡例の系列名になる。ラベル無しは系列1, 2, …と自動命名
 // - 数値でないトークンは無視する。数値が1つも無い行はサンプルにしない
 
+import { currentLocale, t } from '../i18n'
+
 export interface PlotPoint {
   label: string
   value: number
@@ -23,7 +25,7 @@ export function parsePlotLine(line: string): PlotPoint[] {
     const value = Number(rawValue)
     if (!Number.isFinite(value)) continue
     points.push({
-      label: labeled ? labeled[1] : `系列${autoIndex}`,
+      label: labeled ? labeled[1] : t('arduino.series', { index: autoIndex }),
       value
     })
     autoIndex++
@@ -50,7 +52,7 @@ const SHARED_STYLE = `
 `
 
 export function serialMonitorHtml(supported: boolean): string {
-  return `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+  return `<!DOCTYPE html><html lang="${currentLocale()}"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>${SHARED_STYLE}
   #output { flex: 1; overflow: auto; white-space: pre-wrap; word-break: break-all;
@@ -59,7 +61,7 @@ export function serialMonitorHtml(supported: boolean): string {
   #sendText { flex: 1; min-width: 120px; }
 </style></head><body>
 <div class="row">
-  <button id="connect">${supported ? '接続' : '接続（WebSerial非対応）'}</button>
+  <button id="connect">${supported ? t('arduino.connect') : t('arduino.connectUnsupported')}</button>
   <select id="baud">
     <option>300</option><option>1200</option><option>2400</option>
     <option>4800</option><option>9600</option><option>19200</option>
@@ -67,23 +69,23 @@ export function serialMonitorHtml(supported: boolean): string {
     <option>115200</option><option>230400</option><option>250000</option>
     <option>500000</option><option>1000000</option><option>2000000</option>
   </select>
-  <span id="status">未接続</span>
+  <span id="status">${t('arduino.notConnected')}</span>
   <span class="spacer"></span>
-  <label><input type="checkbox" id="autoscroll" checked>自動スクロール</label>
-  <label><input type="checkbox" id="timestamp">タイムスタンプ</label>
-  <button id="clear">クリア</button>
-  <button id="openPlotter">シリアルプロッタ</button>
+  <label><input type="checkbox" id="autoscroll" checked>${t('arduino.autoscroll')}</label>
+  <label><input type="checkbox" id="timestamp">${t('arduino.timestamp')}</label>
+  <button id="clear">${t('arduino.clear')}</button>
+  <button id="openPlotter">${t('arduino.serialPlotter')}</button>
 </div>
 <pre id="output"></pre>
 <div class="row">
-  <input type="text" id="sendText" placeholder="送信文字列（Enterで送信）">
+  <input type="text" id="sendText" placeholder="${t('arduino.sendPlaceholder')}">
   <select id="lineEnding">
-    <option value="">行末なし</option>
+    <option value="">${t('arduino.noLineEnding')}</option>
     <option value="\\n" selected>LF</option>
     <option value="\\r">CR</option>
     <option value="\\r\\n">CR+LF</option>
   </select>
-  <button id="send">送信</button>
+  <button id="send">${t('collab.send')}</button>
 </div>
 <script>
 const vscode = acquireVsCodeApi()
@@ -165,7 +167,7 @@ window.addEventListener('message', (event) => {
   else if (msg.type === 'status') {
     connected = msg.connected
     status.textContent = msg.text
-    connectBtn.textContent = connected ? '切断' : '接続'
+    connectBtn.textContent = connected ? ${JSON.stringify(t('arduino.disconnect'))} : ${JSON.stringify(t('arduino.connect'))}
     baudSelect.disabled = connected
     if (msg.baud) baudSelect.value = String(msg.baud)
   }
@@ -175,7 +177,7 @@ vscode.postMessage({ type: 'ready' })
 }
 
 export function serialPlotterHtml(supported: boolean): string {
-  return `<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">
+  return `<!DOCTYPE html><html lang="${currentLocale()}"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>${SHARED_STYLE}
   #wrap { flex: 1; position: relative; min-height: 120px; }
@@ -184,17 +186,17 @@ export function serialPlotterHtml(supported: boolean): string {
   .swatch { display: inline-block; width: 10px; height: 10px; margin-right: 4px; }
 </style></head><body>
 <div class="row">
-  <button id="connect">${supported ? '接続' : '接続（WebSerial非対応）'}</button>
+  <button id="connect">${supported ? t('arduino.connect') : t('arduino.connectUnsupported')}</button>
   <select id="baud">
     <option>9600</option><option>19200</option><option>38400</option>
     <option>57600</option><option>115200</option><option>230400</option>
     <option>250000</option><option>500000</option><option>1000000</option>
   </select>
-  <span id="status">未接続</span>
+  <span id="status">${t('arduino.notConnected')}</span>
   <span class="spacer"></span>
-  <label><input type="checkbox" id="pause">一時停止</label>
-  <button id="clear">クリア</button>
-  <button id="openMonitor">シリアルモニタ</button>
+  <label><input type="checkbox" id="pause">${t('arduino.pause')}</label>
+  <button id="clear">${t('arduino.clear')}</button>
+  <button id="openMonitor">${t('arduino.serialMonitor')}</button>
 </div>
 <div id="legend"></div>
 <div id="wrap"><canvas id="plot"></canvas></div>
@@ -281,7 +283,7 @@ function draw() {
   ctx.fillStyle = 'rgba(160,160,160,0.9)'
   ctx.font = '11px sans-serif'
   if (!Number.isFinite(min)) {
-    ctx.fillText('数値データを待っています（例: Serial.println(value) / "label:value"）', padL, padT + 16)
+    ctx.fillText(${JSON.stringify(t('arduino.plotWaiting'))}, padL, padT + 16)
     return
   }
   if (min === max) { min -= 1; max += 1 }
@@ -326,7 +328,7 @@ window.addEventListener('message', (event) => {
   else if (msg.type === 'status') {
     connected = msg.connected
     status.textContent = msg.text
-    connectBtn.textContent = connected ? '切断' : '接続'
+    connectBtn.textContent = connected ? ${JSON.stringify(t('arduino.disconnect'))} : ${JSON.stringify(t('arduino.connect'))}
     baudSelect.disabled = connected
     if (msg.baud) baudSelect.value = String(msg.baud)
   }

@@ -1,5 +1,6 @@
 // 外部コマンド（clang / clang++ / ./a.out / python）のメインスレッド側実装。
 // 各ツールは専用Workerで動き、stdinはSABチャネルでターミナルとつながる。
+import { currentLocale, t } from '../i18n'
 import { aptCommand, dpkgCommand, findRootfsCommand } from '../deb/deb'
 import { npmCommand } from '../node/npm'
 import type { ExternalContext } from './shell'
@@ -170,7 +171,7 @@ class ToolWorker {
         this.worker = null
         const active = this.active
         this.active = null
-        active?.pending.reject(new Error(event.message || 'Workerエラー'))
+        active?.pending.reject(new Error(event.message || t('tools.workerError')))
         this.pump()
       }
     }
@@ -233,9 +234,15 @@ class ToolWorker {
       transfer.add(next.request.wasm.buffer)
     }
     try {
-      worker.postMessage({ type: 'run', id, ...next.request } satisfies ToolRequest, [
-        ...transfer
-      ])
+      worker.postMessage(
+        {
+          type: 'run',
+          id,
+          locale: currentLocale(),
+          ...next.request
+        } satisfies ToolRequest,
+        [...transfer]
+      )
     } catch (e) {
       this.active = null
       next.reject(e instanceof Error ? e : new Error(String(e)))
@@ -512,13 +519,16 @@ async function collectFiles(
         if (stat == null || !stat.isFile()) return
         if (++count > spec.maxFiles) {
           throw new Error(
-            `ファイル数が上限（${spec.maxFiles}）を超えています${spec.limitHint ?? ''}`
+            t('tools.tooManyFiles', { max: spec.maxFiles, hint: spec.limitHint ?? '' })
           )
         }
         total += stat.size
         if (total > spec.maxBytes) {
           throw new Error(
-            `合計サイズが上限（${Math.round(spec.maxBytes / 1024 / 1024)}MB）を超えています${spec.limitHint ?? ''}`
+            t('tools.tooLarge', {
+              maxMb: Math.round(spec.maxBytes / 1024 / 1024),
+              hint: spec.limitHint ?? ''
+            })
           )
         }
         const data = await limit(async () => {
@@ -548,8 +558,8 @@ async function collectTree(
       1024 *
       1024,
     limitHint: relaxed
-      ? '。設定 browser-ide.fs.nodeCollectMaxFiles / nodeCollectMaxTotalMB で変更できます'
-      : '。設定 browser-ide.fs.collectMaxFiles / collectMaxTotalMB で変更できます',
+      ? t('tools.limitHintNode')
+      : t('tools.limitHint'),
     exclude: (name) =>
       EXCLUDE_DIRS.has(name) &&
       !(options.includeNodeModules === true && name === 'node_modules')
@@ -914,7 +924,7 @@ async function runTool(
     // SAB無し: 対話入力は不可（EOF）。パイプ/リダイレクト入力は
     // stdinBytesでそのまま渡すため警告なしで動く
     ctx.writeErr(
-      '警告: この環境では対話入力は使えません（SharedArrayBuffer未対応。stdinはEOF、パイプ入力は利用可）\n'
+      t('tools.noInteractive')
     )
   }
 
@@ -1062,7 +1072,7 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
   try {
     wasm = new Uint8Array(await zenfsPromises.readFile(path))
   } catch {
-    ctx.writeErr(`${ctx.command}: ファイルが存在しません\n`)
+    ctx.writeErr(t('tools.fileNotExist', { command: ctx.command }))
     return 127
   }
   if (
@@ -1072,7 +1082,7 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
     wasm[2] !== 0x73 ||
     wasm[3] !== 0x6d
   ) {
-    ctx.writeErr(`${ctx.command}: wasmバイナリではありません\n`)
+    ctx.writeErr(t('tools.notWasm', { command: ctx.command }))
     return 126
   }
   return withToolLock(wasmWorker, ctx, () => 130, (lockedCtx) =>
@@ -1139,18 +1149,18 @@ async function runElf(
     elf = new Uint8Array(await zenfsPromises.readFile(path))
   } catch {
     if (!explicit) return null
-    ctx.writeErr(`${command}: ファイルが存在しません\n`)
+    ctx.writeErr(t('tools.fileNotExist', { command }))
     return 127
   }
   if (!isElf(elf)) {
     if (!explicit) return null
-    ctx.writeErr(`${command}: ELFバイナリではありません\n`)
+    ctx.writeErr(t('tools.notElf', { command }))
     return 126
   }
   // EI_CLASS(4)=2: 64bit、e_machine(18)=62: x86-64 のみ対応
   if (elf[4] !== 2 || elf[18] !== 62 || elf[19] !== 0) {
     ctx.writeErr(
-      `${command}: x86-64 ELFのみ実行できます（32bit・他アーキテクチャは非対応）\n`
+      t('tools.elfOnlyX64', { command })
     )
     return 126
   }
@@ -1213,7 +1223,7 @@ async function runElfExec(
 /** elf コマンド: `elf <path> [args...]` */
 async function runElfCommand(ctx: ExternalContext): Promise<number> {
   if (ctx.args.length === 0) {
-    ctx.writeErr('使い方: elf <ELFファイル> [args...]\n')
+    ctx.writeErr(t('tools.elfUsage'))
     return 2
   }
   return (await runElf(ctx, ctx.args[0], ctx.args.slice(1), true)) ?? 126

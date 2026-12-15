@@ -425,6 +425,22 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   その後app.ts（workbench初期化）を読み込む。設定
   browser-ide.locale の変更はlocalStorageへ写してリロードを案内する。
   distは49MB→52MB（日本語パック約1.6MB + ギャラリー約0.7MB等）。
+- メッセージカタログ: 自前UI/コマンド文字列は `src/i18n/messages.ja.ts`
+  （型の基準）と `messages.en.ts`（Record型でキー一致を強制）へ集約し、
+  `t('key', {params})` で引く（placeholder名も型検査。ja/enのplaceholder
+  一致と未使用キーは `npm run check-i18n` = scripts/check-i18n.mjs が検査）。
+  内蔵拡張manifest（コマンド名・アクティビティバー/ビュー名・設定説明・
+  拡張の説明）は登録時にt()で評価されるため、言語切替+リロードで追従する
+  （静的manifestとして固定されるものは無い。ただし表示名が言語に依らない
+  もの（Arduino等）はそのまま）。Worker（clang/elf/python/node/wasm/arduino）
+  へは実行リクエストのlocaleで言語を渡し、Worker側でsetLocaleOverrideする。
+  `?lang=ja|en` は保存済み言語が無い初回起動時のみ適用し、settings.jsonへ
+  永続化する。localStorageだけ消えた既存ユーザーでも、settings.jsonの明示
+  browser-ide.locale があればそちらを優先して戻す（setup.tsがIndexedDB
+  プロバイダからsettings.jsonを直接読んで判定。getUserConfigurationは
+  サービス初期化待ちでデッドロックするため使わない）。未移行はデバッグ情報
+  ダンプ本文（debug.tsの診断ログ）とseedファイル（.bashrc/サンプル
+  ワークスペース、既存を上書きしない仕様のため言語追従しない）。
 - 拡張機能タブ: @codingame/monaco-vscode-extension-gallery-service-override
   （webOnly: true）+ productConfiguration.extensionsGallery をOpen VSXに
   向ける（Microsoft Marketplaceは規約上使わない）。インストール済み拡張の

@@ -3,6 +3,7 @@
 // コンパイルは専用Worker（workers/arduino.worker.ts）でavr-gcc wasmを
 // CDNから遅延ロードして行う。書き込みはWebSerial + STK500v1
 // （Uno optiboot 115200bps / Nano旧ブートローダ 57600bps）。
+import { currentLocale, t } from '../i18n'
 import * as vscode from 'vscode'
 import {
   ARDUINO_CDN_BASE,
@@ -95,7 +96,7 @@ export function parseIntelHex(hex: string): HexImage {
     const line = rawLine.trim()
     if (!line) continue
     if (line[0] !== ':' || line.length < 11) {
-      throw new Error(`不正なIntel HEX行: ${line}`)
+      throw new Error(t('arduino.badHexLine', { line }))
     }
     const count = parseInt(line.slice(1, 3), 16)
     const address = parseInt(line.slice(3, 7), 16)
@@ -104,11 +105,11 @@ export function parseIntelHex(hex: string): HexImage {
     let sum = 0
     for (let i = 0; i < count + 5; i++) {
       const byte = parseInt(line.slice(1 + i * 2, 3 + i * 2), 16)
-      if (Number.isNaN(byte)) throw new Error(`不正なIntel HEX行: ${line}`)
+      if (Number.isNaN(byte)) throw new Error(t('arduino.badHexLine', { line }))
       sum = (sum + byte) & 0xff
       if (i >= 4 && i < 4 + count) data.push(byte)
     }
-    if (sum !== 0) throw new Error(`Intel HEXチェックサム不一致: ${line}`)
+    if (sum !== 0) throw new Error(t('arduino.hexChecksum', { line }))
     if (type === 0x00) {
       data.forEach((byte, i) => {
         const addr = base + address + i
@@ -124,7 +125,7 @@ export function parseIntelHex(hex: string): HexImage {
       base = ((data[0] << 8) | data[1]) << 16
     }
   }
-  if (max < 0) throw new Error('Intel HEXにデータがありません')
+  if (max < 0) throw new Error(t('arduino.hexEmpty'))
   const data = new Uint8Array(max - min + 1).fill(0xff)
   for (const [addr, byte] of bytes) data[addr - min] = byte
   return { data, startAddress: min }
@@ -153,7 +154,7 @@ async function stkCommand(
   const head = await transport.readExact(1, timeoutMs)
   if (head[0] !== STK_INSYNC) {
     throw new Error(
-      `STK500: 同期応答が不正です (0x${head[0].toString(16)})。ボードとボーレートを確認してください`
+      t('arduino.stkSync', { code: head[0].toString(16) })
     )
   }
   const body =
@@ -162,7 +163,7 @@ async function stkCommand(
       : new Uint8Array(0)
   const tail = await transport.readExact(1, timeoutMs)
   if (tail[0] !== STK_OK) {
-    throw new Error(`STK500: コマンド失敗 (0x${tail[0].toString(16)})`)
+    throw new Error(t('arduino.stkFailed', { code: tail[0].toString(16) }))
   }
   return body
 }
@@ -183,11 +184,11 @@ export async function stk500Upload(
   onProgress: (p: UploadProgress) => void = () => {}
 ): Promise<void> {
   if (image.startAddress !== 0) {
-    throw new Error('開始アドレスが0でないHEXは書き込めません')
+    throw new Error(t('arduino.hexNonZeroStart'))
   }
   if (image.data.length > FLASH_LIMIT) {
     throw new Error(
-      `スケッチが大きすぎます: ${image.data.length}バイト > 上限${FLASH_LIMIT}バイト`
+      t('arduino.sketchTooLarge', { bytes: image.data.length, limit: FLASH_LIMIT })
     )
   }
   onProgress({ phase: 'sync', done: 0, total: image.data.length })
@@ -203,7 +204,7 @@ export async function stk500Upload(
   }
   if (!synced) {
     throw new Error(
-      'ブートローダと同期できません。ボード選択（Uno 115200 / Nano旧 57600）と接続を確認してください'
+      t('arduino.syncFailed')
     )
   }
   await stkCommand(transport, [0x50]) // ENTER_PROGMODE
@@ -249,7 +250,7 @@ export async function stk500Upload(
       for (let i = 0; i < length; i++) {
         if (readBack[i] !== image.data[offset + i]) {
           throw new Error(
-            `ベリファイ失敗: アドレス0x${(offset + i).toString(16)}`
+            t('arduino.verifyFailed', { address: (offset + i).toString(16) })
           )
         }
       }
@@ -282,7 +283,7 @@ async function requestPort(): Promise<SerialPortLike> {
   const serial = serialApi()
   if (!serial) {
     throw new Error(
-      'WebSerial非対応ブラウザです。Chrome / Edge（デスクトップ）で開いてください'
+      t('arduino.webSerialUnsupported')
     )
   }
   return serial.requestPort()
@@ -310,7 +311,7 @@ class SerialTransport implements StkTransport {
     await this.port.open({ baudRate })
     if (this.closed) {
       await this.port.close().catch(() => {})
-      throw new Error('シリアルポートを閉じました')
+      throw new Error(t('arduino.portClosed'))
     }
     this.writer = this.port.writable.getWriter()
     this.reader = this.port.readable.getReader()
@@ -341,7 +342,7 @@ class SerialTransport implements StkTransport {
       if (!this.closed) {
         for (const waiter of this.waiters) {
           clearTimeout(waiter.timer)
-          waiter.reject(new Error('シリアルポートが切断されました'))
+          waiter.reject(new Error(t('arduino.portDisconnected')))
         }
         this.waiters = []
         this.onClose?.()
@@ -359,7 +360,7 @@ class SerialTransport implements StkTransport {
 
   async write(data: Uint8Array): Promise<void> {
     if (this.closed || this.writer == null) {
-      throw new Error('シリアルポートに接続していません')
+      throw new Error(t('arduino.portNotConnected'))
     }
     await this.writer.write(data)
   }
@@ -375,7 +376,7 @@ class SerialTransport implements StkTransport {
         reject,
         timer: setTimeout(() => {
           this.waiters = this.waiters.filter((w) => w !== waiter)
-          reject(new Error('シリアル応答タイムアウト'))
+          reject(new Error(t('arduino.serialTimeout')))
         }, timeoutMs)
       }
       this.waiters.push(waiter)
@@ -397,7 +398,7 @@ class SerialTransport implements StkTransport {
     this.closed = true
     for (const waiter of this.waiters) {
       clearTimeout(waiter.timer)
-      waiter.reject(new Error('シリアルポートを閉じました'))
+      waiter.reject(new Error(t('arduino.portClosed')))
     }
     this.waiters = []
     // 以下はベストエフォートの後始末。既に閉じている等の失敗は無視する
@@ -675,7 +676,7 @@ async function compileSketchInner(
   ).catch(() => undefined)
   if (userLibraries && userLibraries.names.length > 0) {
     onProgress(
-      `ユーザーライブラリを使用: ${userLibraries.names.join(', ')}`
+      t('arduino.usingUserLibs', { names: userLibraries.names.join(', ') })
     )
   }
   const cachedObjects = await readCachedObjects(userLibraries, localFiles)
@@ -704,11 +705,12 @@ async function compileSketchInner(
     })
     worker.addEventListener('error', (event) => {
       worker.terminate()
-      reject(new Error(event.message || 'ArduinoコンパイルWorkerエラー'))
+      reject(new Error(event.message || t('arduino.workerError')))
     })
     const req: ArduinoCompileRequest = {
       type: 'compile',
       id,
+      locale: currentLocale(),
       source: preprocessSketch(source),
       localFiles,
       includes,
@@ -756,8 +758,16 @@ function sizeReport(result: CompileResult): string {
   const flashPct = ((result.flashBytes / FLASH_LIMIT) * 100).toFixed(1)
   const sramPct = ((result.sramBytes / SRAM_LIMIT) * 100).toFixed(1)
   return [
-    `フラッシュ: ${result.flashBytes} / ${FLASH_LIMIT} バイト (${flashPct}%)`,
-    `SRAM（グローバル変数）: ${result.sramBytes} / ${SRAM_LIMIT} バイト (${sramPct}%)`
+    t('arduino.flashUsage', {
+      bytes: result.flashBytes,
+      limit: FLASH_LIMIT,
+      pct: flashPct
+    }),
+    t('arduino.sramUsage', {
+      bytes: result.sramBytes,
+      limit: SRAM_LIMIT,
+      pct: sramPct
+    })
   ].join('\n')
 }
 
@@ -778,9 +788,9 @@ async function compileFile(
   await writeBytes(hexPath, new TextEncoder().encode(result.hex))
   log(sizeReport(result))
   if (result.flashBytes > FLASH_LIMIT) {
-    log(`警告: フラッシュ上限（${FLASH_LIMIT}バイト）を超えています`)
+    log(t('arduino.flashOver', { limit: FLASH_LIMIT }))
   }
-  log(`生成: ${hexPath}`)
+  log(t('arduino.generated', { path: hexPath }))
   return { result, hexPath }
 }
 
@@ -799,16 +809,20 @@ async function uploadHex(
   const transport = new SerialTransport(port)
   try {
     await transport.open(boardBaudRate(board))
-    log(`ポートを開きました（${boardBaudRate(board)}bps）。リセット中…`)
+    log(t('arduino.portOpened', { baud: boardBaudRate(board) }))
     await transport.resetBoard()
     await stk500Upload(transport, image, (p) => {
       if (p.phase === 'write' || p.phase === 'verify') {
         log(
-          `${p.phase === 'write' ? '書き込み' : 'ベリファイ'}中… ${p.done}/${p.total}バイト`
+          t('arduino.progress', {
+            phase: p.phase === 'write' ? t('arduino.writing') : t('arduino.verifying'),
+            done: p.done,
+            total: p.total
+          })
         )
       }
     })
-    log('書き込み完了（ベリファイOK）')
+    log(t('arduino.uploadDone'))
   } finally {
     await transport.close()
   }
@@ -899,7 +913,7 @@ export async function stopSerialMonitor(): Promise<void> {
 
 async function sendSerialText(text: string): Promise<void> {
   if (serialSession == null) {
-    throw new Error('シリアルポートに接続していません')
+    throw new Error(t('arduino.portNotConnected'))
   }
   await serialSession.transport.write(new TextEncoder().encode(text))
 }
@@ -915,7 +929,7 @@ async function startSerialMonitor(
   serialListeners.add(onData)
   try {
     onData(
-      `--- シリアルモニタ開始（${serialSession?.baudRate}bps、Ctrl+Cで終了）---\n`
+      t('arduino.monitorStart', { baud: serialSession?.baudRate ?? '' })
     )
     for (;;) {
       const line = await sendLine()
@@ -926,7 +940,7 @@ async function startSerialMonitor(
     serialListeners.delete(onData)
     // 自分で接続した場合だけ切断する（パネル側の接続は残す）
     if (!wasConnected) await disconnectSerial()
-    onData('--- シリアルモニタ終了 ---\n')
+    onData(t('arduino.monitorEnd'))
   }
 }
 
@@ -942,10 +956,10 @@ function postSerialStatus(panel: vscode.WebviewPanel): void {
     baud: serialSession?.baudRate,
     text:
       serialSession != null
-        ? `接続中（${serialSession.baudRate}bps）`
+        ? t('arduino.connectedBaud', { baud: serialSession.baudRate })
         : webSerialSupported()
-          ? '未接続'
-          : 'WebSerial非対応（Chrome / Edgeデスクトップで利用可能）'
+          ? t('arduino.notConnected')
+          : t('arduino.webSerialUnsupportedShort')
   })
 }
 
@@ -1017,7 +1031,7 @@ export function arduinoMonitorCommand(): void {
   }
   const panel = vscode.window.createWebviewPanel(
     'browser-ide.arduinoSerialMonitor',
-    'シリアルモニタ',
+    t('arduino.serialMonitor'),
     vscode.ViewColumn.Beside,
     { enableScripts: true, retainContextWhenHidden: true }
   )
@@ -1033,7 +1047,7 @@ export function arduinoPlotterCommand(): void {
   }
   const panel = vscode.window.createWebviewPanel(
     'browser-ide.arduinoSerialPlotter',
-    'シリアルプロッタ',
+    t('arduino.serialPlotter'),
     vscode.ViewColumn.Beside,
     { enableScripts: true, retainContextWhenHidden: true }
   )
@@ -1102,7 +1116,7 @@ async function pickSketchPath(): Promise<string | null> {
   if (open.length > 1) {
     return (
       (await vscode.window.showQuickPick(open, {
-        title: '対象スケッチを選択（開いているタブ）'
+        title: t('arduino.pickSketchTabs')
       })) ?? null
     )
   }
@@ -1111,12 +1125,12 @@ async function pickSketchPath(): Promise<string | null> {
   if (found.length > 1) {
     return (
       (await vscode.window.showQuickPick(found, {
-        title: '対象スケッチを選択（ワークスペース内）'
+        title: t('arduino.pickSketchWorkspace')
       })) ?? null
     )
   }
   const input = await vscode.window.showInputBox({
-    prompt: 'スケッチ（.ino）のパス',
+    prompt: t('arduino.sketchPathPrompt'),
     value: '/workspace/Blink/Blink.ino'
   })
   return input?.trim() || null
@@ -1130,7 +1144,7 @@ async function compileWithProgress(
   return vscode.window.withProgress(
     {
       location: vscode.ProgressLocation.Notification,
-      title: `Arduinoコンパイル: ${path.split('/').pop()}`,
+      title: t('arduino.compileTitle', { name: path.split('/').pop() ?? path }),
       cancellable: false
     },
     async (progress) => {
@@ -1161,10 +1175,10 @@ export async function arduinoCompileCommand(): Promise<void> {
   try {
     await saveSketchDocument(path)
     await compileWithProgress(path, (m) => channel.appendLine(m))
-    void vscode.window.showInformationMessage('Arduino: コンパイル完了')
+    void vscode.window.showInformationMessage(t('arduino.compileDone'))
   } catch (error) {
     channel.appendLine(error instanceof Error ? error.message : String(error))
-    void vscode.window.showErrorMessage('Arduino: コンパイル失敗（出力パネル参照）')
+    void vscode.window.showErrorMessage(t('arduino.compileFailed'))
   }
 }
 
@@ -1181,16 +1195,16 @@ export async function arduinoUploadCommand(): Promise<void> {
     await uploadHex(result.hex, configuredBoard(), (m) =>
       channel.appendLine(m)
     )
-    void vscode.window.showInformationMessage('Arduino: 書き込み完了')
+    void vscode.window.showInformationMessage(t('arduino.uploadDoneMsg'))
   } catch (error) {
     channel.appendLine(error instanceof Error ? error.message : String(error))
-    void vscode.window.showErrorMessage('Arduino: 書き込み失敗（出力パネル参照）')
+    void vscode.window.showErrorMessage(t('arduino.uploadFailed'))
   }
 }
 
 export async function arduinoNewSketchCommand(): Promise<void> {
   const name = await vscode.window.showInputBox({
-    prompt: 'スケッチ名',
+    prompt: t('arduino.sketchNamePrompt'),
     value: 'sketch'
   })
   if (!name?.trim()) return
@@ -1228,14 +1242,17 @@ export async function arduinoNewExampleCommand(): Promise<void> {
     items.push({
       label: example.name,
       description: example.requiresLibrary
-        ? `${example.description ?? ''}（要ライブラリ: ${example.requiresLibrary}）`
+        ? t('arduino.exampleRequires', {
+            description: example.description ?? '',
+            library: example.requiresLibrary
+          })
         : example.description,
       example
     })
   }
   const picked = await vscode.window.showQuickPick(items, {
-    title: '新規example: コピーして開くexampleを選択',
-    placeHolder: '公式 / ライブラリ example'
+    title: t('arduino.pickExample'),
+    placeHolder: t('arduino.examplePlaceholder')
   })
   const example = picked?.example
   if (example == null) return
@@ -1249,17 +1266,17 @@ export async function arduinoNewExampleCommand(): Promise<void> {
       )
       if (!installed) {
         const action = await vscode.window.showWarningMessage(
-          `このexampleには ${example.requiresLibrary} ライブラリが必要です。インストールしますか？`,
+          t('arduino.exampleNeedsLib', { library: example.requiresLibrary }),
           { modal: true },
-          'インストールして開く',
-          'そのまま開く'
+          t('arduino.installAndOpen'),
+          t('arduino.openAsIs')
         )
         if (action == null) return
-        if (action === 'インストールして開く') {
+        if (action === t('arduino.installAndOpen')) {
           await vscode.window.withProgress(
             {
               location: vscode.ProgressLocation.Notification,
-              title: `${example.requiresLibrary} をインストール中…`
+              title: t('arduino.installingLib', { library: example.requiresLibrary })
             },
             () => installLibraryByName(example.requiresLibrary as string, () => {})
           )
@@ -1270,7 +1287,7 @@ export async function arduinoNewExampleCommand(): Promise<void> {
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(path))
     await vscode.window.showTextDocument(doc)
     void vscode.window.showInformationMessage(
-      `exampleをコピーしました: ${path}`
+      t('arduino.exampleCopied', { path })
     )
   } catch (error) {
     void vscode.window.showErrorMessage(
@@ -1281,17 +1298,9 @@ export async function arduinoNewExampleCommand(): Promise<void> {
 
 // ---- シェルコマンド ----
 
-const ARDUINO_HELP = [
-  '使い方:',
-  '  arduino compile [sketch.ino] [-o <out.hex>]  省略時はcwd配下の.inoを推測',
-  '  arduino upload [sketch.ino|file.hex] [--board uno|nano|nano-old]',
-  '  arduino monitor [baud]',
-  '  arduino new [名前]        空スケッチ（setup/loopのみ）を作成',
-  '  arduino lib search <語>   公式索引からライブラリ検索',
-  '  arduino lib install <名前|.zip>  ライブラリをインストール（依存も解決）',
-  '  arduino lib list / remove <名前>  一覧 / 削除',
-  '対応ボード: ATmega328P（Uno / Nano）。書き込み・モニタはWebSerial必須'
-].join('\n')
+function arduinoHelp(): string {
+  return t('arduino.help')
+}
 
 /** シェル引数省略時: cwd配下の.inoが1つだけならそれを使う。 */
 async function inferShellSketch(
@@ -1299,16 +1308,16 @@ async function inferShellSketch(
 ): Promise<string | null> {
   const found = await findSketches(ctx.cwd)
   if (found.length === 1) {
-    ctx.write(`対象スケッチを推測: ${found[0]}\n`)
+    ctx.write(t('arduino.inferredSketch', { path: found[0] }))
     return found[0]
   }
   if (found.length === 0) {
     ctx.writeErr(
-      `cwd配下に.inoがありません。スケッチを指定してください\n${ARDUINO_HELP}\n`
+      t('arduino.noSketch', { help: arduinoHelp() })
     )
   } else {
     ctx.writeErr(
-      `cwd配下に.inoが複数あります。指定してください:\n${found.join('\n')}\n`
+      t('arduino.multipleSketches', { paths: found.join('\n') })
     )
   }
   return null
@@ -1321,7 +1330,7 @@ export async function arduinoCommandHandler(
   const log = (m: string) => ctx.write(`${m}\n`)
   try {
     if (!sub || sub === 'help' || sub === '--help') {
-      log(ARDUINO_HELP)
+      log(arduinoHelp())
       return 0
     }
     if (sub === 'new') {
@@ -1335,11 +1344,11 @@ export async function arduinoCommandHandler(
         .then(() => true)
         .catch(() => false)
       if (exists) {
-        ctx.writeErr(`既に存在します: ${path}\n`)
+        ctx.writeErr(t('arduino.alreadyExists', { path }))
         return 1
       }
       await writeBytes(path, new TextEncoder().encode(EMPTY_SKETCH))
-      log(`作成: ${path}`)
+      log(t('arduino.created', { path }))
       return 0
     }
     if (sub === 'compile') {
@@ -1369,7 +1378,7 @@ export async function arduinoCommandHandler(
       if (boardIndex >= 0 && rest[boardIndex + 1]) {
         const value = rest[boardIndex + 1]
         if (value !== 'uno' && value !== 'nano' && value !== 'nano-old') {
-          ctx.writeErr(`不明なボード: ${value}（uno|nano|nano-old）\n`)
+          ctx.writeErr(t('arduino.unknownBoard', { value }))
           return 1
         }
         board = value
@@ -1381,14 +1390,14 @@ export async function arduinoCommandHandler(
       } else {
         hex = (await compileFile(path, null, log)).result.hex
       }
-      log('シリアルポートを選択してください…')
+      log(t('arduino.pickPort'))
       await uploadHex(hex, board, log)
       return 0
     }
     if (sub === 'monitor') {
       const baud = Number(rest[0] ?? 9600)
       if (!Number.isFinite(baud) || baud <= 0) {
-        ctx.writeErr(`不正なボーレート: ${rest[0]}\n`)
+        ctx.writeErr(t('arduino.badBaud', { value: rest[0] }))
         return 1
       }
       // ターミナル入力行を送信、Ctrl+Cで終了
@@ -1439,12 +1448,12 @@ export async function arduinoCommandHandler(
       if (libSub === 'search') {
         const query = libRest.join(' ')
         if (!query) {
-          ctx.writeErr('検索語を指定してください\n')
+          ctx.writeErr(t('arduino.needSearchTerm'))
           return 1
         }
-        log('ライブラリ索引を取得中…（初回のみ約5.5MB）')
+        log(t('arduino.fetchingIndex'))
         const results = await searchLibraries(query, 15)
-        if (results.length === 0) log('見つかりませんでした')
+        if (results.length === 0) log(t('arduino.notFound'))
         for (const entry of results) {
           const archs = (entry.architectures ?? []).join(',')
           log(
@@ -1456,7 +1465,7 @@ export async function arduinoCommandHandler(
       if (libSub === 'install') {
         const target = libRest.join(' ')
         if (!target) {
-          ctx.writeErr('ライブラリ名または.zipパスを指定してください\n')
+          ctx.writeErr(t('arduino.needLibNameOrZip'))
           return 1
         }
         if (target.endsWith('.zip')) {
@@ -1468,7 +1477,7 @@ export async function arduinoCommandHandler(
       }
       if (libSub === 'list') {
         const libs = await installedLibraries()
-        if (libs.length === 0) log('インストール済みライブラリはありません')
+        if (libs.length === 0) log(t('arduino.noLibsInstalled'))
         for (const lib of libs) {
           log(`${lib.name} ${lib.version} [${lib.architectures.join(',')}]`)
         }
@@ -1477,20 +1486,20 @@ export async function arduinoCommandHandler(
       if (libSub === 'remove') {
         const target = libRest.join(' ')
         if (!target) {
-          ctx.writeErr('ライブラリ名を指定してください\n')
+          ctx.writeErr(t('arduino.needLibName'))
           return 1
         }
-        if (await removeLibrary(target)) log(`削除: ${target}`)
+        if (await removeLibrary(target)) log(t('arduino.removed', { name: target }))
         else {
-          ctx.writeErr(`インストールされていません: ${target}\n`)
+          ctx.writeErr(t('arduino.libNotInstalled', { name: target }))
           return 1
         }
         return 0
       }
-      ctx.writeErr(`不明なlibサブコマンド: ${libSub ?? ''}\n${ARDUINO_HELP}\n`)
+      ctx.writeErr(t('arduino.unknownLibSub', { sub: libSub ?? '', help: arduinoHelp() }))
       return 1
     }
-    ctx.writeErr(`不明なサブコマンド: ${sub}\n${ARDUINO_HELP}\n`)
+    ctx.writeErr(t('arduino.unknownSub', { sub, help: arduinoHelp() }))
     return 1
   } catch (error) {
     ctx.writeErr(`${error instanceof Error ? error.message : String(error)}\n`)
@@ -1500,10 +1509,14 @@ export async function arduinoCommandHandler(
 
 // ---- アクティビティバーのArduinoビュー ----
 
-export const BOARD_LABELS: Record<BoardKind, string> = {
-  uno: 'Arduino Uno（ATmega328P）',
-  nano: 'Arduino Nano（ATmega328P）',
-  'nano-old': 'Arduino Nano 旧ブートローダ（ATmega328P）'
+const BOARD_KINDS: BoardKind[] = ['uno', 'nano', 'nano-old']
+
+function boardLabel(board: BoardKind): string {
+  return board === 'nano-old'
+    ? t('arduino.boardNanoOld')
+    : board === 'uno'
+      ? 'Arduino Uno（ATmega328P）'
+      : 'Arduino Nano（ATmega328P）'
 }
 
 interface ArduinoTreeItem {
@@ -1561,70 +1574,70 @@ class ArduinoViewProvider
     const board = configuredBoard()
     const supported = webSerialSupported()
     const portDescription = !supported
-      ? 'WebSerial非対応（Chrome / Edgeデスクトップで利用可能）'
+      ? t('arduino.webSerialUnsupportedShort')
       : serialSession != null
-        ? `シリアル接続中（${serialSession.baudRate}bps）`
+        ? t('arduino.serialConnectedBaud', { baud: serialSession.baudRate })
         : this.grantedPorts == null
-          ? '未確認（更新ボタンで再確認）'
+          ? t('arduino.portUnchecked')
           : this.grantedPorts > 0
-            ? `許可済みポート ${this.grantedPorts} 件`
-            : '未接続（書き込み/モニタ時に選択）'
+            ? t('arduino.grantedPorts', { count: this.grantedPorts })
+            : t('arduino.portNotConnectedHint')
     return [
       {
-        label: 'ボード',
-        description: `${BOARD_LABELS[board]} / ${boardBaudRate(board)}bps`,
-        tooltip: 'クリックしてボードを変更（設定 browser-ide.arduino.board）',
+        label: t('arduino.view.board'),
+        description: `${boardLabel(board)} / ${boardBaudRate(board)}bps`,
+        tooltip: t('arduino.view.boardTooltip'),
         icon: 'circuit-board',
         command: 'browser-ide.arduino.selectBoard'
       },
       {
-        label: 'ポート',
+        label: t('arduino.view.port'),
         description: portDescription,
         tooltip: supported
-          ? 'WebSerialの接続状態。クリックで再確認'
-          : 'このブラウザはWebSerialに対応していません。Chrome / Edge（デスクトップ）で開いてください',
+          ? t('arduino.view.portTooltip')
+          : t('arduino.view.portUnsupported'),
         icon: 'plug',
         command: 'browser-ide.arduino.refreshView'
       },
       {
-        label: '新規スケッチ',
-        description: 'setup/loopのみ',
+        label: t('arduino.view.newSketch'),
+        description: t('arduino.view.newSketchDesc'),
         icon: 'new-file',
         command: 'browser-ide.arduino.newSketch'
       },
       {
-        label: '新規example',
-        description: '公式 / ライブラリ',
+        label: t('arduino.view.newExample'),
+        description: t('arduino.view.newExampleDesc'),
         icon: 'book',
         command: 'browser-ide.arduino.newExample'
       },
       {
-        label: 'スケッチをコンパイル',
-        description: '開いている.ino',
+        label: t('arduino.view.compile'),
+        description: t('arduino.view.compileDesc'),
         icon: 'play',
         command: 'browser-ide.arduino.compile'
       },
       {
-        label: 'ボードへ書き込み',
-        description: supported ? undefined : 'WebSerial必須',
+        label: t('arduino.view.upload'),
+        description: supported ? undefined : t('arduino.view.webSerialRequired'),
         icon: 'cloud-upload',
         command: 'browser-ide.arduino.upload'
       },
       {
-        label: 'ライブラリマネージャ',
-        description: '検索・インストール・削除',
+        label: t('arduino.view.libraryManager'),
+        description: t('arduino.view.libraryManagerDesc'),
         icon: 'library',
         command: 'browser-ide.arduino.libraryManager'
       },
       {
-        label: 'シリアルモニタ',
-        description: supported ? undefined : 'WebSerial必須',
+        label: t('arduino.serialMonitor'),
+        description: supported ? undefined : t('arduino.view.webSerialRequired'),
         icon: 'terminal',
         command: 'browser-ide.arduino.monitor'
       },
       {
-        label: 'シリアルプロッタ',
-        description: supported ? undefined : 'WebSerial必須',
+        label: t('arduino.serialPlotter'),
+        description: supported ? undefined : t('arduino.view.webSerialRequired'),
         icon: 'graph-line',
         command: 'browser-ide.arduino.plotter'
       }
@@ -1635,12 +1648,12 @@ class ArduinoViewProvider
 export async function arduinoSelectBoardCommand(): Promise<void> {
   const current = configuredBoard()
   const picked = await vscode.window.showQuickPick(
-    (Object.keys(BOARD_LABELS) as BoardKind[]).map((board) => ({
-      label: BOARD_LABELS[board],
-      description: `${boardBaudRate(board)}bps${board === current ? '（現在）' : ''}`,
+    BOARD_KINDS.map((board) => ({
+      label: boardLabel(board),
+      description: `${boardBaudRate(board)}bps${board === current ? t('arduino.currentSuffix') : ''}`,
       board
     })),
-    { placeHolder: '書き込み先ボードを選択（ATmega328Pのみ）' }
+    { placeHolder: t('arduino.pickBoard') }
   )
   if (!picked) return
   await vscode.workspace
@@ -1652,11 +1665,11 @@ export async function arduinoSelectBoardCommand(): Promise<void> {
 export async function arduinoLibraryManagerCommand(): Promise<void> {
   const action = await vscode.window.showQuickPick(
     [
-      { label: '$(search) ライブラリを検索してインストール', id: 'search' },
-      { label: '$(list-unordered) インストール済み一覧 / 削除', id: 'list' },
-      { label: '$(file-zip) .zipファイルからインポート', id: 'zip' }
+      { label: t('arduino.libSearchInstall'), id: 'search' },
+      { label: t('arduino.libListRemove'), id: 'list' },
+      { label: t('arduino.libImportZip'), id: 'zip' }
     ],
-    { placeHolder: 'Arduinoライブラリマネージャ' }
+    { placeHolder: t('arduino.libManagerPlaceholder') }
   )
   if (!action) return
   const log = (message: string): void => {
@@ -1665,19 +1678,19 @@ export async function arduinoLibraryManagerCommand(): Promise<void> {
   try {
     if (action.id === 'search') {
       const query = await vscode.window.showInputBox({
-        prompt: 'ライブラリ名で検索（公式索引、初回のみ約5.5MB取得）',
-        placeHolder: '例: ArduinoJson'
+        prompt: t('arduino.libSearchPrompt'),
+        placeHolder: t('arduino.libSearchPlaceholder')
       })
       if (!query) return
       const results = await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: 'ライブラリ索引を検索中…'
+          title: t('arduino.libSearching')
         },
         () => searchLibraries(query, 50)
       )
       if (results.length === 0) {
-        void vscode.window.showWarningMessage('見つかりませんでした')
+        void vscode.window.showWarningMessage(t('arduino.notFound'))
         return
       }
       const picked = await vscode.window.showQuickPick(
@@ -1687,24 +1700,24 @@ export async function arduinoLibraryManagerCommand(): Promise<void> {
           detail: entry.sentence,
           entry
         })),
-        { placeHolder: 'インストールするライブラリを選択' }
+        { placeHolder: t('arduino.pickLibInstall') }
       )
       if (!picked) return
       const installed = await vscode.window.withProgress(
         {
           location: vscode.ProgressLocation.Notification,
-          title: `${picked.entry.name} をインストール中…`
+          title: t('arduino.installingLib', { library: picked.entry.name })
         },
         () => installLibraryByName(picked.entry.name, () => {})
       )
       log(
-        `インストール完了: ${installed.name} ${installed.version}。#includeしてコンパイルできます`
+        t('arduino.libInstalled', { name: installed.name, version: installed.version })
       )
     } else if (action.id === 'list') {
       const libs = await installedLibraries()
       if (libs.length === 0) {
         void vscode.window.showInformationMessage(
-          'インストール済みライブラリはありません'
+          t('arduino.noLibsInstalled')
         )
         return
       }
@@ -1712,30 +1725,30 @@ export async function arduinoLibraryManagerCommand(): Promise<void> {
         libs.map((lib) => ({
           label: lib.name,
           description: `${lib.version} [${lib.architectures.join(',')}]`,
-          detail: '選択すると削除確認を表示します',
+          detail: t('arduino.libRemoveDetail'),
           lib
         })),
-        { placeHolder: 'インストール済みライブラリ（選択で削除）' }
+        { placeHolder: t('arduino.pickLibRemove') }
       )
       if (!picked) return
       const confirm = await vscode.window.showWarningMessage(
-        `${picked.lib.name} ${picked.lib.version} を削除しますか？`,
+        t('arduino.libRemoveConfirm', { name: picked.lib.name, version: picked.lib.version }),
         { modal: true },
-        '削除'
+        t('common.delete')
       )
-      if (confirm !== '削除') return
+      if (confirm !== t('common.delete')) return
       await removeLibrary(picked.lib.name)
-      log(`削除しました: ${picked.lib.name}`)
+      log(t('arduino.libRemoved', { name: picked.lib.name }))
     } else {
       const uris = await vscode.window.showOpenDialog({
         canSelectMany: false,
-        filters: { 'Arduinoライブラリzip': ['zip'] },
-        openLabel: 'インポート'
+        filters: { [t('arduino.libZipFilter')]: ['zip'] },
+        openLabel: t('arduino.import')
       })
       const uri = uris?.[0]
       if (!uri) return
       const installed = await installLibraryFromZipFile(uri.path, () => {})
-      log(`インポート完了: ${installed.name} ${installed.version}`)
+      log(t('arduino.libImported', { name: installed.name, version: installed.version }))
     }
   } catch (error) {
     void vscode.window.showErrorMessage(

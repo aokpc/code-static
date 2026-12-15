@@ -11,6 +11,7 @@
 //   一覧はjsDelivrのdata APIで1回だけ取得する
 // どちらもワークスペースには書かず、メモリキャッシュのみ。
 
+import { t } from '../i18n'
 import { ARDUINO_CDN_BASE, fetchArduinoManifest } from '../arduino/arduino-assets'
 import { ByteLruCache } from './lru-cache'
 import { fetchWithTimeout } from './net'
@@ -182,7 +183,7 @@ function parseTar(data: Uint8Array): SysrootIndex {
 async function fetchSysrootTar(): Promise<Uint8Array> {
   const response = await fetchWithTimeout(SYSROOT_TAR_URL, {}, 60_000)
   if (!response.ok) {
-    throw new Error(`sysrootヘッダの取得に失敗: ${response.status}`)
+    throw new Error(t('builtinFiles.sysrootFailed', { status: response.status }))
   }
   return new Uint8Array(await response.arrayBuffer())
 }
@@ -237,7 +238,7 @@ async function loadTypeshedIndex(): Promise<TypeshedIndex> {
   typeshedPromise ??= (async () => {
     const response = await fetchWithTimeout(TYPESHD_LISTING_URL)
     if (!response.ok) {
-      throw new Error(`typeshed一覧の取得に失敗: ${response.status}`)
+      throw new Error(t('builtinFiles.typeshedFailed', { status: response.status }))
     }
     const listing: unknown = await response.json()
     const rawFiles =
@@ -262,7 +263,7 @@ async function loadTypeshedIndex(): Promise<TypeshedIndex> {
         dir = dir.slice(0, dir.lastIndexOf('/'))
       }
     }
-    if (files.size === 0) throw new Error('typeshed一覧が空でした')
+    if (files.size === 0) throw new Error(t('builtinFiles.typeshedEmpty'))
     return { files, dirs }
   })().catch((error) => {
     typeshedPromise = null

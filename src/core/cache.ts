@@ -4,18 +4,16 @@
 // index.htmlやエラーレスポンスを掴んで壊れた状態から復旧するための
 // 手動手段。Cache Storage全削除＋SW登録解除＋リロードを一括で行う。
 // ワークスペース等のIndexedDBデータは消さない。
+import { t } from '../i18n'
 import * as vscode from 'vscode'
 
 export async function clearCacheAndReloadCommand(): Promise<void> {
   const action = await vscode.window.showWarningMessage(
-    'キャッシュを全て削除して再読み込みしますか？\n' +
-      '消えるもの: Cache Storage（アプリシェル、CDNツールチェーン、pip wheel、プレビュー登録）\n' +
-      '消えないもの: ワークスペース・ホーム（IndexedDB）、設定、インストール済み拡張、開いたフォルダのハンドル\n' +
-      '次回起動時にツールチェーン等の再ダウンロードが発生します。',
+    t('cache.confirm'),
     { modal: true },
-    '削除して再読み込み'
+    t('cache.deleteAndReload')
   )
-  if (action !== '削除して再読み込み') return
+  if (action !== t('cache.deleteAndReload')) return
   try {
     if ('caches' in window) {
       for (const name of await caches.keys()) {
@@ -28,9 +26,9 @@ export async function clearCacheAndReloadCommand(): Promise<void> {
     }
   } catch (error) {
     await vscode.window.showErrorMessage(
-      `キャッシュ削除に失敗しました: ${
-        error instanceof Error ? error.message : String(error)
-      }`
+      t('cache.failed', {
+        detail: error instanceof Error ? error.message : String(error)
+      })
     )
     return
   }

@@ -6,6 +6,7 @@
 // 配信実体は preview-server.ts（browser-ide.preview-server）で、
 // PreviewServerApi 経由でのみ連携する。この拡張を無効化しても
 // 配信セッションは止まらない（パネルと通知が消えるだけ）。
+import { currentLocale, t } from '../i18n'
 import * as vscode from 'vscode'
 import {
   PreviewHostConnectionError,
@@ -44,14 +45,14 @@ async function pickFolder(api: typeof vscode): Promise<string | undefined> {
   const picked = await api.window.showQuickPick(
     [
       ...folders.map((folder) => ({ label: folder })),
-      { label: '$(edit) パスを直接入力…' }
+      { label: t('preview.enterPath') }
     ],
-    { placeHolder: 'プレビュー配信するフォルダを選択' }
+    { placeHolder: t('preview.pickFolder') }
   )
   if (!picked) return undefined
   if (picked.label.startsWith('$(edit)')) {
     const input = await api.window.showInputBox({
-      prompt: '配信するフォルダのパス（/workspace/...、/home/user/... または /mnt/...）',
+      prompt: t('preview.pathPrompt'),
       value: '/workspace'
     })
     return input?.replace(/\/+$/, '') || undefined
@@ -86,12 +87,13 @@ function escapeHtml(text: string): string {
 }
 
 function previewTabHtml(session: PreviewSessionInfo): string {
-  const modeLabel = session.mode === 'same' ? '同一オリジン' : '別オリジン'
+  const modeLabel =
+    session.mode === 'same' ? t('preview.sameOrigin') : t('preview.crossOrigin')
   // 別オリジンホストはcredentialless属性で埋め込む（IDEのCOEP下で
   // クロスオリジンiframeを表示する正規の方法）
   const credentialless = session.mode === 'host' ? ' credentialless' : ''
   return `<!DOCTYPE html>
-<html lang="ja">
+<html lang="${currentLocale()}">
 <head>
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src http: https:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
@@ -108,9 +110,9 @@ function previewTabHtml(session: PreviewSessionInfo): string {
 <body>
 <header>
   <code id="browser-ide-preview-label" title="${escapeHtml(session.root)} → ${escapeHtml(session.url)}（${modeLabel}）">${escapeHtml(session.root)} → ${escapeHtml(session.url)}</code>
-  <span id="status">配信中</span>
-  <button type="button" id="browser-ide-preview-reload">再読み込み</button>
-  <button type="button" id="browser-ide-preview-external">新規タブで開く</button>
+  <span id="status">${escapeHtml(t('preview.serving'))}</span>
+  <button type="button" id="browser-ide-preview-reload">${escapeHtml(t('boot.reload'))}</button>
+  <button type="button" id="browser-ide-preview-external">${escapeHtml(t('common.openInNewTab'))}</button>
 </header>
 <iframe id="browser-ide-preview-iframe"${credentialless} src="${escapeHtml(session.url)}"></iframe>
 <script>
@@ -168,7 +170,9 @@ function showPanel(api: typeof vscode, session: PreviewSessionInfo): void {
   }
   const panel = api.window.createWebviewPanel(
     'browser-ide.preview',
-    `プレビュー: ${session.root.split('/').pop() || session.root}`,
+    t('preview.tabTitle', {
+      name: session.root.split('/').pop() || session.root
+    }),
     api.ViewColumn.Beside,
     {
       enableScripts: true,
@@ -205,7 +209,7 @@ async function serveCommand(
   const server = getPreviewServerApi()
   if (!server) {
     void api.window.showErrorMessage(
-      'プレビューサーバー拡張（browser-ide.preview-server）が無効化されています。拡張機能タブで有効化してリロードしてください'
+      t('preview.serverDisabled')
     )
     return
   }
@@ -221,7 +225,7 @@ async function serveCommand(
   if (!root) return
   const stat = await pfs.stat(root).catch(() => null)
   if (!stat?.isDirectory()) {
-    void api.window.showErrorMessage(`フォルダが見つかりません: ${root}`)
+    void api.window.showErrorMessage(t('preview.folderNotFound', { root }))
     return
   }
   try {
@@ -231,15 +235,14 @@ async function serveCommand(
     } catch (e) {
       if (!(e instanceof PreviewHostConnectionError)) throw e
       const choice = await api.window.showErrorMessage(
-        `別オリジンプレビューホストへの同期に失敗しました: ${e.message}` +
-          '（初回はホストを一度直接開いてService Workerを登録する必要があります）',
-        'ホストを開いて再試行',
-        '同一オリジン版で開く'
+        t('preview.hostSyncFailed', { detail: e.message }),
+        t('preview.openHostRetry'),
+        t('preview.openSameOrigin')
       )
-      if (choice === 'ホストを開いて再試行') {
+      if (choice === t('preview.openHostRetry')) {
         window.open(e.hostUrl, '_blank')
         session = await server.start(root, { waitForHostMs: 90000 })
-      } else if (choice === '同一オリジン版で開く') {
+      } else if (choice === t('preview.openSameOrigin')) {
         session = await server.start(root, { forceSameOrigin: true })
       } else {
         throw e
@@ -249,7 +252,9 @@ async function serveCommand(
     else showPanel(api, session)
   } catch (e) {
     void api.window.showErrorMessage(
-      `プレビュー配信に失敗しました: ${e instanceof Error ? e.message : String(e)}`
+      t('preview.serveFailed', {
+        detail: e instanceof Error ? e.message : String(e)
+      })
     )
   }
 }
@@ -266,7 +271,7 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
     90
   )
   statusBar.command = 'browser-ide.preview.stop'
-  statusBar.name = 'プレビュー配信'
+  statusBar.name = t('preview.statusName')
 
   // 配信中通知: セッションごとに進捗通知を出し、キャンセルボタンで停止する。
   // 通知はセッションが止まるまで残る（resolveで消える）。
@@ -283,15 +288,18 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
     void api.window.withProgress(
       {
         location: api.ProgressLocation.Notification,
-        title: `プレビュー配信中: ${session.root}`,
+        title: t('preview.servingTitle', { root: session.root }),
         cancellable: true
       },
       async (progress, token) => {
         progress.report({
-          message:
-            `${session.url}` +
-            (session.mode === 'same' ? '（同一オリジン）' : '（別オリジン）') +
-            ' — キャンセルで配信を停止'
+          message: t('preview.servingDetail', {
+            url: session.url,
+            mode:
+              session.mode === 'same'
+                ? t('preview.sameOrigin')
+                : t('preview.crossOrigin')
+          })
         })
         token.onCancellationRequested(() => {
           void getPreviewServerApi()?.stop(session.root)
@@ -317,10 +325,10 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
     if (sessions.length === 0) {
       statusBar.hide()
     } else {
-      statusBar.text = `$(globe) プレビュー配信中 ${sessions.length}`
+      statusBar.text = t('preview.statusText', { count: sessions.length })
       statusBar.tooltip =
         sessions.map((s) => `${s.root} → ${s.url}`).join('\n') +
-        '\nクリックで停止するセッションを選択'
+        t('preview.statusTooltipSuffix')
       statusBar.show()
     }
   }
@@ -348,7 +356,7 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
           const ss = String(now.getSeconds()).padStart(2, '0')
           void tab.panel.webview.postMessage({
             type: 'status',
-            text: `配信中（${hh}:${mm}:${ss} 更新）`
+            text: t('preview.updatedAt', { time: `${hh}:${mm}:${ss}` })
           })
         }
       })

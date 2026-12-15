@@ -61,6 +61,11 @@ import '@codingame/monaco-vscode-theme-defaults-default-extension'
 import '@codingame/monaco-vscode-theme-seti-default-extension'
 
 import { registerBuiltinExtensions } from './builtin-extensions'
+import {
+  LOCALE_STORAGE_KEY,
+  clearUrlAppliedLocale,
+  urlAppliedLocale
+} from '../i18n'
 import { ShellTerminalBackend } from '../shell/terminal'
 import { loadInstalledVsixExtensions } from './vsix'
 import {
@@ -141,9 +146,40 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
 // ユーザーデータ（settings.json / インストール済み拡張のextensions.json等）を
 // IndexedDBへ永続化する。これを呼ばないとvscode-userdata:がInMemoryのままで、
 // 設定変更もギャラリーから入れた拡張もリロードで消える
-await createIndexedDBProviders()
+const userDataProvider = await createIndexedDBProviders()
+// ?lang= の初回適用と既存設定の整合: settings.jsonに明示された
+// browser-ide.locale がある既存ユーザーはそちらを優先し、仮適用した
+// 言語を戻してリロードする（上書きしない）。明示設定が無ければ
+// 初回シードに含め、既存ファイルがある場合はcore拡張が設定へ書く。
+const urlLocale = urlAppliedLocale()
+let seedSettings: Record<string, unknown> = DEFAULT_SETTINGS
+if (urlLocale != null) {
+  // getUserConfigurationはサービス初期化待ちでデッドロックするため、
+  // IndexedDBプロバイダからsettings.jsonを直接読む
+  const existing = await userDataProvider
+    .readFile(
+      vscode.Uri.from({ scheme: 'vscode-userdata', path: '/User/settings.json' })
+    )
+    .then((bytes) => new TextDecoder().decode(bytes))
+    .catch(() => '')
+  // settings.jsonはJSONC（コメント可）のため、正規表現で明示値を拾う
+  const explicitLocale =
+    /"browser-ide\.locale"\s*:\s*"(ja|en)"/.exec(existing)?.[1]
+  if (
+    (explicitLocale === 'ja' || explicitLocale === 'en') &&
+    explicitLocale !== urlLocale
+  ) {
+    localStorage.setItem(LOCALE_STORAGE_KEY, explicitLocale)
+    clearUrlAppliedLocale()
+    window.location.reload()
+    // リロード完了まで起動を止める
+    await new Promise<never>(() => {})
+  }
+  if (explicitLocale === urlLocale) clearUrlAppliedLocale()
+  seedSettings = { ...DEFAULT_SETTINGS, 'browser-ide.locale': urlLocale }
+}
 await Promise.all([
-  initUserConfiguration(JSON.stringify(DEFAULT_SETTINGS, null, 2)),
+  initUserConfiguration(JSON.stringify(seedSettings, null, 2)),
   initUserKeybindings('[]')
 ])
 

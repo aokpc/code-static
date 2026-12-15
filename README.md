@@ -10,8 +10,14 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 ## 現状（Phase 8: 日本語化 + 拡張機能タブ + 内蔵機能の拡張化まで完了）
 
 - VSCode workbenchが起動し、エクスプローラ・タブエディタ・ターミナルパネルが表示される
-- 日本語UI（@codingame/monaco-vscode-language-pack-ja 41.0.0）。
-  設定 `browser-ide.locale`（ja/en、既定ja）で切替でき、変更はリロード後に反映される
+- 日本語/英語UI（@codingame/monaco-vscode-language-pack-ja 41.0.0）。
+  設定 `browser-ide.locale`（ja/en、既定ja）で切替でき、変更はリロード後に反映される。
+  自前メッセージ（コマンド名・アクティビティバー/ビュー表示・通知・シェル/各コマンドの
+  helpとエラー等）は型付きカタログ `src/i18n/messages.ja.ts` / `messages.en.ts` +
+  `t('key', {params})` に集約され、表示言語に追従する（Workerへは実行リクエストで
+  localeを渡す）。初回起動時のみURLパラメータ `?lang=en` / `?lang=ja` でも
+  切り替えられ、既存ユーザーの設定は上書きしない。カタログ検査は
+  `npm run check-i18n`（ja/enキー・placeholder一致、未使用キー警告）
 - 拡張機能タブ: 標準の拡張機能ビューでOpen VSX（open-vsx.org）から
   検索・インストール・有効化/無効化・アンインストールができる
   （Microsoft Marketplaceは規約上使わない）。
@@ -563,6 +569,8 @@ preview / deb / node / lsp / workers。入口の `src/main.ts` のみ直下）�
 - `src/shell/tool-protocol.ts` … メイン⇄Workerの共通プロトコル
 - `src/shell/terminal.ts` … 疑似ターミナルと既定ターミナル用バックエンド
 - `src/main.ts` … 表示言語を決めて本体を読み込むブートストラップ
+- `src/i18n/` … メッセージカタログ（messages.ja.ts / messages.en.ts）と
+  `t()` / 表示言語解決（index.ts）。文字列追加はja/en両方へ
 - `src/core/app.ts` … workbench初期化と内蔵拡張の有効化
 - `src/core/builtin-extensions.ts` … 内蔵拡張の定義（manifest・activate・後始末）と
   登録/有効化マネージャ。拡張間連携はシェルの外部コマンドレジストリ

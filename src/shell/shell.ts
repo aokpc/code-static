@@ -1,6 +1,7 @@
 // UI非依存の最小シェル。
 // ターミナル（疑似ターミナル / TerminalBackend）からは ShellSession 経由で使う。
 // clang / python / wasm実行などの外部コマンドは ExternalCommandHandler として注入する。
+import { t } from '../i18n'
 
 export interface ShellFileEntry {
   name: string
@@ -293,33 +294,11 @@ function externalHelpLines(): string[] {
 
 function helpText(color: boolean): string {
   return [
-    paint(color, ANSI.boldCyan, '利用可能なコマンド:'),
-    '  help                 このヘルプを表示',
-    '  echo [-n] <text>     テキストを表示',
-    '  ls [-la] [dir]       ファイル一覧',
-    '  cat <file>...        ファイル内容を表示（引数なしで標準入力）',
-    '  pwd / cd <dir>       現在のディレクトリ / 移動',
-    '  mkdir [-p] <dir>     ディレクトリ作成',
-    '  touch <file>         空ファイル作成 / 更新時刻更新',
-    '  rm [-rf] <path>      削除',
-    '  cp [-r] <from> <to>  コピー',
-    '  mv <from> <to>       移動・改名',
-    '  ln [-sf] <target> <link>  リンク作成（-sでシンボリック）',
-    '  tree [-L 深さ] [-a] [dir]  ディレクトリツリー表示',
-    '  alias [名前[=値]] / unalias 名前  エイリアス（~/.bashrcで定義可）',
-    '  bash|sh [script.sh] [args]  スクリプト実行（-c コマンド、stdin入力も可）',
-    '  which <名前>...      コマンドの解決先を表示（組み込み/内蔵/rootfs/PATH）',
-    '  source <file>        現在のシェルでスクリプト実行（. も可）',
-    '  grep <pat> [file]    行検索 / wc / head [-n N] / tail [-n N]',
+    paint(color, ANSI.boldCyan, t('shell.helpTitle')),
+    t('shell.helpBuiltins'),
     // clang / python / git 等は各内蔵拡張が登録した行がここに入る
     ...externalHelpLines(),
-    '  env / export K=V     環境変数',
-    '  clear / whoami / date / true / false',
-    '',
-    'パイプ | 、リダイレクト > >> < 2> 、&& || ; 、$? が使えます。',
-    '/home（~/workspace が実体、/workspace はリンク）は永続化されます。',
-    '開いた実フォルダは /mnt/<名前> にマウントされます。~/.bashrc と ~/.bash_history も使えます。',
-    'clang / python は初回のみCDNからダウンロードされます。'
+    t('shell.helpFooter')
   ].join('\n')
 }
 
@@ -619,7 +598,7 @@ export class Shell {
       const stage = this.parseStage(this.expandAlias(stageTokens[i]))
       if (stage == null) {
         io.writeErr(
-          paint(this.colorEnabled(), ANSI.red, '構文エラー: リダイレクト先を指定してください') +
+          paint(this.colorEnabled(), ANSI.red, t('shell.syntaxRedirect')) +
             '\n'
         )
         return 2
@@ -713,7 +692,7 @@ export class Shell {
       }
       if (captureTruncated) {
         io.writeErr(
-          '警告: 出力が大きすぎるため32MBで切り捨てました（パイプ/リダイレクト）\n'
+          t('shell.outputTruncated')
         )
       }
       stdinBytes = new TextEncoder().encode(captured)
@@ -808,7 +787,7 @@ export class Shell {
     const external = [...externalCommands].some(
       (spec) => spec.names?.includes(name) === true
     )
-    if (external) return `${name} (browser-ide内蔵コマンド)`
+    if (external) return t('shell.whichBuiltin', { name })
     const rootfsPath = await rootfsCommandFinder?.(name).catch(() => null)
     if (rootfsPath != null) return rootfsPath
     for (const dir of (this.env.PATH ?? '').split(':')) {
@@ -846,7 +825,7 @@ export class Shell {
       switch (cmd) {
         case 'which': {
           if (rest.length === 0) {
-            writeErr('which: コマンド名を指定してください\n')
+            writeErr(t('shell.whichNeedName'))
             return 1
           }
           let code = 0
@@ -872,7 +851,7 @@ export class Shell {
             } else if (this.aliases.has(arg)) {
               line(`alias ${arg}='${this.aliases.get(arg)}'`)
             } else {
-              writeErr(`alias: ${arg}: 見つかりません\n`)
+              writeErr(t('shell.aliasNotFound', { arg }))
               code = 1
             }
           }
@@ -886,7 +865,7 @@ export class Shell {
           let code = 0
           for (const name of rest) {
             if (!this.aliases.delete(name)) {
-              writeErr(`unalias: ${name}: 見つかりません\n`)
+              writeErr(t('shell.unaliasNotFound', { name }))
               code = 1
             }
           }
@@ -895,7 +874,7 @@ export class Shell {
         case 'source':
         case '.': {
           if (rest.length === 0) {
-            writeErr(`${cmd}: ファイルを指定してください\n`)
+            writeErr(t('shell.needFile', { cmd }))
             return 1
           }
           try {
@@ -935,13 +914,13 @@ export class Shell {
         case 'ln': {
           const { flags, operands } = splitFlags(rest)
           if (operands.length === 0 || operands.length > 2) {
-            writeErr('使い方: ln [-sf] <target> [link]\n')
+            writeErr(t('shell.lnUsage'))
             return 1
           }
           const target = operands[0]
           let link = operands[1] ?? target.replace(/\/+$/, '').split('/').pop() ?? ''
           if (link === '') {
-            writeErr('ln: リンク名を決められません\n')
+            writeErr(t('shell.lnNoName'))
             return 1
           }
           let linkPath = this.resolve(link)
@@ -952,7 +931,7 @@ export class Shell {
           const existing = await this.fs.stat(linkPath)
           if (existing != null) {
             if (!flags.has('f')) {
-              writeErr(`ln: ${link}: 既に存在します（-fで上書き）\n`)
+              writeErr(t('shell.lnExists', { link }))
               return 1
             }
             await this.fs.remove(linkPath, existing.directory && !existing.symlink)
@@ -968,7 +947,7 @@ export class Shell {
             const code = (e as { code?: string })?.code
             if (!flags.has('s') && (code === 'EXDEV' || code === 'ENOTSUP' || code === 'EPERM')) {
               writeErr(
-                `ln: ハードリンクはこのファイルシステムでは使えません（${code}）。ln -s を使ってください\n`
+                t('shell.lnHardUnsupported', { code })
               )
             } else {
               writeErr(`ln: ${errorMessage(e)}\n`)
@@ -990,7 +969,7 @@ export class Shell {
           const root = this.resolve(operands[0] ?? '.')
           const rootStat = await this.fs.stat(root)
           if (rootStat == null) {
-            writeErr(`tree: ${operands[0] ?? '.'}: 存在しません\n`)
+            writeErr(t('shell.treeNotExist', { path: operands[0] ?? '.' }))
             return 1
           }
           const counts = { dirs: 0, files: 0 }
@@ -1047,7 +1026,7 @@ export class Shell {
         }
         case 'printf': {
           if (rest.length === 0) {
-            writeErr('printf: 書式を指定してください\n')
+            writeErr(t('shell.printfNeedFormat'))
             return 1
           }
           write(formatPrintf(rest[0], rest.slice(1)))
@@ -1084,7 +1063,7 @@ export class Shell {
           const dir = this.resolve(operands[0] ?? '.')
           const st = await this.fs.stat(dir)
           if (st == null) {
-            writeErr(`ls: ${operands[0]}: 存在しません\n`)
+            writeErr(t('shell.lsNotExist', { path: operands[0] }))
             return 1
           }
           if (!st.directory) {
@@ -1138,7 +1117,7 @@ export class Shell {
         case 'grep': {
           const { operands } = splitFlags(rest)
           if (operands.length === 0) {
-            writeErr('grep: パターンを指定してください\n')
+            writeErr(t('shell.grepNeedPattern'))
             return 2
           }
           const pattern = operands[0]
@@ -1201,11 +1180,11 @@ export class Shell {
           const dir = this.resolve(dest)
           const st = await this.fs.stat(dir)
           if (st == null) {
-            writeErr(`cd: ${rest[0]}: 存在しません\n`)
+            writeErr(t('shell.cdNotExist', { path: rest[0] }))
             return 1
           }
           if (!st.directory) {
-            writeErr(`cd: ${rest[0]}: ディレクトリではありません\n`)
+            writeErr(t('shell.cdNotDir', { path: rest[0] }))
             return 1
           }
           this.oldPwd = this.cwd
@@ -1218,7 +1197,7 @@ export class Shell {
         case 'mkdir': {
           const { flags, operands } = splitFlags(rest)
           if (operands.length === 0) {
-            writeErr('mkdir: ディレクトリを指定してください\n')
+            writeErr(t('shell.mkdirNeedDir'))
             return 1
           }
           for (const dir of operands) await this.fs.mkdir(this.resolve(dir), flags.has('p'))
@@ -1226,7 +1205,7 @@ export class Shell {
         }
         case 'touch': {
           if (rest.length === 0) {
-            writeErr('touch: ファイルを指定してください\n')
+            writeErr(t('shell.touchNeedFile'))
             return 1
           }
           for (const file of rest) await this.fs.touch(this.resolve(file))
@@ -1235,7 +1214,7 @@ export class Shell {
         case 'rm': {
           const { flags, operands } = splitFlags(rest)
           if (operands.length === 0) {
-            writeErr('rm: パスを指定してください\n')
+            writeErr(t('shell.rmNeedPath'))
             return 1
           }
           let code = 0
@@ -1244,13 +1223,13 @@ export class Shell {
             const st = await this.fs.stat(path)
             if (st == null) {
               if (!flags.has('f')) {
-                writeErr(`rm: ${target}: 存在しません\n`)
+                writeErr(t('shell.rmNotExist', { target }))
                 code = 1
               }
               continue
             }
             if (st.directory && !st.symlink && !flags.has('r')) {
-              writeErr(`rm: ${target}: ディレクトリです（-r が必要）\n`)
+              writeErr(t('shell.rmIsDir', { target }))
               code = 1
               continue
             }
@@ -1262,18 +1241,18 @@ export class Shell {
         case 'mv': {
           const { flags, operands } = splitFlags(rest)
           if (operands.length < 2) {
-            writeErr(`${cmd}: コピー元とコピー先を指定してください\n`)
+            writeErr(t('shell.needSrcDest', { cmd }))
             return 1
           }
           const from = this.resolve(operands[0])
           let to = this.resolve(operands[1])
           const fromStat = await this.fs.stat(from)
           if (fromStat == null) {
-            writeErr(`${cmd}: ${operands[0]}: 存在しません\n`)
+            writeErr(t('shell.srcNotExist', { cmd, path: operands[0] }))
             return 1
           }
           if (cmd === 'cp' && fromStat.directory && !flags.has('r')) {
-            writeErr(`cp: ${operands[0]}: ディレクトリです（-r が必要）\n`)
+            writeErr(t('shell.cpIsDir', { path: operands[0] }))
             return 1
           }
           const toStat = await this.fs.stat(to)
@@ -1304,7 +1283,7 @@ export class Shell {
             })
             if (code != null) return code
           }
-          writeErr(`${cmd}: コマンドが見つかりません（help を参照）\n`)
+          writeErr(t('shell.commandNotFound', { cmd }))
           return 127
         }
       }
@@ -1346,7 +1325,7 @@ export class Shell {
       }
       if (arg === '-c') {
         if (rest[i + 1] == null) {
-          writeErr(`${cmd}: -c: コマンド文字列が必要です\n`)
+          writeErr(t('shell.needCommandString', { cmd }))
           return 2
         }
         commandString = rest[i + 1]
@@ -1380,14 +1359,14 @@ export class Shell {
         if (/^-[es]*c$/.test(arg)) {
           errexit = errexit || arg.includes('e')
           if (rest[i + 1] == null) {
-            writeErr(`${cmd}: -c: コマンド文字列が必要です\n`)
+            writeErr(t('shell.needCommandString', { cmd }))
             return 2
           }
           commandString = rest[i + 1]
           i += 2
           break
         }
-        writeErr(`${cmd}: ${arg}: 未対応のオプションです\n`)
+        writeErr(t('shell.unsupportedOption', { cmd, arg }))
         return 2
       }
       break
@@ -1423,11 +1402,11 @@ export class Shell {
       const path = this.resolve(file)
       const st = await this.fs.stat(path)
       if (st == null) {
-        writeErr(`${cmd}: ${file}: そのようなファイルやディレクトリはありません\n`)
+        writeErr(t('shell.noSuchFile', { cmd, file }))
         return 127
       }
       if (st.directory) {
-        writeErr(`${cmd}: ${file}: ディレクトリです\n`)
+        writeErr(t('shell.isDir', { cmd, file }))
         return 126
       }
       try {

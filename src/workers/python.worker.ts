@@ -1,6 +1,7 @@
 // Python（Pyodide）をCDNから遅延ロードして実行するWorker。
 // スクリプト / -c / -m / REPL に対応。stdinはSABチャネルで対話入力（input()）。
 // cwd配下は実行前にPyodide FSへ投入し、実行後に変更分を返す。
+import { setLocaleOverride, t } from '../i18n'
 import { postToMain, serialMessageHandler } from './post'
 import {
   BufferedStdin,
@@ -50,7 +51,7 @@ function emit(kind: 'stdout' | 'stderr', data: Uint8Array): void {
 async function loadPyodideOnce(id: number): Promise<Pyodide> {
   if (pyodide != null) return pyodide
   if (loading == null) {
-    post({ type: 'progress', id, message: 'Python（Pyodide）をロード中…（初回のみ）' })
+    post({ type: 'progress', id, message: t('worker.python.loading') })
     const started = performance.now()
     loading = (async () => {
       const mod = await importVerifiedModule<{
@@ -359,15 +360,15 @@ function parseArgs(args: string[]): PythonJob | { error: string } {
   const [first, ...rest] = args
   if (first === '--version' || first === '-V') return { mode: 'version', argv: [''] }
   if (first === '-c') {
-    if (rest.length === 0) return { error: 'python: -c にはコードが必要です' }
+    if (rest.length === 0) return { error: t('worker.python.needCode') }
     return { mode: 'code', argv: ['-c', ...rest.slice(1)], code: rest[0] }
   }
   if (first === '-m') {
-    if (rest.length === 0) return { error: 'python: -m にはモジュール名が必要です' }
+    if (rest.length === 0) return { error: t('worker.python.needModule') }
     if (rest[0] === 'pip') return { mode: 'pip', argv: rest.slice(1) }
     return { mode: 'module', argv: [rest[0], ...rest.slice(1)] }
   }
-  if (first.startsWith('-')) return { error: `python: 未対応のオプション ${first}` }
+  if (first.startsWith('-')) return { error: t('worker.python.unsupportedOption', { option: first }) }
   return { mode: 'script', argv: [first, ...rest] }
 }
 
@@ -605,7 +606,7 @@ function readRequirements(
   try {
     text = new TextDecoder().decode(py.FS.readFile(path))
   } catch {
-    throw new Error(`requirementsファイルが開けません: ${file}`)
+    throw new Error(t('worker.pip.requirementsOpenFailed', { file }))
   }
   const specs: string[] = []
   for (const rawLine of text.split('\n')) {
@@ -615,7 +616,7 @@ function readRequirements(
       const nested = line.replace(/^(-r|--requirement)\s+/, '')
       specs.push(...readRequirements(py, cwd, nested, seen))
     } else if (line.startsWith('-')) {
-      throw new Error(`requirementsの未対応オプション: ${line}`)
+      throw new Error(t('worker.pip.requirementsUnsupported', { line }))
     } else {
       specs.push(line.replace(/\s+\\$/, ''))
     }
@@ -623,14 +624,7 @@ function readRequirements(
   return specs
 }
 
-const PIP_HELP = [
-  '使い方: pip <command> [args]',
-  '  install [-r requirements.txt] [--no-deps] [-U] <package>...',
-  '  uninstall [-y] <package>...',
-  '  list / freeze / show <package>',
-  'インストール先は ~/.local/lib/python3.14/site-packages（永続化）。',
-  'pure Python wheelとPyodide公式パッケージのみ入ります。'
-].join('\n')
+const pipHelp = (): string => t('worker.pip.help')
 
 async function runPip(
   py: Pyodide,
@@ -643,7 +637,7 @@ async function runPip(
     emit('stdout', new TextEncoder().encode(text + '\n'))
   const [sub, ...rest] = argv
   if (sub == null || sub === '--help' || sub === '-h' || sub === 'help') {
-    out(PIP_HELP)
+    out(pipHelp())
     return { code: 0 }
   }
   if (sub === '--version' || sub === '-V') {
@@ -660,14 +654,14 @@ async function runPip(
       for (let i = 0; i < rest.length; i++) {
         const arg = rest[i]
         if (arg === '-r' || arg === '--requirement') {
-          if (rest[i + 1] == null) throw new Error('-r にはファイルが必要です')
+          if (rest[i + 1] == null) throw new Error(t('worker.pip.needRequirementsFile'))
           specs.push(...readRequirements(py, cwd, rest[++i], new Set()))
         } else if (arg.startsWith('-r') && arg.length > 2) {
           specs.push(...readRequirements(py, cwd, arg.slice(2), new Set()))
         } else if (arg === '--no-deps') deps = false
         else if (arg === '-U' || arg === '--upgrade') reinstall = true
         else if (arg === '-q' || arg === '--quiet') continue
-        else if (arg.startsWith('-')) throw new Error(`未対応のオプション: ${arg}`)
+        else if (arg.startsWith('-')) throw new Error(t('worker.pip.unsupportedOption', { arg }))
         else specs.push(arg)
       }
     } catch (e) {
@@ -675,7 +669,7 @@ async function runPip(
       return { code: 1 }
     }
     if (specs.length === 0) {
-      err('ERROR: インストールするパッケージを指定してください')
+      err(t('worker.pip.needPackage'))
       return { code: 1 }
     }
     for (const spec of specs) out(`Collecting ${spec}`)
@@ -709,7 +703,7 @@ async function runPip(
       err(`ERROR: ${message}`)
       if (/pure Python|compatible wheel|No matching distribution/i.test(message)) {
         err(
-          'このパッケージはpure Python wheelもPyodide向けwheelも無いため入りません'
+          t('worker.pip.noWheel')
         )
       }
       return { code: 1 }
@@ -773,7 +767,7 @@ async function runPip(
   if (sub === 'uninstall' || sub === 'list' || sub === 'freeze' || sub === 'show') {
     const names = rest.filter((arg) => arg !== '-y' && arg !== '--yes')
     if ((sub === 'uninstall' || sub === 'show') && names.length === 0) {
-      err(`ERROR: ${sub} にはパッケージ名が必要です`)
+      err(t('worker.pip.needPackageName', { sub }))
       return { code: 1 }
     }
     py.globals.set('__pip_mode', sub)
@@ -785,13 +779,14 @@ async function runPip(
       : { code }
   }
 
-  err(`ERROR: 未対応のpipコマンド: ${sub}（pip --help を参照）`)
+  err(t('worker.pip.unsupportedCommand', { sub }))
   return { code: 2 }
 }
 
 self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
   const req = event.data
   if (req.type !== 'run') return
+  setLocaleOverride(req.locale ?? null)
   const { id } = req
   currentId = id
   try {

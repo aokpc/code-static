@@ -21,6 +21,8 @@ export type FileTree = Record<string, Uint8Array>
 export interface ToolRequest {
   type: 'run'
   id: number
+  /** 表示言語（Worker側メッセージ用。メインスレッドが現在言語を渡す） */
+  locale?: 'ja' | 'en'
   /** clang / clang++ / wasm / python の引数（コマンド名は含まない。wasmはargv全体） */
   args: string[]
   /** cwd（ZenFS上の絶対パス） */

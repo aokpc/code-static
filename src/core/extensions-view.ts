@@ -9,6 +9,7 @@
 // 標準の拡張詳細（有効/無効切り替えボタンがある画面）を開く。
 // 標準の @installed / @builtin の挙動は変えない。
 import * as vscode from 'vscode'
+import { t } from '../i18n'
 import { readExtensionRecords } from './debug'
 
 export interface BuiltinExtensionInfo {
@@ -19,9 +20,10 @@ export interface BuiltinExtensionInfo {
 }
 
 type Node =
-  | { kind: 'group'; label: string }
+  | { kind: 'group'; group: 'user' | 'builtin'; label: string }
   | {
       kind: 'extension'
+      group: 'user' | 'builtin'
       id: string
       label: string
       description: string
@@ -68,7 +70,7 @@ class InstalledExtensionsProvider implements vscode.TreeDataProvider<Node> {
     // 標準の拡張詳細を開く（有効/無効切り替えはそちらで行う）
     item.command = {
       command: 'workbench.extensions.action.showExtensionsWithIds',
-      title: '拡張機能の詳細を開く',
+      title: t('extView.openDetail'),
       arguments: [[node.id]]
     }
     return item
@@ -77,13 +79,13 @@ class InstalledExtensionsProvider implements vscode.TreeDataProvider<Node> {
   async getChildren(node?: Node): Promise<Node[]> {
     if (node?.kind === 'group') {
       return (await this.all()).filter(
-        (n) => n.kind === 'extension' && n.description.startsWith(node.label)
+        (n) => n.kind === 'extension' && n.group === node.group
       )
     }
     if (node != null) return []
     return [
-      { kind: 'group', label: 'ユーザー拡張' },
-      { kind: 'group', label: '内蔵拡張' }
+      { kind: 'group', group: 'user', label: t('extView.userGroup') },
+      { kind: 'group', group: 'builtin', label: t('extView.builtinGroup') }
     ]
   }
 
@@ -94,33 +96,45 @@ class InstalledExtensionsProvider implements vscode.TreeDataProvider<Node> {
     if (records.length === 0) {
       nodes.push({
         kind: 'extension',
+        group: 'user',
         id: '',
-        label: '（なし）',
-        description: 'ユーザー拡張',
-        tooltip: 'gallery / VSIX から入れた拡張機能はまだありません',
+        label: t('extView.none'),
+        description: t('extView.userGroup'),
+        tooltip: t('extView.noneTooltip'),
         icon: 'circle-slash'
       })
     }
     for (const record of records) {
       nodes.push({
         kind: 'extension',
+        group: 'user',
         id: record.id,
         label: record.id,
-        description: `ユーザー拡張 ${record.version}`,
-        tooltip: `${record.id}@${record.version}\n${record.location}\nクリックで詳細（有効/無効切り替え）を開きます`,
+        description: t('extView.userDesc', { version: record.version }),
+        tooltip: t('extView.userTooltip', {
+          id: record.id,
+          version: record.version,
+          location: record.location
+        }),
         icon: 'extensions'
       })
     }
     for (const builtin of this.getBuiltins()) {
       nodes.push({
         kind: 'extension',
+        group: 'builtin',
         id: builtin.id,
         label: builtin.displayName,
-        description: `内蔵拡張 ${builtin.active ? '有効' : '無効'}`,
-        tooltip:
-          `${builtin.id}\n${builtin.description}\n` +
-          `状態: ${builtin.active ? '有効' : '無効（反映はリロード時）'}\n` +
-          'クリックで詳細（有効/無効切り替え）を開きます',
+        description: t('extView.builtinDesc', {
+          state: builtin.active ? t('extView.enabled') : t('extView.disabled')
+        }),
+        tooltip: t('extView.builtinTooltip', {
+          id: builtin.id,
+          description: builtin.description,
+          state: builtin.active
+            ? t('extView.enabled')
+            : t('extView.disabledReload')
+        }),
         icon: builtin.active ? 'check' : 'circle-slash'
       })
     }

@@ -22,6 +22,13 @@ import {
 import { ExtensionHostKind } from '@codingame/monaco-vscode-extensions-service-override'
 import * as vscode from 'vscode'
 import {
+  LOCALE_STORAGE_KEY,
+  clearUrlAppliedLocale,
+  currentLocale,
+  t,
+  urlAppliedLocale
+} from '../i18n'
+import {
   installTestHook,
   openFolderCommand,
   promptReopenLastFolder,
@@ -141,41 +148,41 @@ const coreExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'core',
     displayName: 'Browser IDE Core',
-    description: '表示言語の切替とVSIX手動インストール',
+    description: t('ext.core.description'),
     contributes: {
       commands: [
         {
           command: 'browser-ide.installVsix',
-          title: 'Browser IDE: VSIXから拡張機能をインストール'
+          title: t('cmd.installVsix')
         },
         {
           command: 'browser-ide.installVsixFromUrl',
-          title: 'Browser IDE: URLからVSIX拡張機能をインストール'
+          title: t('cmd.installVsixFromUrl')
         },
         {
           command: 'browser-ide.uninstallVsix',
-          title: 'Browser IDE: VSIXで入れた拡張機能をアンインストール'
+          title: t('cmd.uninstallVsix')
         },
         {
           command: 'browser-ide.debug.showInfo',
-          title: 'Browser IDE: デバッグ情報を表示'
+          title: t('cmd.debugShowInfo')
         },
         {
           command: 'browser-ide.clearCacheAndReload',
-          title: 'Browser IDE: キャッシュを全て削除して再読み込み'
+          title: t('cmd.clearCache')
         },
         {
           command: 'browser-ide.installedExtensions.refresh',
-          title: 'Browser IDE: インストール済み一覧を更新',
+          title: t('cmd.installedRefresh'),
           icon: '$(refresh)'
         },
         {
           command: 'browser-ide.lightweight.apply',
-          title: 'Browser IDE: 軽量設定プリセットを適用'
+          title: t('cmd.lightweightApply')
         },
         {
           command: 'browser-ide.lightweight.restore',
-          title: 'Browser IDE: 軽量設定プリセットを復元'
+          title: t('cmd.lightweightRestore')
         }
       ],
       // 標準の@installedは内蔵拡張を除外し、拡張機能コンテナ自体も
@@ -185,7 +192,7 @@ const coreExtension: BuiltinExtension = {
         activitybar: [
           {
             id: 'browser-ide-extensions',
-            title: '拡張機能一覧',
+            title: t('view.extensionsContainer'),
             icon: '$(extensions)'
           }
         ]
@@ -194,7 +201,7 @@ const coreExtension: BuiltinExtension = {
         'browser-ide-extensions': [
           {
             id: 'browser-ide.installedExtensionsView',
-            name: 'インストール済み（内蔵含む）'
+            name: t('view.installedExtensions')
           }
         ]
       },
@@ -215,54 +222,82 @@ const coreExtension: BuiltinExtension = {
             enum: ['ja', 'en'],
             default: 'ja',
             description:
-              'workbenchの表示言語（ja=日本語、en=英語）。変更はリロード後に反映されます'
+              t('config.locale')
           },
           'browser-ide.debug.enabled': {
             type: 'boolean',
             default: true,
             description:
-              'デバッグログ（拡張機能のインストール記録等）を出力パネル「Browser IDE Debug」へ出す。実機での切り分け用。「Browser IDE: デバッグ情報を表示」コマンドはこの設定によらず使えます'
+              t('config.debugEnabled')
           },
           'browser-ide.memory.idleShutdownMinutes': {
             type: 'number',
             default: 10,
             minimum: 0,
             description:
-              'アイドル時に大型Worker（clang / Python実行、対象ファイルが開いていないclangd / Pyright）を停止してメモリを解放するまでの分数。0で無効。停止後の次回利用では再初期化に数秒かかり、Pythonのimport済みモジュールは失われます'
+              t('config.idleShutdown')
           },
           'browser-ide.fs.collectMaxFiles': {
             type: 'number',
             default: 2000,
             minimum: 1,
             description:
-              'clang / Python / ELF等の実行前にcwd配下から収集するファイル数の上限。大きくすると開始時のコピーとメモリ使用量が増えます。1未満の値は既定値に戻ります'
+              t('config.collectMaxFiles')
           },
           'browser-ide.fs.collectMaxTotalMB': {
             type: 'number',
             default: 64,
             minimum: 1,
             description:
-              'clang / Python / ELF等の実行前にcwd配下から収集する合計サイズの上限（MB）。大きくすると開始時のコピーとメモリ使用量が増えます。1未満の値は既定値に戻ります'
+              t('config.collectMaxTotalMB')
           },
           'browser-ide.fs.nodeCollectMaxFiles': {
             type: 'number',
             default: 20000,
             minimum: 1,
             description:
-              'Node実行前にcwd配下（node_modules含む）から収集するファイル数の上限。1未満の値は既定値に戻ります'
+              t('config.nodeCollectMaxFiles')
           },
           'browser-ide.fs.nodeCollectMaxTotalMB': {
             type: 'number',
             default: 256,
             minimum: 1,
             description:
-              'Node実行前にcwd配下（node_modules含む）から収集する合計サイズの上限（MB）。1未満の値は既定値に戻ります'
+              t('config.nodeCollectMaxTotalMB')
           }
         }
       }
     }
   }),
   activate: (api) => {
+    // ?lang= 初回適用分をbrowser-ide.locale設定へ永続化する
+    // （settings.jsonが既にあった場合はシードで書けていないため。
+    // 明示設定との競合はsetup側で解消済み）
+    const urlLocale = urlAppliedLocale()
+    if (urlLocale != null) {
+      clearUrlAppliedLocale()
+      void api.workspace
+        .getConfiguration('browser-ide')
+        .update('locale', urlLocale, api.ConfigurationTarget.Global)
+        .then(undefined, () => {})
+    } else {
+      // 起動前にsettings.jsonを手編集していた等、設定と起動時言語が
+      // 食い違う場合は設定側へ寄せてリロードを案内する
+      const configured = api.workspace
+        .getConfiguration('browser-ide')
+        .get<string>('locale', 'ja')
+      if (configured !== currentLocale()) {
+        localStorage.setItem(LOCALE_STORAGE_KEY, configured)
+        void api.window
+          .showInformationMessage(
+            t('locale.reloadPrompt'),
+            t('common.reloadNow')
+          )
+          .then((action) => {
+            if (action === t('common.reloadNow')) window.location.reload()
+          })
+      }
+    }
     const disposables: vscode.Disposable[] = [
       api.commands.registerCommand('browser-ide.installVsix', () =>
         installVsixCommand(api)
@@ -301,10 +336,10 @@ const coreExtension: BuiltinExtension = {
         if (localStorage.getItem(LOCALE_STORAGE_KEY) === locale) return
         localStorage.setItem(LOCALE_STORAGE_KEY, locale)
         const action = await api.window.showInformationMessage(
-          '表示言語の変更はリロード後に反映されます。',
-          '今すぐリロード'
+          t('locale.reloadPrompt'),
+          t('common.reloadNow')
         )
-        if (action === '今すぐリロード') window.location.reload()
+        if (action === t('common.reloadNow')) window.location.reload()
       })
     ]
     // アイドル時Worker停止の設定をtools側へ反映する（LSP側はlsp/index.tsが読む）
@@ -378,23 +413,23 @@ const coreExtension: BuiltinExtension = {
   }
 }
 
-export const LOCALE_STORAGE_KEY = 'browser-ide.locale'
+export { LOCALE_STORAGE_KEY }
 
 const shellExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'terminal',
     displayName: 'Browser IDE Shell',
-    description: '仮想シェル（疑似ターミナル）。外部コマンドは各拡張が登録する',
+    description: t('ext.shell.description'),
     contributes: {
       commands: [
-        { command: 'browser-ide.openShell', title: 'Browser IDE: シェルを開く' },
+        { command: 'browser-ide.openShell', title: t('cmd.openShell') },
         {
           command: 'workbench.action.terminal.copySelection',
-          title: 'ターミナル: 選択範囲をコピー'
+          title: t('cmd.terminalCopy')
         },
         {
           command: 'workbench.action.terminal.paste',
-          title: 'ターミナル: 貼り付け'
+          title: t('cmd.terminalPaste')
         }
       ],
       keybindings: [
@@ -422,7 +457,7 @@ const shellExtension: BuiltinExtension = {
             enum: ['auto', 'always', 'never'],
             default: 'auto',
             description:
-              'シェルの色付け。auto=ターミナル直結時のみ（NO_COLOR環境変数で無効化）、always=NO_COLORを無視、never=無効。パイプ・リダイレクト先には常に色コードを出しません'
+              t('config.shellColor')
           }
         }
       }
@@ -486,18 +521,18 @@ const clangExtension: BuiltinExtension = {
     name: 'clang',
     displayName: 'Browser IDE C/C++ (clang)',
     description:
-      'シェルのclang / clang++ / ./a.out（YoWASP clang + WASI実行、Worker内）'
+      t('ext.clang.description')
   }),
   activate: () => [
     registerExternalCommand({
       names: ['clang', 'clang++'],
-      helpLines: ['  clang <args>         Cをコンパイル（clang++でC++）'],
+      helpLines: [t('help.clang')],
       handler: clangCommandHandler
     }),
     registerExternalCommand({
       match: (command) => command.includes('/'),
       priority: -1,
-      helpLines: ['  ./a.out [args]       コンパイル済みwasmを実行'],
+      helpLines: [t('help.wasm')],
       handler: wasmCommandHandler
     }),
     { dispose: terminateClangWorkers }
@@ -509,7 +544,7 @@ const elfExtension: BuiltinExtension = {
     name: 'elf',
     displayName: 'Browser IDE Linux ELF (blink)',
     description:
-      'シェルのelf / ./prog.elf / dpkg / apt（blinkユーザーモードエミュレーション、Worker内）',
+      t('ext.elf.description'),
     contributes: {
       configuration: {
         title: 'Browser IDE apt',
@@ -518,7 +553,7 @@ const elfExtension: BuiltinExtension = {
             type: 'string',
             default: 'https://apt-proxy.staticode.f5.si/deb.debian.org/debian',
             description:
-              'apt install <名前> の自動取得先ミラー（Packages索引と.debの取得元）。既定はデプロイ済みのapt-proxy-worker経由URL。公式ミラーはCORSを許可していないため直接は取得できず、手動導入案内になる'
+              t('config.aptMirror')
           }
         }
       }
@@ -552,7 +587,7 @@ const elfExtension: BuiltinExtension = {
       }),
       registerExternalCommand({
         names: ['elf'],
-        helpLines: ['  elf <file> [args]    Linux x86-64 ELFを実行'],
+        helpLines: [t('help.elf')],
         handler: elfCommandHandler
       }),
       registerExternalCommand({
@@ -560,20 +595,20 @@ const elfExtension: BuiltinExtension = {
         // nullを返してwasm実行へフォールスルーする
         match: (command) => command.includes('/'),
         priority: 0,
-        helpLines: ['  ./prog.elf [args]    Linux x86-64 ELFを実行（wasmも可）'],
+        helpLines: [t('help.elfPath')],
         handler: elfPathHandler
       }),
       registerExternalCommand({
         names: ['dpkg'],
         helpLines: [
-          '  dpkg -i <file.deb>   .debをrootfsへインストール（-l一覧 / -r削除）'
+          t('help.dpkg')
         ],
         handler: dpkgCommandHandler
       }),
       registerExternalCommand({
         names: ['apt', 'apt-get'],
         helpLines: [
-          '  apt install <名前>   自動取得を試み、失敗時は手動案内（./file.debも可）'
+          t('help.apt')
         ],
         handler: aptCommandHandler
       }),
@@ -592,20 +627,20 @@ const pythonExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'python',
     displayName: 'Browser IDE Python (Pyodide)',
-    description: 'シェルのpython / python3 / pip（Pyodide、Worker内）'
+    description: t('ext.python.description')
   }),
   activate: () => [
     registerExternalCommand({
       names: ['python', 'python3'],
       helpLines: [
-        '  python [script.py]   Python実行（引数なしでREPL、python3も可）'
+        t('help.python')
       ],
       handler: pythonCommandHandler
     }),
     registerExternalCommand({
       names: ['pip', 'pip3'],
       helpLines: [
-        '  pip install <pkg>    パッケージ導入（永続化、list/uninstall等も可）'
+        t('help.pip')
       ],
       handler: pipCommandHandler
     }),
@@ -618,20 +653,20 @@ const nodeExtension: BuiltinExtension = {
     name: 'node',
     displayName: 'Browser IDE Node.js',
     description:
-      'シェルのnode / npm（独自Node.js互換実装、Worker内。CommonJS / ESM・純JSパッケージのみ）'
+      t('ext.node.description')
   }),
   activate: () => [
     registerExternalCommand({
       names: ['node'],
       helpLines: [
-        '  node [script.js]     Node.js互換実行（引数なしでREPL、-e評価も可）'
+        t('help.node')
       ],
       handler: nodeCommandHandler
     }),
     registerExternalCommand({
       names: ['npm'],
       helpLines: [
-        '  npm install <pkg>    パッケージ導入（list/uninstall等も可）'
+        t('help.npm')
       ],
       handler: npmCommandHandler
     }),
@@ -659,7 +694,7 @@ const clangdExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'clangd',
     displayName: 'Browser IDE clangd',
-    description: 'C/C++言語サーバ（clangd.wasm、Worker内）',
+    description: t('ext.clangd.description'),
     activationEvents: [
       'onStartupFinished',
       'onLanguage:c',
@@ -671,7 +706,7 @@ const clangdExtension: BuiltinExtension = {
       commands: [
         {
           command: 'browser-ide.lsp.restart.clangd',
-          title: 'Browser IDE: clangdを再起動'
+          title: t('cmd.restartClangd')
         }
       ],
       keybindings: [
@@ -684,7 +719,7 @@ const clangdExtension: BuiltinExtension = {
             type: 'boolean',
             default: true,
             description:
-              'C/C++ファイルでclangd（診断・補完・hover・定義・シグネチャ）を有効にする'
+              t('config.clangdEnabled')
           }
         }
       }
@@ -697,13 +732,13 @@ const pyrightExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'pyright',
     displayName: 'Browser IDE Pyright',
-    description: 'Python言語サーバ（basedpyright、Worker内）',
+    description: t('ext.pyright.description'),
     activationEvents: ['onStartupFinished', 'onLanguage:python'],
     contributes: {
       commands: [
         {
           command: 'browser-ide.lsp.restart.pyright',
-          title: 'Browser IDE: Pyrightを再起動'
+          title: t('cmd.restartPyright')
         }
       ],
       keybindings: [
@@ -716,13 +751,13 @@ const pyrightExtension: BuiltinExtension = {
             type: 'boolean',
             default: true,
             description:
-              'PythonファイルでPyright（診断・補完・hover・定義）を有効にする'
+              t('config.pyrightEnabled')
           },
           'browser-ide.lsp.pyright.typeCheckingMode': {
             type: 'string',
             enum: ['off', 'basic', 'standard', 'strict'],
             default: 'standard',
-            description: 'Pyrightの型チェックモード（変更後はPyright再起動で反映）'
+            description: t('config.pyrightMode')
           }
         }
       }
@@ -735,34 +770,34 @@ const gitExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'git',
     displayName: 'Browser IDE Git',
-    description: 'シェルのgitコマンドとSCMビュー（isomorphic-git）',
+    description: t('ext.git.description'),
     contributes: {
       commands: [
-        { command: 'browser-ide.git.commit', title: 'Git: コミット' },
+        { command: 'browser-ide.git.commit', title: t('cmd.gitCommit') },
         {
           command: 'browser-ide.git.stage',
-          title: 'Git: 変更をステージ',
+          title: t('cmd.gitStage'),
           icon: '$(add)'
         },
         {
           command: 'browser-ide.git.unstage',
-          title: 'Git: ステージを解除',
+          title: t('cmd.gitUnstage'),
           icon: '$(remove)'
         },
-        { command: 'browser-ide.git.stageAll', title: 'Git: すべての変更をステージ' },
-        { command: 'browser-ide.git.refresh', title: 'Git: 更新' },
+        { command: 'browser-ide.git.stageAll', title: t('cmd.gitStageAll') },
+        { command: 'browser-ide.git.refresh', title: t('cmd.gitRefresh') },
         {
           command: 'browser-ide.git.checkoutBranch',
-          title: 'Git: ブランチを切り替える'
+          title: t('cmd.gitCheckout')
         },
-        { command: 'browser-ide.git.openDiff', title: 'Git: 差分を開く' },
+        { command: 'browser-ide.git.openDiff', title: t('cmd.gitOpenDiff') },
         {
           command: 'browser-ide.git.setToken',
-          title: 'Browser IDE: Git HTTPSトークンを設定'
+          title: t('cmd.gitSetToken')
         },
         {
           command: 'browser-ide.git.deleteToken',
-          title: 'Browser IDE: Git HTTPSトークンを削除'
+          title: t('cmd.gitDeleteToken')
         }
       ],
       menus: {
@@ -797,7 +832,7 @@ const gitExtension: BuiltinExtension = {
     registerGitScm(api),
     registerExternalCommand({
       names: ['git'],
-      helpLines: ['  git <command>        git（git --help で詳細）'],
+      helpLines: [t('help.git')],
       handler: (ctx) => runGitCommand(ctx)
     }),
     api.commands.registerCommand('browser-ide.git.setToken', () =>
@@ -815,12 +850,12 @@ const previewServerExtension: BuiltinExtension = {
     name: 'preview-server',
     displayName: 'Browser IDE Preview Server',
     description:
-      'プレビュー配信の実体（SW疑似HTTPサーバーのセッション管理とファイル供給）',
+      t('ext.previewServer.description'),
     contributes: {
       commands: [
         {
           command: 'browser-ide.preview.stop',
-          title: 'Browser IDE: プレビュー配信を停止'
+          title: t('cmd.previewStop')
         }
       ],
       configuration: {
@@ -830,7 +865,7 @@ const previewServerExtension: BuiltinExtension = {
             type: 'string',
             default: 'https://swprev.staticode.f5.si/',
             description:
-              '別オリジンプレビューホストのURL。設定するとプレビュー配信を別オリジンで行い、配信コンテンツをIDEから隔離する。空にすると同一オリジン版を使う。接続できない場合は同一オリジン版へのフォールバックを確認する（preview-host/README.md参照）'
+              t('config.previewHost')
           }
         }
       }
@@ -844,20 +879,20 @@ const previewUiExtension: BuiltinExtension = {
     name: 'preview-ui',
     displayName: 'Browser IDE Preview UI',
     description:
-      'プレビューのiframeタブ・再読み込み/停止ボタン・配信中通知（配信実体はpreview-server拡張）',
+      t('ext.previewUi.description'),
     contributes: {
       commands: [
         {
           command: 'browser-ide.preview.serve',
-          title: 'Browser IDE: フォルダをプレビュー配信'
+          title: t('cmd.previewServe')
         },
         {
           command: 'browser-ide.preview.serveExternal',
-          title: 'Browser IDE: フォルダをプレビュー配信して新規タブで開く'
+          title: t('cmd.previewServeExternal')
         },
         {
           command: 'browser-ide.preview.refresh',
-          title: 'Browser IDE: プレビューを再読み込み'
+          title: t('cmd.previewRefresh')
         }
       ],
       menus: {
@@ -887,21 +922,21 @@ const workspaceExtension: BuiltinExtension = {
     name: 'workspace',
     displayName: 'Browser IDE Workspace',
     description:
-      'Chromeのフォルダを開く（File System Access、/mntへマウント）とフォルダのアップロード',
+      t('ext.workspace.description'),
     contributes: {
       commands: [
-        { command: 'browser-ide.openFolder', title: 'Browser IDE: フォルダを開く' },
+        { command: 'browser-ide.openFolder', title: t('cmd.openFolder') },
         {
           command: 'browser-ide.reopenFolder',
-          title: 'Browser IDE: 前回のフォルダを再度開く'
+          title: t('cmd.reopenFolder')
         },
         {
           command: 'browser-ide.uploadFolder',
-          title: 'Browser IDE: フォルダをアップロード'
+          title: t('cmd.uploadFolder')
         },
         {
           command: 'browser-ide.unmountFolder',
-          title: 'Browser IDE: フォルダのマウントを解除'
+          title: t('cmd.unmountFolder')
         }
       ],
       menus: {
@@ -957,63 +992,63 @@ const workspaceExtension: BuiltinExtension = {
 const collabExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'collab',
-    displayName: 'Browser IDE 共同編集 (Yjs)',
+    displayName: t('ext.collab.displayName'),
     description:
-      'y-webrtcによる共同編集（ワークスペース共有、チャット、参加者表示）',
+      t('ext.collab.description'),
     contributes: {
       commands: [
         {
           command: 'browser-ide.collab.start',
-          title: 'Browser IDE: 共同編集を開始 / 参加'
+          title: t('cmd.collabStart')
         },
         {
           command: 'browser-ide.collab.stop',
-          title: 'Browser IDE: 共同編集を停止'
+          title: t('cmd.collabStop')
         },
         {
           command: 'browser-ide.collab.chat',
-          title: 'Browser IDE: 共同編集チャットを開く'
+          title: t('cmd.collabChat')
         },
         {
           command: 'browser-ide.collab.copyInvite',
-          title: 'Browser IDE: 共同編集の招待リンクをコピー'
+          title: t('cmd.collabCopyInvite')
         },
-        { command: 'browser-ide.collab.menu', title: 'Browser IDE: 共同編集メニュー' },
+        { command: 'browser-ide.collab.menu', title: t('cmd.collabMenu') },
         {
           command: 'browser-ide.collab.refreshView',
-          title: 'Browser IDE: 共同編集ビューを更新',
+          title: t('cmd.collabRefresh'),
           icon: '$(refresh)'
         },
         {
           command: 'browser-ide.collab.setName',
-          title: 'Browser IDE: 共同編集の表示名を設定'
+          title: t('cmd.collabSetName')
         },
         {
           command: 'browser-ide.collab.sendFile',
-          title: 'Browser IDE: 共同編集チャットへファイルを添付'
+          title: t('cmd.collabSendFile')
         },
         {
           command: 'browser-ide.collab.sendRange',
-          title: 'Browser IDE: 共同編集チャットへ選択範囲を送る'
+          title: t('cmd.collabSendRange')
         },
         {
           command: 'browser-ide.collab.shareTerminal',
-          title: 'Browser IDE: 共同編集でターミナルを共有'
+          title: t('cmd.collabShareTerminal')
         },
         {
           command: 'browser-ide.collab.stopShareTerminal',
-          title: 'Browser IDE: 共同編集のターミナル共有を停止'
+          title: t('cmd.collabStopShareTerminal')
         },
         {
           command: 'browser-ide.collab.openSharedTerminal',
-          title: 'Browser IDE: 共同編集の共有ターミナルを開く'
+          title: t('cmd.collabOpenSharedTerminal')
         }
       ],
       viewsContainers: {
         activitybar: [
           {
             id: 'browser-ide-collab',
-            title: '共同編集',
+            title: t('view.collabContainer'),
             icon: '$(broadcast)'
           }
         ]
@@ -1022,7 +1057,7 @@ const collabExtension: BuiltinExtension = {
         'browser-ide-collab': [
           {
             id: 'browser-ide.collabView',
-            name: '共同編集（Yjs）'
+            name: t('view.collab')
           }
         ]
       },
@@ -1043,19 +1078,19 @@ const collabExtension: BuiltinExtension = {
         ]
       },
       configuration: {
-        title: 'Browser IDE 共同編集',
+        title: t('config.collabTitle'),
         properties: {
           'browser-ide.collab.name': {
             type: 'string',
             default: '',
-            description: '共同編集での表示名（空欄ならguest-xxxx）'
+            description: t('config.collabName')
           },
           'browser-ide.collab.signalingUrls': {
             type: 'array',
             items: { type: 'string' },
             default: [],
             description:
-              'y-webrtcシグナリングサーバURL一覧（空欄ならy-webrtc既定の公開サーバ）'
+              t('config.collabSignaling')
           }
         }
       }
@@ -1126,44 +1161,44 @@ const arduinoExtension: BuiltinExtension = {
     name: 'arduino',
     displayName: 'Browser IDE Arduino (ATmega328P)',
     description:
-      'avr-gcc wasmでスケッチをコンパイルし、WebSerial + STK500でUno/Nanoへ書き込み。シリアルモニタ/プロッタ、example付き',
+      t('ext.arduino.description'),
     contributes: {
       commands: [
         {
           command: 'browser-ide.arduino.compile',
-          title: 'Arduino: スケッチをコンパイル'
+          title: t('cmd.arduinoCompile')
         },
         {
           command: 'browser-ide.arduino.upload',
-          title: 'Arduino: ボードへ書き込み'
+          title: t('cmd.arduinoUpload')
         },
         {
           command: 'browser-ide.arduino.monitor',
-          title: 'Arduino: シリアルモニタ'
+          title: t('cmd.arduinoMonitor')
         },
         {
           command: 'browser-ide.arduino.plotter',
-          title: 'Arduino: シリアルプロッタ'
+          title: t('cmd.arduinoPlotter')
         },
         {
           command: 'browser-ide.arduino.newSketch',
-          title: 'Arduino: 新規スケッチ'
+          title: t('cmd.arduinoNewSketch')
         },
         {
           command: 'browser-ide.arduino.newExample',
-          title: 'Arduino: 新規example'
+          title: t('cmd.arduinoNewExample')
         },
         {
           command: 'browser-ide.arduino.libraryManager',
-          title: 'Arduino: ライブラリマネージャ'
+          title: t('cmd.arduinoLibraryManager')
         },
         {
           command: 'browser-ide.arduino.selectBoard',
-          title: 'Arduino: ボードを選択'
+          title: t('cmd.arduinoSelectBoard')
         },
         {
           command: 'browser-ide.arduino.refreshView',
-          title: 'Arduino: ビューを更新',
+          title: t('cmd.arduinoRefresh'),
           icon: '$(refresh)'
         }
       ],
@@ -1180,7 +1215,7 @@ const arduinoExtension: BuiltinExtension = {
         'browser-ide-arduino': [
           {
             id: 'browser-ide.arduinoView',
-            name: 'Arduino（ATmega328P）'
+            name: t('view.arduino')
           }
         ]
       },
@@ -1207,7 +1242,7 @@ const arduinoExtension: BuiltinExtension = {
             enum: ['uno', 'nano', 'nano-old'],
             default: 'uno',
             description:
-              '書き込み先ボード（ATmega328Pのみ）。uno/nanoは115200bps、nano-oldは旧ブートローダ57600bps'
+              t('config.arduinoBoard')
           }
         }
       }
@@ -1236,8 +1271,8 @@ const arduinoExtension: BuiltinExtension = {
     registerExternalCommand({
       names: ['arduino'],
       helpLines: [
-        '  arduino compile <sketch.ino>  ATmega328P向けにコンパイル',
-        '  arduino upload <sketch.ino>   WebSerialで書き込み（monitor/newも可）'
+        t('help.arduinoCompile'),
+        t('help.arduinoUpload')
       ],
       handler: arduinoCommandHandler
     }),
@@ -1386,12 +1421,12 @@ async function activateExtension(state: ExtensionState): Promise<void> {
         .getApi()
         .then((api) =>
           api.window.showInformationMessage(
-            `${extensionId(state.definition)} の無効化をアイコンへ反映するにはリロードが必要です。`,
-            '今すぐリロード'
+            t('ext.disabledReloadIcon', { id: extensionId(state.definition) }),
+            t('common.reloadNow')
           )
         )
         .then((action) => {
-          if (action === '今すぐリロード') window.location.reload()
+          if (action === t('common.reloadNow')) window.location.reload()
         })
         .catch(() => {})
     }
@@ -1406,11 +1441,11 @@ async function activateExtension(state: ExtensionState): Promise<void> {
     // アイコンへ反映するにはリロードが要る（activate全体は止めない）
     void api.window
       .showInformationMessage(
-        `${extensionId(state.definition)} のアイコンを表示するにはリロードが必要です。`,
-        '今すぐリロード'
+        t('ext.enabledReloadIcon', { id: extensionId(state.definition) }),
+        t('common.reloadNow')
       )
       .then((action) => {
-        if (action === '今すぐリロード') window.location.reload()
+        if (action === t('common.reloadNow')) window.location.reload()
       })
   }
 }

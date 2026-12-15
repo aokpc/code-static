@@ -14,6 +14,7 @@
 //    @installedは内蔵を除外するVSCode仕様のため0件に見えていた）
 // 3. リロード時はextensions.json（ユーザーデータ）の記録から
 //    スキャナが自動で読み込む。旧方式で保存済みの分は起動後に移行する
+import { t } from '../i18n'
 import { parseJsonRecord } from './validate'
 import { mimeTypeFor } from './mime'
 import * as vscode from 'vscode'
@@ -128,7 +129,7 @@ async function inflate(
   data: Uint8Array,
   maxBytes: number
 ): Promise<Uint8Array> {
-  return decompressCapped(data, 'deflate-raw', maxBytes, 'zip展開')
+  return decompressCapped(data, 'deflate-raw', maxBytes, t('vsix.zipLabel'))
 }
 
 interface ZipEntry {
@@ -149,14 +150,14 @@ function parseZipEntries(bytes: Uint8Array): ZipEntry[] {
       break
     }
   }
-  if (eocd < 0) throw new Error('zipとして読めません（EOCDが見つかりません）')
+  if (eocd < 0) throw new Error(t('vsix.zipUnreadable'))
   const count = view.getUint16(eocd + 10, true)
   let offset = view.getUint32(eocd + 16, true)
   const entries: ZipEntry[] = []
   const decoder = new TextDecoder()
   for (let n = 0; n < count; n++) {
     if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) {
-      throw new Error('zipの中央ディレクトリが壊れています')
+      throw new Error(t('vsix.zipCentralBroken'))
     }
     const method = view.getUint16(offset + 10, true)
     const compressedSize = view.getUint32(offset + 20, true)
@@ -190,10 +191,10 @@ export async function extractZip(
   for (const entry of parseZipEntries(bytes)) {
     if (entry.name.endsWith('/')) continue
     if (files.size >= maxFiles) {
-      throw new Error(`ファイル数が上限（${maxFiles}）を超えています`)
+      throw new Error(t('vsix.tooManyFiles', { max: maxFiles }))
     }
     if (files.has(entry.name)) {
-      throw new Error(`zip内に同名ファイルが重複しています: ${entry.name}`)
+      throw new Error(t('vsix.duplicateFile', { name: entry.name }))
     }
     // 宣言サイズの時点で上限を超えるものは展開前に拒否する
     // （宣言が嘘の場合も下のストリーム累計で打ち切る）
@@ -201,17 +202,17 @@ export async function extractZip(
       entry.uncompressedSize !== 0xffffffff &&
       total + entry.uncompressedSize > maxTotalBytes
     ) {
-      throw new Error(`展開後サイズが上限（${maxTotalBytes}バイト）を超えています`)
+      throw new Error(t('vsix.extractedTooLarge', { max: maxTotalBytes }))
     }
     const offset = entry.localHeaderOffset
     if (offset + 30 > bytes.length || view.getUint32(offset, true) !== 0x04034b50) {
-      throw new Error(`zipのローカルヘッダが壊れています: ${entry.name}`)
+      throw new Error(t('vsix.zipLocalBroken', { name: entry.name }))
     }
     const nameLength = view.getUint16(offset + 26, true)
     const extraLength = view.getUint16(offset + 28, true)
     const dataStart = offset + 30 + nameLength + extraLength
     if (dataStart + entry.compressedSize > bytes.length) {
-      throw new Error(`zipのデータが壊れています: ${entry.name}`)
+      throw new Error(t('vsix.zipDataBroken', { name: entry.name }))
     }
     const compressed = bytes.subarray(dataStart, dataStart + entry.compressedSize)
     let data: Uint8Array
@@ -220,11 +221,13 @@ export async function extractZip(
     } else if (entry.method === 8) {
       data = await inflate(compressed, maxTotalBytes - total)
     } else {
-      throw new Error(`未対応の圧縮方式です（method=${entry.method}）: ${entry.name}`)
+      throw new Error(
+        t('vsix.unsupportedMethod', { method: entry.method, name: entry.name })
+      )
     }
     total += data.length
     if (total > maxTotalBytes) {
-      throw new Error(`展開後サイズが上限（${maxTotalBytes}バイト）を超えています`)
+      throw new Error(t('vsix.extractedTooLarge', { max: maxTotalBytes }))
     }
     files.set(entry.name, data)
   }
@@ -243,21 +246,20 @@ function validateManifest(manifest: Record<string, unknown>): string {
     typeof publisher !== 'string' ||
     typeof version !== 'string'
   ) {
-    throw new Error('package.jsonにname / publisher / versionがありません')
+    throw new Error(t('vsix.manifestMissingFields'))
   }
   if (
     !/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(publisher) ||
     !/^[a-zA-Z0-9][a-zA-Z0-9-]*$/.test(name) ||
     !/^[0-9]+\.[0-9]+\.[0-9]+/.test(version)
   ) {
-    throw new Error('package.jsonのpublisher / name / version形式が不正です')
+    throw new Error(t('vsix.manifestBadFormat'))
   }
   const browser = manifest.browser
   const main = manifest.main
   if (typeof browser !== 'string' && typeof main === 'string') {
     throw new Error(
-      `「${publisher}.${name}」はWeb拡張ではありません（browserエントリが無く、Node用のmainのみ）。` +
-        'ブラウザ上では実行できないためインストールを中止しました'
+      t('vsix.notWebExtension', { id: `${publisher}.${name}` })
     )
   }
   return `${publisher}.${name}`
@@ -303,18 +305,20 @@ async function installFromBytes(
   options: { confirmTrust?: boolean } = {}
 ): Promise<void> {
   if (bytes.length > MAX_VSIX_BYTES) {
-    throw new Error(`vsixが大きすぎます（上限${MAX_VSIX_BYTES / 1024 / 1024}MB）`)
+    throw new Error(
+      t('vsix.tooLarge', { maxMb: MAX_VSIX_BYTES / 1024 / 1024 })
+    )
   }
   const extracted = await extractZip(bytes)
   const manifestBytes = extracted.get('extension/package.json')
   if (manifestBytes == null) {
-    throw new Error('extension/package.jsonが見つかりません（vsix形式ではありません）')
+    throw new Error(t('vsix.noManifest'))
   }
   const manifest = parseJsonRecord(
     new TextDecoder().decode(manifestBytes)
   )
   if (manifest == null) {
-    throw new Error('extension/package.json がJSONオブジェクトではありません')
+    throw new Error(t('vsix.manifestNotObject'))
   }
   const id = validateManifest(manifest)
   // ID衝突: 内蔵・ギャラリー由来の同ID拡張をVSIXで上書きしない。
@@ -324,24 +328,30 @@ async function installFromBytes(
   ).catch(() => undefined)
   if (existing == null && api.extensions.getExtension(id) != null) {
     throw new Error(
-      `拡張機能 ${id} は既に別の経路（内蔵/ギャラリー）でインストールされているため、VSIXで上書きできません`
+      t('vsix.idConflict', { id })
     )
   }
   if (options.confirmTrust !== false) {
     const displayName =
       typeof manifest.displayName === 'string' ? manifest.displayName : id
     const choice = await api.window.showWarningMessage(
-      `拡張機能「${displayName}」(${id}@${String(manifest.version)}) をインストールしますか？` +
-        `入手元: ${sourceName}。` +
-        (existing != null
-          ? `既存のVSIX版（${String(existing.manifest.version)}）を上書きします。`
-          : '') +
-        '拡張機能のコードはIDE内で実行され、ワークスペースや設定へアクセスできます。信頼できる入手元の場合のみ続行してください。',
+      t('vsix.installConfirm', {
+        displayName,
+        id,
+        version: String(manifest.version),
+        source: sourceName,
+        overwrite:
+          existing != null
+            ? t('vsix.overwriteNote', {
+                version: String(existing.manifest.version)
+              })
+            : ''
+      }),
       { modal: true },
-      'インストール'
+      t('vsix.install')
     )
-    if (choice !== 'インストール') {
-      throw new Error('インストールを取り消しました')
+    if (choice !== t('vsix.install')) {
+      throw new Error(t('vsix.installCancelled'))
     }
   }
   const files: StoredFile[] = []
@@ -379,12 +389,16 @@ async function installFromBytes(
     typeof manifest.displayName === 'string' ? manifest.displayName : id
   void api.window
     .showInformationMessage(
-      `拡張機能「${displayName}」(${id}@${String(manifest.version)}) をインストールしました（${sourceName}）。` +
-        '拡張機能ビューの「インストール済み」に表示されます。',
-      '今すぐリロード'
+      t('vsix.installed', {
+        displayName,
+        id,
+        version: String(manifest.version),
+        source: sourceName
+      }),
+      t('common.reloadNow')
     )
     .then((action) => {
-      if (action === '今すぐリロード') window.location.reload()
+      if (action === t('common.reloadNow')) window.location.reload()
     })
 }
 
@@ -419,20 +433,24 @@ export async function installVsixCommand(api: typeof vscode): Promise<void> {
   if (file == null) return
   try {
     if (file.size > MAX_VSIX_BYTES) {
-      throw new Error(`vsixが大きすぎます（上限${MAX_VSIX_BYTES / 1024 / 1024}MB）`)
+      throw new Error(
+      t('vsix.tooLarge', { maxMb: MAX_VSIX_BYTES / 1024 / 1024 })
+    )
     }
     await installFromBytes(api, new Uint8Array(await file.arrayBuffer()), file.name)
   } catch (e) {
     await api.window.showErrorMessage(
-      `VSIXのインストールに失敗しました: ${e instanceof Error ? e.message : String(e)}`
+      t('vsix.installFailed', {
+        detail: e instanceof Error ? e.message : String(e)
+      })
     )
   }
 }
 
 export async function installVsixFromUrlCommand(api: typeof vscode): Promise<void> {
   const url = await api.window.showInputBox({
-    title: 'VSIXのURL',
-    prompt: '.vsixファイルのURL（CORSで取得できるもの）',
+    title: t('vsix.urlTitle'),
+    prompt: t('vsix.urlPrompt'),
     ignoreFocusOut: true
   })
   if (!url) return
@@ -445,13 +463,15 @@ export async function installVsixFromUrlCommand(api: typeof vscode): Promise<voi
       parsed.protocol !== 'https:' &&
       !(parsed.protocol === 'http:' && isLocalhost)
     ) {
-      throw new Error('VSIXのURLはhttps（localhostのみhttp可）で指定してください')
+      throw new Error(t('vsix.urlHttps'))
     }
     const bytes = await fetchBytesCapped(url, MAX_VSIX_BYTES, 'VSIX')
     await installFromBytes(api, bytes, url)
   } catch (e) {
     await api.window.showErrorMessage(
-      `VSIXのインストールに失敗しました: ${e instanceof Error ? e.message : String(e)}`
+      t('vsix.installFailed', {
+        detail: e instanceof Error ? e.message : String(e)
+      })
     )
   }
 }
@@ -487,7 +507,7 @@ export async function uninstallVsixCommand(api: typeof vscode): Promise<void> {
   )) ?? []
   if (all.length === 0) {
     await api.window.showInformationMessage(
-      'VSIXでインストールした拡張機能はありません。'
+      t('vsix.noneInstalled')
     )
     return
   }
@@ -500,16 +520,16 @@ export async function uninstallVsixCommand(api: typeof vscode): Promise<void> {
       description: `${stored.id}@${String(stored.manifest.version)}`,
       id: stored.id
     })),
-    { title: 'アンインストールする拡張機能を選択' }
+    { title: t('vsix.pickUninstall') }
   )
   if (picked == null) return
   await uninstallVsixById(picked.id)
   void api.window
     .showInformationMessage(
-      `拡張機能「${picked.label}」をアンインストールしました。完全な反映にはリロードが必要です。`,
-      '今すぐリロード'
+      t('vsix.uninstalled', { label: picked.label }),
+      t('common.reloadNow')
     )
     .then((action) => {
-      if (action === '今すぐリロード') window.location.reload()
+      if (action === t('common.reloadNow')) window.location.reload()
     })
 }

@@ -1,5 +1,6 @@
 // clang / clang++（YoWASP）をCDNから遅延ロードして実行するWorker。
 // distに約100MBを同梱しないため、jsDelivrから動的importする（初回約23MB、以後キャッシュ）。
+import { setLocaleOverride, t } from '../i18n'
 import { postToMain, serialMessageHandler } from './post'
 import { importVerifiedModule } from '../core/integrity'
 import type { FileTree, ToolRequest, ToolResponse } from '../shell/tool-protocol'
@@ -84,6 +85,7 @@ function flattenTree(tree: Tree, prefix: string, out: FileTree): void {
 self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
   const req = event.data
   if (req.type !== 'run') return
+  setLocaleOverride(req.locale ?? null)
   const { id } = req
   const commandName = req.args[0]
   const args = req.args.slice(1)
@@ -103,7 +105,7 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
         post({
           type: 'progress',
           id,
-          message: `clangをダウンロード中… ${percent}%（初回のみ約23MB）`
+          message: t('worker.clang.downloading', { percent })
         })
       }
     }

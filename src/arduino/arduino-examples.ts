@@ -7,6 +7,7 @@
 // 取得したスケッチはワークスペースへコピーして開く。example本文の
 // ライセンス表記は各ファイル冒頭に含まれるため、そのまま保持する。
 // インストール済みユーザーライブラリのexamplesフォルダも走査する。
+import { t, type PlainMessageKey } from '../i18n'
 import {
   ARDUINO_LIBRARIES_DIR,
   installedLibraries
@@ -42,13 +43,13 @@ const CORE_BASE = ARDUINO_CORE_LIBRARIES_BASE
 function official(
   category: string,
   name: string,
-  description: string
+  descriptionKey: PlainMessageKey
 ): ArduinoExample {
   return {
     name,
-    source: '公式',
+    source: t('arduino.example.official'),
     category,
-    description,
+    description: t(descriptionKey),
     url: `${OFFICIAL_BASE}/${category}/${name}/${name}.ino`
   }
 }
@@ -57,13 +58,13 @@ function bundled(
   library: string,
   name: string,
   url: string,
-  description?: string,
+  descriptionKey?: PlainMessageKey,
   requiresLibrary?: string
 ): ArduinoExample {
   return {
     name,
-    source: `ライブラリ: ${library}`,
-    description,
+    source: t('arduino.example.librarySource', { library }),
+    description: descriptionKey == null ? undefined : t(descriptionKey),
     url,
     requiresLibrary
   }
@@ -71,54 +72,54 @@ function bundled(
 
 /** 公式＋同梱ライブラリのexampleカタログ（ATmega328Pで使える代表例）。 */
 export const ARDUINO_EXAMPLES: ArduinoExample[] = [
-  official('01.Basics', 'Blink', '内蔵LEDを1秒間隔で点滅'),
-  official('01.Basics', 'Fade', 'LEDをPWMでフェード'),
-  official('01.Basics', 'AnalogReadSerial', 'アナログ入力をシリアル出力'),
-  official('01.Basics', 'DigitalReadSerial', 'デジタル入力をシリアル出力'),
-  official('01.Basics', 'ReadAnalogVoltage', 'アナログ入力を電圧換算して出力'),
-  official('02.Digital', 'Button', 'ボタン入力でLED点灯'),
-  official('02.Digital', 'Debounce', 'ボタンのチャタリング除去'),
-  official('03.Analog', 'AnalogInOutSerial', 'アナログ入出力とシリアル表示'),
-  official('03.Analog', 'Fading', 'LEDをPWMでフェード（forループ）'),
-  official('04.Communication', 'ASCIITable', 'ASCII表をシリアル出力'),
-  official('04.Communication', 'Dimmer', 'シリアル受信値でLED調光'),
-  official('05.Control', 'Arrays', '配列でLEDを順に点灯'),
-  official('08.Strings', 'StringLength', 'Stringの長さ表示'),
+  official('01.Basics', 'Blink', 'arduino.example.blink'),
+  official('01.Basics', 'Fade', 'arduino.example.fade'),
+  official('01.Basics', 'AnalogReadSerial', 'arduino.example.analogReadSerial'),
+  official('01.Basics', 'DigitalReadSerial', 'arduino.example.digitalReadSerial'),
+  official('01.Basics', 'ReadAnalogVoltage', 'arduino.example.readAnalogVoltage'),
+  official('02.Digital', 'Button', 'arduino.example.button'),
+  official('02.Digital', 'Debounce', 'arduino.example.debounce'),
+  official('03.Analog', 'AnalogInOutSerial', 'arduino.example.analogInOutSerial'),
+  official('03.Analog', 'Fading', 'arduino.example.fading'),
+  official('04.Communication', 'ASCIITable', 'arduino.example.asciiTable'),
+  official('04.Communication', 'Dimmer', 'arduino.example.dimmer'),
+  official('05.Control', 'Arrays', 'arduino.example.arrays'),
+  official('08.Strings', 'StringLength', 'arduino.example.stringLength'),
   bundled(
     'Wire',
     'master_writer',
     `${CORE_BASE}/Wire/examples/master_writer/master_writer.ino`,
-    'I2Cマスター送信'
+    'arduino.example.i2cMaster'
   ),
   bundled(
     'Wire',
     'slave_receiver',
     `${CORE_BASE}/Wire/examples/slave_receiver/slave_receiver.ino`,
-    'I2Cスレーブ受信'
+    'arduino.example.i2cSlave'
   ),
   bundled(
     'SPI',
     'DigitalPotControl',
     `${CORE_BASE}/SPI/examples/DigitalPotControl/DigitalPotControl.ino`,
-    'SPIでデジタルポテンショメータ制御'
+    'arduino.example.spiPot'
   ),
   bundled(
     'Servo',
     'Sweep',
     `${ARDUINO_SERVO_EXAMPLES_BASE}/Sweep/Sweep.ino`,
-    'サーボを往復回転'
+    'arduino.example.sweep'
   ),
   bundled(
     'Servo',
     'Knob',
     `${ARDUINO_SERVO_EXAMPLES_BASE}/Knob/Knob.ino`,
-    '可変抵抗でサーボ角度制御'
+    'arduino.example.knob'
   ),
   bundled(
     'LiquidCrystal',
     'HelloWorld',
     `${ARDUINO_LIQUIDCRYSTAL_EXAMPLES_BASE}/HelloWorld/HelloWorld.ino`,
-    'LCDにHello World表示（LiquidCrystalライブラリのインストールが必要）',
+    'arduino.example.lcdHello',
     'LiquidCrystal'
   )
 ]
@@ -150,8 +151,11 @@ export async function userLibraryExamples(): Promise<ArduinoExample[]> {
         const name = dir.split('/').pop() ?? inoFiles[0].name
         out.push({
           name,
-          source: `ライブラリ: ${lib.name}`,
-          description: `${lib.name} ${lib.version} のexample`,
+          source: t('arduino.example.librarySource', { library: lib.name }),
+          description: t('arduino.example.userDesc', {
+            name: lib.name,
+            version: lib.version
+          }),
           localDir: dir
         })
         return
@@ -209,13 +213,15 @@ export async function copyExampleToWorkspace(
       await writeBytes(`${dir}/${destName}`, new Uint8Array(data as any))
       if (/\.ino$/i.test(entry.name)) mainIno = `${dir}/${destName}`
     }
-    if (mainIno == null) throw new Error('exampleに.inoがありません')
+    if (mainIno == null) throw new Error(t('arduino.example.noIno'))
     return mainIno
   }
-  if (example.url == null) throw new Error('exampleの取得先がありません')
+  if (example.url == null) throw new Error(t('arduino.example.noSource'))
   const res = await fetchWithTimeout(example.url)
   if (!res.ok) {
-    throw new Error(`example取得失敗: HTTP ${res.status} (${example.url})`)
+    throw new Error(
+      t('arduino.example.fetchFailed', { status: res.status, url: example.url })
+    )
   }
   const text = await res.text()
   const path = `${dir}/${folderName}.ino`

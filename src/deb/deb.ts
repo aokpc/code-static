@@ -10,6 +10,7 @@
 // （/home/user/.local/rootfs）へ重ねてインストールする。ELF実行時に
 // rootfsがゲストFSへマウントされ、/usr/bin等がPATHから実行できる
 // （tools.ts / elf.worker.ts参照）。maintainer scriptは実行しない。
+import { t } from '../i18n'
 import { isRecord, parseJsonRecord } from '../core/validate'
 import {
   decompressCapped,
@@ -68,7 +69,7 @@ function notifyRootfsChanged(): void {
 
 function parseAr(data: Uint8Array): Map<string, Uint8Array> {
   const magic = new TextDecoder().decode(data.slice(0, 8))
-  if (magic !== '!<arch>\n') throw new Error('.deb形式ではありません（arアーカイブでない）')
+  if (magic !== '!<arch>\n') throw new Error(t('deb.notDeb'))
   const out = new Map<string, Uint8Array>()
   let offset = 8
   while (offset + 60 <= data.length) {
@@ -120,7 +121,7 @@ export function parseTar(data: Uint8Array): TarEntry[] {
     const type = String.fromCharCode(data[offset + 156] || 48)
     const linkname = readString(offset + 157, 100)
     if (size < 0 || offset + 512 + size > data.length) {
-      throw new Error('tarエントリのサイズが不正です')
+      throw new Error(t('deb.badTarSize'))
     }
     const body = data.slice(offset + 512, offset + 512 + size)
     offset += 512 + Math.ceil(size / 512) * 512
@@ -154,7 +155,7 @@ export function parseTar(data: Uint8Array): TarEntry[] {
       continue
     }
     if (entries.length >= MAX_FILES + 1000) {
-      throw new Error(`tarエントリ数が上限を超えています`)
+      throw new Error(t('deb.tooManyTarEntries'))
     }
     entries.push({
       path: paxPath ?? longName ?? name,
@@ -171,7 +172,7 @@ export function parseTar(data: Uint8Array): TarEntry[] {
 }
 
 async function gunzip(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
-  return decompressCapped(data, 'gzip', maxBytes, 'gzip展開')
+  return decompressCapped(data, 'gzip', maxBytes, t('deb.gzipLabel'))
 }
 
 /** xz展開（xz-decompress、wasm同梱・遅延ロード。SHA-256照合済みバイト列をimport） */
@@ -187,9 +188,9 @@ async function unxz(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
     { blob: true, label: 'xz-decompress' }
   )
   const XzReadableStream = mod.XzReadableStream ?? mod.default?.XzReadableStream
-  if (XzReadableStream == null) throw new Error('xz展開ライブラリを読み込めません')
+  if (XzReadableStream == null) throw new Error(t('deb.xzLoadFailed'))
   const stream = new XzReadableStream(new Blob([data as BlobPart]).stream())
-  return readStreamCapped(stream, maxBytes, 'xz展開')
+  return readStreamCapped(stream, maxBytes, t('deb.xzLabel'))
 }
 
 /** zstd展開（fzstd、pure JS・遅延ロード。ストリーム累計で上限打ち切り） */
@@ -208,7 +209,7 @@ async function unzstd(data: Uint8Array, maxBytes: number): Promise<Uint8Array> {
   const decompressor = new mod.Decompress((chunk) => {
     total += chunk.length
     if (total > maxBytes) {
-      throw new Error(`zstd展開が上限（${maxBytes}バイト）を超えています`)
+      throw new Error(t('deb.zstdTooLarge', { maxBytes }))
     }
     chunks.push(new Uint8Array(chunk))
   })
@@ -242,7 +243,7 @@ async function decompressTar(
       '.tar',
       async (d: Uint8Array, max: number) => {
         if (d.length > max) {
-          throw new Error(`tarが上限（${max}バイト）を超えています`)
+          throw new Error(t('deb.tarTooLarge', { max }))
         }
         return d
       }
@@ -253,7 +254,10 @@ async function decompressTar(
   }
   const found = [...members.keys()].filter((k) => k.startsWith(base + '.tar'))
   throw new Error(
-    `${base}.tar の圧縮形式に対応していません（${found.join(', ') || '見つかりません'}）。xz / zst / gz のみ対応`
+    t('deb.unsupportedCompression', {
+      base,
+      found: found.join(', ') || t('deb.notFound')
+    })
   )
 }
 
@@ -488,11 +492,11 @@ export async function readDebControl(
 /** 依存未インストール警告（リンク案内付き）。失敗時にのみ表示する */
 function warnMissingDeps(ctx: ExternalContext, missing: string[]): void {
   if (missing.length === 0) return
-  ctx.writeErr(`  警告: 依存パッケージが未インストールです: ${missing.join(', ')}\n`)
+  ctx.writeErr(t('deb.missingDeps', { missing: missing.join(', ') }))
   for (const dep of missing) {
     ctx.writeErr(`    ${dep}: https://packages.debian.org/stable/${dep}\n`)
   }
-  ctx.writeErr('    .debを持ち込んで dpkg -i で入れてください（apt install <名前> の自動取得も試せます）\n')
+  ctx.writeErr(t('deb.missingDepsHint'))
 }
 
 export async function installDebBytes(
@@ -505,21 +509,29 @@ export async function installDebBytes(
   warnMissing = true
 ): Promise<DebControl> {
   if (bytes.length > MAX_DEB_BYTES) {
-    throw new Error(`${sourceName}: .debが大きすぎます（上限${MAX_DEB_BYTES / 1024 / 1024}MB）`)
+    throw new Error(
+      t('deb.tooLarge', {
+        source: sourceName,
+        maxMb: MAX_DEB_BYTES / 1024 / 1024
+      })
+    )
   }
   const members = parseAr(bytes)
   const controlEntries = await decompressTar(members, 'control', MAX_CONTROL_TAR_BYTES)
   const controlFile = controlEntries.find(
     (e) => normalizeEntryPath(e.path) === 'control'
   )
-  if (controlFile == null) throw new Error(`${sourceName}: controlが見つかりません`)
+  if (controlFile == null)
+    throw new Error(t('deb.noControl', { source: sourceName }))
   const control = parseControl(new TextDecoder().decode(controlFile.data))
   if (!/^[a-z0-9][a-z0-9+.-]{1,}$/.test(control.package)) {
-    throw new Error(`${sourceName}: Package名が不正です: ${control.package}`)
+    throw new Error(
+      t('deb.badPackageName', { source: sourceName, name: control.package })
+    )
   }
   if (control.architecture !== 'amd64' && control.architecture !== 'all') {
     throw new Error(
-      `${control.package}: Architecture ${control.architecture} は実行できません（amd64 / all のみ対応）`
+      t('deb.badArch', { name: control.package, arch: control.architecture })
     )
   }
   const dataEntries = await decompressTar(members, 'data', MAX_DATA_TAR_BYTES)
@@ -539,18 +551,26 @@ export async function installDebBytes(
     const rel = normalizeEntryPath(entry.path)
     if (rel == null || rel === '') {
       if (entry.path.replace(/^\.\//, '') !== '') {
-        throw new Error(`${control.package}: 不正なパスを含むため中止: ${entry.path}`)
+        throw new Error(
+          t('deb.badPath', { name: control.package, path: entry.path })
+        )
       }
       continue
     }
     if (!isSafeRootfsRel(rel)) {
-      throw new Error(`${control.package}: 不正なパスを含むため中止: ${entry.path}`)
+      throw new Error(
+          t('deb.badPath', { name: control.package, path: entry.path })
+        )
     }
     if (entry.type === '5') continue // ディレクトリ
     if (entry.type === '2') {
       if (entry.linkname == null || resolveLinkTarget(rel, entry.linkname) == null) {
         throw new Error(
-          `${control.package}: 不正なシンボリックリンクを含むため中止: ${rel} -> ${entry.linkname ?? ''}`
+          t('deb.badSymlink', {
+            name: control.package,
+            rel,
+            target: entry.linkname ?? ''
+          })
         )
       }
     } else if (entry.type === '1') {
@@ -563,13 +583,15 @@ export async function installDebBytes(
     planned.push({ rel, entry })
   }
   if (planned.length > MAX_FILES) {
-    throw new Error(`${control.package}: ファイル数が上限（${MAX_FILES}）を超えています`)
+    throw new Error(
+        t('deb.tooManyFiles', { name: control.package, max: MAX_FILES })
+      )
   }
   for (const { rel, entry } of planned) {
     // 祖先リンクを解決した実効パスへ書く（リンク自体は解決しない）
     const effectiveRel = await resolveWithinRootfs(rel)
     if (effectiveRel == null) {
-      throw new Error(`${control.package}: リンク配下への書き込みを拒否: ${rel}`)
+      throw new Error(t('deb.writeUnderLink', { name: control.package, rel }))
     }
     const dest = `${ROOTFS_DIR}/${effectiveRel}`
     if (entry.type === '2' && entry.linkname != null) {
@@ -591,7 +613,7 @@ export async function installDebBytes(
       if (data == null) continue
       total += data.length
       if (total > MAX_TOTAL_BYTES) {
-        throw new Error(`${control.package}: 展開サイズが上限を超えています`)
+        throw new Error(t('deb.extractedTooLarge', { name: control.package }))
       }
       await deletePath(dest)
       await writeBytes(dest, data)
@@ -600,7 +622,7 @@ export async function installDebBytes(
     } else {
       total += entry.data.length
       if (total > MAX_TOTAL_BYTES) {
-        throw new Error(`${control.package}: 展開サイズが上限を超えています`)
+        throw new Error(t('deb.extractedTooLarge', { name: control.package }))
       }
       await deletePath(dest)
       await writeBytes(dest, entry.data)
@@ -619,7 +641,13 @@ export async function installDebBytes(
   await writeRegistry(registry)
   notifyRootfsChanged()
   ctx.write(
-    `${control.package} ${control.version} (${control.architecture}) をインストールしました（ファイル${files.length}件、リンク${Object.keys(links).length}件）\n`
+    t('deb.installed', {
+      name: control.package,
+      version: control.version,
+      arch: control.architecture,
+      files: files.length,
+      links: Object.keys(links).length
+    })
   )
   if (control.description != null && control.description !== '') {
     ctx.write(`  ${control.description}\n`)
@@ -628,7 +656,7 @@ export async function installDebBytes(
     /(^|\/)(preinst|postinst|prerm|postrm)$/.test(e.path)
   )
   if (hasScripts) {
-    ctx.write('  注意: maintainer scriptは実行していません\n')
+    ctx.write(t('deb.maintainerNote'))
   }
   if (warnMissing) {
     warnMissingDeps(
@@ -651,7 +679,7 @@ async function removePackage(
   const registry = await readRegistry()
   const pkg = registry[name]
   if (pkg == null) {
-    ctx.writeErr(`dpkg: ${name} はインストールされていません\n`)
+    ctx.writeErr(t('deb.notInstalled', { name }))
     return 1
   }
   const ownedByOthers = new Set<string>()
@@ -671,7 +699,7 @@ async function removePackage(
   delete registry[name]
   await writeRegistry(registry)
   notifyRootfsChanged()
-  ctx.write(`${name} ${pkg.version} を削除しました（${removed}件）\n`)
+  ctx.write(t('deb.removed', { name, version: pkg.version, removed }))
   return 0
 }
 
@@ -679,7 +707,7 @@ async function listPackages(ctx: ExternalContext): Promise<number> {
   const registry = await readRegistry()
   const names = Object.keys(registry).sort()
   if (names.length === 0) {
-    ctx.write('インストール済みパッケージはありません（dpkg -i <file.deb> で導入）\n')
+    ctx.write(t('deb.noneInstalled'))
     return 0
   }
   for (const name of names) {
@@ -750,22 +778,22 @@ async function fetchPackageIndex(): Promise<Map<string, PackageIndexEntry>> {
   const releaseBytes = await fetchBytesCapped(
     `${aptMirrorUrl}/dists/stable/Release`,
     4 * 1024 * 1024,
-    'Releaseファイル'
+    t('deb.releaseLabel')
   )
   const expected = releaseSha256For(
     new TextDecoder().decode(releaseBytes),
     'main/binary-amd64/Packages.gz'
   )
   if (expected == null) {
-    throw new Error('ReleaseにPackages.gzのSHA256がありません（索引を信頼できません）')
+    throw new Error(t('deb.releaseNoHash'))
   }
   const gzBytes = await fetchBytesCapped(
     `${aptMirrorUrl}/dists/stable/main/binary-amd64/Packages.gz`,
     MAX_INDEX_GZ_BYTES,
-    'Packages索引'
+    t('deb.packagesLabel')
   )
   if ((await sha256Hex(gzBytes)) !== expected) {
-    throw new Error('Packages索引のSHA256がReleaseと一致しません（取得物が差し替えられた可能性があります）')
+    throw new Error(t('deb.packagesHashMismatch'))
   }
   const text = new TextDecoder().decode(await gunzip(gzBytes, MAX_INDEX_BYTES))
   const index = new Map<string, PackageIndexEntry>()
@@ -795,17 +823,7 @@ async function fetchPackageIndex(): Promise<Map<string, PackageIndexEntry>> {
 }
 
 function manualInstallGuide(ctx: ExternalContext, name: string): void {
-  ctx.writeErr(
-    [
-      `自動取得できませんでした（取得先に接続できないか、応答が不正です）。`,
-      `設定 browser-ide.apt.mirrorUrl の値を確認してください（既定: https://apt-proxy.staticode.f5.si/deb.debian.org/debian。公式ミラーはCORSを許可していないため直接は取得できません）。`,
-      `手動でダウンロードして持ち込むこともできます:`,
-      `  https://packages.debian.org/stable/${name}`,
-      `ダウンロードした.debをワークスペースへ置き、次でインストールできます:`,
-      `  dpkg -i <ファイル.deb>   （または apt install ./<ファイル.deb>）`,
-      ''
-    ].join('\n')
-  )
+  ctx.writeErr(t('apt.manualGuide', { name }))
 }
 
 async function aptInstallRemote(
@@ -826,8 +844,8 @@ async function aptInstallRemote(
     try {
       const index = await fetchPackageIndex()
       const entry = index.get(name)
-      if (entry == null) throw new Error(`パッケージ ${name} が索引にありません`)
-      ctx.write(`${name} ${entry.version} を取得中…\n`)
+      if (entry == null) throw new Error(t('apt.notInIndex', { name }))
+      ctx.write(t('apt.fetching', { name, version: entry.version }))
       const bytes = await fetchBytesCapped(
         `${aptMirrorUrl}/${entry.filename}`,
         MAX_DEB_BYTES,
@@ -835,11 +853,11 @@ async function aptInstallRemote(
       )
       // 索引（Release照合済み）記載のSHA256・サイズと照合してから入れる
       if (entry.size > 0 && bytes.length !== entry.size) {
-        throw new Error(`${entry.filename}: サイズが索引と一致しません`)
+        throw new Error(t('apt.sizeMismatch', { filename: entry.filename }))
       }
       if ((await sha256Hex(bytes)) !== entry.sha256) {
         throw new Error(
-          `${entry.filename}: SHA256が索引と一致しません（取得物が差し替えられた可能性があります）`
+          t('apt.hashMismatch', { filename: entry.filename })
         )
       }
       installed.push(
@@ -884,7 +902,7 @@ async function installLocalFiles(
     try {
       loaded.push({ arg, bytes: new Uint8Array(await zenfsPromises.readFile(path)) })
     } catch {
-      ctx.writeErr(`dpkg: ${arg}: ファイルが存在しません\n`)
+      ctx.writeErr(t('dpkg.noSuchFile', { arg }))
       code = 1
     }
   }
@@ -910,22 +928,12 @@ async function installLocalFiles(
 export async function dpkgCommand(ctx: ExternalContext): Promise<number> {
   const args = ctx.args
   if (args.length === 0 || args[0] === '--help' || args[0] === '-h') {
-    ctx.write(
-      [
-        '使い方:',
-        '  dpkg -i <file.deb>...   .debをrootfsへインストール',
-        '  dpkg -l                 インストール済み一覧',
-        '  dpkg -r <名前>          削除',
-        '  apt install <名前>      自動取得を試み、失敗時は手動案内',
-        '  apt install ./<file.deb>  ローカル.debをインストール',
-        ''
-      ].join('\n')
-    )
+    ctx.write(t('dpkg.help'))
     return args.length === 0 ? 2 : 0
   }
   if (args[0] === '-i' || args[0] === '--install') {
     if (args.length < 2) {
-      ctx.writeErr('dpkg: -i には.debファイルを指定してください\n')
+      ctx.writeErr(t('dpkg.needFile'))
       return 2
     }
     return installLocalFiles(ctx, args.slice(1))
@@ -942,7 +950,7 @@ export async function dpkgCommand(ctx: ExternalContext): Promise<number> {
     ctx.write('amd64\n')
     return 0
   }
-  ctx.writeErr(`dpkg: 未対応のオプションです: ${args[0]}（dpkg --help を参照）\n`)
+  ctx.writeErr(t('dpkg.unsupportedOption', { option: args[0] }))
   return 2
 }
 
@@ -952,7 +960,7 @@ export async function aptCommand(ctx: ExternalContext): Promise<number> {
   if (sub === 'install') {
     const targets = args.slice(1)
     if (targets.length === 0) {
-      ctx.writeErr('apt: installにはパッケージ名か.debファイルを指定してください\n')
+      ctx.writeErr(t('apt.needTarget'))
       return 2
     }
     const local = targets.filter((t) => t.includes('/') || t.endsWith('.deb'))
@@ -974,19 +982,16 @@ export async function aptCommand(ctx: ExternalContext): Promise<number> {
     indexCache = null
     try {
       const index = await fetchPackageIndex()
-      ctx.write(`パッケージ索引を取得しました（${index.size}件）\n`)
+      ctx.write(t('apt.indexFetched', { count: index.size }))
       return 0
     } catch (e) {
       ctx.writeErr(
         `apt update: ${e instanceof Error ? e.message : String(e)}\n` +
-          '設定 browser-ide.apt.mirrorUrl の値を確認してください（既定: https://apt-proxy.staticode.f5.si/deb.debian.org/debian。公式ミラーはCORSを許可していないため直接は取得できません）。' +
-          '.debを手動で持ち込んで dpkg -i で入れてください\n'
+          t('apt.updateHint')
       )
       return 1
     }
   }
-  ctx.writeErr(
-    '使い方: apt install <名前>|./<file.deb> / apt remove <名前> / apt list / apt update\n'
-  )
+  ctx.writeErr(t('apt.usage'))
   return 2
 }

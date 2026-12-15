@@ -9,6 +9,7 @@
 // プリコンパイル済み資産（Arduino AVR core、LGPL-2.1+）を使う。
 // 資産はSWのツールチェーンキャッシュ対象（初回のみダウンロード）。
 
+import { setLocaleOverride, t } from '../i18n'
 import { postToMain, serialMessageHandler } from './post'
 import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from '../core/bytes'
 import { fetchBytesCapped, importVerifiedModule } from '../core/integrity'
@@ -22,6 +23,8 @@ import {
 export interface ArduinoCompileRequest {
   type: 'compile'
   id: number
+  /** 表示言語（Worker側メッセージ用） */
+  locale?: 'ja' | 'en'
   /** 前処理済みスケッチ（C++ソース） */
   source: string
   /** スケッチと同じフォルダのヘッダ等（/build配下に配置） */
@@ -65,7 +68,7 @@ async function fetchBytes(path: string): Promise<Uint8Array> {
   return fetchBytesCapped(
     new URL(path, CDN_BASE).href,
     64 * 1024 * 1024,
-    `資産 ${path}`
+    t('worker.arduino.assetLabel', { path })
   )
 }
 
@@ -151,7 +154,7 @@ async function runTool(
   stderr: string[]
 ): Promise<Uint8Array> {
   const expected = TOOL_SHA256[tool]
-  if (expected == null) throw new Error(`未対応のツールです: ${tool}`)
+  if (expected == null) throw new Error(t('worker.arduino.unsupportedTool', { tool }))
   const factory = (
     await importVerifiedModule<{
       default: (options: Record<string, unknown>) => Promise<AnyModule>
@@ -174,13 +177,15 @@ async function runTool(
   } catch (error) {
     const e = error as { status?: number; message?: string }
     if (e.status !== 0 && !/exit\(0\)/.test(String(e.message ?? error))) {
-      throw new Error(`${tool} が失敗しました`)
+      throw new Error(t('worker.arduino.toolFailed', { tool }))
     }
   }
   try {
     return mod.FS.readFile(outputPath) as Uint8Array
   } catch {
-    throw new Error(`${tool} が ${outputPath} を生成しませんでした`)
+    throw new Error(
+        t('worker.arduino.toolNoOutput', { tool, output: outputPath })
+      )
   }
 }
 
@@ -324,7 +329,7 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
     })
   }
   try {
-    progress('avr-gcc（wasm）とArduino coreをロード中…（初回のみダウンロード）')
+    progress(t('worker.arduino.loading'))
     const manifest = await fetchArduinoManifest()
     const headers = selectArduinoHeaders(manifest, req.includes)
     const headerData = await Promise.all(
@@ -333,7 +338,7 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
         data: await fetchBytes(`assets/fs${path}`)
       }))
     )
-    progress('スケッチをコンパイル中…')
+    progress(t('worker.arduino.compiling'))
     const userLibs = req.userLibraries ?? {
       files: {},
       includeDirs: [],
@@ -358,7 +363,7 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       stderr
     )
     if (stderr.some((line) => line.includes('fatal error'))) {
-      throw new Error('スケッチのコンパイルに失敗しました')
+      throw new Error(t('worker.arduino.compileFailed'))
     }
     const object = await runTool(
       'avr-as',
@@ -376,12 +381,16 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       const cached = req.cachedObjects?.[sourcePath]
       if (cached != null) {
         progress(
-          `ライブラリ（キャッシュ再利用）… ${sourcePath.split('/').pop()}`
+          t('worker.arduino.libCached', { name: sourcePath.split('/').pop() ?? '' })
         )
         userObjects.push({ path: objPath, data: fromBase64(cached) })
         continue
       }
-      progress(`ライブラリをコンパイル中… ${sourcePath.split('/').pop()}`)
+      progress(
+        t('worker.arduino.libCompiling', {
+          name: sourcePath.split('/').pop() ?? ''
+        })
+      )
       const libAssembly = await runTool(
         'cc1plus',
         compileArgs(sourcePath, asmPath, userLibs.includeDirs),
@@ -415,7 +424,7 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       ),
       fetchBytes('assets/ldscripts/avr5.xn')
     ])
-    progress('リンク中…')
+    progress(t('worker.arduino.linking'))
     const elf = await runTool(
       'avr-ld',
       [
@@ -447,7 +456,7 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       '/build/sketch.elf',
       stderr
     )
-    progress('HEX生成中…')
+    progress(t('worker.arduino.hexGenerating'))
     const hexBytes = await runTool(
       'avr-objcopy',
       ['-O', 'ihex', '-R', '.eeprom', '/build/sketch.elf', '/build/sketch.hex'],
@@ -479,6 +488,7 @@ self.addEventListener(
   'message',
   serialMessageHandler<ArduinoCompileRequest>(async (event) => {
     const req = event.data
+    setLocaleOverride(req.locale ?? null)
     if (req.type === 'compile') await compile(req)
   })
 )
