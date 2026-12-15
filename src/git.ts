@@ -133,66 +133,45 @@ export type ChangeKind = 'added' | 'modified' | 'deleted' | 'untracked'
 
 export interface FileStatus {
   filepath: string
-  headOid?: string
-  stageOid?: string
-  workOid?: string
   staged?: ChangeKind
   unstaged?: ChangeKind
 }
 
 /**
  * HEAD / index / worktree の3面比較でステータスを得る。
- * 対象ファイル集合は statusMatrix（.gitignore尊重）で決め、
- * oid比較で「ステージ済み+さらに変更」も正しく分ける。
+ * statusMatrix のコード（[path, HEAD, WORKDIR, STAGE]）だけで判定する。
+ * 以前は加えて git.walk で全ファイルのoid（作業ツリーは内容ハッシュ）を
+ * 再計算していたが、判定はコード表で完結しoidの利用先も無かったため
+ * 二重計算をやめた。
+ *
+ * コード表（isomorphic-git statusMatrix、実測で確認）:
+ *   HEAD:    0=無し 1=有り
+ *   WORKDIR: 0=無し 1=HEADと同一 2=HEADと異なる/新規
+ *   STAGE:   0=無し 1=HEADと同一 2=WORKDIRと同一 3=どちらとも異なる
  */
-export async function getStatuses(root: string): Promise<FileStatus[]> {
-  const { git } = await loadGit()
-  const matrix = await git.statusMatrix({ fs: zenfsFs, dir: root })
-  const included = new Set(matrix.map(([filepath]) => filepath))
-  const oids = new Map<string, { head?: string; stage?: string; work?: string }>()
-  const hasHead = await git
-    .resolveRef({ fs: zenfsFs, dir: root, ref: 'HEAD' })
-    .then(() => true)
-    .catch(() => false)
-  const trees = hasHead
-    ? [git.TREE({ ref: 'HEAD' }), git.STAGE(), git.WORKDIR()]
-    : [git.STAGE(), git.WORKDIR()]
-  await git.walk({
-    fs: zenfsFs,
-    dir: root,
-    trees,
-    map: async (filepath, entries) => {
-      if (filepath === '.git') return null // 配下を走査しない
-      if (filepath === '.' || !included.has(filepath)) return undefined
-      const [head, stage, work] = hasHead ? entries : [null, ...entries]
-      const entry: { head?: string; stage?: string; work?: string } = {}
-      if (head != null && (await head.type()) === 'blob') entry.head = await head.oid()
-      if (stage != null && (await stage.type()) === 'blob') entry.stage = await stage.oid()
-      if (work != null && (await work.type()) === 'blob') entry.work = await work.oid()
-      oids.set(filepath, entry)
-      return undefined
-    }
-  })
+export function statusesFromMatrix(
+  matrix: [string, number, number, number][]
+): FileStatus[] {
   const statuses: FileStatus[] = []
-  for (const [filepath] of matrix) {
-    const { head, stage, work } = oids.get(filepath) ?? {}
-    const status: FileStatus = {
-      filepath,
-      headOid: head,
-      stageOid: stage,
-      workOid: work
-    }
-    if (head == null && stage != null) status.staged = 'added'
-    else if (head != null && stage == null) status.staged = 'deleted'
-    else if (head != null && stage != null && head !== stage) status.staged = 'modified'
-    if (stage == null && work != null && head == null) status.unstaged = 'untracked'
-    else if (stage != null && work == null) status.unstaged = 'deleted'
-    else if (stage != null && work != null && stage !== work) status.unstaged = 'modified'
-    else if (stage == null && work != null && head != null) status.unstaged = 'untracked'
+  for (const [filepath, head, work, stage] of matrix) {
+    const status: FileStatus = { filepath }
+    if (head === 0 && stage > 0) status.staged = 'added'
+    else if (head === 1 && stage === 0) status.staged = 'deleted'
+    else if (head === 1 && stage >= 2) status.staged = 'modified'
+    if (stage === 0 && work > 0) status.unstaged = 'untracked'
+    else if (stage > 0 && work === 0) status.unstaged = 'deleted'
+    else if (stage === 1 && work === 2) status.unstaged = 'modified'
+    else if (stage === 3 && work > 0) status.unstaged = 'modified'
     if (status.staged != null || status.unstaged != null) statuses.push(status)
   }
   statuses.sort((a, b) => a.filepath.localeCompare(b.filepath))
   return statuses
+}
+
+export async function getStatuses(root: string): Promise<FileStatus[]> {
+  const { git } = await loadGit()
+  const matrix = await git.statusMatrix({ fs: zenfsFs, dir: root })
+  return statusesFromMatrix(matrix)
 }
 
 /** HEAD版の内容（無ければnull）。 */

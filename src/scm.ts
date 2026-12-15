@@ -44,7 +44,12 @@ let refreshTimer: ReturnType<typeof setTimeout> | null = null
 let scmActive = false
 let scmApi: typeof vscode = vscode
 let refreshing = false
-let refreshQueued = false
+// 更新スコープ。以前はファイル変更のたびに全リポジトリ発見＋全status
+// 再計算をしていた。変更が属するリポジトリだけを更新し、発見は
+// 新規リポジトリがあり得る変更（候補直下・git操作・手動更新）のときだけ行う
+let pendingAll = false
+let pendingDiscovery = false
+const pendingRoots = new Set<string>()
 
 function contentUri(root: string, filepath: string, ref: 'head' | 'index'): vscode.Uri {
   return vscode.Uri.from({
@@ -96,26 +101,33 @@ async function discoverRoots(): Promise<string[]> {
   } catch {
     // /mnt が無い場合は無視
   }
-  for (const base of candidates) {
-    if (await isRepoRoot(base)) roots.add(base)
-    // 直下のサブディレクトリ（clone先など）も探す
-    try {
-      const entries = await zenfsPromises.readdir(base, { withFileTypes: true })
-      for (const entry of entries) {
-        if (!entry.isDirectory() || entry.name.startsWith('.')) continue
-        const sub = `${base}/${entry.name}`
-        if (await isRepoRoot(sub)) roots.add(sub)
+  await Promise.all(
+    candidates.map(async (base) => {
+      if (await isRepoRoot(base)) roots.add(base)
+      // 直下のサブディレクトリ（clone先など）も探す
+      try {
+        const entries = await zenfsPromises.readdir(base, { withFileTypes: true })
+        await Promise.all(
+          entries
+            .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+            .map(async (entry) => {
+              const sub = `${base}/${entry.name}`
+              if (await isRepoRoot(sub)) roots.add(sub)
+            })
+        )
+      } catch {
+        // 読めない場合は無視
       }
-    } catch {
-      // 読めない場合は無視
-    }
-  }
+    })
+  )
   // 消えたリポジトリは除く
   const alive: string[] = []
-  for (const root of roots) {
-    if (await isRepoRoot(root)) alive.push(root)
-    else knownRepoRoots.delete(root)
-  }
+  await Promise.all(
+    [...roots].map(async (root) => {
+      if (await isRepoRoot(root)) alive.push(root)
+      else knownRepoRoots.delete(root)
+    })
+  )
   return alive.sort()
 }
 
@@ -181,7 +193,6 @@ async function refreshRepo(state: RepoState): Promise<void> {
       propagate: false
     })
   }
-  decorationEmitter.fire(undefined)
   state.staged.resourceStates = staged
   state.changes.resourceStates = changes
   state.untracked.resourceStates = untracked
@@ -198,43 +209,82 @@ async function refreshRepo(state: RepoState): Promise<void> {
 }
 
 async function refreshAll(): Promise<void> {
-  if (refreshing) {
-    refreshQueued = true
-    return
-  }
+  if (refreshing) return // pendingに溜まっている分は完了後に処理される
   refreshing = true
   try {
-    const roots = await discoverRoots()
-    for (const [root, state] of [...repos]) {
-      if (!roots.includes(root)) {
-        state.sc.dispose()
-        repos.delete(root)
+    for (;;) {
+      const all = pendingAll
+      const discovery = pendingDiscovery || all
+      const dirty = new Set(pendingRoots)
+      pendingAll = false
+      pendingDiscovery = false
+      pendingRoots.clear()
+      if (discovery) {
+        const roots = await discoverRoots()
+        for (const [root, state] of [...repos]) {
+          if (!roots.includes(root)) {
+            state.sc.dispose()
+            repos.delete(root)
+            // 装飾も消す
+            for (const path of [...fileDecorations.keys()]) {
+              if (path.startsWith(`${root}/`)) fileDecorations.delete(path)
+            }
+          }
+        }
+        for (const root of roots) {
+          if (!repos.has(root)) {
+            repos.set(root, createRepoState(root))
+            dirty.add(root)
+          }
+        }
       }
-    }
-    for (const root of roots) {
-      if (!repos.has(root)) repos.set(root, createRepoState(root))
-    }
-    for (const state of repos.values()) {
-      await refreshRepo(state).catch((e) => {
-        console.warn(`SCM更新失敗 (${state.root}):`, e)
-      })
+      const targets = [...repos.values()].filter(
+        (state) => all || dirty.has(state.root)
+      )
+      for (const state of targets) {
+        await refreshRepo(state).catch((e) => {
+          console.warn(`SCM更新失敗 (${state.root}):`, e)
+        })
+      }
+      if (targets.length > 0) decorationEmitter.fire(undefined)
+      if (!pendingAll && !pendingDiscovery && pendingRoots.size === 0) break
     }
   } finally {
     refreshing = false
-    if (refreshQueued) {
-      refreshQueued = false
-      scheduleRefresh()
-    }
   }
 }
 
-function scheduleRefresh(): void {
+function scheduleRefresh(scope: {
+  all?: boolean
+  discovery?: boolean
+  roots?: string[]
+} = {}): void {
   if (!scmActive) return
+  if (scope.all) pendingAll = true
+  if (scope.discovery) pendingDiscovery = true
+  for (const root of scope.roots ?? []) pendingRoots.add(root)
   if (refreshTimer != null) clearTimeout(refreshTimer)
   refreshTimer = setTimeout(() => {
     refreshTimer = null
     void refreshAll()
   }, 400)
+}
+
+/** 変更パスが属する既知リポジトリ（最長一致）。 */
+function repoRootForPath(path: string): string | null {
+  let best: string | null = null
+  for (const root of repos.keys()) {
+    if (path === root || path.startsWith(`${root}/`)) {
+      if (best == null || root.length > best.length) best = root
+    }
+  }
+  return best
+}
+
+/** 新規リポジトリが現れ得る場所（発見候補の直下まで）の変更か。 */
+function mayAffectDiscovery(path: string): boolean {
+  // /workspace・/mnt/<名前> 本体とその直下（clone先・.git作成）
+  return /^\/(workspace|mnt\/[^/]+)(\/[^/]+)?$/.test(path)
 }
 
 async function ensureAuthor(root: string) {
@@ -311,7 +361,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
     async (state: ResourceState) => {
       if (state?.root && state.filepath) {
         await stageFile(state.root, state.filepath)
-        scheduleRefresh()
+        scheduleRefresh({ roots: [state.root] })
       }
     }
   ))
@@ -320,7 +370,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
     async (state: ResourceState) => {
       if (state?.root && state.filepath) {
         await unstageFile(state.root, state.filepath)
-        scheduleRefresh()
+        scheduleRefresh({ roots: [state.root] })
       }
     }
   ))
@@ -330,7 +380,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
         if (status.unstaged != null) await stageFile(state.root, status.filepath)
       }
     }
-    scheduleRefresh()
+    scheduleRefresh({ all: true })
   }))
 
   disposables.push(api.commands.registerCommand('browser-ide.git.commit', async (rootArg?: string) => {
@@ -360,7 +410,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
         `コミット失敗: ${e instanceof Error ? e.message : String(e)}`
       )
     }
-    scheduleRefresh()
+    scheduleRefresh({ roots: [root] })
   }))
 
   disposables.push(api.commands.registerCommand(
@@ -405,27 +455,65 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
           `チェックアウト失敗: ${e instanceof Error ? e.message : String(e)}`
         )
       }
-      scheduleRefresh()
+      scheduleRefresh({ roots: [root] })
     }
   ))
 
-  disposables.push(api.commands.registerCommand('browser-ide.git.refresh', () => scheduleRefresh()))
+  disposables.push(
+    api.commands.registerCommand('browser-ide.git.refresh', () =>
+      scheduleRefresh({ all: true })
+    )
+  )
 
   disposables.push(
-    onVfsChange((path) => {
-      if (path.includes('/.git/')) return
-      scheduleRefresh()
+    onVfsChange((rawPath) => {
+      // /workspace の実体経由の変更も同じリポジトリとして扱う
+      const path =
+        rawPath === '/home/user/workspace'
+          ? '/workspace'
+          : rawPath.startsWith('/home/user/workspace/')
+            ? `/workspace${rawPath.slice('/home/user/workspace'.length)}`
+            : rawPath
+      const gitMarker = path.indexOf('/.git/')
+      if (gitMarker >= 0) {
+        // .git内部の変更は、外部git（/mntの実フォルダ等）による
+        // commit/checkout/stageを拾うため index/HEAD/refs だけ対象にする
+        const inner = path.slice(gitMarker + '/.git/'.length)
+        if (
+          inner === 'index' ||
+          inner === 'HEAD' ||
+          inner === 'packed-refs' ||
+          inner.startsWith('refs/')
+        ) {
+          const root = path.slice(0, gitMarker)
+          if (repos.has(root)) scheduleRefresh({ roots: [root] })
+          else scheduleRefresh({ discovery: true })
+        }
+        return
+      }
+      const root = repoRootForPath(path)
+      if (root != null) {
+        scheduleRefresh({
+          roots: [root],
+          discovery: mayAffectDiscovery(path)
+        })
+      } else if (mayAffectDiscovery(path)) {
+        scheduleRefresh({ discovery: true })
+      }
+      // どのリポジトリにも属さない深い変更では何もしない
     }),
-    onGitChange(() => scheduleRefresh())
+    onGitChange((root) => scheduleRefresh({ roots: [root], discovery: true }))
   )
-  scheduleRefresh()
+  scheduleRefresh({ all: true })
 
   return {
     dispose: () => {
       scmActive = false
       if (refreshTimer != null) clearTimeout(refreshTimer)
       refreshTimer = null
-      refreshQueued = false
+      pendingAll = false
+      pendingDiscovery = false
+      pendingRoots.clear()
       for (const state of repos.values()) state.sc.dispose()
       repos.clear()
       fileDecorations.clear()
