@@ -269,6 +269,16 @@ workbench内蔵APIとの二重登録やバージョン整合のリスクを避�
   **決定（2026-12-13）: 公共プロキシ（cors.isomorphic-git.org）を使う。**
   認証PATは入力ボックスで受け取りセッション内メモリのみ（永続保存しない）。
   公共プロキシ経由になる点は入力ボックスにも明記。
+- ?initgitrepo= 初回clone（src/core/init-git-repo.ts）: パラメーターは
+  setup.tsで取り出して即URLから除去する。初回判定はワークスペース空＋
+  .bashrc無し＋起動済みマーカー（localStorage browser-ide.initialized）
+  無し。初回はseedを止めてワークスペース実体へcloneしてから
+  workbench初期化（進捗はローディング表示。認証は保存トークン経路のみで、
+  workbench初期化前のためトークン入力ダイアログは出せない）。
+  失敗時はseed投入で通常起動し理由を起動後に表示（clone残骸は残す）。
+  起動済みは起動後にモーダル確認し、承認時のみワークスペース内
+  サブフォルダ（リポジトリ名、同名の非空フォルダがあれば連番）へclone。
+  URLはhttpsのみ・認証情報埋め込み拒否・2048文字上限
 - SCMビュー統合（src/git/scm.ts）: ステージ済み/変更/未追跡グループ、
   A/M/D/Uバッジ、コミットボックス、diff表示（HEAD版はgitオブジェクト、
   index版はSTAGEのoidからreadBlob）、ステージ/アンステージ、

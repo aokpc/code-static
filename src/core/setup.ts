@@ -69,6 +69,13 @@ import {
   urlAppliedLocale
 } from '../i18n'
 import { ShellTerminalBackend } from '../shell/terminal'
+import {
+  knownInitialized,
+  markInitialized,
+  prepareInitGitRepo,
+  takeInitGitRepoParam,
+  validateInitGitRepoUrl
+} from './init-git-repo'
 import { loadInstalledVsixExtensions } from './vsix'
 import {
   HOME_DIR,
@@ -108,7 +115,17 @@ window.MonacoEnvironment = {
 }
 
 // --- ワークスペース（ZenFS + オーバーレイFSプロバイダ） ---
-await initWorkspace()
+// ?initgitrepo= は初回起動ならcloneしてから、起動済みなら起動後の
+// ダイアログ確認でcloneする（init-git-repo.ts）。パラメーターは
+// ここでURLから除去され、再読み込みで繰り返さない
+const initGitRepoRaw = takeInitGitRepoParam()
+const { firstLaunch } = await initWorkspace({
+  skipSeedIfFirstLaunch:
+    initGitRepoRaw != null && validateInitGitRepoUrl(initGitRepoRaw) != null,
+  knownInitialized: knownInitialized()
+})
+markInitialized()
+await prepareInitGitRepo(initGitRepoRaw, firstLaunch)
 
 // 内蔵拡張とVSIX手動インストール分は、拡張機能ビュー（@builtin）の
 // スキャン対象に入るようworkbench初期化前に登録する（activateは初期化後）

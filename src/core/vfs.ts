@@ -595,18 +595,54 @@ export async function copyPath(from: string, to: string): Promise<void> {
 }
 
 // --- 初期化 ---
-let initPromise: Promise<void> | null = null
+export interface InitVfsOptions {
+  /**
+   * 初回起動の場合だけサンプル投入を止める（?initgitrepo= のclone先を
+   * 空のワークスペースにするため）。起動済みでワークスペースが空の
+   * 場合は従来どおり投入する。
+   */
+  skipSeedIfFirstLaunch?: boolean
+  /** 起動済みマーカー（localStorage）があるか。初回判定に使う */
+  knownInitialized?: boolean
+}
 
-export function initVfs(sampleFiles: Record<string, string>): Promise<void> {
+export interface InitVfsResult {
+  /** ワークスペース未作成の初回起動か */
+  firstLaunch: boolean
+}
+
+let initPromise: Promise<InitVfsResult> | null = null
+
+export function initVfs(
+  sampleFiles: Record<string, string>,
+  options: InitVfsOptions = {}
+): Promise<InitVfsResult> {
   // 並行呼び出しは同じ初期化を共有し、失敗時は次回再試行できるようにする
-  initPromise ??= initVfsInner(sampleFiles).catch((e) => {
+  initPromise ??= initVfsInner(sampleFiles, options).catch((e) => {
     initPromise = null
     throw e
   })
   return initPromise
 }
 
-async function initVfsInner(sampleFiles: Record<string, string>): Promise<void> {
+/** ワークスペースが空ならサンプルを投入する（clone失敗時のフォールバック用）。 */
+export async function seedWorkspaceIfEmpty(
+  sampleFiles: Record<string, string>
+): Promise<void> {
+  const existing = await pfs.readdir(REAL_WORKSPACE_DIR).catch(() => [])
+  if (existing.length > 0) return
+  for (const [name, content] of Object.entries(sampleFiles)) {
+    const path = `${REAL_WORKSPACE_DIR}/${name}`
+    await pfs.mkdir(parentOf(path), { recursive: true })
+    await pfs.writeFile(path, content)
+  }
+  notifyChange(REAL_WORKSPACE_DIR, FileChangeType.UPDATED)
+}
+
+async function initVfsInner(
+  sampleFiles: Record<string, string>,
+  options: InitVfsOptions
+): Promise<InitVfsResult> {
   await configure({
     mounts: {
       '/home': { backend: IndexedDB, storeName: 'browser-ide-home' },
@@ -614,15 +650,21 @@ async function initVfsInner(sampleFiles: Record<string, string>): Promise<void> 
       '/mnt': InMemory
     }
   })
+  // 初回判定はseed・.bashrc投入の前に行う。ワークスペースが空で、
+  // .bashrcも無く、起動済みマーカーも無い場合だけ初回とみなす
+  // （全ファイル削除後の再訪を初回扱いしてcloneで上書きしないため）
+  const workspaceEntries = await pfs
+    .readdir(REAL_WORKSPACE_DIR)
+    .catch(() => null)
+  const firstLaunch =
+    (workspaceEntries == null || workspaceEntries.length === 0) &&
+    !(await pathExists(BASHRC_PATH)) &&
+    options.knownInitialized !== true
   await pfs.mkdir(REAL_WORKSPACE_DIR, { recursive: true })
-  // サンプルはワークスペース実体が空のときだけ投入（編集内容を上書きしない）
-  const existing = await pfs.readdir(REAL_WORKSPACE_DIR)
-  if (existing.length === 0) {
-    for (const [name, content] of Object.entries(sampleFiles)) {
-      const path = `${REAL_WORKSPACE_DIR}/${name}`
-      await pfs.mkdir(parentOf(path), { recursive: true })
-      await pfs.writeFile(path, content)
-    }
+  // サンプルはワークスペース実体が空のときだけ投入（編集内容を上書きしない）。
+  // ?initgitrepo= 初回clone時は投入せず、clone結果をワークスペースにする
+  if (!(firstLaunch && options.skipSeedIfFirstLaunch === true)) {
+    await seedWorkspaceIfEmpty(sampleFiles)
   }
   // .bashrc / .bash_history は無いときだけ初期投入（既存は上書きしない）
   if (!(await pathExists(BASHRC_PATH))) {
@@ -648,10 +690,14 @@ async function initVfsInner(sampleFiles: Record<string, string>): Promise<void> 
       if (e?.code !== 'EEXIST') throw e
     })
   }
+  // rootfs（apt/dpkg導入分）を / へ展開する。プロバイダ登録前に
+  // 張り、isHandledの対象も確定させる
+  await refreshRootfsLinks().catch(() => {})
   registerFileSystemOverlay(
     1,
     new ZenFSProvider() as Parameters<typeof registerFileSystemOverlay>[1]
   )
+  return { firstLaunch }
 }
 
 // --- シェル用FSアダプタ（同じZenFSを共有） ---

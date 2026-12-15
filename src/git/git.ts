@@ -646,7 +646,7 @@ export async function deleteGitTokenCommand(): Promise<void> {
  * そのホストに紐付けられたトークンだけを返す。保存済み・環境変数の
  * トークンは https 接続にだけ自動送信し、http では入力を求める。
  */
-function makeAuth(env: Record<string, string>) {
+function makeAuth(env: Record<string, string>, options: { prompt?: boolean } = {}) {
   let prompts = 0
   let promptedToken: string | null = null
   let promptedHost = ''
@@ -656,6 +656,9 @@ function makeAuth(env: Record<string, string>) {
     origin: GitAuthOrigin,
     note: 'other-host' | 'rejected' | null
   ) => {
+    // workbench初期化前（?initgitrepo= 初回clone）は入力ボックスを
+    // 出せないため、保存トークンが無ければ認証なしで失敗させる
+    if (options.prompt === false) return undefined
     if (prompts >= 3) return undefined
     prompts++
     const token = await vscode.window.showInputBox({
@@ -730,6 +733,41 @@ function makeAuth(env: Record<string, string>) {
       return promptForToken(origin, 'rejected')
     }
   }
+}
+
+/** clone先ディレクトリ名の既定値（URL末尾、.git除去）。 */
+export function repoNameFromUrl(url: string): string {
+  const name = url.replace(/\/+$/, '').split('/').pop() ?? ''
+  return name.replace(/\.git$/, '')
+}
+
+/**
+ * リポジトリをcloneする（?initgitrepo= 用。シェルのgit cloneと同じ
+ * CORSプロキシ・保存トークン認証経路を使う）。dirは空か未作成であること。
+ */
+export async function cloneRepository(
+  url: string,
+  dir: string,
+  onProgress?: (message: string) => void,
+  options: { promptForToken?: boolean } = {}
+): Promise<void> {
+  const { git, http } = await loadGit()
+  const before = await listTree(dir).catch(() => new Set<string>())
+  await git.clone({
+    fs: zenfsFs,
+    http,
+    dir,
+    url,
+    corsProxy: CORS_PROXY,
+    onProgress: ({ phase, loaded, total }) => {
+      const percent = total ? ` ${Math.floor((loaded / total) * 100)}%` : ''
+      onProgress?.(`${phase}...${percent}`)
+    },
+    ...makeAuth({}, { prompt: options.promptForToken })
+  })
+  knownRepoRoots.add(canonicalRepoRoot(dir))
+  await notifyTreeDiff(dir, before)
+  notifyGitChange(dir)
 }
 
 function progressReporter(ctx: ExternalContext) {

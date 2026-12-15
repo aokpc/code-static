@@ -1,4 +1,4 @@
-import { initVfs } from './vfs'
+import { initVfs, seedWorkspaceIfEmpty, type InitVfsOptions, type InitVfsResult } from './vfs'
 
 export {
   BASHRC_PATH,
@@ -25,6 +25,13 @@ const SAMPLE_FILES: Record<string, string> = Object.fromEntries(
 )
 
 /** ZenFSを初期化し、オーバーレイFSプロバイダを登録する。workbench初期化前に呼ぶ。 */
-export async function initWorkspace(): Promise<void> {
-  await initVfs(SAMPLE_FILES)
+export async function initWorkspace(
+  options: InitVfsOptions = {}
+): Promise<InitVfsResult> {
+  return initVfs(SAMPLE_FILES, options)
+}
+
+/** ワークスペースが空ならサンプルを投入する（初回clone失敗時のフォールバック）。 */
+export async function seedSampleWorkspace(): Promise<void> {
+  await seedWorkspaceIfEmpty(SAMPLE_FILES)
 }

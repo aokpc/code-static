@@ -3,6 +3,7 @@
 import { initialize } from '@codingame/monaco-vscode-api'
 import { activateBuiltinExtensions } from './builtin-extensions'
 import { constructOptions, envOptions, services } from './setup'
+import { promptPendingInitGitRepo } from './init-git-repo'
 import './style.css'
 
 const container = document.createElement('div')
@@ -22,3 +23,9 @@ if (loading) {
   loading.classList.add('done')
   setTimeout(() => loading.remove(), 400)
 }
+
+// ?initgitrepo= の起動済みclone確認・エラー表示（ダイアログは
+// workbench初期化後でないと出せないためここで行う）
+void promptPendingInitGitRepo().catch((e) =>
+  console.warn('initgitrepoの処理に失敗:', e)
+)
