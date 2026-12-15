@@ -1614,9 +1614,9 @@ Cloudflare Workerでヘッダ付加）、aptプロキシ
 | コンポーネント | 現行 | 移行後 |
 | --- | --- | --- |
 | IDE本体 | staticode.f5.si（GitHub Pages） | 当面 `aokpc.github.io/code-static/` へ戻す（下記順序変更）。pages.dev化は後段 |
-| プレビュー | swprev.staticode.f5.si（Pages＋Worker） | `<preview-project>.pages.dev`（別Pagesプロジェクト） |
-| aptプロキシ | apt-proxy.staticode.f5.si（Worker） | `<worker>.<account-subdomain>.workers.dev`（既存Workerのworkers.dev URL） |
-| エミュレーター（avr-circuit-emu） | circuit.staticode.f5.si（GitHub Pages＋Worker） | `<emu-project>.pages.dev`（別Pagesプロジェクト） |
+| プレビュー | swprev.staticode.f5.si（Pages＋Worker） | `code-static-prev.pages.dev`（別Pagesプロジェクト） |
+| aptプロキシ | apt-proxy.staticode.f5.si（Worker） | `code-static-apt-cors.aokpcgithub.workers.dev`（既存Workerのworkers.dev URL） |
+| エミュレーター（avr-circuit-emu） | circuit.staticode.f5.si（GitHub Pages＋Worker） | `avr-circuit-emu.pages.dev`（別Pagesプロジェクト） |
 
 - pages.devのプロジェクト名は全アカウントで一意。希望名が
 取れない場合は別名になる。URLはプロジェクト作成時に確定する。
@@ -1664,6 +1664,42 @@ workers.dev有効化）＋フィルタ通過確認後に一括commitで行う。
 既定で使い、staticode側データのバックアップ案内期間も
 確保できる。削除自体はユーザーのアカウント側作業
 （Pagesカスタムドメイン解除）とセットで実施する。
+
+### プロジェクト名と実施順序（決定 2026-12-16）
+
+プロジェクト名はcode-static系で確定する。
+
+| コンポーネント | プロジェクト名 | URL |
+| --- | --- | --- |
+| IDE本体（後段） | `code-static` | `https://code-static.pages.dev/` |
+| プレビュー | `code-static-prev` | `https://code-static-prev.pages.dev/` |
+| エミュレーター | `avr-circuit-emu` | `https://avr-circuit-emu.pages.dev/` |
+| aptプロキシ | `code-static-apt-cors`（Worker） | `https://code-static-apt-cors.aokpcgithub.workers.dev/` |
+
+実施順序はユーザーの決定で 1,3,4,5,2 とする。
+
+1. フィルタ通過確認（下記手順0）
+3. プレビューPages作成
+4. エミュレーターPages作成
+5. apt Worker有効化（実施済み。
+`code-static-apt-cors.aokpcgithub.workers.dev` で
+Packages.gz 200・ACAO/CORP・allowlist外403を実測確認）
+2. IDE本体Pages（後段。周辺移行とgithub.io復帰の後）
+
+既定値切り替え先URLは確定値として以下に固定する。
+
+- `browser-ide.preview.hostUrl`:
+`https://code-static-prev.pages.dev/`
+- `browser-ide.arduino.emulatorUrl`:
+`https://avr-circuit-emu.pages.dev/`
+- `browser-ide.apt.mirrorUrl`:
+`https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`
+
+切り替え自体は、Pagesプロジェクト作成とフィルタ通過確認が
+済んだ後に一括commitで実施し、今は行わない。
+pages.devのプロジェクト名は全アカウントで一意のため、
+希望名が取得できない場合は、作成時に代替名をユーザーへ
+確認してから決める（勝手に別名で作らない）。
 
 ### 手順0: フィルタ通過確認（移行前）
 
