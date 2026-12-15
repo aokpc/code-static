@@ -300,46 +300,63 @@ stopped to release memory (setting
 never while running, in a REPL, or while a target tab is open;
 Python imports and REPL variables are lost).
 
-## Use in educational institutions
+## Use in education
 
-Whether this works under school filtering (i-FILTER and similar)
-depends on the category assigned to the hosting domains and on whether
-each feature's endpoints pass. **Verify on actual school devices and
-the school network before adopting it** (category decisions vary by
-product and configuration; nothing here is guaranteed).
+Designed to be usable as-is for programming classes at school.
 
-- Current domains: IDE `staticode.f5.si` (GitHub Pages), preview
-  `swprev.staticode.f5.si`, apt proxy `apt-proxy.staticode.f5.si`,
-  emulator `circuit.staticode.f5.si`. f5.si is a dynamic-DNS-style
-  domain and is likely to be blocked by category; github.io has also
-  been reported blocked at schools
-- As a countermeasure, a migration procedure to a pages.dev /
-  workers.dev-only setup (IDE and preview on Cloudflare Pages, apt
-  proxy on workers.dev) is documented in the
+- **No installation**: everything runs inside the browser sandbox, so
+  no software deployment or administrator rights are needed on student
+  devices. Opening a URL gives everyone the same environment, removing
+  the time usually lost to setup problems
+- **Works on iPads**: runs in Chrome / Edge / Safari / Firefox, so the
+  same materials and steps work on school Chromebooks and iPads alike.
+  Flashing real Arduino hardware (WebSerial) is Chrome / Edge only
+- **No account, free**: no sign-up or login. Data is stored in the
+  browser (IndexedDB) by default and workspace contents are not sent
+  to a server (except features explicitly used, such as collaborative
+  editing, preview serving, and git push)
+- **Offline revisits**: after the first fetch, assets are cached by
+  the service worker, so revisiting and running code works even on
+  unstable classroom networks (not-yet-fetched toolchains and package
+  installs still need connectivity)
+- **Many subjects in one environment**: C / C++ (clang), Python,
+  Node.js, HTML/CSS/JS preview, Arduino (compile, upload, serial
+  monitor/plotter, emulator), and Linux ELF execution, without
+  switching environments per lesson. Completion and diagnostics
+  (clangd / Pyright) also run in the browser
+- **Collaboration and git**: collaborative editing (shared cursors,
+  chat, shared terminal) supports pair work and teacher walkthroughs,
+  and git integration connects to submission and history workflows.
+  `?initgitrepo=` can distribute a course repository and open it
+  directly
+
+Notes for adoption:
+
+- Whether this works under school filtering (i-FILTER and similar)
+  depends on the category assigned to the hosting domains and on
+  whether each feature's endpoints pass. **Verify on actual school
+  devices and the school network before adopting it** (category
+  decisions vary by product and configuration; nothing here is
+  guaranteed). Current domains are the IDE at `staticode.f5.si`,
+  preview at `swprev.staticode.f5.si`, apt proxy at
+  `apt-proxy.staticode.f5.si`, and emulator at
+  `circuit.staticode.f5.si`; f5.si is a dynamic-DNS-style domain and
+  is likely to be blocked by category. A migration procedure to a
+  pages.dev / workers.dev-only setup is documented in the
   "教育機関フィルタリング対策" (educational filtering) section of
-  [DESIGN.md](DESIGN.md). There is no guarantee pages.dev / workers.dev
-  pass either (workers.dev may be judged more strictly as a generic
-  proxy host), so confirm with an empty project first and, if needed,
-  ask the administrator about categorization or whitelisting
+  [DESIGN.md](DESIGN.md), but there is no guarantee that passes
+  either, so confirm on real devices first and, if needed, ask the
+  administrator about categorization or whitelisting
 - Endpoints (contacted only when the feature is used; most are cached
-  by the service worker after first fetch):
-  - Toolchain CDNs: cdn.jsdelivr.net, unpkg.com
-    (clang / Pyodide / clangd / Pyright / ELF / avr-gcc / Arduino assets)
-  - Package fetching: registry.npmjs.org (npm),
-    files.pythonhosted.org and PyPI (pip), downloads.arduino.cc
-    (Arduino library index/zips), open-vsx.org (extensions)
-  - git remotes: through cors.isomorphic-git.org (public CORS proxy)
-    to the repository host
-  - apt: through the apt proxy to Debian mirrors
-  - Collaborative editing: y-webrtc public signaling servers + WebRTC
-    P2P (may fail where UDP is blocked)
-  - Preview/emulator: the hosts above
-- Data is stored in the browser (IndexedDB) by default and workspace
-  contents are not sent to a server (except features the user
-  explicitly uses, such as collaborative editing, preview serving, and
-  git push). Do not persist git tokens on shared machines.
-  Changing the origin (domain) does not carry IndexedDB data over, so
-  back up via zip export or git push before migrating
+  after first fetch): toolchain CDNs (cdn.jsdelivr.net, unpkg.com),
+  package fetching (registry.npmjs.org, PyPI, downloads.arduino.cc,
+  open-vsx.org), git remotes (through cors.isomorphic-git.org), apt
+  (through the proxy to Debian mirrors), and collaborative editing
+  (y-webrtc public signaling + WebRTC P2P, which may fail where UDP
+  is blocked)
+- Do not persist git tokens on shared machines. Changing the origin
+  (domain) does not carry IndexedDB data over, so back up via zip
+  export or git push before migrating
 
 ## Development
 

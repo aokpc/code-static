@@ -284,44 +284,57 @@ clang約27MB、Pyodide約6.4MB、clangd約21.6MB（clang取得済みなら
 実行中・REPL中・対象タブ表示中は停止しない。
 Pythonのimport済みモジュール・REPL変数は失われる）。
 
-## 教育機関での使用可能性
+## 教育機関での使用
 
-学校等のフィルタリング（i-FILTER等）下で使えるかどうかは、
-配信ドメインのカテゴリ判定と、機能ごとの通信先が通るかに依存する。
-**導入前に、実際の学校端末・学校ネットワークでの確認が必須**
-（カテゴリ判定は製品・設定ごとに異なり、ここでは保証できない）。
+学校教育でのプログラミング学習に、そのまま使える形を目指している。
 
-- 現行構成のドメイン: IDE `staticode.f5.si`（GitHub Pages）、
-  プレビュー `swprev.staticode.f5.si`、aptプロキシ
-  `apt-proxy.staticode.f5.si`、エミュレーター
-  `circuit.staticode.f5.si`。f5.siはダイナミックDNS系カテゴリで
-  ブロックされる可能性が高く、github.ioも学校でブロックされた
-  事例がある
-- 対策として、pages.dev / workers.dev のみのURLを用いた構成
-  （IDE本体とプレビューをCloudflare Pages、aptプロキシを
-  workers.dev）への移行手順を [DESIGN.md](DESIGN.md) の
-  「教育機関フィルタリング対策」節にまとめてある。
-  ただしpages.dev / workers.devが通る保証もなく
-  （workers.devは任意プロキシ用途のため判定が厳しい可能性もある）、
-  移行前に空プロジェクト等での実機確認と、必要に応じて
-  管理者へのカテゴリ照会・ホワイトリスト申請を行うこと
+- **インストール不要**: ブラウザのサンドボックス内で完結するため、
+  端末へのソフトウェア導入や管理者権限が要らない。
+  URLを開くだけで全員が同じ環境で始められ、
+  「環境構築でつまずく」時間をなくせる
+- **iPadでも利用可能**: Chrome / Edge / Safari / Firefoxで動作し、
+  GIGAスクール端末やiPadでも同じ教材・同じ手順で授業できる。
+  Arduino実機書き込み（WebSerial）はChrome / Edgeのみ
+- **アカウント不要・無料**: 登録やログインなしで使える。
+  データは原則ブラウザ内（IndexedDB）に保存され、
+  ワークスペース内容がサーバーへ送られることはない
+  （共同編集・プレビュー配信・git push等、明示的に使う機能を除く）
+- **オフライン再訪可能**: 初回取得後はService Workerに
+  キャッシュされ、ネットワークが不安定な教室でも再訪・実行できる
+  （未取得のツールチェーンやパッケージ取得には通信が必要）
+- **1つの環境で複数分野**: C / C++（clang）、Python、Node.js、
+  HTML/CSS/JSプレビュー、Arduino（コンパイル・書き込み・
+  シリアルモニタ/プロッタ・エミュレーター）、Linux ELF実行まで、
+  授業ごとに環境を切り替えずに扱える。補完・診断（clangd / Pyright）も
+  ブラウザ内で動く
+- **共同編集とgit**: 共同編集（カーソル共有・チャット・
+  共有ターミナル）でペアワークや教員の巡回指導に使え、
+  git連携で提出・履歴管理の学習にもつなげられる。
+  `?initgitrepo=` で教材リポジトリを配布して開かせることもできる
+
+導入時の注意:
+
+- 学校等のフィルタリング（i-FILTER等）下で使えるかどうかは、
+  配信ドメインのカテゴリ判定と機能ごとの通信先が通るかに依存する。
+  **導入前に、実際の学校端末・学校ネットワークでの確認が必須**
+  （カテゴリ判定は製品・設定ごとに異なり、ここでは保証できない）。
+  現行ドメインはIDE `staticode.f5.si`、プレビュー
+  `swprev.staticode.f5.si`、aptプロキシ `apt-proxy.staticode.f5.si`、
+  エミュレーター `circuit.staticode.f5.si` で、f5.siは
+  ダイナミックDNS系カテゴリでブロックされる可能性が高い。
+  pages.dev / workers.dev のみのURLを用いた構成への移行手順を
+  [DESIGN.md](DESIGN.md) の「教育機関フィルタリング対策」節に
+  まとめてあるが、そちらが通る保証もないため、
+  移行前に実機確認と、必要に応じて管理者へのカテゴリ照会・
+  ホワイトリスト申請を行うこと
 - 通信先の概要（機能を使うときだけ発生し、多くは初回取得後
-  Service Workerにキャッシュされる）:
-  - ツールチェーンCDN: cdn.jsdelivr.net、unpkg.com
-    （clang / Pyodide / clangd / Pyright / ELF / avr-gcc / Arduino資産）
-  - パッケージ取得: registry.npmjs.org（npm）、
-    files.pythonhosted.org ほかPyPI（pip）、downloads.arduino.cc
-    （Arduinoライブラリ索引・zip）、open-vsx.org（拡張機能）
-  - gitリモート: cors.isomorphic-git.org（公共CORSプロキシ）経由で
-    対象リポジトリのホストへ
-  - apt: aptプロキシ経由でDebianミラーへ
-  - 共同編集: y-webrtc公開シグナリングサーバ + WebRTC P2P
-    （UDPが塞がれたネットワークでは接続できない場合がある）
-  - プレビュー/エミュレーター: 上記の各ホスト
-- データは原則ブラウザ内（IndexedDB）に保存され、サーバーへ
-  ワークスペース内容が送られることはない（共同編集・プレビュー配信・
-  git push等、ユーザーが明示的に使う機能を除く）。
-  共有端末ではgitトークンの永続保存を使わないこと。
+  キャッシュされる）: ツールチェーンCDN（cdn.jsdelivr.net、
+  unpkg.com）、パッケージ取得（registry.npmjs.org、PyPI、
+  downloads.arduino.cc、open-vsx.org）、gitリモート
+  （cors.isomorphic-git.org経由）、apt（プロキシ経由でDebianミラー）、
+  共同編集（y-webrtc公開シグナリング + WebRTC P2P。
+  UDPが塞がれたネットワークでは接続できない場合がある）
+- 共有端末ではgitトークンの永続保存を使わないこと。
   オリジン（ドメイン）を変更するとIndexedDBのデータは
   引き継がれないため、移行時はzip書き出しやgit push等の
   バックアップが必要
