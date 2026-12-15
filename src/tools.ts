@@ -21,9 +21,52 @@ import nodeWorkerUrl from './workers/node.worker?worker&url'
 import wasmWorkerUrl from './workers/wasm.worker?worker&url'
 import { createModuleWorker } from './worker-blob'
 
-const MAX_FILES = 2000
-const MAX_TOTAL_BYTES = 64 * 1024 * 1024
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
+
+/**
+ * 実行前ファイル収集の上限。設定 browser-ide.fs.* から反映される
+ * （既定は通常2000ファイル/64MB、Nodeはnode_modules込みのため
+ * 20000ファイル/256MB）。site-packages/rootfs等のシステムデータは
+ * ワークスペース規模と無関係なため内部定数のまま。
+ */
+export interface CollectLimits {
+  maxFiles: number
+  maxTotalMB: number
+  nodeMaxFiles: number
+  nodeMaxTotalMB: number
+}
+
+const DEFAULT_COLLECT_LIMITS: CollectLimits = {
+  maxFiles: 2000,
+  maxTotalMB: 64,
+  nodeMaxFiles: 20000,
+  nodeMaxTotalMB: 256
+}
+
+let collectLimits: CollectLimits = { ...DEFAULT_COLLECT_LIMITS }
+
+/** 0・負数・非有限・1未満は既定値へフォールバックする。 */
+function sanitizeLimit(value: number, fallback: number): number {
+  return Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback
+}
+
+export function setCollectLimits(limits: CollectLimits): void {
+  collectLimits = {
+    maxFiles: sanitizeLimit(limits.maxFiles, DEFAULT_COLLECT_LIMITS.maxFiles),
+    maxTotalMB: sanitizeLimit(
+      limits.maxTotalMB,
+      DEFAULT_COLLECT_LIMITS.maxTotalMB
+    ),
+    nodeMaxFiles: sanitizeLimit(
+      limits.nodeMaxFiles,
+      DEFAULT_COLLECT_LIMITS.nodeMaxFiles
+    ),
+    nodeMaxTotalMB: sanitizeLimit(
+      limits.nodeMaxTotalMB,
+      DEFAULT_COLLECT_LIMITS.nodeMaxTotalMB
+    )
+  }
+}
 
 class Interrupted extends Error {
   constructor() {
@@ -395,8 +438,8 @@ async function withToolLock<T>(
 interface CollectOptions {
   /** node_modulesを含める（Node実行用。永続化先がワークスペースのため） */
   includeNodeModules?: boolean
-  maxFiles?: number
-  maxBytes?: number
+  /** Node用の緩和上限（設定 browser-ide.fs.nodeCollect*）を使う */
+  relaxedLimits?: boolean
 }
 
 /** 並行度制限付きで非同期処理を実行する簡易セマフォ。 */
@@ -418,6 +461,8 @@ function makeLimiter(limit: number): <T>(fn: () => Promise<T>) => Promise<T> {
 interface CollectSpec {
   maxFiles: number
   maxBytes: number
+  /** 上限超過エラーの末尾に付ける、変更可能な設定キーの案内 */
+  limitHint?: string
   /** エントリを除外するか（名前・相対prefix・ディレクトリか） */
   exclude: (name: string, prefix: string, isDirectory: boolean) => boolean
   /** シンボリックリンクを links へ記録するか（rootfs用）。falseなら実体を辿る */
@@ -466,12 +511,14 @@ async function collectFiles(
         )
         if (stat == null || !stat.isFile()) return
         if (++count > spec.maxFiles) {
-          throw new Error(`ファイル数が上限（${spec.maxFiles}）を超えています`)
+          throw new Error(
+            `ファイル数が上限（${spec.maxFiles}）を超えています${spec.limitHint ?? ''}`
+          )
         }
         total += stat.size
         if (total > spec.maxBytes) {
           throw new Error(
-            `合計サイズが上限（${Math.round(spec.maxBytes / 1024 / 1024)}MB）を超えています`
+            `合計サイズが上限（${Math.round(spec.maxBytes / 1024 / 1024)}MB）を超えています${spec.limitHint ?? ''}`
           )
         }
         const data = await limit(async () => {
@@ -493,9 +540,16 @@ async function collectTree(
   cwd: string,
   options: CollectOptions = {}
 ): Promise<FileTree> {
+  const relaxed = options.relaxedLimits === true
   const { files } = await collectFiles(cwd, {
-    maxFiles: options.maxFiles ?? MAX_FILES,
-    maxBytes: options.maxBytes ?? MAX_TOTAL_BYTES,
+    maxFiles: relaxed ? collectLimits.nodeMaxFiles : collectLimits.maxFiles,
+    maxBytes:
+      (relaxed ? collectLimits.nodeMaxTotalMB : collectLimits.maxTotalMB) *
+      1024 *
+      1024,
+    limitHint: relaxed
+      ? '。設定 browser-ide.fs.nodeCollectMaxFiles / nodeCollectMaxTotalMB で変更できます'
+      : '。設定 browser-ide.fs.collectMaxFiles / collectMaxTotalMB で変更できます',
     exclude: (name) =>
       EXCLUDE_DIRS.has(name) &&
       !(options.includeNodeModules === true && name === 'node_modules')
@@ -1290,8 +1344,7 @@ async function runNodeExec(
 ): Promise<number> {
   const files = await collectTree(ctx.cwd, {
     includeNodeModules: true,
-    maxFiles: 20000,
-    maxBytes: 256 * 1024 * 1024
+    relaxedLimits: true
   })
   const before = await digestTree(files)
   const result = await runTool({

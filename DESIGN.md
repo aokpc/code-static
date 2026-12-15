@@ -1220,7 +1220,9 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   書き込み時同期＋終了時書き戻し）で通常用途は十分使える。
   小〜中規模ワークスペース（数百ファイル・数MB級）では開始遅延は
   体感できず、上限（通常2000ファイル/64MB、Nodeは
-  20000ファイル/256MB）内なら問題にならない。
+  20000ファイル/256MB。設定 browser-ide.fs.collectMaxFiles /
+  collectMaxTotalMB / nodeCollectMaxFiles / nodeCollectMaxTotalMB
+  で変更可能）内なら問題にならない。
 - 苦しくなるのは、node_modules数百MB級・数万ファイル級での
   開始時コピーとメモリ重複、上限超過ファイルが実行系から
   見えない問題、rootfs/site-packages等の大きな常駐データを

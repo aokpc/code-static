@@ -661,8 +661,11 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   （一度取得すればSWキャッシュでオフラインでも使える）。
   ブラウザ実機での実CDN取得は未検証（検証は同バージョン資産のローカル差し替え）。
   コンパイル・実行の対象はcwd配下のみ（.git / node_modules / __pycache__ 除外、
-  最大2000ファイル・合計64MB）。cwd外のソースは含められないため、
-  プロジェクトルートで実行すること。
+  既定で最大2000ファイル・合計64MB。設定
+  `browser-ide.fs.collectMaxFiles` / `collectMaxTotalMB` で変更可能。
+  Nodeはnode_modules込みで既定20000ファイル・256MB、設定
+  `browser-ide.fs.nodeCollectMaxFiles` / `nodeCollectMaxTotalMB`）。
+  cwd外のソースは含められないため、プロジェクトルートで実行すること。
 - stdinは行単位（cooked mode相当）。1文字単位の入力（getchar即時反応等）は
   Enterまで届かない。パイプのデータはテキストとして扱う。
   パイプラインはステージ逐次実行で、パイプ/リダイレクトのキャプチャは

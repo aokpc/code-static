@@ -101,6 +101,7 @@ import {
   pipCommandHandler,
   pythonCommandHandler,
   rootfsPathHandler,
+  setCollectLimits,
   setIdleShutdownMinutes,
   terminateClangWorkers,
   terminateElfWorker,
@@ -228,6 +229,34 @@ const coreExtension: BuiltinExtension = {
             minimum: 0,
             description:
               'アイドル時に大型Worker（clang / Python実行、対象ファイルが開いていないclangd / Pyright）を停止してメモリを解放するまでの分数。0で無効。停止後の次回利用では再初期化に数秒かかり、Pythonのimport済みモジュールは失われます'
+          },
+          'browser-ide.fs.collectMaxFiles': {
+            type: 'number',
+            default: 2000,
+            minimum: 1,
+            description:
+              'clang / Python / ELF等の実行前にcwd配下から収集するファイル数の上限。大きくすると開始時のコピーとメモリ使用量が増えます。1未満の値は既定値に戻ります'
+          },
+          'browser-ide.fs.collectMaxTotalMB': {
+            type: 'number',
+            default: 64,
+            minimum: 1,
+            description:
+              'clang / Python / ELF等の実行前にcwd配下から収集する合計サイズの上限（MB）。大きくすると開始時のコピーとメモリ使用量が増えます。1未満の値は既定値に戻ります'
+          },
+          'browser-ide.fs.nodeCollectMaxFiles': {
+            type: 'number',
+            default: 20000,
+            minimum: 1,
+            description:
+              'Node実行前にcwd配下（node_modules含む）から収集するファイル数の上限。1未満の値は既定値に戻ります'
+          },
+          'browser-ide.fs.nodeCollectMaxTotalMB': {
+            type: 'number',
+            default: 256,
+            minimum: 1,
+            description:
+              'Node実行前にcwd配下（node_modules含む）から収集する合計サイズの上限（MB）。1未満の値は既定値に戻ります'
           }
         }
       }
@@ -291,6 +320,24 @@ const coreExtension: BuiltinExtension = {
       api.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration('browser-ide.memory')) {
           applyIdleShutdown()
+        }
+      })
+    )
+    // 実行前ファイル収集の上限を設定からtools側へ反映する
+    const applyCollectLimits = (): void => {
+      const config = api.workspace.getConfiguration('browser-ide.fs')
+      setCollectLimits({
+        maxFiles: config.get<number>('collectMaxFiles', 2000),
+        maxTotalMB: config.get<number>('collectMaxTotalMB', 64),
+        nodeMaxFiles: config.get<number>('nodeCollectMaxFiles', 20000),
+        nodeMaxTotalMB: config.get<number>('nodeCollectMaxTotalMB', 256)
+      })
+    }
+    applyCollectLimits()
+    disposables.push(
+      api.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration('browser-ide.fs')) {
+          applyCollectLimits()
         }
       })
     )
