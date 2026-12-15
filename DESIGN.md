@@ -1661,9 +1661,21 @@ IDE側はiframe + postMessageプロトコルv1で指示するだけにする
 `browser-ide.arduino.emulate`「エミュレーターで実行」
 （Arduinoビュー項目、シェル `arduino emulate [sketch.ino]` も同じ）。
 - 投入物: コンパイル済み.hex（loadHex、run付き）と、スケッチ
-同フォルダの `circuit.txt`（CircuitJS1回路テキスト、loadCircuit）。
-無ければエミュレーター既定回路（pin13→220Ω→LED）。
+同フォルダの回路データ。`diagram.json`（Wokwi形式の部品図、
+loadDiagram）優先、次に `circuit.txt`（CircuitJS1回路テキスト、
+loadCircuit）、無ければエミュレーター既定回路（pin13→220Ω→LED）。
+diagram.jsonがJSONとして壊れている場合はログに出して次へ落とす。
 ready前に投入が要求された場合は保留してreadyで送る。
+- 部品UIの配置判断: avr-circuit-emu側に置く。LCD（HD44780の
+Eラッチ）やサーボ（PWMパルス幅）はサイクル精度のピンエッジ検出が
+必要で、IDE側ではpostMessage越しのピン状態ストリームで
+取りこぼす。AVR実行と同じ側なら直接受けられる。GPL面でも、
+CircuitJS1（GPL-2.0）はエミュレーター側に閉じており、
+@wokwi/elements（MIT）をそちらへ入れてもIDEへ波及しない。
+対応部品はUno/Nanoボード・LED（PWMデューティ平均）・
+プッシュボタン・ポテンショメータ（ADC）・LCD1602
+（HD44780パラレル4/8ビット、I2C未対応）・サーボ・抵抗
+（導通近似）。未対応部品は警告付きプレースホルダ。
 - パネル（src/arduino/arduino-emulator-ui.ts）: Webview内に
 エミュレーターiframe＋実行/停止/リセット/再コンパイル投入/
 モニタ/プロッタ導線。Webview文書のオリジンはIDEと同一
@@ -1696,5 +1708,12 @@ require-corp → Webview同一オリジン → emu別オリジン、
 credentialless、停止ボタンcontrol中継）＋Workerハンドラ単体
 （ヘッダ/404/304/中継Location書き戻し）をヘッドレスChromeで
 確認。IDEビルド・i18n検査（798キー）・型検査（自担当範囲）通過。
+部品UIはモデル単体（ボタン/ポテンショメータ駆動、LED
+PWMデューティ、サーボパルス幅、LCD 4/8ビット表示）と、
+diagram.json読み込み→ボタン押下でLED点灯・ポテンショメータ
+ADC変化・サーボ角度・LCD表示のブラウザ統合（部品要素は
+同一APIのスタブ、実バンドルはCIのnpm installで同梱）を
+ヘッドレスChromeで確認。
 未検証: 実ワークベンチ上でのコマンド実行（コンパイル→投入の
-通し）、Safari実機、本番ドメイン配信（アカウント側操作待ち）。
+通し）、Safari実機、本番ドメイン配信（アカウント側操作待ち）、
+@wokwi/elements実バンドルでの表示・操作。

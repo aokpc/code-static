@@ -1332,14 +1332,35 @@ export function stopEmulator(): void {
 }
 
 /**
- * スケッチ同フォルダの回路データ（circuit.txt、CircuitJS1回路
- * テキスト）を読む。無ければ空（エミュレーター既定回路）。
+ * スケッチ同フォルダの回路データを読む。diagram.json（Wokwi形式の
+ * 部品図、LED/ボタン/ポテンショメータ/LCD/サーボ等の部品UI）優先、
+ * 次にcircuit.txt（CircuitJS1回路テキスト）。どちらも無ければ空
+ * （エミュレーター既定回路）。
  */
 async function readSketchCircuit(
   sketchPath: string,
   log: (message: string) => void
 ): Promise<{ circuit?: string; diagram?: unknown }> {
   const dir = sketchPath.split('/').slice(0, -1).join('/') || '/'
+  const diagramPath = `${dir}/diagram.json`
+  try {
+    const text = await zenfsPromises.readFile(diagramPath, 'utf8')
+    const diagram: unknown = JSON.parse(text)
+    log(t('arduino.emulator.diagramLoaded', { path: diagramPath }))
+    return { diagram }
+  } catch (error) {
+    // ファイルが無いだけならcircuit.txtへ。JSONとして壊れている
+    // 場合は黙って既定回路に落とさず知らせる
+    const code = (error as { code?: string })?.code
+    if (code !== 'ENOENT') {
+      log(
+        t('arduino.emulator.diagramInvalid', {
+          path: diagramPath,
+          message: error instanceof Error ? error.message : String(error)
+        })
+      )
+    }
+  }
   const circuitPath = `${dir}/circuit.txt`
   try {
     const circuit = await zenfsPromises.readFile(circuitPath, 'utf8')

@@ -221,11 +221,16 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   500点上限）で、モニタとポートを共有して同時表示できる。
   「エミュレーターで実行」（Arduinoビュー／コマンド
   「Arduino: エミュレーターで実行」／シェル `arduino emulate`）は、
-  コンパイル済み.hexとスケッチ同フォルダの回路データ
-  `circuit.txt`（CircuitJS1回路テキスト、無ければ既定回路
-  pin13→LED）を、別オリジン配信の回路エミュレーター
+  コンパイル済み.hexとスケッチ同フォルダの回路データを、
+  別オリジン配信の回路エミュレーター
   avr-circuit-emu（CircuitJS1 + avr8js、GPL-2.0はそちらに閉じる）
-  のiframeへpostMessageで送って実行する。URLは設定
+  のiframeへpostMessageで送って実行する。回路データは
+  スケッチ同フォルダの `diagram.json`（Wokwi形式の部品図。
+  LED／ボタン／ポテンショメータ／LCD1602／サーボ等の部品UIが
+  スケッチ実行に連動する。部品UIは@wokwi/elements（MIT）で
+  エミュレーター側に置く）優先、次に `circuit.txt`
+  （CircuitJS1回路テキスト）、どちらも無ければ既定回路
+  pin13→LED。URLは設定
   `browser-ide.arduino.emulatorUrl`（既定
   `https://circuit.staticode.f5.si/`、ローカル検証では
   `http://localhost:8080/` 等へ差し替え）。パネルから実行／停止／
