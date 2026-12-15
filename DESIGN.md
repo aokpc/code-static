@@ -1825,9 +1825,12 @@ workers.devを有効化する。
 ### 手順4: エミュレーター（avr-circuit-emu）のPages化
 
 1. `aokpc/avr-circuit-emu` をPagesプロジェクトとして
-Connect to Gitする。ビルドは現行GitHub Actions相当
-（CircuitJS取得＋Viteビルド）をBuild commandに設定し、
-出力ディレクトリを合わせる。ビルド時に外部取得が
+Connect to Gitする。Build commandは
+`npm run fetch-circuitjs && npm run build` とし、
+出力ディレクトリは `dist`、環境変数 `NODE_VERSION=24`
+とする。`npm run build` のみでは
+`circuitjs-dist/circuitjs.html` 不足で失敗することを
+2026-12-16に実測確認済み。ビルド時に外部取得が
 必要な点は現行Actionsと同じ。
 2. IDE側iframe埋め込みのため、エミュレーター応答にも
 `Cross-Origin-Resource-Policy: cross-origin` と
