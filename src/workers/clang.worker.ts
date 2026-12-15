@@ -1,6 +1,7 @@
 // clang / clang++（YoWASP）をCDNから遅延ロードして実行するWorker。
 // distに約100MBを同梱しないため、jsDelivrから動的importする（初回約23MB、以後キャッシュ）。
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
+import { WriteSyncReporter } from './fs-sync'
 
 const CLANG_CDN =
   'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/gen/bundle.js'
@@ -138,6 +139,25 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
     }
     const files: FileTree = {}
     flattenTree(output, '', files)
+    // YoWASPは出力ツリーを完了時にしか返さないため、コンパイル中の
+    // 逐次同期はできない。生成・変更された出力（a.out等）だけを
+    // doneより先に書き込み時同期で送り、エディタへ即時反映する
+    const sync = new WriteSyncReporter((changes, transfer) =>
+      post({ type: 'fsync', id, changes }, transfer)
+    )
+    for (const [path, data] of Object.entries(files)) {
+      const before = req.files[path]
+      if (before === data) continue
+      if (
+        before != null &&
+        before.length === data.length &&
+        before.every((byte, i) => byte === data[i])
+      ) {
+        continue
+      }
+      sync.write(path, () => data)
+    }
+    sync.flushNow()
     console.info(
       `[browser-ide] ${commandName} load=${Math.round(compileStarted - loadStarted)}ms ` +
         `compile=${Math.round(performance.now() - compileStarted)}ms fetched=${fetched}`

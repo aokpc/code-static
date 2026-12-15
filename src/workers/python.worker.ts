@@ -13,6 +13,7 @@ import {
   type ToolRequest,
   type ToolResponse
 } from '../tool-protocol'
+import { WriteSyncReporter } from './fs-sync'
 
 const PYODIDE_VERSION = '314.0.8'
 const PYODIDE_CDN = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`
@@ -25,6 +26,8 @@ let loading: Promise<Pyodide> | null = null
 let currentId = 0
 let stdinReader: StdinSource | null = null
 let stdoutIsTty = false
+/** 実行中の書き込み時同期（stdinブロック前のflush用）。 */
+let activeSync: WriteSyncReporter | null = null
 
 function post(message: ToolResponse, transfer?: Transferable[]): void {
   ;(self as unknown as Worker).postMessage(message, transfer ?? [])
@@ -157,6 +160,66 @@ function syncOut(py: Pyodide, cwd: string): FileTree {
   return out
 }
 
+const SYNC_EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
+
+/**
+ * 書き込み時同期: Emscripten FSのtrackingDelegateでcwd配下の
+ * 書き込み・削除・移動を検出し、ホストへ送る。コールバックは
+ * Python実行中（JSスレッドを塞いでいる間）でもsyscall層から
+ * 同期的に呼ばれるため、入力待ちで止まっている間も反映できる。
+ * site-packages配下はpip永続化の既存同期に任せて除外する。
+ * 戻り値は解除関数。
+ */
+function installWriteSync(
+  py: Pyodide,
+  cwd: string,
+  sync: WriteSyncReporter
+): () => void {
+  const relOf = (path: unknown): string | null => {
+    if (typeof path !== 'string') return null
+    if (path === SITE_PACKAGES_DIR || path.startsWith(`${SITE_PACKAGES_DIR}/`)) {
+      return null
+    }
+    if (!path.startsWith(`${cwd}/`)) return null
+    const rel = path.slice(cwd.length + 1)
+    if (rel === '' || rel.split('/').some((part) => SYNC_EXCLUDE_DIRS.has(part))) {
+      return null
+    }
+    return rel
+  }
+  const read = (rel: string) => () => {
+    try {
+      const st = py.FS.stat(`${cwd}/${rel}`)
+      if (!py.FS.isFile(st.mode)) return null
+      return new Uint8Array(py.FS.readFile(`${cwd}/${rel}`))
+    } catch {
+      return null
+    }
+  }
+  const previous = py.FS.trackingDelegate
+  py.FS.trackingDelegate = {
+    ...previous,
+    onWriteToFile: (path: string) => {
+      const rel = relOf(path)
+      if (rel != null) sync.write(rel, read(rel))
+    },
+    onDeletePath: (path: string) => {
+      const rel = relOf(path)
+      if (rel != null) sync.delete(rel)
+    },
+    onMovePath: (oldPath: string, newPath: string) => {
+      const from = relOf(oldPath)
+      const to = relOf(newPath)
+      if (from != null && to != null) sync.rename(from, to, read(to))
+      else if (from != null) sync.delete(from)
+      else if (to != null) sync.write(to, read(to))
+    }
+  }
+  return () => {
+    py.FS.trackingDelegate = previous
+  }
+}
+
 const BOOTSTRAP = `
 import os, sys, traceback
 
@@ -226,7 +289,7 @@ function parseArgs(args: string[]): PythonJob | { error: string } {
   return { mode: 'script', argv: [first, ...rest] }
 }
 
-async function runRepl(py: Pyodide): Promise<number> {
+async function runRepl(py: Pyodide, sync: WriteSyncReporter): Promise<number> {
   // InteractiveConsoleをJS側ループで駆動する（Ctrl+C/Dの制御のため）
   py.runPython(`
 import code as __code
@@ -256,6 +319,8 @@ __browser_ide_console = __code.InteractiveConsole({'__name__': '__main__'})
     }
     try {
       more = Boolean(console_.push(line))
+      // REPLの1行完了は確定点。書き込みを即時同期する
+      sync.flushNow()
     } catch (e) {
       // InteractiveConsoleは通常例外を内部で表示する。exit()/割り込み等はここに来る
       const type = (e as { type?: string })?.type
@@ -679,6 +744,8 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
       isatty: req.stdinIsTty,
       read: (buffer: Uint8Array) => {
         if (stdinReader == null) return 0
+        // 入力待ちでブロックする前に未送信の変更を同期する
+        activeSync?.flushNow()
         const data = stdinReader.read(buffer.length)
         buffer.set(data)
         return data.length
@@ -690,11 +757,17 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
 
     syncIn(py, req.cwd, req.files)
     syncSitePackagesIn(py, req.sitePackages)
+    // 投入が終わってから書き込み時同期を開始する（投入分を送り返さない）
+    const sync = new WriteSyncReporter((changes, transfer) =>
+      post({ type: 'fsync', id, changes }, transfer)
+    )
+    const uninstallWriteSync = installWriteSync(py, req.cwd, sync)
+    activeSync = sync
     let code = 0
     let sitePackages: FileTree | undefined
     try {
       if (job.mode === 'repl') {
-        code = await runRepl(py)
+        code = await runRepl(py, sync)
       } else if (job.mode === 'pip') {
         const result = await runPip(py, job.argv, req.cwd)
         code = result.code
@@ -714,6 +787,9 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
       } catch {
         // 無視
       }
+      sync.flushNow()
+      uninstallWriteSync()
+      activeSync = null
     }
     const files = syncOut(py, req.cwd)
     post(

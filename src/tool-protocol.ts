@@ -56,10 +56,22 @@ export interface ToolRequest {
   rootfsLinks?: Record<string, string>
 }
 
+/**
+ * 実行中のファイル変更（書き込み時同期）。
+ * Worker側FSの書き込み・削除・リネームを検出した時点でホストへ送り、
+ * ホストがZenFSへ適用する。終了時の差分書き戻しは保険として残る。
+ * path/from/toはcwdからの相対パス。nodejs等の実行系も同じ形で乗れる。
+ */
+export type FileSyncChange =
+  | { kind: 'write'; path: string; data: Uint8Array }
+  | { kind: 'delete'; path: string }
+  | { kind: 'rename'; from: string; to: string; data?: Uint8Array }
+
 export type ToolResponse =
   | { type: 'stdout'; id: number; data: Uint8Array }
   | { type: 'stderr'; id: number; data: Uint8Array }
   | { type: 'progress'; id: number; message: string }
+  | { type: 'fsync'; id: number; changes: FileSyncChange[] }
   | {
       type: 'done'
       id: number

@@ -13,6 +13,7 @@
 // ここでのバイト単位入力送出で成立させる。
 import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
+import { WriteSyncReporter } from './fs-sync'
 
 const ELF_CDN =
   'https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/dist/index.mjs'
@@ -112,7 +113,10 @@ class TreeFileSystem implements ProjectFileSystemCapability {
   private fds = new Map<number, { path: string; append: boolean }>()
   private dirs = new Set<string>([''])
 
-  constructor(readonly files: FileTree) {
+  constructor(
+    readonly files: FileTree,
+    private sync: WriteSyncReporter
+  ) {
     for (const path of Object.keys(files)) {
       const parts = path.split('/')
       for (let i = 1; i < parts.length; i++) {
@@ -123,6 +127,11 @@ class TreeFileSystem implements ProjectFileSystemCapability {
 
   performInstruction<T>(_serial: string, operation: () => T): T {
     return operation()
+  }
+
+  /** 書き込み時同期へ変更を通知する（内容は送信時点で読む）。 */
+  private markWrite(name: string): void {
+    this.sync.write(name, () => this.files[name] ?? null)
   }
 
   private isDir(path: string): boolean {
@@ -150,17 +159,24 @@ class TreeFileSystem implements ProjectFileSystemCapability {
       for (let i = 1; i < parts.length; i++) {
         this.dirs.add(parts.slice(0, i).join('/'))
       }
+      this.markWrite(name)
     } else if (flags.exclusive && flags.create) {
       throw fsError('EEXIST')
     }
-    if (flags.truncate) this.files[name] = new Uint8Array(0)
+    if (flags.truncate) {
+      this.files[name] = new Uint8Array(0)
+      this.markWrite(name)
+    }
     const fd = this.nextFd++
     this.fds.set(fd, { path: name, append: flags.append === true })
     return fd
   }
 
   close(fd: number): void {
+    const entry = this.fds.get(fd)
     this.fds.delete(fd)
+    // closeは保存の確定点（nanoの保存等）なので即時同期する
+    if (entry != null) this.sync.flushPath(entry.path)
   }
 
   pread(fd: number, position: number, length: number): Uint8Array {
@@ -185,6 +201,7 @@ class TreeFileSystem implements ProjectFileSystemCapability {
     }
     next.set(bytes, at)
     this.files[entry.path] = next
+    this.markWrite(entry.path)
     return bytes.length
   }
 
@@ -195,6 +212,7 @@ class TreeFileSystem implements ProjectFileSystemCapability {
     const next = new Uint8Array(length)
     next.set(current.slice(0, length))
     this.files[name] = next
+    this.markWrite(name)
   }
 
   ftruncate(fd: number, length: number): void {
@@ -246,15 +264,17 @@ class TreeFileSystem implements ProjectFileSystemCapability {
     if (src in this.files) {
       this.files[dst] = this.files[src]
       delete this.files[src]
+      this.sync.rename(src, dst, () => this.files[dst] ?? null)
       return
     }
     if (this.isDir(src)) {
       const prefix = `${src}/`
       for (const filePath of Object.keys(this.files)) {
         if (filePath.startsWith(prefix)) {
-          this.files[`${dst}/${filePath.slice(prefix.length)}`] =
-            this.files[filePath]
+          const moved = `${dst}/${filePath.slice(prefix.length)}`
+          this.files[moved] = this.files[filePath]
           delete this.files[filePath]
+          this.sync.rename(filePath, moved, () => this.files[moved] ?? null)
         }
       }
       this.dirs.delete(src)
@@ -268,6 +288,7 @@ class TreeFileSystem implements ProjectFileSystemCapability {
     const name = normalize(path)
     if (name in this.files) {
       delete this.files[name]
+      this.sync.delete(name)
       return
     }
     if (this.isDir(name)) {
@@ -587,7 +608,10 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
     if (req.wasm == null) throw new Error('ELFバイナリがありません')
     const emulator = await loadEmulator(id)
     const mod = await modulePromise!
-    const treeFs = new TreeFileSystem(req.files)
+    const sync = new WriteSyncReporter((changes, transfer) =>
+      post({ type: 'fsync', id, changes }, transfer)
+    )
+    const treeFs = new TreeFileSystem(req.files, sync)
     current = {
       id,
       reader:
@@ -644,6 +668,9 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
           await emulator.runUntilBlocked()
           stop = emulator.stopReason
           if (stop?.kind !== 'input') break
+          // 入力待ちでブロックする前に未送信の変更を同期する
+          // （ブロック中はデバウンスタイマーが動かないため）
+          sync.flushNow()
           const reader = current?.reader
           if (reader == null) {
             emulator.provideInput(mod.END_OF_INPUT)
@@ -673,6 +700,7 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
         )
         post({ type: 'stderr', id, data }, [data.buffer as ArrayBuffer])
       }
+      sync.flushNow()
       const files = treeFs.files
       post(
         { type: 'done', id, code, files },

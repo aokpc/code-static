@@ -86,6 +86,12 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   cwd配下を仮想FSツリーへ変換してコンパイルし、生成物をZenFSへ書き戻す。
   `./a.out` は @bjorn3/browser_wasi_shim 0.4.2（npm同梱）でWorker実行。
   scanf等の対話入力、argv、cwd配下ファイルの読み書き（preopen）に対応。
+  clang / wasm / Python / ELF実行中のファイル書き込み・削除・リネームは、
+  終了を待たず書き込み時点でZenFS（エディタ）へ同期される
+  （200msデバウンス、close・リネーム・入力待ち・REPL行完了では即時。
+  終了時の差分書き戻しは保険として残る）。逆方向（エディタ編集→
+  実行中ゲスト）は同期しないため、実行中に同じファイルを編集すると
+  ゲスト側の書き込みで上書きされる
   Ctrl+CでWorkerを落として止められる
 - Linux ELF実行: `./prog.elf` / `elf <file> [args]`。OSなしの
   ユーザーモードエミュレーションで、blink（jart/blink、ISC）を
@@ -94,7 +100,7 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   glibc資産は必要分だけ追加取得、以後SWキャッシュ）。
   x86-64 ELFのみ（32bit・他アーキテクチャは非対応）。静的リンク
   musl/glibcと、動的リンクglibc（同梱ld-linux/libc等）に対応。
-  syscall層はcwd配下ファイル群（ZenFSと実行前後同期）・ターミナルへ
+  syscall層はcwd配下ファイル群（ZenFSと書き込み時同期）・ターミナルへ
   橋渡しし、scanf対話、argv/env、終了コード、ファイルI/Oが使える。
   対話型TUI（ncurses等）にも対応: 代替画面への出入りを検出して
   ターミナル入力をrawモード（キー入力を逐次ゲストへ。Ctrl+Cも
@@ -563,8 +569,10 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   プロジェクトルートで実行すること。
 - stdinは行単位（cooked mode相当）。1文字単位の入力（getchar即時反応等）は
   Enterまで届かない。パイプのデータはテキストとして扱う。
-- Pythonのファイル同期は実行前後の差分書き戻し。REPL中の書き込みは
-  REPL終了時に反映される。pipで入れたパッケージはsite-packagesに永続化されるが、
+- Pythonのファイル同期は書き込み時同期＋終了時の差分書き戻し。
+  REPL中の書き込みもその場で反映される。clangはYoWASPが出力ツリーを
+  完了時にしか返さないため、生成物の同期はコンパイル完了時点になる。
+  pipで入れたパッケージはsite-packagesに永続化されるが、
   manylinux wheelしかないパッケージは入らない（理由を表示して失敗する）。
 - wasm32のため `sizeof(long)==4`。C/C++のファイルI/Oはcwd配下のみ。
 - LSPの初回ロードはCDN依存（clangd約21MB・Pyright約3MB、以後SWキャッシュ）。

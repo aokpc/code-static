@@ -13,13 +13,17 @@ import {
 } from '@bjorn3/browser_wasi_shim'
 import { BufferedStdin, StdinReader, type StdinSource } from '../stdin-channel'
 import type { FileTree, ToolRequest, ToolResponse } from '../tool-protocol'
+import { WriteSyncReporter } from './fs-sync'
 
 function post(message: ToolResponse, transfer?: Transferable[]): void {
   ;(self as unknown as Worker).postMessage(message, transfer ?? [])
 }
 
 class StdinFd extends Fd {
-  constructor(private reader: StdinSource | null) {
+  constructor(
+    private reader: StdinSource | null,
+    private onBeforeRead?: () => void
+  ) {
     super()
   }
   override fd_fdstat_get() {
@@ -35,6 +39,8 @@ class StdinFd extends Fd {
   }
   override fd_read(size: number) {
     if (this.reader == null) return { ret: 0, data: new Uint8Array(0) } // EOF
+    // 入力待ちでブロックする前に未送信の変更を同期する
+    this.onBeforeRead?.()
     return { ret: 0, data: this.reader.read(size) }
   }
 }
@@ -79,6 +85,178 @@ function buildDirectory(files: FileTree): Map<string, Inode> {
   return root
 }
 
+/** preopen相対パスを正規化する。preopen外へ出る場合はnull。 */
+function normalizeRelPath(path: string): string | null {
+  const parts: string[] = []
+  for (const part of path.split('/')) {
+    if (part === '' || part === '.') continue
+    if (part === '..') {
+      if (parts.pop() == null) return null
+      continue
+    }
+    parts.push(part)
+  }
+  return parts.join('/')
+}
+
+/**
+ * 書き込み時同期フック付きpreopen。
+ * path_openで返るfdの書き込み系メソッドを包み、削除・リネームも通知する。
+ * shimのrenameはpath_unlink→path_linkの組のため、その組を検出する。
+ */
+class SyncPreopenDirectory extends PreopenDirectory {
+  constructor(
+    contents: Map<string, Inode>,
+    private sync: WriteSyncReporter
+  ) {
+    super('.', contents)
+  }
+
+  private resolve(path: string): Inode | null {
+    let node: Inode = this.dir
+    for (const part of path.split('/')) {
+      if (!(node instanceof Directory)) return null
+      const next = node.contents.get(part)
+      if (next == null) return null
+      node = next
+    }
+    return node
+  }
+
+  private markWrite(path: string): void {
+    this.sync.write(path, () => {
+      const node = this.resolve(path)
+      return node instanceof File ? node.data : null
+    })
+  }
+
+  override path_open(
+    dirflags: number,
+    path_str: string,
+    oflags: number,
+    fs_rights_base: bigint,
+    fs_rights_inheriting: bigint,
+    fd_flags: number
+  ) {
+    const result = super.path_open(
+      dirflags,
+      path_str,
+      oflags,
+      fs_rights_base,
+      fs_rights_inheriting,
+      fd_flags
+    )
+    const rel = normalizeRelPath(path_str)
+    if (result.ret !== 0 || result.fd_obj == null || rel == null || rel === '') {
+      return result
+    }
+    const node = this.resolve(rel)
+    if (!(node instanceof File)) return result
+    if (
+      (oflags & wasiDefs.OFLAGS_CREAT) !== 0 ||
+      (oflags & wasiDefs.OFLAGS_TRUNC) !== 0
+    ) {
+      this.markWrite(rel)
+    }
+    const fd = result.fd_obj
+    const origWrite = fd.fd_write.bind(fd)
+    fd.fd_write = (data: Uint8Array) => {
+      const written = origWrite(data)
+      if (written.ret === 0 && written.nwritten > 0) this.markWrite(rel)
+      return written
+    }
+    const origPwrite = fd.fd_pwrite.bind(fd)
+    fd.fd_pwrite = (data: Uint8Array, offset: bigint) => {
+      const written = origPwrite(data, offset)
+      if (written.ret === 0 && written.nwritten > 0) this.markWrite(rel)
+      return written
+    }
+    const origSetSize = fd.fd_filestat_set_size.bind(fd)
+    fd.fd_filestat_set_size = (size: bigint) => {
+      const ret = origSetSize(size)
+      if (ret === 0) this.markWrite(rel)
+      return ret
+    }
+    const origAllocate = fd.fd_allocate.bind(fd)
+    fd.fd_allocate = (offset: bigint, len: bigint) => {
+      const ret = origAllocate(offset, len)
+      if (ret === 0) this.markWrite(rel)
+      return ret
+    }
+    const origSync = fd.fd_sync.bind(fd)
+    fd.fd_sync = () => {
+      const ret = origSync()
+      this.sync.flushPath(rel)
+      return ret
+    }
+    const origClose = fd.fd_close.bind(fd)
+    fd.fd_close = () => {
+      const ret = origClose()
+      this.sync.flushPath(rel)
+      return ret
+    }
+    return result
+  }
+
+  override path_unlink_file(path_str: string): number {
+    const ret = super.path_unlink_file(path_str)
+    const rel = normalizeRelPath(path_str)
+    if (ret === 0 && rel != null && rel !== '') this.sync.delete(rel)
+    return ret
+  }
+
+  // shimのrenameはpath_unlink→path_linkの組で実装されるため、
+  // unlinkしたinodeを控えてlink時にリネームとして同期する
+  private pendingRename = new Map<Inode, string>()
+
+  override path_unlink(path_str: string) {
+    const result = super.path_unlink(path_str)
+    const rel = normalizeRelPath(path_str)
+    if (result.ret === 0 && result.inode_obj != null && rel != null && rel !== '') {
+      this.pendingRename.set(result.inode_obj, rel)
+    }
+    return result
+  }
+
+  override path_link(path_str: string, inode: Inode, allow_dir: boolean): number {
+    const ret = super.path_link(path_str, inode, allow_dir)
+    const rel = normalizeRelPath(path_str)
+    if (ret !== 0 || rel == null || rel === '') return ret
+    const from = this.pendingRename.get(inode)
+    this.pendingRename.delete(inode)
+    if (inode instanceof Directory) {
+      const walk = (dir: Directory, srcPrefix: string | null, dstPrefix: string) => {
+        for (const [name, child] of dir.contents) {
+          if (child instanceof Directory) {
+            walk(
+              child,
+              srcPrefix == null ? null : `${srcPrefix}/${name}`,
+              `${dstPrefix}/${name}`
+            )
+          } else if (child instanceof File) {
+            const dst = `${dstPrefix}/${name}`
+            const read = () => {
+              const current = this.resolve(dst)
+              return current instanceof File ? current.data : null
+            }
+            if (srcPrefix != null) this.sync.rename(`${srcPrefix}/${name}`, dst, read)
+            else this.sync.write(dst, read)
+          }
+        }
+      }
+      walk(inode, from ?? null, rel)
+    } else if (inode instanceof File) {
+      const read = () => {
+        const current = this.resolve(rel)
+        return current instanceof File ? current.data : null
+      }
+      if (from != null && from !== rel) this.sync.rename(from, rel, read)
+      else this.markWrite(rel)
+    }
+    return ret
+  }
+}
+
 function flattenDirectory(contents: Map<string, Inode>, prefix: string, out: FileTree): void {
   for (const [name, inode] of contents) {
     const path = prefix === '' ? name : `${prefix}/${name}`
@@ -93,7 +271,10 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
   const { id } = req
   try {
     if (req.wasm == null) throw new Error('wasmバイナリがありません')
-    const preopen = new PreopenDirectory('.', buildDirectory(req.files))
+    const sync = new WriteSyncReporter((changes, transfer) =>
+      post({ type: 'fsync', id, changes }, transfer)
+    )
+    const preopen = new SyncPreopenDirectory(buildDirectory(req.files), sync)
     const env = Object.entries(req.env).map(([k, v]) => `${k}=${v}`)
     const wasi = new WASI(req.args, env, [
       new StdinFd(
@@ -101,7 +282,8 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
           ? new StdinReader(req.stdinSab)
           : req.stdinBytes != null
             ? new BufferedStdin(req.stdinBytes)
-            : null
+            : null,
+        () => sync.flushNow()
       ),
       new OutputFd((data) => post({ type: 'stdout', id, data }, [data.buffer as ArrayBuffer])),
       new OutputFd((data) => post({ type: 'stderr', id, data }, [data.buffer as ArrayBuffer])),
@@ -117,6 +299,7 @@ self.onmessage = async (event: MessageEvent<ToolRequest>) => {
       if (e instanceof WASIProcExit) code = e.code
       else throw e
     }
+    sync.flushNow()
     const files: FileTree = {}
     flattenDirectory(preopen.dir.contents, '', files)
     post(

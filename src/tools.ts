@@ -6,6 +6,7 @@ import { StdinWriter, stdinChannelSupported } from './stdin-channel'
 import {
   ROOTFS_DIR,
   SITE_PACKAGES_DIR,
+  type FileSyncChange,
   type FileTree,
   type ToolRequest,
   type ToolResponse
@@ -39,6 +40,7 @@ interface Pending {
   onStdout: (data: Uint8Array) => void
   onStderr: (data: Uint8Array) => void
   onProgress: (message: string) => void
+  onFsSync: (changes: FileSyncChange[]) => void
 }
 
 /** Workerを1つ保持し、リクエストを直列に処理する。terminateで割り込みできる。 */
@@ -80,6 +82,9 @@ class ToolWorker {
           case 'progress':
             pending.onProgress(msg.message)
             break
+          case 'fsync':
+            pending.onFsSync(msg.changes)
+            break
           case 'done':
             this.pending.delete(msg.id)
             pending.resolve({
@@ -106,7 +111,7 @@ class ToolWorker {
 
   call(
     request: Omit<ToolRequest, 'type' | 'id'>,
-    handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress'>
+    handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress' | 'onFsSync'>
   ): Promise<{ code: number; files?: FileTree; sitePackages?: FileTree }> {
     const worker = this.ensure()
     this.clearIdleTimer()
@@ -273,17 +278,94 @@ function digestTree(tree: FileTree): TreeDigest {
   return out
 }
 
-/** 実行前ダイジェストと比較して、新規・変更ファイルだけZenFSへ書き戻す。 */
+/**
+ * 実行前ダイジェストと比較して、新規・変更ファイルだけZenFSへ書き戻す。
+ * deleteMissing時は、実行前にあって実行後に無いファイルも削除する
+ * （書き込み時同期で伝播し損ねた削除の保険。clangのように出力ツリーが
+ * 全体を表さない実行系ではfalseにすること）。
+ */
 async function writeBackTree(
   cwd: string,
   before: TreeDigest,
-  after: FileTree | undefined
+  after: FileTree | undefined,
+  deleteMissing = false
 ): Promise<void> {
   if (after == null) return
   for (const [rel, data] of Object.entries(after)) {
     if (rel.split('/').some((part) => EXCLUDE_DIRS.has(part))) continue
     if (before.get(rel) === digestBytes(data)) continue
     await writeBytes(`${cwd}/${rel}`, data)
+  }
+  if (deleteMissing) {
+    for (const rel of before.keys()) {
+      if (rel in after) continue
+      if (rel.split('/').some((part) => EXCLUDE_DIRS.has(part))) continue
+      await deletePath(`${cwd}/${rel}`)
+    }
+  }
+}
+
+/** 書き込み時同期の相対パスとして安全か（cwd外・除外ディレクトリを弾く）。 */
+function isSyncableRelPath(rel: string): boolean {
+  if (rel === '' || rel.startsWith('/') || rel.includes('\\')) return false
+  const parts = rel.split('/')
+  return parts.every(
+    (part) => part !== '' && part !== '.' && part !== '..' && !EXCLUDE_DIRS.has(part)
+  )
+}
+
+/**
+ * 書き込み時同期の変更をZenFSへ適用する（全実行系共通。nodejsも同じ形）。
+ * beforeは適用済み状態へ更新し、終了時の書き戻しで二重に書かない。
+ * 逆方向（エディタ編集→ゲスト）は対象外で、実行中に同じファイルを
+ * 編集するとゲスト側の書き込みで上書きされる。
+ */
+async function applyFsSync(
+  cwd: string,
+  before: TreeDigest,
+  changes: FileSyncChange[]
+): Promise<void> {
+  for (const change of changes) {
+    if (change.kind === 'write') {
+      if (!isSyncableRelPath(change.path)) continue
+      const digest = digestBytes(change.data)
+      if (before.get(change.path) === digest) continue
+      await writeBytes(`${cwd}/${change.path}`, change.data)
+      before.set(change.path, digest)
+    } else if (change.kind === 'delete') {
+      if (!isSyncableRelPath(change.path)) continue
+      // 既知のファイルだけ消す（ディレクトリ削除通知で、ゲストに見えて
+      // いない除外ファイルまで再帰削除しないため）
+      if (!before.has(change.path)) continue
+      await deletePath(`${cwd}/${change.path}`)
+      before.delete(change.path)
+    } else {
+      if (!isSyncableRelPath(change.to)) continue
+      if (change.data != null) {
+        const digest = digestBytes(change.data)
+        if (before.get(change.to) !== digest) {
+          await writeBytes(`${cwd}/${change.to}`, change.data)
+        }
+        before.set(change.to, digest)
+      } else if (isSyncableRelPath(change.from)) {
+        // 内容が送られていない場合はZenFS上のリネームで済ませる
+        const digest = before.get(change.from)
+        try {
+          await zenfsPromises.rename(`${cwd}/${change.from}`, `${cwd}/${change.to}`)
+          if (digest != null) before.set(change.to, digest)
+        } catch {
+          // 元が無ければ何もしない（終了時書き戻しが保険になる）
+        }
+      }
+      if (
+        change.from !== change.to &&
+        isSyncableRelPath(change.from) &&
+        before.has(change.from)
+      ) {
+        await deletePath(`${cwd}/${change.from}`)
+        before.delete(change.from)
+      }
+    }
   }
 }
 
@@ -424,6 +506,11 @@ interface RunOptions {
    * ため、ncurses等が必ず出す代替画面シーケンスを合図にする。
    */
   tui?: boolean
+  /**
+   * 書き込み時同期の適用先。Workerから届くfsync変更をZenFSへ適用し、
+   * before（実行前ダイジェスト）を適用済み状態へ更新する。
+   */
+  fsSync?: { cwd: string; before: TreeDigest }
 }
 
 /**
@@ -490,6 +577,19 @@ async function runTool(
     }
   }
 
+  // 書き込み時同期: 届いた順に直列適用する（postMessageはFIFO）。
+  // 割り込み・異常終了でも受信済みの変更は適用してから返す
+  let fsSyncChain: Promise<void> = Promise.resolve()
+  const onFsSync = (changes: FileSyncChange[]) => {
+    const target = options.fsSync
+    if (target == null) return
+    fsSyncChain = fsSyncChain
+      .then(() => applyFsSync(target.cwd, target.before, changes))
+      .catch((e) => {
+        console.warn('[browser-ide] 書き込み時同期の適用に失敗', e)
+      })
+  }
+
   let interrupted = false
   ctx.attachProcess({
     writeStdin: (data) => stdin?.writeText(data),
@@ -527,9 +627,11 @@ async function runTool(
         onProgress: (message) => {
           ctx.writeErr(`\r\x1b[K${message}`)
           progressShown = true
-        }
+        },
+        onFsSync
       }
     )
+    await fsSyncChain
     clearProgress()
     const restOut = stdoutDecoder.decode()
     if (restOut !== '') writeStdout(restOut)
@@ -537,6 +639,7 @@ async function runTool(
     if (restErr !== '') ctx.writeErr(restErr)
     return interrupted ? { ...result, code: 130 } : result
   } catch (e) {
+    await fsSyncChain
     clearProgress()
     if (e instanceof Interrupted) return { code: 130 }
     throw e
@@ -558,6 +661,7 @@ async function runClang(ctx: ExternalContext): Promise<number> {
   const result = await runTool({
     worker: clangWorker,
     ctx,
+    fsSync: { cwd: ctx.cwd, before },
     request: {
       args: [ctx.command, ...ctx.args],
       cwd: ctx.cwd,
@@ -598,6 +702,7 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
   const result = await runTool({
     worker: wasmWorker,
     ctx,
+    fsSync: { cwd: ctx.cwd, before },
     request: {
       args: [ctx.command, ...ctx.args],
       cwd: ctx.cwd,
@@ -606,7 +711,7 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
       wasm
     }
   })
-  await writeBackTree(ctx.cwd, before, result.files)
+  await writeBackTree(ctx.cwd, before, result.files, true)
   return result.code
 }
 
@@ -687,6 +792,7 @@ async function runElf(
     worker: elfWorker,
     ctx,
     tui: true,
+    fsSync: { cwd: ctx.cwd, before },
     request: {
       args: [command, ...args],
       cwd: ctx.cwd,
@@ -697,7 +803,7 @@ async function runElf(
       rootfsLinks: rootfs?.links
     }
   })
-  await writeBackTree(ctx.cwd, before, result.files)
+  await writeBackTree(ctx.cwd, before, result.files, true)
   return result.code
 }
 
@@ -734,6 +840,7 @@ async function runPython(ctx: ExternalContext): Promise<number> {
     worker: pythonWorker,
     ctx,
     interruptSab,
+    fsSync: { cwd: ctx.cwd, before },
     request: {
       args: ctx.args,
       cwd: ctx.cwd,
@@ -760,7 +867,7 @@ async function runPython(ctx: ExternalContext): Promise<number> {
     }
   })
   finished = true
-  await writeBackTree(ctx.cwd, before, result.files)
+  await writeBackTree(ctx.cwd, before, result.files, true)
   if (result.sitePackages != null) {
     // pip install/uninstall: 永続化して、次回は再同期不要にする
     const digest =

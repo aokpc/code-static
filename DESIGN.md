@@ -62,6 +62,22 @@ ZenFS（Node fs互換API）を中核にし、複数バックエンドをマウ�
   進捗は--versionプリフェッチで取得）
 - Pyodide … FSが別（MEMFS）。実行前にcwd配下を投入し、実行後に
   差分を書き戻す方式で実装（Phase 3。mountNativeFSは未使用）
+- 書き込み時同期（clang / wasm / Python / ELF共通）: Worker側FSの
+  書き込み・削除・リネームを検出した時点でpostMessageし、ホスト
+  （tools.tsのapplyFsSync）がZenFSへ適用する。共通レポーターは
+  src/workers/fs-sync.ts（200msデバウンスのリーディング＋トレーリング、
+  close/fsync・リネーム・入力待ちブロック前・REPL行完了で即時flush、
+  大きい送信直後は間隔を最大2秒まで伸ばす）。フック箇所は、ELFが
+  treeFs（mountProjectFileSystem capability）、PythonがEmscripten FSの
+  trackingDelegate（site-packages配下は除外しpip永続化に任せる）、
+  wasmがpreopenのfd書き込み系ラップ＋path_unlink/path_link組による
+  リネーム検出、clangはYoWASPが出力ツリーを完了時にしか返さないため
+  生成・変更分をdone直前に送る。終了時の差分書き戻しは保険として残し、
+  wasm/Python/ELFは削除も伝播する（clangの出力ツリーは全体を表さない
+  ため削除伝播はしない）。逆方向（エディタ編集→ゲスト）は競合管理が
+  要るため対象外で、実行中に同じファイルを編集するとゲスト側の
+  書き込みで上書きされる。プロトコル（tool-protocol.tsのFileSyncChange）
+  はnodejs等の実行系も同じ形で乗れる
 - clangd.wasm … MEMFSにワークスペースとsysrootヘッダを供給し、
   compile_commands.json（無ければ既定フラグで生成してclangd内FSにだけ置く）
   か .clangd で設定（Phase 4で実装）
