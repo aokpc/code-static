@@ -997,3 +997,44 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   `node -v` 後約94MB、REPL後約85MB。Worker/wasm側の常駐は
   この値に含まれず、総常駐量は未検証。
   Safari実機・実CDN直接取得も未検証。
+
+## セキュリティ監査修正（2026-12-15）
+
+- 共同編集: 受信チャット/awarenessは型検証を通してから描画する
+  （文字列は長さ上限、数値は有限数・非負整数、colorは#rrggbbのみ）。
+  チャットWebviewにCSPを追加。添付は受信側でも512KB上限を適用し、
+  超過分は保存・ダウンロード不可。共有ファイルはY.Text/文字列以外を拒否。
+- 展開系（deb/VSIX/Arduino zip）: 展開後サイズをストリーム累計で
+  上限打ち切り（zip bomb対策）。debは全エントリを書き込み前に検証し、
+  リンク先はrootfs内でクランプ解決し、リンク配下書き込みが
+  rootfs外へ抜けないようにする（tar slip対策）。
+  絶対シンボリックリンクはZenFS上rootfs内相対リンクとして張り、
+  レジストリにはゲスト用の元のリンク先を記録する。
+- apt自動取得: Release記載SHA256でPackages索引を、索引記載SHA256と
+  サイズで.debを照合。PGP署名（InRelease）検証は未実装。
+  Arduino索引経由はSHA-256チェックサム必須＋httpsのみ。
+- VSIX: インストール前に信頼確認ダイアログ。内蔵/ギャラリー由来の
+  同ID上書き拒否。URLはhttpsのみ。拡張自動更新は既定無効。
+- CDN取得JS: `src/integrity.ts` でSHA-256照合してから実行する。
+  自己完結モジュール（xz-decompress/fzstd）は照合済みバイト列を
+  blob import、それ以外（相対資産参照を持つclang/Pyodide/ELF/
+  Arduinoツール）は照合後に元URLをimportする（TOCTOUは残る）。
+  wasm資産は対象外。
+- プレビュー: hostUrlはhttps（localhostのみhttp可）以外をエラーにし、
+  黙って同一オリジンへ落とさない。postMessageはオリジンに加えて
+  送信元ウィンドウ（コントローラiframe/親/SW/IDEトップページ）まで
+  検証する。同一オリジンフォールバック登録はセッション停止時に
+  モードによらず解除する。aptプロキシのリダイレクトは許可リスト内
+  httpsのみ追従。プレビューホストのlocalhost:5173許可は開発用に維持
+  （ポート完全一致。本番のみのデプロイでは外す旨をconfigに明記）。
+- 書き戻し: ゲスト由来パスは相対・除外・祖先リンクを検証してから
+  ZenFSへ書く（tools/elf共通方針）。
+- Python JSブリッジ: `jsglobals`を空オブジェクト化し`pyodide_js`を
+  登録解除。pip（micropip）実行中のみ必要グローバルを一時復元し
+  終了後に再無効化する（Node実測でmicropipのPyPI取得が成立）。
+  ただし`pyodide.ffi.to_js`等で作ったJSオブジェクトのconstructor
+  経由の脱出は塞げないため、Python実行は信頼できるコード前提。
+- シェル: printfは引数を消費しない書式で打ち切り、cp -rは実パスで
+  自己包含・循環リンクを拒否する。
+- デバッグ情報: 招待リンクのルーム/パスワードとプレビュー
+  セッションIDを伏字化してから表示・コピーする。

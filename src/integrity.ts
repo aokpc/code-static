@@ -7,8 +7,6 @@
 // （照合とimportの間に差し替えられるTOCTOUは残るが、CDNが常時悪意ある
 // 内容を配るケースは検出できる）。自己完結モジュールは照合したバイト列
 // そのものをblob URLでimportし、TOCTOUも無くす。
-// BrowserPod（node-pod.ts）はライセンス上自己ホスト不可で、CDN側が
-// バージョン配下の資産を動的に組み立てるためハッシュ固定の対象外。
 
 export async function sha256Hex(data: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', data as BufferSource)

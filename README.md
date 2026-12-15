@@ -18,11 +18,16 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   **動くのはWeb拡張（browserエントリを持つもの、または宣言のみ）のみ**で、
   公式clangd/Python拡張のようなネイティブ・Node依存の拡張は入らない。
   **セキュリティ注意: インストールした拡張のJSは拡張ホストWorkerで動き、
-  VSCode API経由でワークスペースへアクセスできる。信頼できるものだけ入れること**
+  VSCode API経由でワークスペースへアクセスできる。信頼できるものだけ入れること**。
+  拡張機能の自動更新は既定で無効（`extensions.autoUpdate: false`。
+  ギャラリー側の差し替えで黙って置き換わるのを防ぐ。更新は手動で）
 - .vsix手動インストール: コマンドパレット
   「Browser IDE: VSIXから拡張機能をインストール」（ファイル選択）/
   「URLからVSIX拡張機能をインストール」。
   Web拡張でないもの（Node用mainのみ）は理由を表示して拒否する。
+  インストール前に信頼確認ダイアログ（ID・バージョン・入手元）を出し、
+  内蔵/ギャラリー由来の同ID拡張の上書きは拒否する。展開後サイズにも
+  上限がある（zip bomb対策）。URL指定はhttpsのみ（localhostのみhttp可）
   ファイル群はIndexedDBに保存され（ワークスペースは汚さない）。
   標準の拡張管理でユーザー拡張として登録されるため、拡張機能ビューの
   「インストール済み」(@installed)に表示され、有効化/無効化/
@@ -127,6 +132,9 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
   packages.debian.orgへのリンクと手動導入案内を表示する
   （デプロイ手順は [apt-proxy-worker/README.md](apt-proxy-worker/README.md)）。
   maintainer scriptは実行しない。依存不足は警告＋リンク表示。
+  自動取得時はRelease記載のSHA256でPackages索引を、索引記載の
+  SHA256で.debを照合してから入れる（PGP署名検証はしない）。
+  展開時はリンク配下書き込み（tar slip）と展開後サイズ上限を検証する
   nano・less等の対話型TUIも編集画面で動く（nano 8.4＋
   libncursesw6/libtinfo6、less 668で確認。terminfoは
   ncurses-baseが無くても同梱分で補われる）
@@ -244,7 +252,11 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
 - Python実行: `python main.py` / `python -c '...'` / `python -m module` /
   `python`（REPL）。Pyodide 314.0.8 を専用WorkerでCDNから遅延ロード。
   input()対話、traceback、終了コード、実行前後のcwd配下FS同期に対応。
-  Ctrl+Cは割り込みバッファ（効かなければWorker再生成）
+  Ctrl+Cは割り込みバッファ（効かなければWorker再生成）。
+  **セキュリティ注意: `import js` / `pyodide_js` の直接ブリッジは
+  無効化してある（pip実行中のみ一時復元）が、PyodideのFFI自体は
+  相互運用前提のため完全なサンドボックスではない。信頼できない
+  リポジトリのPythonコードは実行しないこと**
 - pip: `pip install [-r requirements.txt] <pkg>` / `uninstall` / `list` /
   `freeze` / `show`（`python -m pip` も可、micropip経由）。
   インストール先は `~/.local/lib/python3.14/site-packages` で永続化され、
@@ -399,7 +411,10 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     IndexedDBデータは消えない）
   - CDNツールチェーン（clang / Pyodide / clangd / Pyrightの固定バージョンURL）は
     別キャッシュにcache-firstで保持し、アプリ更新では消さない。
-    一度使ったツールはオフラインでも再利用できる
+    一度使ったツールはオフラインでも再利用できる。
+    CDNから取得するJS（clang / Pyodide / ELF / Arduinoツール /
+    Pyright / clangd.js / xz・zstd展開）は既知のSHA-256と照合して
+    から実行する（wasm資産はライブラリ内部取得のため対象外）
   - SW更新時に強制リロードはしない（作業状態を失わないため。
     cross-origin isolation有効化のためのリロードはセッション内1回まで）
   - クロスオリジン取得はツールチェーン許可リスト以外横取りしない。
