@@ -330,8 +330,15 @@ iframe宛てはCOEP require-corp（COOPなし）にすることでWebviewタブ�
   ホストのSWが配信する。配信コンテンツはIDEオリジンへアクセスできない。
   同期はスナップショット方式（変更ファイルのみ再送）、ライブリロードは
   BroadcastChannel。IDEのCOEP下で別オリジンを埋め込むため
-  credentialless iframeを使う（SW後付けCOEPヘッダは埋め込み判定に
-  使われない）。新規タブ表示は分離パーティション問題のため
+  Chromium/Firefoxはcredentialless iframeを使う。Safariは
+  credentialless未対応でIDE側COEPがrequire-corpになるため、
+  ホスト前段のCloudflare Worker（preview-host/worker.js、ルート
+  swprev.staticode.f5.si/* + DNSプロキシ有効化）がコントローラ文書等へ
+  COEP: require-corp / CORP: cross-origin の実ヘッダを付け、
+  SW配信のプレビュー文書もWebKit系UAではrequire-corpにする。
+  GitHub Pagesはカスタムヘッダ不可のためこの構成にした。
+  WorkerデプロイとDNS橙雲化は運用者作業（手順はpreview-host/README）。
+  新規タブ表示は分離パーティション問題のため
   URLフラグメント転送（700KBまで）で取り込む。
   接続失敗時は同一オリジン版へのフォールバックを確認。
   aokpc.github.io配下の別リポジトリは同一オリジンで隔離にならないため
@@ -340,8 +347,9 @@ iframe宛てはCOEP require-corp（COOPなし）にすることでWebviewタブ�
 
 共通: index.html既定、MIME正確、相対パス解決、ディレクトリは末尾
 スラッシュへ301、404は説明ページ、トラバーサル防止、Range/HEAD対応、
-Cache-Control: no-store、COEP credentialless + COOP same-origin +
-CORP cross-origin（iframe埋め込みとisolationを壊さない）。
+Cache-Control: no-store、COEP（同一オリジン版はrequire-corp、
+別オリジン版はUA別にrequire-corp/credentialless）+ CORP cross-origin
+（iframe埋め込みとisolationを壊さない）。
 未保存の変更は反映されない（保存時に自動更新）。
 
 ### プレビューの拡張分割と変更検知【2026-12-14】
@@ -851,6 +859,9 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   （CDN到達不可のため実起動・診断も未確認）。
   別オリジンプレビューホストはcredentialless前提のため、Safariでは
   同一オリジン配信へのフォールバックが必要な場合がある。
+  （2026-12-15追記: 前段Cloudflare WorkerでCOEP/CORP実ヘッダを付ける
+  構成を用意し、SWもWebKit系UAでrequire-corpに切り替えた。
+  Workerデプロイ + DNSプロキシ有効化後にSafari実機確認が必要）
 
 ## Safariで新SWが効かない問題【2026-12-14】
 

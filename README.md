@@ -361,6 +361,9 @@ C(clang) / Python / clangd相当 / Python拡張相当 / git を実現するプ�
     （既定 `https://swprev.staticode.f5.si/`）のプレビューホストへ
     ファイル群をpostMessageで同期し、そちらのSWが配信する。
     配信コンテンツのJSはIDEオリジン（ワークスペース）へアクセスできない。
+    Safari（COEP: require-corp、credentialless未対応）でも埋め込めるよう、
+    ホスト前段のCloudflare WorkerがCOEP/CORPヘッダを付ける
+    （デプロイとDNSプロキシ有効化は運用者作業。手順は同README）。
     ホストの構成とデプロイ手順は、サブモジュール
     [preview-host/README.md](preview-host/README.md)
     （aokpc/code-static-prev-host）
@@ -546,10 +549,10 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
   同一オリジン版のSW連携、別オリジンホストへの差分同期、ファイル変更検知）
 - `src/preview-ui.ts` … プレビュー配信のUI（Webviewタブ、再読み込みボタン、
   配信中通知、ステータスバー、フォルダ選択）
-- `preview-host/` … 別オリジンプレビューホスト（SW + コントローラページ。
-  Gitサブモジュール aokpc/code-static-prev-host。そのリポジトリが
-  そのままPages配信され、CNAME=swprev.staticode.f5.si 同梱。
-  手順は preview-host/README.md）
+- `preview-host/` … 別オリジンプレビューホスト（SW + コントローラページ +
+  前段Cloudflare Worker。Gitサブモジュール aokpc/code-static-prev-host。
+  そのリポジトリがそのままPages配信され、CNAME=swprev.staticode.f5.si 同梱。
+  WorkerはSafari対応のためCOEP/CORPヘッダを付ける。手順は preview-host/README.md）
 - `apt-proxy-worker/` … apt自動取得用CORSプロキシ（Cloudflare Worker単一ファイル。
   Gitサブモジュール aokpc/code-static-apt-cors。許可リスト方式で
   公式ミラーのみ中継。デプロイは運用者が行う。
