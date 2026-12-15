@@ -12,6 +12,7 @@
 // どちらもワークスペースには書かず、メモリキャッシュのみ。
 
 import { ARDUINO_CDN_BASE, fetchArduinoManifest } from './arduino-assets'
+import { ByteLruCache } from './lru-cache'
 
 export { SYSROOT_TAR_URL } from './toolchain'
 import {
@@ -41,9 +42,7 @@ interface ArduinoIndex {
 }
 
 let arduinoIndexPromise: Promise<ArduinoIndex> | null = null
-const arduinoContentCache = new Map<string, Uint8Array>()
-let arduinoContentBytes = 0
-const MAX_ARDUINO_CACHE_BYTES = 8 * 1024 * 1024
+const arduinoContentCache = new ByteLruCache(8 * 1024 * 1024)
 
 function loadArduinoIndex(): Promise<ArduinoIndex> {
   arduinoIndexPromise ??= fetchArduinoManifest()
@@ -68,24 +67,11 @@ function loadArduinoIndex(): Promise<ArduinoIndex> {
 
 async function readArduinoAsset(path: string): Promise<Uint8Array> {
   const cached = arduinoContentCache.get(path)
-  if (cached != null) {
-    arduinoContentCache.delete(path)
-    arduinoContentCache.set(path, cached)
-    return cached
-  }
+  if (cached != null) return cached
   const response = await fetch(new URL(`assets/fs${path}`, ARDUINO_CDN_BASE))
   if (!response.ok) throw notFound(path)
   const data = new Uint8Array(await response.arrayBuffer())
   arduinoContentCache.set(path, data)
-  arduinoContentBytes += data.length
-  while (
-    arduinoContentBytes > MAX_ARDUINO_CACHE_BYTES &&
-    arduinoContentCache.size > 1
-  ) {
-    const oldest = arduinoContentCache.keys().next().value as string
-    arduinoContentBytes -= arduinoContentCache.get(oldest)?.length ?? 0
-    arduinoContentCache.delete(oldest)
-  }
   return data
 }
 
@@ -213,9 +199,17 @@ async function loadSysroot(): Promise<SysrootIndex> {
   return sysrootPromise
 }
 
+let sysrootFetchPromise: Promise<Uint8Array> | null = null
+
 /** tar本体が解放済みなら再取得する（SWキャッシュ命中でネットワークは使わない）。 */
 async function sysrootData(index: SysrootIndex): Promise<Uint8Array> {
-  index.data ??= await fetchSysrootTar()
+  if (index.data == null) {
+    // 並行読み取りで約30MBのtarを二重取得しない
+    sysrootFetchPromise ??= fetchSysrootTar().finally(() => {
+      sysrootFetchPromise = null
+    })
+    index.data = await sysrootFetchPromise
+  }
   scheduleSysrootRelease(index)
   return index.data
 }
@@ -236,35 +230,7 @@ interface TypeshedIndex {
 
 let typeshedPromise: Promise<TypeshedIndex> | null = null
 /** 開いたスタブの内容キャッシュ（LRU、上限つき。無制限に溜めない）。 */
-const typeshedContentCache = new Map<string, Uint8Array>()
-let typeshedContentBytes = 0
-const MAX_TYPESHD_CACHE_BYTES = 8 * 1024 * 1024
-
-function typeshedCacheGet(rel: string): Uint8Array | undefined {
-  const cached = typeshedContentCache.get(rel)
-  if (cached != null) {
-    // LRU: 最近使ったものを末尾へ
-    typeshedContentCache.delete(rel)
-    typeshedContentCache.set(rel, cached)
-  }
-  return cached
-}
-
-function typeshedCacheSet(rel: string, data: Uint8Array): void {
-  const existing = typeshedContentCache.get(rel)
-  if (existing != null) typeshedContentBytes -= existing.length
-  typeshedContentCache.delete(rel)
-  typeshedContentCache.set(rel, data)
-  typeshedContentBytes += data.length
-  while (
-    typeshedContentBytes > MAX_TYPESHD_CACHE_BYTES &&
-    typeshedContentCache.size > 1
-  ) {
-    const oldest = typeshedContentCache.keys().next().value as string
-    typeshedContentBytes -= typeshedContentCache.get(oldest)?.length ?? 0
-    typeshedContentCache.delete(oldest)
-  }
-}
+const typeshedContentCache = new ByteLruCache(8 * 1024 * 1024)
 
 async function loadTypeshedIndex(): Promise<TypeshedIndex> {
   typeshedPromise ??= (async () => {
@@ -272,16 +238,23 @@ async function loadTypeshedIndex(): Promise<TypeshedIndex> {
     if (!response.ok) {
       throw new Error(`typeshed一覧の取得に失敗: ${response.status}`)
     }
-    const listing = (await response.json()) as {
-      files?: { name: string; size?: number }[]
-    }
+    const listing: unknown = await response.json()
+    const rawFiles =
+      listing != null &&
+      typeof listing === 'object' &&
+      Array.isArray((listing as { files?: unknown }).files)
+        ? ((listing as { files: unknown[] }).files)
+        : []
     const files = new Map<string, number>()
     const dirs = new Set<string>([''])
     const prefix = '/dist/typeshed-fallback/'
-    for (const entry of listing.files ?? []) {
+    for (const rawEntry of rawFiles) {
+      if (rawEntry == null || typeof rawEntry !== 'object') continue
+      const entry = rawEntry as { name?: unknown; size?: unknown }
+      if (typeof entry.name !== 'string') continue
       if (!entry.name.startsWith(prefix)) continue
       const rel = entry.name.slice(prefix.length)
-      files.set(rel, entry.size ?? 0)
+      files.set(rel, typeof entry.size === 'number' ? entry.size : 0)
       let dir = rel.slice(0, rel.lastIndexOf('/'))
       while (dir !== '') {
         dirs.add(dir)
@@ -364,6 +337,17 @@ export async function readdirBuiltin(
     const index = await loadSysroot()
     const prefix = tarPath === '' ? '' : `${tarPath}/`
     const entries = new Map<string, boolean>()
+    if (tarPath === '') {
+      // /sysroot/avr・/sysroot/gcc はArduino資産側で供給される
+      // （stat/readは開けるため一覧にも出す）
+      const arduinoIndex = await loadArduinoIndex().catch(() => null)
+      if (arduinoIndex != null) {
+        for (const dir of arduinoIndex.dirs) {
+          const match = /^\/sysroot\/([^/]+)$/.exec(dir)
+          if (match) entries.set(match[1], true)
+        }
+      }
+    }
     const collect = (full: string, directory: boolean): void => {
       if (!full.startsWith(prefix) || full === tarPath) return
       const rest = full.slice(prefix.length)
@@ -420,12 +404,14 @@ export async function readBuiltinFile(path: string): Promise<Uint8Array> {
   }
   const rel = typeshedRelPath(path)
   if (rel != null) {
-    const cached = typeshedCacheGet(rel)
+    const cached = typeshedContentCache.get(rel)
     if (cached != null) return cached
+    const index = await loadTypeshedIndex()
+    if (!index.files.has(rel)) throw notFound(path)
     const response = await fetch(TYPESHD_BASE_URL + rel)
     if (!response.ok) throw notFound(path)
     const data = new Uint8Array(await response.arrayBuffer())
-    typeshedCacheSet(rel, data)
+    typeshedContentCache.set(rel, data)
     return data
   }
   throw notFound(path)

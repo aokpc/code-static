@@ -270,7 +270,7 @@ class ZenFSProvider {
       // パス直打ちやファイルピッカー経由で辿れるように）
       const entries = await this.readdirZenfs(path)
       const names = new Set(entries.map(([name]) => name))
-      for (const name of ['sysroot', 'typeshed-fallback']) {
+      for (const name of ['sysroot', 'typeshed-fallback', 'arduino', 'libraries']) {
         if (!names.has(name)) entries.push([name, FileType.Directory])
       }
       return entries
@@ -665,11 +665,29 @@ export function mountedFolders(): string[] {
   return [...mounts.keys()]
 }
 
+// mount/unmountの直列化キュー。同名フォルダを並行に開くと、どちらも
+// mounts未登録のまま同じマウント先を選び、後発のfs.mountが競合する。
+// またunmountとポーリングが競合すると削除済みマウントの変更通知や
+// snapshot残留が起きるため、着脱は1つずつ処理する
+let mountQueue: Promise<unknown> = Promise.resolve()
+function enqueueMountOperation<T>(operation: () => Promise<T>): Promise<T> {
+  const result = mountQueue.then(operation, operation)
+  mountQueue = result.catch(() => {})
+  return result
+}
+
 /**
  * ディレクトリハンドルを /mnt/<name> にマウントする。
  * 同名が既にあれば連番を付ける。マウント先パスを返す。
  */
-export async function mountDirectoryHandle(
+export function mountDirectoryHandle(
+  handle: FileSystemDirectoryHandle,
+  name: string
+): Promise<string> {
+  return enqueueMountOperation(() => mountDirectoryHandleInner(handle, name))
+}
+
+async function mountDirectoryHandleInner(
   handle: FileSystemDirectoryHandle,
   name: string
 ): Promise<string> {
@@ -689,11 +707,18 @@ export async function mountDirectoryHandle(
 }
 
 /** /mnt/<name> のマウントを解除する。実フォルダ自体には触らない。 */
-export async function unmountDirectoryHandle(
+export function unmountDirectoryHandle(
+  mountPoint: string
+): Promise<boolean> {
+  return enqueueMountOperation(() => unmountDirectoryHandleInner(mountPoint))
+}
+
+async function unmountDirectoryHandleInner(
   mountPoint: string
 ): Promise<boolean> {
   if (!mounts.has(mountPoint)) return false
   mounts.delete(mountPoint)
+  if (mounts.size === 0) stopPolling()
   for (const path of [...snapshot.keys()]) {
     if (path === mountPoint || path.startsWith(`${mountPoint}/`)) {
       snapshot.delete(path)
@@ -708,13 +733,19 @@ export async function unmountDirectoryHandle(
 const POLL_INTERVAL_MS = 3000
 const POLL_MAX_ENTRIES = 5000
 const POLL_EXCLUDE = new Set(['.git', 'node_modules'])
-const snapshot = new Map<string, string>() // path -> `${mtime}:${size}`
-let polling = false
+// path -> `${mtime}:${size}:${種別}`。File System Access APIから取れるのは
+// lastModifiedとsizeだけのため、同サイズ・同mtime（1ms未満の連続編集や
+// mtimeを保持するコピー）の外部変更は検知できない。全ファイル内容ハッシュは
+// 3秒ごとの全読みになるため行わない（既知の制約としてREADMEにも明記）
+const snapshot = new Map<string, string>()
+let pollTimer: ReturnType<typeof setInterval> | null = null
+let pollInFlight = false
+let pollAgain = false
 
 async function walkMount(
   dir: string,
   out: Map<string, string>,
-  budget: { remaining: number }
+  budget: { remaining: number; truncated: boolean }
 ): Promise<void> {
   let entries
   try {
@@ -723,7 +754,12 @@ async function walkMount(
     return
   }
   for (const entry of entries) {
-    if (budget.remaining-- <= 0) return
+    if (budget.remaining-- <= 0) {
+      // 上限超過で走査しきれなかった分がある。未走査を「削除」と
+      // 誤判定しないよう呼び出し側へ伝える
+      budget.truncated = true
+      return
+    }
     if (POLL_EXCLUDE.has(entry.name)) continue
     const path = `${dir}/${entry.name}`
     try {
@@ -738,7 +774,10 @@ async function walkMount(
 
 async function refreshSnapshot(mountPoint: string): Promise<void> {
   const current = new Map<string, string>()
-  await walkMount(mountPoint, current, { remaining: POLL_MAX_ENTRIES })
+  await walkMount(mountPoint, current, {
+    remaining: POLL_MAX_ENTRIES,
+    truncated: false
+  })
   for (const path of [...snapshot.keys()]) {
     if (path === mountPoint || path.startsWith(`${mountPoint}/`)) snapshot.delete(path)
   }
@@ -746,18 +785,56 @@ async function refreshSnapshot(mountPoint: string): Promise<void> {
 }
 
 function startPolling(): void {
-  if (polling) return
-  polling = true
-  setInterval(() => {
+  if (pollTimer != null) return
+  pollTimer = setInterval(() => {
     void pollOnce()
   }, POLL_INTERVAL_MS)
+  // 非表示中はポーリングを止め、再表示時に即1回走らせる
+  // （バックグラウンドタブで3秒ごとに全走査し続けない）
+  document.addEventListener('visibilitychange', onVisibilityChange)
+}
+
+function stopPolling(): void {
+  if (pollTimer != null) clearInterval(pollTimer)
+  pollTimer = null
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+}
+
+function onVisibilityChange(): void {
+  if (document.visibilityState === 'visible') void pollOnce()
 }
 
 async function pollOnce(): Promise<void> {
+  // 再入防止: 走査が3秒を超える大きなマウントで前回と並行に走ると
+  // snapshotを二重に更新し、変更通知の重複・取りこぼしが起きる。
+  // 実行中に来た分は完了後にもう1回だけ走らせる
+  if (pollInFlight) {
+    pollAgain = true
+    return
+  }
+  if (mounts.size === 0) return
+  if (document.visibilityState === 'hidden') return
+  pollInFlight = true
+  try {
+    await pollOnceInner()
+  } finally {
+    pollInFlight = false
+    if (pollAgain) {
+      pollAgain = false
+      void pollOnce()
+    }
+  }
+}
+
+async function pollOnceInner(): Promise<void> {
   const now = Date.now()
-  for (const mountPoint of mounts.keys()) {
+  for (const mountPoint of [...mounts.keys()]) {
     const current = new Map<string, string>()
-    await walkMount(mountPoint, current, { remaining: POLL_MAX_ENTRIES })
+    const budget = { remaining: POLL_MAX_ENTRIES, truncated: false }
+    await walkMount(mountPoint, current, budget)
+    // 走査中にunmountされたら結果を捨てる（削除済みマウントの
+    // 変更通知・snapshot再登録を防ぐ）
+    if (!mounts.has(mountPoint)) continue
     const changes: IFileChange[] = []
     const seen = new Set<string>()
     for (const [path, sig] of current) {
@@ -773,7 +850,9 @@ async function pollOnce(): Promise<void> {
         resource: vscode.Uri.file(path)
       })
     }
-    for (const path of [...snapshot.keys()]) {
+    // 上限超過で走査しきれなかった場合は削除判定をしない
+    // （未走査分を全てDELETED通知してしまうため）
+    for (const path of budget.truncated ? [] : [...snapshot.keys()]) {
       if (!path.startsWith(`${mountPoint}/`) || seen.has(path)) continue
       snapshot.delete(path)
       const ownAt = ownWrites.get(path)
