@@ -61,15 +61,17 @@ export function createXWaylandBackend({ compositor, width, height, send,
   log = () => {} }) {
   const shim = compositor ? new XWaylandShim(compositor) : null
   const stats = { calls: {}, events: {}, putImages: 0, errors: 0,
-    titles: [] }
+    titles: [], texts: [] }
   const resources = new Map() // id -> {kind,parent,x,y,w,h,canvas,ctx,mapped,title,protocols,damage}
   let module = null
   let rootWindow = 0
   let rootW = compositor?.width ?? width ?? 800
   let rootH = compositor?.height ?? height ?? 450
-  let drawStyle = { fontPixelSize: 12, fontFamily: 'sans-serif',
-    backgroundPixel: 0xffffff, lineWidth: 1 }
-  let clip = null
+  let drawStyle = { fontPixelSize: 14, fontFamily: 'sans-serif',
+    backgroundPixel: 0xffffff, lineWidth: 1, fillStyle: 0, stipple: 0,
+    tile: 0, tsOriginX: 0, tsOriginY: 0 }
+  let clipRects = null // [{x,y,width,height}]
+  let clipMask = null // {pixmap,xOrigin,yOrigin}
   let recvBuf = new Uint8Array(0)
   let setupDone = false
   let atoms = { WM_PROTOCOLS: 0, WM_DELETE_WINDOW: 0 }
@@ -216,6 +218,113 @@ export function createXWaylandBackend({ compositor, width, height, send,
 
   const css = (pixel) =>
     `rgb(${(pixel >> 16) & 255},${(pixel >> 8) & 255},${pixel & 255})`
+
+  // Swing の文字は drawText ではなく、グリフマスク pixmap を
+  // stipple とした FillStippled の矩形塗りで描かれる。fillStyle を
+  // 無視すると文字領域が単色の帯（豆腐化）になるため、DOM
+  // バックエンド相当のパターン塗りを実装する。
+  function paintStyle(ctx, pixel) {
+    const { fillStyle, stipple, tile, tsOriginX, tsOriginY,
+      backgroundPixel } = drawStyle
+    const applyOrigin = (pattern) => {
+      if (pattern && typeof pattern.setTransform === 'function' &&
+          typeof DOMMatrix === 'function') {
+        const m = new DOMMatrix()
+        m.e = tsOriginX; m.f = tsOriginY
+        pattern.setTransform(m)
+      }
+      return pattern
+    }
+    if (fillStyle === 1) { // FillTiled
+      const src = resources.get(tile)
+      if (src?.canvas) {
+        return applyOrigin(ctx.createPattern(src.canvas, 'repeat')) ??
+          css(pixel)
+      }
+    } else if (fillStyle === 2 || fillStyle === 3) { // FillStippled / Opaque
+      const src = resources.get(stipple)
+      if (src?.canvas && src.w > 0 && src.h > 0) {
+        const { canvas, ctx: pctx } = makeCanvas(src.w, src.h)
+        const source = src.ctx.getImageData(0, 0, src.w, src.h).data
+        const img = pctx.createImageData(src.w, src.h)
+        const fg = [(pixel >> 16) & 255, (pixel >> 8) & 255, pixel & 255]
+        const bg = [(backgroundPixel >> 16) & 255,
+          (backgroundPixel >> 8) & 255, backgroundPixel & 255]
+        for (let o = 0; o < source.length; o += 4) {
+          const bit = source[o + 3] !== 0 &&
+            (source[o] !== 0 || source[o + 1] !== 0 || source[o + 2] !== 0)
+          if (bit || fillStyle === 3) {
+            const rgb = bit ? fg : bg
+            img.data[o] = rgb[0]; img.data[o + 1] = rgb[1]
+            img.data[o + 2] = rgb[2]; img.data[o + 3] = 255
+          }
+        }
+        pctx.putImageData(img, 0, 0)
+        return applyOrigin(ctx.createPattern(canvas, 'repeat')) ?? css(pixel)
+      }
+    }
+    return css(pixel)
+  }
+
+  const fontCss = (family) => {
+    const v = typeof family === 'string' && family.trim()
+      ? family.trim() : 'sans-serif'
+    return /^(serif|sans-serif|monospace|cursive|fantasy|system-ui)$/i
+      .test(v) ? v : `"${v.replace(/["\\]/g, '\\$&')}", sans-serif`
+  }
+
+  // clip 矩形（複数可）と clipMask を適用して描く。
+  // clipMask は canvas の clip では表現できないため、対象矩形を
+  // 一時 canvas へ描いてからマスク内ピクセルだけ転写する。
+  function withClip(r, bounds, draw) {
+    if (!clipRects && !clipMask) { draw(r.ctx); return }
+    if (!clipMask) {
+      r.ctx.save()
+      r.ctx.beginPath()
+      for (const c of clipRects) r.ctx.rect(c.x, c.y, c.width, c.height)
+      r.ctx.clip()
+      draw(r.ctx)
+      r.ctx.restore()
+      return
+    }
+    const x = Math.max(0, Math.floor(bounds.x))
+    const y = Math.max(0, Math.floor(bounds.y))
+    const w = Math.min(r.w - x, Math.ceil(bounds.width))
+    const h = Math.min(r.h - y, Math.ceil(bounds.height))
+    if (w <= 0 || h <= 0) return
+    const { canvas, ctx } = makeCanvas(w, h)
+    ctx.translate(-x, -y)
+    if (clipRects) {
+      ctx.beginPath()
+      for (const c of clipRects) ctx.rect(c.x, c.y, c.width, c.height)
+      ctx.clip()
+    }
+    draw(ctx)
+    const src = ctx.getImageData(0, 0, w, h)
+    const dst = r.ctx.getImageData(x, y, w, h)
+    const mask = resources.get(clipMask.pixmap)
+    const maskData = mask?.canvas
+      ? mask.ctx.getImageData(0, 0, mask.w, mask.h).data : null
+    for (let row = 0; row < h; row++) {
+      for (let col = 0; col < w; col++) {
+        const mx = x + col - clipMask.xOrigin
+        const my = y + row - clipMask.yOrigin
+        if (!maskData || mx < 0 || my < 0 || mx >= mask.w || my >= mask.h) {
+          continue
+        }
+        const mo = (my * mask.w + mx) * 4
+        const bit = maskData[mo + 3] !== 0 &&
+          (maskData[mo] !== 0 || maskData[mo + 1] !== 0 ||
+           maskData[mo + 2] !== 0)
+        if (!bit) continue
+        const o = (row * w + col) * 4
+        if (src.data[o + 3] === 0) continue
+        dst.data[o] = src.data[o]; dst.data[o + 1] = src.data[o + 1]
+        dst.data[o + 2] = src.data[o + 2]; dst.data[o + 3] = 255
+      }
+    }
+    r.ctx.putImageData(dst, x, y)
+  }
 
   function flushResource(id, r) {
     if (!r.damage || r.kind !== 'window' || !r.mapped) return
@@ -430,23 +539,30 @@ export function createXWaylandBackend({ compositor, width, height, send,
     // --- 描画（OffscreenCanvas へ適用、flush で PutImage） ---
     setDrawStyle(functionId, lineWidth, lineStyle, capStyle, joinStyle,
       dashOffset, dashLength, dashPattern, fillStyle, stipple, tile,
-      tsOriginX, tsOriginY, backgroundPixel, fontPixelSize, fontFamily) {
-      drawStyle = { functionId, lineWidth, backgroundPixel,
-        fontPixelSize: fontPixelSize || 12,
+      tsOriginX, tsOriginY, backgroundPixel, fontPixelSize, fontFamily,
+      planeMask) {
+      drawStyle = { functionId, lineWidth, fillStyle, stipple, tile,
+        tsOriginX, tsOriginY, backgroundPixel, planeMask,
+        fontPixelSize: fontPixelSize || 14,
         fontFamily: fontFamily || 'sans-serif' }
       return 1
     },
     setClipRect(enabled, x, y, width, height) {
-      clip = enabled ? { x, y, width, height } : null
+      clipRects = enabled ? [{ x, y, width, height }] : null
       return 1
     },
     setClipRects(enabled, rects) {
-      clip = enabled && rects?.length
-        ? { x: rects[0], y: rects[1], width: rects[2], height: rects[3] }
+      // rects は {x,y,width,height} の配列
+      clipRects = enabled && rects?.length
+        ? rects.map((c) => ({ x: c.x, y: c.y, width: c.width,
+            height: c.height }))
         : null
       return 1
     },
-    setClipMask() { return 1 },
+    setClipMask(enabled, pixmap, xOrigin, yOrigin) {
+      clipMask = enabled && pixmap ? { pixmap, xOrigin, yOrigin } : null
+      return 1
+    },
     clearWindow(id) {
       const r = resources.get(id)
       if (!r) return 0
@@ -467,19 +583,26 @@ export function createXWaylandBackend({ compositor, width, height, send,
       count('drawRectangle')
       const r = resources.get(id)
       if (!r) return 0
-      r.ctx.fillStyle = css(pixel); r.ctx.strokeStyle = css(pixel)
-      if (fill) r.ctx.fillRect(x, y, width, height)
-      else r.ctx.strokeRect(x + 0.5, y + 0.5, width, height)
+      withClip(r, { x, y, width: width + 1, height: height + 1 }, (ctx) => {
+        ctx.fillStyle = paintStyle(ctx, pixel)
+        ctx.strokeStyle = paintStyle(ctx, pixel)
+        if (fill) ctx.fillRect(x, y, width, height)
+        else ctx.strokeRect(x + 0.5, y + 0.5, width, height)
+      })
       markDamage(r, x, y, width + 1, height + 1)
       return 1
     },
     drawLine(id, pixel, x1, y1, x2, y2) {
       const r = resources.get(id)
       if (!r) return 0
-      r.ctx.strokeStyle = css(pixel)
-      r.ctx.lineWidth = Math.max(1, drawStyle.lineWidth || 1)
-      r.ctx.beginPath(); r.ctx.moveTo(x1 + 0.5, y1 + 0.5)
-      r.ctx.lineTo(x2 + 0.5, y2 + 0.5); r.ctx.stroke()
+      withClip(r, { x: Math.min(x1, x2) - 2, y: Math.min(y1, y2) - 2,
+        width: Math.abs(x2 - x1) + 5, height: Math.abs(y2 - y1) + 5 },
+      (ctx) => {
+        ctx.strokeStyle = paintStyle(ctx, pixel)
+        ctx.lineWidth = Math.max(1, drawStyle.lineWidth || 1)
+        ctx.beginPath(); ctx.moveTo(x1 + 0.5, y1 + 0.5)
+        ctx.lineTo(x2 + 0.5, y2 + 0.5); ctx.stroke()
+      })
       markDamage(r, Math.min(x1, x2), Math.min(y1, y2),
         Math.abs(x2 - x1) + 1, Math.abs(y2 - y1) + 1)
       return 1
@@ -487,35 +610,48 @@ export function createXWaylandBackend({ compositor, width, height, send,
     drawArc(id, pixel, x, y, width, height, angle1, angle2, fill) {
       const r = resources.get(id)
       if (!r) return 0
-      r.ctx.fillStyle = css(pixel); r.ctx.strokeStyle = css(pixel)
-      r.ctx.beginPath()
-      r.ctx.ellipse(x + width / 2, y + height / 2, width / 2, height / 2,
-        0, -angle1 * Math.PI / 180, -(angle1 + angle2) * Math.PI / 180,
-        angle2 < 0)
-      if (fill) r.ctx.fill(); else r.ctx.stroke()
+      withClip(r, { x, y, width, height }, (ctx) => {
+        ctx.fillStyle = paintStyle(ctx, pixel)
+        ctx.strokeStyle = paintStyle(ctx, pixel)
+        ctx.beginPath()
+        ctx.ellipse(x + width / 2, y + height / 2, width / 2, height / 2,
+          0, -angle1 * Math.PI / 180, -(angle1 + angle2) * Math.PI / 180,
+          angle2 < 0)
+        if (fill) ctx.fill(); else ctx.stroke()
+      })
       markDamage(r, x, y, width, height)
       return 1
     },
     fillPolygon(id, pixel, points) {
       const r = resources.get(id)
       if (!r || !points?.length) return 0
-      r.ctx.fillStyle = css(pixel)
-      r.ctx.beginPath()
-      r.ctx.moveTo(points[0], points[1])
-      for (let i = 2; i + 1 < points.length; i += 2) {
-        r.ctx.lineTo(points[i], points[i + 1])
-      }
-      r.ctx.closePath(); r.ctx.fill()
+      withClip(r, { x: 0, y: 0, width: r.w, height: r.h }, (ctx) => {
+        ctx.fillStyle = paintStyle(ctx, pixel)
+        ctx.beginPath()
+        ctx.moveTo(points[0], points[1])
+        for (let i = 2; i + 1 < points.length; i += 2) {
+          ctx.lineTo(points[i], points[i + 1])
+        }
+        ctx.closePath(); ctx.fill()
+      })
       markDamage(r, 0, 0, r.w, r.h)
       return 1
     },
     drawText(id, pixel, x, y, text) {
       count('drawText')
+      if (stats.texts.length < 100) {
+        stats.texts.push({ id, pixel, x, y, text: String(text),
+          fontPixelSize: drawStyle.fontPixelSize,
+          fontFamily: drawStyle.fontFamily })
+      }
       const r = resources.get(id)
       if (!r) return 0
-      r.ctx.fillStyle = css(pixel)
-      r.ctx.font = `${drawStyle.fontPixelSize}px ${drawStyle.fontFamily}`
-      r.ctx.fillText(text, x, y)
+      withClip(r, { x, y: y - drawStyle.fontPixelSize,
+        width: r.w - x, height: drawStyle.fontPixelSize + 4 }, (ctx) => {
+        ctx.fillStyle = paintStyle(ctx, pixel)
+        ctx.font = `${drawStyle.fontPixelSize}px ${fontCss(drawStyle.fontFamily)}`
+        ctx.fillText(text, x, y)
+      })
       markDamage(r, x, y - drawStyle.fontPixelSize,
         r.ctx.measureText(text).width + 2, drawStyle.fontPixelSize + 4)
       return 1
@@ -523,12 +659,12 @@ export function createXWaylandBackend({ compositor, width, height, send,
     measureText(fontPixelSize, fontFamily, text) {
       if (!text?.length) return 0
       const { ctx } = makeCanvas(1, 1)
-      ctx.font = `${fontPixelSize}px ${fontFamily}`
+      ctx.font = `${fontPixelSize || 14}px ${fontCss(fontFamily)}`
       return Math.round(ctx.measureText(text).width)
     },
     textRunWidths(fontPixelSize, fontFamily, text) {
       const { ctx } = makeCanvas(1, 1)
-      ctx.font = `${fontPixelSize}px ${fontFamily}`
+      ctx.font = `${fontPixelSize || 14}px ${fontCss(fontFamily)}`
       const widths = [0]
       for (let i = 1; i <= text.length; i++) {
         widths.push(Math.round(ctx.measureText(text.slice(0, i)).width))
@@ -540,15 +676,47 @@ export function createXWaylandBackend({ compositor, width, height, send,
       count('putImage')
       const r = resources.get(id)
       if (!r || !bytes) return 0
-      const img = r.ctx.createImageData(width, height)
+      // 既存ピクセルへ clip/clipMask 内だけ書く
+      const img = r.ctx.getImageData(destX, destY, width, height)
       const bpp = Math.max(1, Math.floor(bitsPerPixel / 8))
+      const mask = clipMask ? resources.get(clipMask.pixmap) : null
+      const maskData = mask?.canvas
+        ? mask.ctx.getImageData(0, 0, mask.w, mask.h).data : null
       for (let row = 0; row < height; row++) {
         for (let col = 0; col < width; col++) {
-          const s = (srcY + row) * bytesPerLine + (srcX + col) * bpp
+          const tx = destX + col, ty = destY + row
+          if (clipRects && !clipRects.some((c) =>
+            tx >= c.x && tx < c.x + c.width &&
+            ty >= c.y && ty < c.y + c.height)) continue
+          if (clipMask) {
+            const mx = tx - clipMask.xOrigin, my = ty - clipMask.yOrigin
+            if (!maskData || mx < 0 || my < 0 || mx >= mask.w ||
+                my >= mask.h) continue
+            const mo = (my * mask.w + mx) * 4
+            if (!(maskData[mo + 3] !== 0 &&
+              (maskData[mo] !== 0 || maskData[mo + 1] !== 0 ||
+               maskData[mo + 2] !== 0))) continue
+          }
           const t = (row * width + col) * 4
+          if (bitsPerPixel < 8) {
+            // 1bpp グリフマスク等。ビット列として展開する
+            const bitPos = (srcY + row) * bytesPerLine * 8 + srcX + col
+            const bit = ((bytes[bitPos >> 3] ?? 0) >> (bitPos & 7)) & 1
+            const g = bit ? 255 : 0
+            img.data[t] = g; img.data[t + 1] = g; img.data[t + 2] = g
+            img.data[t + 3] = 255
+            continue
+          }
+          const s = (srcY + row) * bytesPerLine + (srcX + col) * bpp
           if (bitsPerPixel >= 24) {
             img.data[t] = bytes[s + 2]; img.data[t + 1] = bytes[s + 1]
             img.data[t + 2] = bytes[s]; img.data[t + 3] = 255
+          } else if (bitsPerPixel >= 16) {
+            const v = (bytes[s] ?? 0) | ((bytes[s + 1] ?? 0) << 8)
+            img.data[t] = ((v >> 11) & 31) * 255 / 31
+            img.data[t + 1] = ((v >> 5) & 63) * 255 / 63
+            img.data[t + 2] = (v & 31) * 255 / 31
+            img.data[t + 3] = 255
           } else {
             const g = bytes[s] ?? 0
             img.data[t] = g; img.data[t + 1] = g; img.data[t + 2] = g
@@ -572,7 +740,14 @@ export function createXWaylandBackend({ compositor, width, height, send,
         for (let col = 0; col < w; col++) {
           const s = (row * w + col) * 4
           const t = row * bytesPerLine + col * bpp
-          if (bitsPerPixel >= 24) {
+          if (bitsPerPixel < 8) {
+            const bitPos = row * bytesPerLine * 8 + col
+            if (img.data[s + 3] !== 0 &&
+                (img.data[s] !== 0 || img.data[s + 1] !== 0 ||
+                 img.data[s + 2] !== 0)) {
+              bytes[bitPos >> 3] |= 1 << (bitPos & 7)
+            }
+          } else if (bitsPerPixel >= 24) {
             bytes[t] = img.data[s + 2]; bytes[t + 1] = img.data[s + 1]
             bytes[t + 2] = img.data[s]; if (bpp > 3) bytes[t + 3] = 255
           } else bytes[t] = img.data[s]
@@ -584,23 +759,36 @@ export function createXWaylandBackend({ compositor, width, height, send,
       count('copyArea')
       const s = resources.get(source), t = resources.get(target)
       if (!s || !t) return 0
-      t.ctx.drawImage(s.canvas, srcX, srcY, width, height,
-        destX, destY, width, height)
+      withClip(t, { x: destX, y: destY, width, height }, (ctx) => {
+        ctx.drawImage(s.canvas, srcX, srcY, width, height,
+          destX, destY, width, height)
+      })
       markDamage(t, destX, destY, width, height)
       return 1
     },
     copyPlane(source, target, srcX, srcY, width, height, destX, destY,
-      foreground, background) {
+      foreground, background, plane, transparentZero) {
+      count('copyPlane')
       const s = resources.get(source), t = resources.get(target)
       if (!s || !t) return 0
-      const img = s.ctx.getImageData(srcX, srcY, width, height)
-      for (let i = 0; i < img.data.length; i += 4) {
-        const on = img.data[i] > 127
+      const src = s.ctx.getImageData(srcX, srcY, width, height)
+      const img = t.ctx.getImageData(destX, destY, width, height)
+      const planeMask = Math.max(0, Math.trunc(plane ?? 1))
+      for (let i = 0; i < src.data.length; i += 4) {
+        const pixel = (src.data[i] << 16) | (src.data[i + 1] << 8) |
+          src.data[i + 2]
+        const on = src.data[i + 3] !== 0 && (pixel & planeMask) !== 0
+        if (!on && transparentZero) continue
         const p = on ? foreground : background
         img.data[i] = (p >> 16) & 255; img.data[i + 1] = (p >> 8) & 255
         img.data[i + 2] = p & 255; img.data[i + 3] = 255
       }
-      t.ctx.putImageData(img, destX, destY)
+      // clip/clipMask 適用のため一時 canvas 経由で転写する
+      const { canvas, ctx } = makeCanvas(width, height)
+      ctx.putImageData(img, 0, 0)
+      withClip(t, { x: destX, y: destY, width, height }, (c) => {
+        c.drawImage(canvas, destX, destY)
+      })
       markDamage(t, destX, destY, width, height)
       return 1
     },

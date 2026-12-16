@@ -3722,3 +3722,19 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   コマンドID維持）はドロップダウン側へ移した
 - 未接続時は同期できないため「Google Driveに接続」を
   主ボタンに維持する
+
+## Java GUI JButton文字の豆腐化修正（2026-12-17）
+
+- async-vfs-runtime 本体・公開リポジトリ（`521ac5f`）の修正を
+  `src/avfs/display/java-xwayland-backend.js` へ反映した
+- 原因: Swing の文字描画はグリフマスク pixmap（1bpp putImage）を
+  stipple とした FillStippled 矩形塗りで来るが、バックエンドが
+  setDrawStyle の fillStyle/stipple/tile/tsOrigin を捨てて単色
+  塗りしていたため、文字領域が黒帯に塗り潰されていた
+- 修正: FillTiled/FillStippled/FillOpaqueStippled パターン塗り
+  （tsOrigin 反映）、putImage/getImage の 1bpp 展開・16bpp 対応、
+  clip 矩形形式修正と適用・clipMask 対応、copyPlane の
+  plane/transparentZero 判定、フォント名の引用
+- 検証: ヘッドレス Chrome（ローカル dist）で Swing JButton
+  "Click me" が表示タブで読めることを確認。typecheck /
+  check-i18n / build / test:avfs（111 pass / 1 skip）通過
