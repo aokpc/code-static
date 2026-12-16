@@ -3451,3 +3451,156 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   GIS初期化成功を確認
 - Safari実機確認（2026-12-17、ユーザー報告）: SW素通し修正後、
   SafariでGIS 504問題が解消した
+
+## Dropbox APIで既存フォルダを読み込めるか（調査 2026-12-17）
+
+ユーザー質問「dropboxのapiではどうか？」への調査。実装はしていない。
+公式ドキュメントを根拠にする。
+
+### 結論
+
+- 可能。ただしGoogle Driveの `drive.file` のような「ユーザーが
+  選んだフォルダ配下だけを許可する」権限モデルではない
+- Dropboxのコンテンツアクセスはアプリ作成時に二択で決まる。
+  App folderは `/Apps/<アプリ名>` 配下のみ、Full Dropboxは
+  ユーザーのDropbox全体（既存ファイル・フォルダ含む）へ、
+  付与スコープの範囲でアクセスできる。公式もFull Dropboxを
+  「既存コンテンツへ定期的にアクセスする必要があるアプリ向け」と
+  位置付けている
+- したがって既存フォルダを同期対象にするには、Full Dropbox
+  アプリとして同意を取り、そのうえでアプリ側が同期対象フォルダを
+  1つ選ばせて、その配下だけを操作する設計になる。権限自体は
+  Dropbox全体に及ぶため、Drive専用フォルダ方式より広い。
+  同期対象を絞るのはアプリの自制であり、トークン漏洩時の
+  影響範囲はDropbox全体になる
+- 必要なスコープは最小で `files.metadata.read`（列挙・
+  メタデータ・リビジョン）、`files.content.read`（ダウンロード）、
+  `files.content.write`（アップロード・作成・移動・削除）。
+  アカウント表示に `account_info.read` を足す程度で、
+  `sharing.*` は不要。スコープを絞っても対象範囲は
+  Full Dropboxのままである点に注意
+
+### フォルダ選択UI
+
+- Chooserに `folderselect: true` があり、フォルダ選択自体は
+  可能。ただしChooserはOAuthトークンを返さず、選択項目の
+  id・名前・リンク（フォルダではpreview／共有リンクのみ、
+  directリンク不可）を返すだけ。選択フォルダ配下への
+  継続的な読み書き権限は付与されない。共有リンク経由で
+  配下を列挙・ダウンロードする読み取り専用の取り込みは
+  可能だが、書き戻し同期の基盤にはならない
+- 同期用途では、Full Dropboxトークンで `list_folder` を
+  ルートから辿る自前のフォルダ選択UIを作るのが現実的。
+  Chooserは初期選択の補助にはなっても権限の代替にはならない
+- 共有フォルダはマウントされていれば配下として見える。
+  Dropbox Businessのチームスペースはルートが別namespaceに
+  なる場合があり、`Dropbox-API-Path-Root` ヘッダ対応が
+  追加で必要になる。個人アカウントの既存フォルダは
+  この問題なし
+
+### 静的ページでのOAuth・CORS
+
+- PKCEが公式に推奨される方式で、対象に「純粋なJavaScriptの
+  SPA」が明記されている。app key（client_id）は公開識別子として
+  埋め込み可能で、app secretは埋め込まない。
+  Developer Consoleで「Allow public clients」を有効化する
+- redirect URIは登録値との完全一致が必要で、localhost以外は
+  HTTPS必須。pages.devとgithub.ioの両方を使うなら両方の
+  redirect URIを登録する。IDE本体のCOOP/COEPとポップアップ
+  連携の問題はDrive認証専用ページ方式がそのまま流用でき、
+  認証専用ページをredirect先にしてBroadcastChannelで
+  IDEへ渡す形が成立する見込み
+- `token_access_type=offline` で長寿命refresh tokenが得られ、
+  access tokenは短寿命。Drive連携と違い、約1時間ごとの
+  再接続は不要になる。反面、refresh tokenをIndexedDB
+  （browser-ide-secrets想定）に保存することになり、
+  Full Dropbox権限の長寿命トークンをブラウザに置く
+  リスクはDriveの短寿命トークンより大きい。切断時は
+  token revokeを呼ぶ
+- APIはブラウザJavaScriptからの利用が公式に想定されており、
+  CORSプリフライト回避の手順（arg／authorizationをURL
+  パラメータ化、Content-Type細工、`reject_cors_preflight`）
+  が文書化されている。通常のAuthorizationヘッダ＋
+  プリフライトでも成立する。トークンをURLパラメータに
+  載せる回避策はログ漏洩の観点で使わず、プリフライトを
+  許容するのがよい。Safari require-corp下でのfetch可否は
+  実装時に実測が必要
+
+### アプリ公開・審査
+
+- 新規アプリは開発ステータスで、最初は自分のアカウントのみ。
+  「Enable additional users」で他ユーザーも接続できるように
+  なるが、開発ステータスでは最大500ユーザーまで
+- 50ユーザーが接続した時点で2週間の期限が始まり、その間に
+  Production承認を受けないと新規接続が凍結される。
+  申請自体はいつでも出せるが、原則50ユーザー接続までは
+  審査されない（早期審査の例外申請は可能）
+- 審査では権限の最小性が見られる。Full Dropboxは
+  「既存フォルダ同期」という機能説明とセットでないと
+  過剰権限と判断されうる。プライバシーポリシーと
+  ブランディング準拠も必要
+- 個人利用・小規模配布なら開発ステータスのまま運用可能。
+  不特定多数へ広く配る場合は、50ユーザー到達後の
+  審査通過が前提になる。Chooserのみの利用は
+  Production承認不要だが、上記の通り同期には使えない
+
+### 同期基盤としての部品
+
+- 列挙・差分: `list_folder`（recursive可）＋
+  `list_folder/continue` のcursorで、追加・変更・削除の
+  差分取得ができる。cursorは長寿命だが失効時は
+  409 resetで再列挙が必要。`list_folder/longpoll` で
+  変更待ちもできるため、定期ポーリングより低遅延の
+  同期が可能
+- 競合検出: ファイルごとに `rev`（リビジョン識別子）と
+  `content_hash` がある。アップロード時に
+  WriteMode `update(rev)` を指定すると、基準revと
+  現在revが一致する場合のみ上書きし、不一致なら競合として
+  扱える。`strict_conflict` を立てると競合コピー作成や
+  自動リネームではなくエラーで返るため、既存の競合提示・
+  マージエディタ経路へそのまま接続できる。削除にも
+  `parent_rev` 条件が付けられる
+- 変更履歴: `list_revisions` でリビジョン一覧、
+  `restore` で復元、rev指定ダウンロードで旧版取得が可能。
+  DriveのkeepForeverのような固定操作はなく、保持期間は
+  プラン依存。履歴ビューは同等に作れる
+- アップロード: 単発は150MiBまで、それ以上は
+  upload session（チャンク分割）。Driveのresumable uploadと
+  同等の位置付け
+- パスは大文字小文字を区別せず `path_lower` が正規形。
+  ファイルidは移動・リネームで不変なため、リネーム追跡は
+  Driveより素直。空フォルダも実体として同期できる
+
+### Google Drive連携との比較・推奨
+
+- 既存フォルダ同期が要件なら、DropboxはDriveでは不可能な
+  ことを可能にする。代償はFull Dropboxという広い権限と、
+  長寿命refresh tokenのブラウザ保存、Production審査の
+  50ユーザー条件
+- 逆に専用フォルダで足りる用途では、Driveの `drive.file`
+  の方が権限が狭く、既に公開・実機確認まで済んでいる。
+  置き換えではなく、既存フォルダを使いたいユーザー向けの
+  第二プロバイダとして併用するのが妥当
+- 作業規模: 認証専用ページ、APIクライアント、フォルダ選択UI、
+  同期エンジン（cursor・rev・content_hash基準）、SCM
+  プロバイダ、変更履歴ビュー、アカウント連携まで含めると、
+  Drive連携と同程度の新規実装になる。競合判定・自動マージ・
+  マージエディタ・進捗通知・大きなボタン等の既存部品は
+  流用できるが、プロバイダ抽象化が現状Drive前提のため、
+  抽象化リファクタ込みで中〜大規模。アカウント側作業として
+  Dropboxアプリ作成（Full Dropbox、スコープ、redirect URI
+  両オリジン、Allow public clients）とapp key取得が
+  ユーザー側に必要
+- 推奨: 既存フォルダ同期の需要が確定してから着手する。
+  着手する場合は、同期対象フォルダを明示選択させ、
+  対象外パスへの操作をコード上禁止すること、refresh tokenの
+  保存・失効・切断時revoke、プライバシーポリシーへの
+  Dropbox記載追加を必須条件とする
+
+根拠（公式）:
+- OAuth・権限モデル: https://docs.dropboxapi.com/dropbox-api/docs/oauth
+- 開発者ガイド・Production承認: https://docs.dropboxapi.com/riviera/docs/developer-resources/developer-guide
+- Chooser: https://docs.dropboxapi.com/dropbox-api/docs/pre-built-components/chooser
+- 変更検出: https://docs.dropboxapi.com/dropbox-api/docs/detecting-changes
+- リビジョン: https://docs.dropboxapi.com/dropbox-api/api-reference/user-endpoints/files/list-revisions
+- CORS: https://docs.dropboxapi.com/riviera/docs/technical-reference/request-response-formats
