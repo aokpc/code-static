@@ -935,7 +935,14 @@ if (typeof window === 'undefined') {
     if (request.mode === 'navigate') {
       // クロスオリジンiframe（プレビューホスト等）はcredentialless属性で
       // 埋め込む前提なので横取りしない。SWがfetchして返すとCORP判定で弾かれる
-      if (url.origin === swSelf.location.origin) {
+      // 同一オリジンiframe（VSCode Webviewのhost/fake.html等）も横取りしない:
+      // Cloudflare PagesのクリーンURL 308をSW合成レスポンスで返すと
+      // ERR_FAILEDになりWebviewが空白になる（2026-12-16 pages.dev実測。
+      // github.ioではリダイレクトが無く再現しない）
+      if (
+        url.origin === swSelf.location.origin &&
+        request.destination === 'document'
+      ) {
         safeRespond(event, navigate(request), request)
       }
       return
