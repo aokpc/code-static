@@ -81,6 +81,106 @@ class Qt:
     ItemIsAutoTristate: int
     ItemNeverHasChildren: int
     ItemIsUserTristate: int
+    class AlignmentFlag:
+        AlignLeft: int
+        AlignRight: int
+        AlignHCenter: int
+        AlignJustify: int
+        AlignTop: int
+        AlignBottom: int
+        AlignVCenter: int
+
+    class Orientation:
+        Horizontal: int
+        Vertical: int
+
+    class ScrollBarPolicy:
+        ScrollBarAsNeeded: int
+        ScrollBarAlwaysOff: int
+        ScrollBarAlwaysOn: int
+
+    class MouseButton:
+        NoButton: int
+        LeftButton: int
+        RightButton: int
+        MiddleButton: int
+
+    class KeyboardModifier:
+        NoModifier: int
+        ShiftModifier: int
+        ControlModifier: int
+        AltModifier: int
+        MetaModifier: int
+
+    class ItemDataRole:
+        DisplayRole: int
+        DecorationRole: int
+        EditRole: int
+        ToolTipRole: int
+        StatusTipRole: int
+        WhatsThisRole: int
+        FontRole: int
+        TextAlignmentRole: int
+        BackgroundRole: int
+        ForegroundRole: int
+        CheckStateRole: int
+        SizeHintRole: int
+        UserRole: int
+
+    class CheckState:
+        Unchecked: int
+        PartiallyChecked: int
+        Checked: int
+
+    class ConnectionType:
+        AutoConnection: int
+        DirectConnection: int
+        QueuedConnection: int
+        BlockingQueuedConnection: int
+        UniqueConnection: int
+
+    class ItemFlag:
+        NoItemFlags: int
+        ItemIsSelectable: int
+        ItemIsEditable: int
+        ItemIsDragEnabled: int
+        ItemIsDropEnabled: int
+        ItemIsUserCheckable: int
+        ItemIsEnabled: int
+        ItemIsAutoTristate: int
+        ItemNeverHasChildren: int
+        ItemIsUserTristate: int
+
+    class GlobalColor:
+        ...
+
+    class PenStyle:
+        NoPen: int
+        SolidLine: int
+        DashLine: int
+        DotLine: int
+        DashDotLine: int
+
+    class BrushStyle:
+        NoBrush: int
+        SolidPattern: int
+
+    class TimerType:
+        PreciseTimer: int
+        CoarseTimer: int
+        VeryCoarseTimer: int
+
+    class SortOrder:
+        AscendingOrder: int
+        DescendingOrder: int
+
+    class FocusPolicy:
+        NoFocus: int
+        TabFocus: int
+        ClickFocus: int
+        StrongFocus: int
+        WheelFocus: int
+
 
 class Signal:
     def __init__(self, *types): ...
@@ -165,6 +265,58 @@ class QEvent:
     def accept(self): ...
     def ignore(self): ...
     def isAccepted(self): ...
+
+class QTime:
+    def __init__(self, hour = 0, minute = 0, second = 0, msec = 0): ...
+    @staticmethod
+    def currentTime(): ...
+    def isValid(self): ...
+    def hour(self): ...
+    def minute(self): ...
+    def second(self): ...
+    def msec(self): ...
+    def toString(self, fmt = None): ...
+    def secsTo(self, other): ...
+    def msecsTo(self, other): ...
+    def addSecs(self, secs): ...
+    def addMSecs(self, msecs): ...
+    def __eq__(self, other): ...
+    def __lt__(self, other): ...
+    def __repr__(self): ...
+
+class QDate:
+    def __init__(self, year = 2000, month = 1, day = 1): ...
+    @staticmethod
+    def currentDate(): ...
+    def isValid(self): ...
+    def year(self): ...
+    def month(self): ...
+    def day(self): ...
+    def dayOfWeek(self): ...
+    def toString(self, fmt = None): ...
+    def addDays(self, days): ...
+    def daysTo(self, other): ...
+    def __eq__(self, other): ...
+    def __lt__(self, other): ...
+    def __repr__(self): ...
+
+class QDateTime:
+    def __init__(self, date = None, time = None): ...
+    @staticmethod
+    def currentDateTime(): ...
+    def isValid(self): ...
+    def date(self): ...
+    def time(self): ...
+    def toString(self, fmt = None): ...
+    def addSecs(self, secs): ...
+    def addDays(self, days): ...
+    def secsTo(self, other): ...
+    def toSecsSinceEpoch(self): ...
+    @staticmethod
+    def fromSecsSinceEpoch(secs): ...
+    def __eq__(self, other): ...
+    def __lt__(self, other): ...
+    def __repr__(self): ...
 
 class QTimer(QObject):
     timeout: Signal

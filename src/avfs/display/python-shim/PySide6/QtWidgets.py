@@ -39,6 +39,7 @@ _ENTRY_BG = (255, 255, 255)
 _FOCUS_BORDER = (0, 90, 200)
 
 _app = None
+qApp = None
 
 
 class QLayout(QObject):
@@ -285,6 +286,155 @@ class QHBoxLayout(QBoxLayout):
     _vertical = False
 
 
+class QGridLayout(QBoxLayout):
+    """行列配置。addWidget(w, row, column, rowSpan, columnSpan)。
+
+    列幅/行高は単一セル項目の要求サイズから決め、余白は
+    setColumnStretch/setRowStretch の重み（全て0なら均等）で配る。
+    """
+
+    def __init__(self, parent=None):
+        # QLayout.__init__ が parent.setLayout 経由で _apply を呼ぶため
+        # フィールドは super().__init__ より先に用意する
+        self._cells = []  # (item, row, column, rowspan, colspan)
+        self._col_stretch = {}
+        self._row_stretch = {}
+        self._col_min = {}
+        self._row_min = {}
+        self._h_spacing = None
+        self._v_spacing = None
+        super().__init__(parent)
+
+    def addWidget(self, widget, row=0, column=0, rowspan=1, colspan=1,
+                  alignment=None):
+        self._cells.append((widget, int(row), int(column),
+                            max(1, int(rowspan)), max(1, int(colspan))))
+        self._items.append((widget, 0))
+        if isinstance(widget, QWidget) and widget._parent_widget is None \
+                and isinstance(self._parent, QWidget):
+            widget._set_parent_widget(self._parent)
+
+    def addLayout(self, layout, row=0, column=0, rowspan=1, colspan=1,
+                  alignment=None):
+        self._cells.append((layout, int(row), int(column),
+                            max(1, int(rowspan)), max(1, int(colspan))))
+        self._items.append((layout, 0))
+        if isinstance(self._parent, QWidget):
+            layout._adopt(self._parent)
+
+    def setColumnStretch(self, column, stretch):
+        self._col_stretch[int(column)] = int(stretch)
+
+    def setRowStretch(self, row, stretch):
+        self._row_stretch[int(row)] = int(stretch)
+
+    def setColumnMinimumWidth(self, column, width):
+        self._col_min[int(column)] = int(width)
+
+    def setRowMinimumHeight(self, row, height):
+        self._row_min[int(row)] = int(height)
+
+    def setHorizontalSpacing(self, spacing):
+        self._h_spacing = int(spacing)
+
+    def setVerticalSpacing(self, spacing):
+        self._v_spacing = int(spacing)
+
+    def rowCount(self):
+        return max((r + rs for _i, r, _c, rs, _cs in self._cells),
+                   default=0)
+
+    def columnCount(self):
+        return max((c + cs for _i, _r, c, _rs, cs in self._cells),
+                   default=0)
+
+    def _track_sizes(self, vertical):
+        """列幅（vertical=False）/行高の基準サイズ一覧。"""
+        count = self.rowCount() if vertical else self.columnCount()
+        sizes = [0] * count
+        for item, row, column, rowspan, colspan in self._cells:
+            span = rowspan if vertical else colspan
+            index = row if vertical else column
+            if span != 1:
+                continue
+            base = self._item_axis(item, vertical)[0]
+            sizes[index] = max(sizes[index], base)
+        mins = self._row_min if vertical else self._col_min
+        for index, minimum in mins.items():
+            if index < count:
+                sizes[index] = max(sizes[index], minimum)
+        # スパン項目が収まらない分は末尾トラックへ足す
+        spacing = self._spacing
+        for item, row, column, rowspan, colspan in self._cells:
+            span = rowspan if vertical else colspan
+            index = row if vertical else column
+            if span <= 1:
+                continue
+            base = self._item_axis(item, vertical)[0]
+            have = sum(sizes[index:index + span]) \
+                + spacing * (span - 1)
+            if base > have:
+                sizes[index + span - 1] += base - have
+        return sizes
+
+    def _axis_constraints(self, vertical):
+        left, top, right, bottom = self._margins
+        margin = (top + bottom) if vertical else (left + right)
+        sizes = self._track_sizes(vertical)
+        spacing = self._spacing * max(len(sizes) - 1, 0)
+        total = sum(sizes) + spacing + margin
+        return (total, total, QWIDGETSIZE_MAX)
+
+    def _size_hint(self):
+        return (self._axis_constraints(False)[0],
+                self._axis_constraints(True)[0])
+
+    def _distribute(self, sizes, stretch, avail):
+        extra = avail - sum(sizes)
+        if extra <= 0 or not sizes:
+            return sizes
+        weights = [max(stretch.get(i, 0), 0) for i in range(len(sizes))]
+        if not any(weights):
+            weights = [1] * len(sizes)
+        total = sum(weights)
+        return [size + extra * weight // total
+                for size, weight in zip(sizes, weights)]
+
+    def _apply(self, x, y, width, height):
+        left, top, right, bottom = self._margins
+        inner_x, inner_y = x + left, y + top
+        inner_w = max(0, width - left - right)
+        inner_h = max(0, height - top - bottom)
+        h_spacing = self._spacing if self._h_spacing is None \
+            else self._h_spacing
+        v_spacing = self._spacing if self._v_spacing is None \
+            else self._v_spacing
+        col_w = self._distribute(
+            self._track_sizes(False), self._col_stretch,
+            inner_w - h_spacing * max(self.columnCount() - 1, 0))
+        row_h = self._distribute(
+            self._track_sizes(True), self._row_stretch,
+            inner_h - v_spacing * max(self.rowCount() - 1, 0))
+        col_x, acc = [], inner_x
+        for w in col_w:
+            col_x.append(acc)
+            acc += w + h_spacing
+        row_y, acc = [], inner_y
+        for h in row_h:
+            row_y.append(acc)
+            acc += h + v_spacing
+        for item, row, column, rowspan, colspan in self._cells:
+            cell_w = sum(col_w[column:column + colspan]) \
+                + h_spacing * (colspan - 1)
+            cell_h = sum(row_h[row:row + rowspan]) \
+                + v_spacing * (rowspan - 1)
+            if isinstance(item, QLayout):
+                item._apply(col_x[column], row_y[row], cell_w, cell_h)
+            else:
+                item.setGeometry(col_x[column], row_y[row],
+                                 cell_w, cell_h)
+
+
 class QWidget(QObject):
     def __init__(self, parent=None):
         super().__init__(parent if isinstance(parent, QObject) else None)
@@ -495,6 +645,33 @@ class QWidget(QObject):
 
     def styleSheet(self):
         return self._stylesheet
+
+    def setFont(self, font):
+        self._font = font
+        self._mark_dirty()
+
+    def font(self):
+        return getattr(self, "_font", None)
+
+    def setPalette(self, palette):
+        self._palette = palette
+        self._mark_dirty()
+
+    def palette(self):
+        return getattr(self, "_palette", None)
+
+    def setAutoFillBackground(self, enabled):
+        self._auto_fill_background = bool(enabled)
+        self._mark_dirty()
+
+    def autoFillBackground(self):
+        return getattr(self, "_auto_fill_background", False)
+
+    def setFocusProxy(self, widget):
+        self._focus_proxy = widget
+
+    def focusProxy(self):
+        return getattr(self, "_focus_proxy", None)
 
     def setSizePolicy(self, horizontal, vertical=None):
         if isinstance(horizontal, QSizePolicy):
@@ -740,6 +917,60 @@ class QLabel(QWidget):
         raster.text(x, y, self._text, self._style_color("color", default=_FG))
 
 
+class QLCDNumber(QWidget):
+    """数値表示（7セグメント風の見た目ではなく固定フォント描画）。"""
+
+    overflow = Signal()
+
+    def __init__(self, digits=5, parent=None):
+        if isinstance(digits, QWidget) and parent is None:
+            digits, parent = 5, digits
+        super().__init__(parent)
+        self._digits = max(1, int(digits))
+        self._value = 0.0
+        self._text = "0"
+        self._width, self._height = self.sizeHint()
+
+    def setDigitCount(self, digits):
+        self._digits = max(1, int(digits))
+        self._mark_dirty()
+
+    def digitCount(self):
+        return self._digits
+
+    def display(self, value):
+        if isinstance(value, str):
+            self._text = value
+            try:
+                self._value = float(value)
+            except ValueError:
+                self._value = 0.0
+        else:
+            self._value = float(value)
+            self._text = str(int(value)) if float(value).is_integer() \
+                else str(value)
+        self._mark_dirty()
+
+    def value(self):
+        return self._value
+
+    def intValue(self):
+        return int(self._value)
+
+    def sizeHint(self):
+        return (self._digits * _tk_shim._CHAR_W + 16, 36)
+
+    def _draw_self(self, raster, ox, oy):
+        raster.fill_rect(ox, oy, self._width, self._height,
+                         (30, 30, 30))
+        raster.rect_outline(ox, oy, self._width, self._height, _BORDER)
+        text = self._text[-self._digits:]
+        tw, th = _tk_shim._text_size(text)
+        raster.text(ox + max(0, self._width - tw - 8),
+                    oy + max(0, (self._height - th) // 2),
+                    text, (120, 255, 120))
+
+
 class QPushButton(QWidget):
     clicked = Signal(bool)
     pressed = Signal()
@@ -868,8 +1099,13 @@ class QLineEdit(QWidget):
 class QApplication(QObject):
     def __init__(self, argv=None):
         super().__init__()
-        global _app
+        global _app, qApp
         _app = self
+        qApp = self
+        # 実 PySide6 は qApp を組み込み名前空間へ注入する
+        # （公式チュートリアルの quit.clicked.connect(qApp.quit) 等）
+        import builtins
+        builtins.qApp = self
         self._argv = list(argv) if argv else []
         self._windows = {}  # win_id -> QWidget
         self._focus_widget = None
@@ -2096,6 +2332,216 @@ class QTableView(QAbstractItemView):
                 column = c
                 break
         self._select(row, column)
+
+
+class QTableWidgetItem:
+    """QTableWidget のセル項目。text と data(role) を保持する。"""
+
+    def __init__(self, text=""):
+        self._text = str(text)
+        self._data = {0: self._text}
+        self._flags = None
+        self._alignment = None
+
+    def setText(self, text):
+        self._text = str(text)
+        self._data[0] = self._text
+
+    def text(self):
+        return self._text
+
+    def setData(self, role, value):
+        self._data[role] = value
+        if role == 0:
+            self._text = "" if value is None else str(value)
+
+    def data(self, role):
+        return self._data.get(role)
+
+    def setFlags(self, flags):
+        self._flags = flags
+
+    def flags(self):
+        return self._flags
+
+    def setTextAlignment(self, alignment):
+        self._alignment = alignment
+
+    def textAlignment(self):
+        return self._alignment
+
+
+class QTableWidget(QWidget):
+    """項目保持型の表。ヘッダ＋グリッド＋セル選択（編集は無い）。"""
+
+    cellClicked = Signal(int, int)
+    cellDoubleClicked = Signal(int, int)
+    currentCellChanged = Signal(int, int, int, int)
+    itemSelectionChanged = Signal()
+
+    def __init__(self, rows=0, columns=0, parent=None):
+        if isinstance(rows, QWidget) and parent is None:
+            rows, columns, parent = 0, 0, rows
+        super().__init__(parent)
+        self._rows = max(0, int(rows))
+        self._columns = max(0, int(columns))
+        self._items = {}
+        self._h_labels = []
+        self._v_labels = []
+        self._h_header = QHeaderView()
+        self._v_header = QHeaderView()
+        self._current_row = -1
+        self._current_column = -1
+        self._column_widths = {}
+        self._width, self._height = self.sizeHint()
+
+    def setRowCount(self, rows):
+        self._rows = max(0, int(rows))
+        self._mark_dirty()
+
+    def setColumnCount(self, columns):
+        self._columns = max(0, int(columns))
+        self._mark_dirty()
+
+    def rowCount(self):
+        return self._rows
+
+    def columnCount(self):
+        return self._columns
+
+    def setItem(self, row, column, item):
+        self._items[(int(row), int(column))] = item
+        self._rows = max(self._rows, int(row) + 1)
+        self._columns = max(self._columns, int(column) + 1)
+        self._mark_dirty()
+
+    def item(self, row, column):
+        return self._items.get((int(row), int(column)))
+
+    def takeItem(self, row, column):
+        item = self._items.pop((int(row), int(column)), None)
+        self._mark_dirty()
+        return item
+
+    def setHorizontalHeaderLabels(self, labels):
+        self._h_labels = [str(label) for label in labels]
+        self._columns = max(self._columns, len(self._h_labels))
+        self._mark_dirty()
+
+    def setVerticalHeaderLabels(self, labels):
+        self._v_labels = [str(label) for label in labels]
+        self._rows = max(self._rows, len(self._v_labels))
+        self._mark_dirty()
+
+    def horizontalHeader(self):
+        return self._h_header
+
+    def verticalHeader(self):
+        return self._v_header
+
+    def setColumnWidth(self, column, width):
+        self._column_widths[int(column)] = max(10, int(width))
+        self._mark_dirty()
+
+    def columnWidth(self, column):
+        if int(column) in self._column_widths:
+            return self._column_widths[int(column)]
+        columns = max(self._columns, 1)
+        fixed = sum(self._column_widths.values())
+        rest = max(columns - len(self._column_widths), 1)
+        return max(40, (self._width - fixed) // rest)
+
+    def currentRow(self):
+        return self._current_row
+
+    def currentColumn(self):
+        return self._current_column
+
+    def currentItem(self):
+        return self.item(self._current_row, self._current_column)
+
+    def setCurrentCell(self, row, column):
+        prev_row, prev_column = self._current_row, self._current_column
+        self._current_row, self._current_column = int(row), int(column)
+        self.currentCellChanged.emit(self._current_row,
+                                     self._current_column,
+                                     prev_row, prev_column)
+        self.itemSelectionChanged.emit()
+        self._mark_dirty()
+
+    def selectRow(self, row):
+        self.setCurrentCell(row, max(self._current_column, 0))
+
+    def sizeHint(self):
+        return (max(200, self._columns * 90),
+                _ROW_HEIGHT * (self._rows + 1) + 4)
+
+    def _column_x_width(self, column):
+        x = 0
+        for c in range(column):
+            x += self.columnWidth(c)
+        return x, self.columnWidth(column)
+
+    def _draw_self(self, raster, ox, oy):
+        raster.fill_rect(ox, oy, self._width, self._height, _ENTRY_BG)
+        raster.rect_outline(ox, oy, self._width, self._height, _BORDER)
+        header_h = _ROW_HEIGHT if self._h_header.isVisible() else 0
+        if header_h:
+            raster.fill_rect(ox, oy, self._width, header_h, _BUTTON_FACE)
+            for column in range(self._columns):
+                x, w = self._column_x_width(column)
+                if x >= self._width:
+                    break
+                label = self._h_labels[column] \
+                    if column < len(self._h_labels) else str(column + 1)
+                _tw, th = _tk_shim._text_size(label)
+                raster.text(ox + x + 6,
+                            oy + max(0, (header_h - th) // 2),
+                            label, _FG)
+                raster.fill_rect(ox + x + w - 1, oy, 1,
+                                 self._height, _BORDER)
+            raster.fill_rect(ox, oy + header_h - 1, self._width, 1,
+                             _BORDER)
+        for row in range(self._rows):
+            y = oy + header_h + row * _ROW_HEIGHT
+            if y >= oy + self._height:
+                break
+            for column in range(self._columns):
+                x, w = self._column_x_width(column)
+                if x >= self._width:
+                    break
+                selected = row == self._current_row and \
+                    column == self._current_column
+                if selected:
+                    raster.fill_rect(ox + x, y, w, _ROW_HEIGHT,
+                                     _SELECT_BG)
+                item = self.item(row, column)
+                text = item.text() if item is not None else ""
+                _tw, th = _tk_shim._text_size(text or " ")
+                raster.text(ox + x + 6,
+                            y + max(0, (_ROW_HEIGHT - th) // 2),
+                            text,
+                            (255, 255, 255) if selected else _FG)
+            raster.fill_rect(ox, y + _ROW_HEIGHT - 1, self._width, 1,
+                             (210, 210, 210))
+
+    def mousePressEvent(self, event):
+        if not self._enabled:
+            return
+        header_h = _ROW_HEIGHT if self._h_header.isVisible() else 0
+        if event.y() < header_h:
+            return
+        row = (event.y() - header_h) // _ROW_HEIGHT
+        if row >= self._rows:
+            return
+        column = self._columns - 1
+        for c in range(self._columns):
+            x, w = self._column_x_width(c)
+            if x <= event.x() < x + w:
+                column = c
+                break
+        self.setCurrentCell(row, column)
+        self.cellClicked.emit(row, column)
 
 
 # --- メニュー / メインウィンドウ ---

@@ -112,15 +112,87 @@ class QBrush:
 class QFont:
     """受理のみ（描画は固定ビットマップフォント）。"""
 
+    class Weight:
+        Thin = 100
+        ExtraLight = 200
+        Light = 300
+        Normal = 400
+        Medium = 500
+        DemiBold = 600
+        Bold = 700
+        ExtraBold = 800
+        Black = 900
+
+    Thin = Weight.Thin
+    Light = Weight.Light
+    Normal = Weight.Normal
+    Bold = Weight.Bold
+    Black = Weight.Black
+
     def __init__(self, family="", point_size=-1, weight=-1):
         self._family = family
         self._point_size = point_size
+        self._weight = weight
+        self._bold = weight == QFont.Weight.Bold
 
     def setPointSize(self, size):
         self._point_size = size
 
     def pointSize(self):
         return self._point_size
+
+    def setFamily(self, family):
+        self._family = family
+
+    def family(self):
+        return self._family
+
+    def setBold(self, bold):
+        self._bold = bool(bold)
+
+    def bold(self):
+        return self._bold
+
+    def setWeight(self, weight):
+        self._weight = weight
+
+    def weight(self):
+        return self._weight
+
+
+class QPalette:
+    """色役割の保持のみ（描画は既定色中心）。"""
+
+    class ColorRole:
+        Window = 10
+        WindowText = 0
+        Base = 9
+        Text = 6
+        Button = 1
+        ButtonText = 8
+        Highlight = 12
+        HighlightedText = 13
+
+    Window = ColorRole.Window
+    WindowText = ColorRole.WindowText
+    Base = ColorRole.Base
+    Text = ColorRole.Text
+    Button = ColorRole.Button
+    ButtonText = ColorRole.ButtonText
+    Highlight = ColorRole.Highlight
+    HighlightedText = ColorRole.HighlightedText
+
+    def __init__(self, color=None):
+        self._colors = {}
+        if color is not None:
+            self._colors[QPalette.Window] = QColor(color)
+
+    def setColor(self, role, color):
+        self._colors[role] = color if isinstance(color, QColor) \
+            else QColor(color)
+
+    def color(self, role):
+        return self._colors.get(role, QColor(240, 240, 240))
 
 
 class QPaintEvent(QEvent):

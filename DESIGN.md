@@ -3908,3 +3908,36 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   GET（200 JSON）、POST echo（201）、未定義パス（404）をfetchし、
   別ページでプレビューURLを開いてJSON表示も確認した。
   clientsテストへストリームpipe・start/end・延命確認を追加
+
+## tkinter/Qt example検証とシム互換追加（2026-12-17）
+
+- Web検索で探したtkinter example 4件（TkDocs Feet to Meters、
+  GeeksforGeeks Simple GUI Calculator、Checkbutton/Radiobutton、
+  Canvas楕円）とPySide6 example 3件（Qt公式チュートリアル
+  Cannon t6、DataCampウィジェットデモ、QTimerデジタル時計）を
+  ヘッドレスChromeの表示タブで実行し、表示・操作・終了を確認した。
+  exampleコードはリポジトリへ取り込んでいない
+- 見つかったシム不足を修正した:
+  - tkinter: gridの`columnconfigure`/`rowconfigure`（weight/minsize
+    配分、sticky寄せ）、`grid_configure`等の再設定、
+    `winfo_children`、`option_add`/`option_get`/`option_clear`、
+    master省略時のデフォルトルート接続、width/heightの文字数/行数
+    換算（Button/Entry/Label/Text/Listbox）、Frame要求サイズの
+    割当サイズ混入、Checkbutton/Radiobuttonの指標描画と選択意味論
+    （Radioはvariable==valueのみ、onvalue/offvalue対応）、
+    `StringVar.set`の再描画通知とEntry textvariable同期、
+    ルートbindへの`<Return>`等キー配送
+  - PySide6: `QGridLayout`、`QLCDNumber`、`QTableWidget`/
+    `QTableWidgetItem`、`QTime`/`QDate`/`QDateTime`、スコープ付き
+    列挙（`Qt.Orientation`/`Qt.AlignmentFlag`等）、`qApp`組み込み
+    注入、`QFont.Weight`/`QPalette`、QWidgetの
+    `setFont`/`setPalette`/`setAutoFillBackground`/`setFocusProxy`
+  - シムスタブ（Pyright供給用）を再生成し、
+    tests/avfs/python-shim.test.jsを追加した
+- 検証: 7件とも表示・操作（入力10→3.048m、電卓1・2・=→12、
+  チェック切替、Canvas赤楕円、Cannonスライダー+Quitで終了コード0、
+  ウィジェットデモのボタンでラベル変化、時計の毎秒更新）と
+  終了（Ctrl+C相当130、Quitは0）を確認。pageerrorなし
+- 残る見た目の制約（仕様）: 固定ビットマップフォントが実Tk/Qtより
+  大きいため、geometry固定の電卓では演算子列がはみ出す、
+  ウィジェットデモは窓高が仮想ディスプレイを超え下部が切れる

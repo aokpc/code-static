@@ -1040,6 +1040,9 @@ class StringVar:
         self._value = value
         for cb in self._traces:
             cb()
+        # textvariable/variable 経由の表示更新のため再描画を促す
+        for root in list(globals().get("_ROOTS", [])):
+            root._dirty = True
 
     def trace_add(self, mode, cb):
         self._traces.append(cb)
@@ -1050,10 +1053,16 @@ DoubleVar = StringVar
 BooleanVar = StringVar
 
 
+_default_root = None
+
+
 class Widget:
     _is_window = False
 
     def __init__(self, master=None, **kw):
+        # master 省略時はデフォルトルート（最初に作った Tk）に付く
+        if master is None and not self._is_window:
+            master = _default_root
         self.master = master
         self.children = []
         self.kw = dict(kw)
@@ -1061,6 +1070,8 @@ class Widget:
         self.width = int(kw.get("width", 0) or 0)
         self.height = int(kw.get("height", 0) or 0)
         self._layout = None  # ("pack"/"grid"/"place", options)
+        self._grid_col_conf = {}  # columnconfigure の weight/minsize
+        self._grid_row_conf = {}
         self._bindings = {}
         self._destroyed = False
         # ルート以外でも _root() 経由の参照が落ちないよう既定値を持つ
@@ -1094,6 +1105,63 @@ class Widget:
 
     grid_forget = pack_forget
     place_forget = pack_forget
+
+    def _layout_configure(self, kind, kw):
+        if self._layout is None or self._layout[0] != kind:
+            self._layout = (kind, {})
+        self._layout[1].update(kw)
+        self._root()._relayout()
+        return self
+
+    def grid_configure(self, **kw):
+        return self._layout_configure("grid", kw)
+
+    def pack_configure(self, **kw):
+        return self._layout_configure("pack", kw)
+
+    def place_configure(self, **kw):
+        return self._layout_configure("place", kw)
+
+    grid_config = grid_configure
+    pack_config = pack_configure
+    place_config = place_configure
+
+    def _grid_axis_configure(self, conf, index, kw):
+        if isinstance(index, (list, tuple)):
+            for i in index:
+                self._grid_axis_configure(conf, i, kw)
+            return
+        conf.setdefault(int(index), {}).update(kw)
+
+    def columnconfigure(self, index, **kw):
+        self._grid_axis_configure(self._grid_col_conf, index, kw)
+        self._root()._relayout()
+
+    def rowconfigure(self, index, **kw):
+        self._grid_axis_configure(self._grid_row_conf, index, kw)
+        self._root()._relayout()
+
+    grid_columnconfigure = columnconfigure
+    grid_rowconfigure = rowconfigure
+
+    def winfo_children(self):
+        return [c for c in self.children if not c._destroyed]
+
+    def option_add(self, pattern, value, priority=None):
+        root = self._root()
+        options = getattr(root, "_options", None)
+        if options is None:
+            options = root._options = {}
+        options[str(pattern)] = value
+
+    def option_get(self, name, class_name=None):
+        options = getattr(self._root(), "_options", {})
+        return options.get(str(name), "")
+
+    def option_clear(self):
+        options = getattr(self._root(), "_options", None)
+        if options is not None:
+            options.clear()
 
     def _root(self):
         # Toplevel / 複数 Tk は各自が独立したウィンドウ＝ルート。
@@ -1248,8 +1316,10 @@ class Widget:
 
 class Frame(Widget):
     def req_size(self):
-        w = self.width
-        h = self.height
+        # width/height は配置で上書きされるため、要求サイズは
+        # 明示指定（kw）か子要素の要求サイズから求める
+        w = int(self.kw.get("width", 0) or 0)
+        h = int(self.kw.get("height", 0) or 0)
         if not w or not h:
             cw, ch = _children_req_size(self)
             w = w or cw
@@ -1258,11 +1328,10 @@ class Frame(Widget):
 
 
 def _children_req_size(widget):
-    pack_children = [c for c in widget.children
-                     if c._layout and c._layout[0] == "pack"]
-    if not pack_children:
-        return (0, 0)
     width = height = 0
+    pack_children = [c for c in widget.children
+                     if c._layout and c._layout[0] == "pack"
+                     and not c._destroyed]
     for child in pack_children:
         cw, ch = child.req_size()
         padx = child._layout[1].get("padx", 0) * 2
@@ -1273,6 +1342,31 @@ def _children_req_size(widget):
         else:
             width = max(width, cw + padx)
             height += ch + pady
+    grid_children = [c for c in widget.children
+                     if c._layout and c._layout[0] == "grid"
+                     and not c._destroyed]
+    if grid_children:
+        col_w, row_h = {}, {}
+        for child in grid_children:
+            opts = child._layout[1]
+            cw, ch = child.req_size()
+            col, row = opts.get("column", 0), opts.get("row", 0)
+            if opts.get("columnspan", 1) == 1:
+                col_w[col] = max(col_w.get(col, 0),
+                                 cw + opts.get("padx", 0) * 2
+                                 + opts.get("ipadx", 0) * 2)
+            if opts.get("rowspan", 1) == 1:
+                row_h[row] = max(row_h.get(row, 0),
+                                 ch + opts.get("pady", 0) * 2
+                                 + opts.get("ipady", 0) * 2)
+        for col, conf in widget._grid_col_conf.items():
+            if conf.get("minsize"):
+                col_w[col] = max(col_w.get(col, 0), int(conf["minsize"]))
+        for row, conf in widget._grid_row_conf.items():
+            if conf.get("minsize"):
+                row_h[row] = max(row_h.get(row, 0), int(conf["minsize"]))
+        width = max(width, sum(col_w.values()))
+        height = max(height, sum(row_h.values()))
     return (width, height)
 
 
@@ -1283,9 +1377,12 @@ class Label(Widget):
             return (int(self.kw.get("width", 0)) or image.width(),
                     int(self.kw.get("height", 0)) or image.height())
         text = self._text()
-        tw, th = _text_size(text) if text else (0, 0)
-        return (int(self.kw.get("width", 0)) or tw + 8,
-                int(self.kw.get("height", 0)) or th + 6)
+        tw, th = _text_size(text) if text else (0, _CHAR_H)
+        # Tk の width/height は文字数/行数
+        w = int(self.kw.get("width", 0) or 0)
+        h = int(self.kw.get("height", 0) or 0)
+        return (w * _CHAR_W + 8 if w else tw + 8,
+                h * _CHAR_H + 6 if h else th + 6)
 
     def _text(self):
         var = self.kw.get("textvariable")
@@ -1317,8 +1414,11 @@ class Button(Widget):
 
     def req_size(self):
         tw, th = _text_size(str(self.kw.get("text", "")))
-        return (int(self.kw.get("width", 0)) or tw + 16,
-                int(self.kw.get("height", 0)) or th + 10)
+        # Tk の width/height は文字数/行数
+        w = int(self.kw.get("width", 0) or 0)
+        h = int(self.kw.get("height", 0) or 0)
+        return (w * _CHAR_W + 16 if w else tw + 16,
+                h * _CHAR_H + 10 if h else th + 10)
 
     def _draw(self, raster):
         bg = _parse_color(
@@ -1353,13 +1453,19 @@ class Entry(Widget):
             self._text = str(var.get())
 
     def req_size(self):
-        return (int(self.kw.get("width", 0)) or 160,
-                int(self.kw.get("height", 0)) or _CHAR_H + 8)
+        # Tk の width は文字数（既定20文字相当）
+        w = int(self.kw.get("width", 0) or 0)
+        return (w * _CHAR_W + 8 if w else 20 * _CHAR_W + 8,
+                _CHAR_H + 8)
 
     def get(self):
+        var = self.kw.get("textvariable")
+        if var is not None:
+            self._text = str(var.get())
         return self._text
 
     def insert(self, index, string):
+        self.get()
         if index in (END, "end"):
             self._text += str(string)
         else:
@@ -1368,6 +1474,7 @@ class Entry(Widget):
         self._sync_var()
 
     def delete(self, first, last=None):
+        self.get()
         if last in (END, "end"):
             self._text = self._text[:int(first)]
         elif last is None:
@@ -1388,7 +1495,7 @@ class Entry(Widget):
                          (255, 255, 255))
         raster.rect_outline(self.x, self.y, self.width, self.height,
                             (120, 120, 120))
-        text = self._text
+        text = self.get()
         if self.kw.get("show"):
             text = str(self.kw["show"]) * len(text)
         fg = _parse_color(self.kw.get("fg", self.kw.get("foreground")),
@@ -1934,6 +2041,9 @@ class Tk(Widget):
         if not isinstance(master, Widget):
             master = None
         super().__init__(None, **kw)
+        global _default_root
+        if _default_root is None or _default_root._destroyed:
+            _default_root = self
         # master は親子関係の記録だけに使い、親の children には入れない
         # （別 surface なので親のレイアウト/描画/ヒット対象ではない）。
         self.master = master
@@ -2159,6 +2269,33 @@ class Tk(Widget):
                 if rowspan == 1:
                     row_h[row] = max(row_h.get(row, 0),
                                      ch + opts.get("pady", 0) * 2)
+            # columnconfigure/rowconfigure の minsize と weight 配分
+            for col, conf in parent._grid_col_conf.items():
+                if conf.get("minsize"):
+                    col_w[col] = max(col_w.get(col, 0),
+                                     int(conf["minsize"]))
+            for row, conf in parent._grid_row_conf.items():
+                if conf.get("minsize"):
+                    row_h[row] = max(row_h.get(row, 0),
+                                     int(conf["minsize"]))
+            extra_w = width - sum(col_w.values())
+            total_weight = sum(
+                max(parent._grid_col_conf.get(c, {}).get("weight", 0), 0)
+                for c in col_w)
+            if extra_w > 0 and total_weight > 0:
+                for col in col_w:
+                    weight = max(parent._grid_col_conf.get(col, {})
+                                 .get("weight", 0), 0)
+                    col_w[col] += extra_w * weight // total_weight
+            extra_h = height - sum(row_h.values())
+            total_weight = sum(
+                max(parent._grid_row_conf.get(r, {}).get("weight", 0), 0)
+                for r in row_h)
+            if extra_h > 0 and total_weight > 0:
+                for row in row_h:
+                    weight = max(parent._grid_row_conf.get(row, {})
+                                 .get("weight", 0), 0)
+                    row_h[row] += extra_h * weight // total_weight
             col_x, acc = {}, x
             for col in sorted(col_w):
                 col_x[col] = acc
@@ -2180,10 +2317,22 @@ class Tk(Widget):
                     if "e" in sticky and "w" in sticky else cw
                 child.height = cell_h - opts.get("pady", 0) * 2 \
                     if "n" in sticky and "s" in sticky else ch
-                child.x = col_x.get(col, x) + opts.get("padx", 0) + \
-                    (cell_w - opts.get("padx", 0) * 2 - child.width) // 2
-                child.y = row_y.get(row, y) + opts.get("pady", 0) + \
-                    (cell_h - opts.get("pady", 0) * 2 - child.height) // 2
+                slack_x = cell_w - opts.get("padx", 0) * 2 - child.width
+                if "w" in sticky and "e" not in sticky:
+                    slack_x = 0
+                elif "e" in sticky and "w" not in sticky:
+                    pass
+                else:
+                    slack_x //= 2
+                slack_y = cell_h - opts.get("pady", 0) * 2 - child.height
+                if "n" in sticky and "s" not in sticky:
+                    slack_y = 0
+                elif "s" in sticky and "n" not in sticky:
+                    pass
+                else:
+                    slack_y //= 2
+                child.x = col_x.get(col, x) + opts.get("padx", 0) + slack_x
+                child.y = row_y.get(row, y) + opts.get("pady", 0) + slack_y
                 self._layout_children(child, child.x, child.y,
                                       child.width, child.height)
         for child in place:
@@ -2341,8 +2490,10 @@ class Tk(Widget):
                 target._fire(f"<{keysym}>", event)
             if target is not self:
                 self._fire("<Key>", event)
+                self._fire("<KeyPress>", event)
                 if keysym:
                     self._fire(f"<KeyPress-{keysym}>", event)
+                    self._fire(f"<{keysym}>", event)
 
     def _dispatch_axis(self, ev):
         """ホイール（axis 0=縦/1=横、value 正=下/右）を対象へ配送。"""
@@ -2512,27 +2663,76 @@ class Checkbutton(Button):
         super().__init__(master, **kw)
         self._checked = False
 
+    def req_size(self):
+        tw, th = _text_size(str(self.kw.get("text", "")))
+        w = int(self.kw.get("width", 0) or 0)
+        h = int(self.kw.get("height", 0) or 0)
+        return (w * _CHAR_W + 34 if w else tw + 34,
+                h * _CHAR_H + 10 if h else th + 10)
+
+    def _is_checked(self):
+        var = self.kw.get("variable")
+        if var is None:
+            return self._checked
+        return var.get() == self.kw.get("onvalue", 1) or \
+            (self.kw.get("onvalue", 1) == 1 and bool(var.get()))
+
     def invoke(self):
         var = self.kw.get("variable")
-        self._checked = not self._checked
+        self._checked = not self._is_checked()
         if var is not None:
-            var.set(1 if self._checked else 0)
+            var.set(self.kw.get("onvalue", 1) if self._checked
+                    else self.kw.get("offvalue", 0))
         self._root()._dirty = True
         return super().invoke()
 
-    def _draw(self, raster):
-        super()._draw(raster)
-        var = self.kw.get("variable")
-        checked = bool(var.get()) if var is not None else self._checked
+    def _draw_indicator(self, raster, checked):
+        cy = self.y + self.height // 2
+        raster.fill_rect(self.x + 5, cy - 7, 14, 14, (255, 255, 255))
+        raster.rect_outline(self.x + 5, cy - 7, 14, 14, (120, 120, 120))
         if checked:
-            raster.line(self.x + 4, self.y + self.height // 2,
-                        self.x + 8, self.y + self.height - 6, (0, 0, 0), 2)
-            raster.line(self.x + 8, self.y + self.height - 6,
-                        self.x + 14, self.y + 5, (0, 0, 0), 2)
+            raster.line(self.x + 7, cy, self.x + 11, cy + 5, (0, 0, 0), 2)
+            raster.line(self.x + 11, cy + 5, self.x + 17, cy - 5,
+                        (0, 0, 0), 2)
+
+    def _draw(self, raster):
+        bg = _parse_color(
+            self.kw.get("bg", self.kw.get("background")),
+            (220, 220, 220) if self._pressed else (240, 240, 240))
+        raster.fill_rect(self.x, self.y, self.width, self.height, bg)
+        raster.rect_outline(self.x, self.y, self.width, self.height,
+                            (120, 120, 120))
+        self._draw_indicator(raster, self._is_checked())
+        text = str(self.kw.get("text", ""))
+        if text:
+            _tw, th = _text_size(text)
+            fg = _parse_color(self.kw.get("fg", self.kw.get("foreground")),
+                              (0, 0, 0))
+            raster.text(self.x + 24, self.y + (self.height - th) // 2,
+                        text, fg)
 
 
 class Radiobutton(Checkbutton):
-    pass
+    def _is_checked(self):
+        var = self.kw.get("variable")
+        if var is None:
+            return self._checked
+        return var.get() == self.kw.get("value", 0)
+
+    def invoke(self):
+        var = self.kw.get("variable")
+        self._checked = True
+        if var is not None:
+            var.set(self.kw.get("value", 0))
+        self._root()._dirty = True
+        return Button.invoke(self)
+
+    def _draw_indicator(self, raster, checked):
+        cy = self.y + self.height // 2
+        raster.oval(self.x + 5, cy - 7, 14, 14,
+                    (255, 255, 255), (120, 120, 120))
+        if checked:
+            raster.oval(self.x + 9, cy - 3, 6, 6, (0, 0, 0), (0, 0, 0))
 
 
 class Scale(Widget):
@@ -2848,8 +3048,11 @@ class Text(_Scrollable, Entry):
         self._left = 0      # 表示先頭文字 index
 
     def req_size(self):
-        return (int(self.kw.get("width", 0) or 0) or 320,
-                int(self.kw.get("height", 0) or 0) or 160)
+        # Tk の width/height は文字数/行数
+        w = int(self.kw.get("width", 0) or 0)
+        h = int(self.kw.get("height", 0) or 0)
+        return (w * _CHAR_W + 8 if w else 320,
+                h * _CHAR_H + 8 if h else 160)
 
     def _visible_lines(self):
         height = self.height or self.req_size()[1]
@@ -3142,8 +3345,11 @@ class Listbox(_Scrollable, Widget):
         return False
 
     def req_size(self):
-        return (int(self.kw.get("width", 0) or 0) or 160,
-                int(self.kw.get("height", 0) or 0) or 120)
+        # Tk の width/height は文字数/行数
+        w = int(self.kw.get("width", 0) or 0)
+        h = int(self.kw.get("height", 0) or 0)
+        return (w * _CHAR_W + 8 if w else 160,
+                h * _CHAR_H + 8 if h else 120)
 
     def _draw(self, raster):
         raster.fill_rect(self.x, self.y, self.width, self.height,

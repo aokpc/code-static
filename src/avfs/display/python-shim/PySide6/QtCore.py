@@ -16,6 +16,7 @@ threading シム同様 QThread.start とブロッキング操作
 isInterruptionRequested() をポーリングすること）。
 """
 
+import datetime as _datetime
 import math
 import collections
 import inspect
@@ -120,6 +121,117 @@ class Qt:
     ItemIsAutoTristate = 64
     ItemNeverHasChildren = 128
     ItemIsUserTristate = 256
+
+    # スコープ付き列挙（Qt.Orientation.Horizontal 等、PySide6 の正規形）
+    class AlignmentFlag:
+        AlignLeft = 0x0001
+        AlignRight = 0x0002
+        AlignHCenter = 0x0004
+        AlignJustify = 0x0008
+        AlignTop = 0x0020
+        AlignBottom = 0x0040
+        AlignVCenter = 0x0080
+        AlignCenter = AlignHCenter | AlignVCenter
+
+    class Orientation:
+        Horizontal = 1
+        Vertical = 2
+
+    class ScrollBarPolicy:
+        ScrollBarAsNeeded = 0
+        ScrollBarAlwaysOff = 1
+        ScrollBarAlwaysOn = 2
+
+    class MouseButton:
+        NoButton = 0
+        LeftButton = 1
+        RightButton = 2
+        MiddleButton = 4
+
+    class KeyboardModifier:
+        NoModifier = 0
+        ShiftModifier = 0x02000000
+        ControlModifier = 0x04000000
+        AltModifier = 0x08000000
+        MetaModifier = 0x10000000
+
+    class ItemDataRole:
+        DisplayRole = 0
+        DecorationRole = 1
+        EditRole = 2
+        ToolTipRole = 3
+        StatusTipRole = 4
+        WhatsThisRole = 5
+        FontRole = 6
+        TextAlignmentRole = 7
+        BackgroundRole = 8
+        ForegroundRole = 9
+        CheckStateRole = 10
+        SizeHintRole = 13
+        UserRole = 256
+
+    class CheckState:
+        Unchecked = 0
+        PartiallyChecked = 1
+        Checked = 2
+
+    class ConnectionType:
+        AutoConnection = 0
+        DirectConnection = 1
+        QueuedConnection = 2
+        BlockingQueuedConnection = 3
+        UniqueConnection = 0x80
+
+    class ItemFlag:
+        NoItemFlags = 0
+        ItemIsSelectable = 1
+        ItemIsEditable = 2
+        ItemIsDragEnabled = 4
+        ItemIsDropEnabled = 8
+        ItemIsUserCheckable = 16
+        ItemIsEnabled = 32
+        ItemIsAutoTristate = 64
+        ItemNeverHasChildren = 128
+        ItemIsUserTristate = 256
+
+    class GlobalColor:
+        black = (0, 0, 0)
+        white = (255, 255, 255)
+        red = (255, 0, 0)
+        green = (0, 255, 0)
+        blue = (0, 0, 255)
+        cyan = (0, 255, 255)
+        magenta = (255, 0, 255)
+        yellow = (255, 255, 0)
+        gray = (128, 128, 128)
+        transparent = None
+
+    class PenStyle:
+        NoPen = 0
+        SolidLine = 1
+        DashLine = 2
+        DotLine = 3
+        DashDotLine = 4
+
+    class BrushStyle:
+        NoBrush = 0
+        SolidPattern = 1
+
+    class TimerType:
+        PreciseTimer = 0
+        CoarseTimer = 1
+        VeryCoarseTimer = 2
+
+    class SortOrder:
+        AscendingOrder = 0
+        DescendingOrder = 1
+
+    class FocusPolicy:
+        NoFocus = 0
+        TabFocus = 1
+        ClickFocus = 2
+        StrongFocus = 11
+        WheelFocus = 15
 
 
 def _threading():
@@ -637,6 +749,221 @@ class QEvent:
 
     def isAccepted(self):
         return self._accepted
+
+
+
+def _format_datetime(fmt, dt):
+    """Qt の日付時刻書式（yyyy/MM/dd hh:mm:ss AP 等）の最小変換。"""
+    if fmt is None:
+        return dt.strftime("%Y-%m-%d %H:%M:%S")
+    fmt = str(fmt)
+    hour12 = dt.hour % 12 or 12
+    tokens = [
+        ("yyyy", f"{dt.year:04d}"), ("yy", f"{dt.year % 100:02d}"),
+        ("MMMM", dt.strftime("%B")), ("MMM", dt.strftime("%b")),
+        ("MM", f"{dt.month:02d}"), ("M", str(dt.month)),
+        ("dddd", dt.strftime("%A")), ("ddd", dt.strftime("%a")),
+        ("dd", f"{dt.day:02d}"), ("d", str(dt.day)),
+        ("hh", f"{hour12:02d}"), ("h", str(hour12)),
+        ("HH", f"{dt.hour:02d}"), ("H", str(dt.hour)),
+        ("mm", f"{dt.minute:02d}"), ("m", str(dt.minute)),
+        ("ss", f"{dt.second:02d}"), ("s", str(dt.second)),
+        ("zzz", f"{dt.microsecond // 1000:03d}"),
+        ("AP", "AM" if dt.hour < 12 else "PM"),
+        ("ap", "am" if dt.hour < 12 else "pm"),
+    ]
+    out = []
+    i = 0
+    while i < len(fmt):
+        if fmt[i] == "'":
+            end = fmt.find("'", i + 1)
+            if end < 0:
+                out.append(fmt[i + 1:])
+                break
+            out.append(fmt[i + 1:end])
+            i = end + 1
+            continue
+        for token, value in tokens:
+            if fmt.startswith(token, i):
+                out.append(value)
+                i += len(token)
+                break
+        else:
+            out.append(fmt[i])
+            i += 1
+    return "".join(out)
+
+
+class QTime:
+    """時刻（時分秒ミリ秒）。currentTime / toString / secsTo 等。"""
+
+    def __init__(self, hour=0, minute=0, second=0, msec=0):
+        try:
+            self._t = _datetime.time(int(hour), int(minute), int(second),
+                                     int(msec) * 1000)
+            self._valid = True
+        except ValueError:
+            self._t = _datetime.time()
+            self._valid = False
+
+    @staticmethod
+    def currentTime():
+        now = _datetime.datetime.now()
+        return QTime(now.hour, now.minute, now.second,
+                     now.microsecond // 1000)
+
+    def isValid(self):
+        return self._valid
+
+    def hour(self):
+        return self._t.hour
+
+    def minute(self):
+        return self._t.minute
+
+    def second(self):
+        return self._t.second
+
+    def msec(self):
+        return self._t.microsecond // 1000
+
+    def toString(self, fmt=None):
+        dt = _datetime.datetime.combine(_datetime.date.today(), self._t)
+        return _format_datetime(fmt or "hh:mm:ss", dt)
+
+    def _total_ms(self):
+        return ((self._t.hour * 60 + self._t.minute) * 60
+                + self._t.second) * 1000 + self.msec()
+
+    def secsTo(self, other):
+        return (other._total_ms() - self._total_ms()) // 1000
+
+    def msecsTo(self, other):
+        return other._total_ms() - self._total_ms()
+
+    def addSecs(self, secs):
+        return self.addMSecs(int(secs) * 1000)
+
+    def addMSecs(self, msecs):
+        total = (self._total_ms() + int(msecs)) % (24 * 60 * 60 * 1000)
+        return QTime(total // 3600000, total // 60000 % 60,
+                     total // 1000 % 60, total % 1000)
+
+    def __eq__(self, other):
+        return isinstance(other, QTime) and self._t == other._t
+
+    def __lt__(self, other):
+        return self._t < other._t
+
+    def __repr__(self):
+        return f"QTime({self.toString('HH:mm:ss')})"
+
+
+class QDate:
+    """日付（年月日）。currentDate / toString / addDays 等。"""
+
+    def __init__(self, year=2000, month=1, day=1):
+        try:
+            self._d = _datetime.date(int(year), int(month), int(day))
+            self._valid = True
+        except ValueError:
+            self._d = _datetime.date(2000, 1, 1)
+            self._valid = False
+
+    @staticmethod
+    def currentDate():
+        today = _datetime.date.today()
+        return QDate(today.year, today.month, today.day)
+
+    def isValid(self):
+        return self._valid
+
+    def year(self):
+        return self._d.year
+
+    def month(self):
+        return self._d.month
+
+    def day(self):
+        return self._d.day
+
+    def dayOfWeek(self):
+        return self._d.isoweekday()
+
+    def toString(self, fmt=None):
+        dt = _datetime.datetime.combine(self._d, _datetime.time())
+        return _format_datetime(fmt or "yyyy-MM-dd", dt)
+
+    def addDays(self, days):
+        d = self._d + _datetime.timedelta(days=int(days))
+        return QDate(d.year, d.month, d.day)
+
+    def daysTo(self, other):
+        return (other._d - self._d).days
+
+    def __eq__(self, other):
+        return isinstance(other, QDate) and self._d == other._d
+
+    def __lt__(self, other):
+        return self._d < other._d
+
+    def __repr__(self):
+        return f"QDate({self.toString()})"
+
+
+class QDateTime:
+    """日時。currentDateTime / toString / addSecs 等。"""
+
+    def __init__(self, date=None, time=None):
+        if isinstance(date, _datetime.datetime):
+            self._dt = date
+        elif isinstance(date, QDate):
+            t = time._t if isinstance(time, QTime) else _datetime.time()
+            self._dt = _datetime.datetime.combine(date._d, t)
+        else:
+            self._dt = _datetime.datetime.now()
+
+    @staticmethod
+    def currentDateTime():
+        return QDateTime(_datetime.datetime.now())
+
+    def isValid(self):
+        return True
+
+    def date(self):
+        return QDate(self._dt.year, self._dt.month, self._dt.day)
+
+    def time(self):
+        return QTime(self._dt.hour, self._dt.minute, self._dt.second,
+                     self._dt.microsecond // 1000)
+
+    def toString(self, fmt=None):
+        return _format_datetime(fmt, self._dt)
+
+    def addSecs(self, secs):
+        return QDateTime(self._dt + _datetime.timedelta(seconds=int(secs)))
+
+    def addDays(self, days):
+        return QDateTime(self._dt + _datetime.timedelta(days=int(days)))
+
+    def secsTo(self, other):
+        return int((other._dt - self._dt).total_seconds())
+
+    def toSecsSinceEpoch(self):
+        return int(self._dt.timestamp())
+
+    @staticmethod
+    def fromSecsSinceEpoch(secs):
+        return QDateTime(_datetime.datetime.fromtimestamp(int(secs)))
+
+    def __eq__(self, other):
+        return isinstance(other, QDateTime) and self._dt == other._dt
+
+    def __lt__(self, other):
+        return self._dt < other._dt
+
+    def __repr__(self):
+        return f"QDateTime({self.toString()})"
 
 
 # アクティブなタイマ一覧（QApplication のイベントループが参照する）
