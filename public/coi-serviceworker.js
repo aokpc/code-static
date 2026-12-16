@@ -401,10 +401,11 @@ if (typeof window === 'undefined') {
       // URL指定fetchでリダイレクトを追従して200本文を返す
       const response = isAppDocument
         ? await fetchNetwork(request, { cache: 'no-cache' })
-        : await fetch(request.url, {
-            cache: 'no-cache',
-            credentials: 'same-origin'
-          })
+        : await fetch(
+            // クリーンURL（.html除去）を直接取得し、308自体を踏まない
+            request.url.replace(/\.html(\?|$)/, '$1'),
+            { cache: 'no-cache', credentials: 'same-origin' }
+          )
       if (isAppDocument && response.ok && response.status === 200) {
         await cache.put('./index.html', response.clone()).catch(() => {})
       }
@@ -935,14 +936,10 @@ if (typeof window === 'undefined') {
     if (request.mode === 'navigate') {
       // クロスオリジンiframe（プレビューホスト等）はcredentialless属性で
       // 埋め込む前提なので横取りしない。SWがfetchして返すとCORP判定で弾かれる
-      // 同一オリジンiframe（VSCode Webviewのhost/fake.html等）も横取りしない:
-      // Cloudflare PagesのクリーンURL 308をSW合成レスポンスで返すと
-      // ERR_FAILEDになりWebviewが空白になる（2026-12-16 pages.dev実測。
-      // github.ioではリダイレクトが無く再現しない）
-      if (
-        url.origin === swSelf.location.origin &&
-        request.destination === 'document'
-      ) {
+      // 同一オリジンiframe（VSCode Webviewのhost/fake.html等）は
+      // navigate()側でクリーンURLを直接取得する（308合成レスポンスは
+      // ERR_FAILEDになりWebviewが空白になる。2026-12-16 pages.dev実測）
+      if (url.origin === swSelf.location.origin) {
         safeRespond(event, navigate(request), request)
       }
       return
