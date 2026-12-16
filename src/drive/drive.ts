@@ -65,6 +65,17 @@ const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3'
 const FOLDER_MIME = 'application/vnd.google-apps.folder'
 const BASELINE_KEY = 'browser-ide.drive.baseline.v1'
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
+const GDIGNORE_NAME = '.gdignore'
+const GDIGNORE_DEFAULT = `# Google Drive同期の除外設定（.gitignore互換書式）
+# Drive sync exclusions (.gitignore-compatible syntax)
+# .git / node_modules / __pycache__ は安全性のため常時除外され、
+# このファイルで外すことはできません。
+# .git / node_modules / __pycache__ are always excluded for safety
+# and cannot be re-included from this file.
+.git/
+node_modules/
+__pycache__/
+`
 /** multipartアップロードの上限（Drive API仕様は5MB）。超えたらresumable */
 const MULTIPART_LIMIT = 4 * 1024 * 1024
 
@@ -720,7 +731,113 @@ interface LocalFile {
   size: number
 }
 
+// --- .gdignore（Drive同期の除外設定） ---
+//
+// 書式は.gitignore互換の基本形: 空行・#コメント、!否定、末尾/で
+// ディレクトリのみ、先頭/または途中の/でルート基準、* ? ** の
+// ワイルドカード。最後にマッチしたパターンが勝つ。
+// .git / node_modules / __pycache__ は、トークンや依存物の
+// 誤アップロード防止のため常時除外とし、.gdignoreの否定でも
+// 外せない（安全性優先）。それ以外は.gdignoreで自由に増減できる。
+// .gdignore自体は常に同期対象に含める。
+
+interface GdignoreRule {
+  negated: boolean
+  dirOnly: boolean
+  regex: RegExp
+}
+
+let gdignoreRules: GdignoreRule[] = []
+
+function gdignorePatternToRegex(pattern: string): RegExp {
+  let body = pattern
+  const anchored = body.startsWith('/') || body.slice(0, -1).includes('/')
+  if (body.startsWith('/')) body = body.slice(1)
+  let regex = anchored ? '^' : '(^|/)'
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i]
+    if (c === '*') {
+      if (body[i + 1] === '*') {
+        // ** は / を跨ぐ。**/ は0階層以上
+        if (body[i + 2] === '/') {
+          regex += '(.*/)?'
+          i += 2
+        } else {
+          regex += '.*'
+          i += 1
+        }
+      } else {
+        regex += '[^/]*'
+      }
+    } else if (c === '?') {
+      regex += '[^/]'
+    } else {
+      regex += c.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    }
+  }
+  return new RegExp(`${regex}(/.*)?$`)
+}
+
+function parseGdignore(text: string): GdignoreRule[] {
+  const rules: GdignoreRule[] = []
+  for (const rawLine of text.split(/\r?\n/)) {
+    let line = rawLine.trim()
+    if (line === '' || line.startsWith('#')) continue
+    let negated = false
+    if (line.startsWith('!')) {
+      negated = true
+      line = line.slice(1)
+    }
+    const dirOnly = line.endsWith('/')
+    if (dirOnly) line = line.slice(0, -1)
+    if (line === '') continue
+    rules.push({ negated, dirOnly, regex: gdignorePatternToRegex(line) })
+  }
+  return rules
+}
+
+/** 同期除外か。.gdignore自体と常時除外ディレクトリの扱いを含む。 */
+function isGdignored(rel: string): boolean {
+  if (rel === GDIGNORE_NAME) return false
+  if (rel.split('/').some((part) => EXCLUDE_DIRS.has(part))) return true
+  let ignored = false
+  for (const rule of gdignoreRules) {
+    // dirOnlyパターンは配下ファイルにも効く（regexが(/.*)?$付き）
+    if (rule.regex.test(rel)) ignored = !rule.negated
+  }
+  return ignored
+}
+
+async function loadGdignore(): Promise<void> {
+  try {
+    const bytes = await zenfsPromises.readFile(
+      `${REAL_WORKSPACE_DIR}/${GDIGNORE_NAME}`
+    )
+    gdignoreRules = parseGdignore(new TextDecoder().decode(bytes))
+  } catch {
+    gdignoreRules = []
+  }
+}
+
+/** 初回連携時: .gdignoreが無ければ既定の除外設定で作成する。 */
+async function ensureGdignore(): Promise<void> {
+  const path = `${REAL_WORKSPACE_DIR}/${GDIGNORE_NAME}`
+  const exists = await zenfsPromises
+    .stat(path)
+    .then(() => true)
+    .catch(() => false)
+  if (exists) {
+    await loadGdignore()
+    return
+  }
+  await writeBytes(path, new TextEncoder().encode(GDIGNORE_DEFAULT))
+  await loadGdignore()
+  log(`.gdignoreを作成しました（Drive同期の除外設定）`)
+  void vscode.window.showInformationMessage(t('drive.gdignoreCreated'))
+}
+
 async function listLocalTree(): Promise<Map<string, LocalFile>> {
+  await loadGdignore()
   const files = new Map<string, LocalFile>()
   // strict: 一覧取得の失敗を「空」と誤認すると、同期がDrive側を
   // ゴミ箱へ送り、SCMが全件「ローカルで削除」表示になる。
@@ -729,6 +846,7 @@ async function listLocalTree(): Promise<Map<string, LocalFile>> {
     strict: true
   })) {
     if (!entry.file) continue
+    if (isGdignored(entry.rel)) continue
     const bytes = new Uint8Array(
       await zenfsPromises.readFile(entry.path)
     )
@@ -812,6 +930,16 @@ async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
     ...Object.keys(baseline.entries)
   ])
   for (const rel of remote.native) rels.delete(rel)
+  // .gdignore対象は同期しない。基準状態は残し、除外を外したときに
+  // 競合扱いにならないようにする
+  await loadGdignore()
+  for (const rel of [...rels]) {
+    if (isGdignored(rel)) {
+      rels.delete(rel)
+      const b = baseline.entries[rel]
+      if (b) nextEntries[rel] = b
+    }
+  }
 
   const adopt = async (
     rel: string,
@@ -1045,6 +1173,7 @@ async function signIn(): Promise<vscode.AuthenticationSession> {
   const result = await openAuthPage('auth')
   await setToken(result.token)
   await ensureFolder()
+  await ensureGdignore()
   log(`接続しました（専用フォルダ: ${configuredFolderName()}）`)
   restartAutoTimer()
   // 既定は明示保存のため、接続直後に自動では同期・保存しない
@@ -1059,6 +1188,7 @@ async function connectCommand(): Promise<void> {
   try {
     if (tokenValid()) {
       await ensureFolder()
+      await ensureGdignore()
       await refreshScm(true)
       refreshTimeline()
     } else if (vscodeApi) {
@@ -1536,11 +1666,17 @@ function makeResource(rel: string, kind: ScmKind): DriveResourceState {
             title: t('drive.scmNativeBlocked'),
             arguments: [rel]
           }
-        : {
-            command: 'browser-ide.drive.openDiff',
-            title: t('drive.scmDiffTitle', { file: rel }),
-            arguments: [rel]
-          }
+        : kind === 'conflict'
+          ? {
+              command: 'browser-ide.drive.openMerge',
+              title: t('cmd.driveOpenMerge'),
+              arguments: [rel]
+            }
+          : {
+              command: 'browser-ide.drive.openDiff',
+              title: t('drive.scmDiffTitle', { file: rel }),
+              arguments: [rel]
+            }
   }
 }
 
@@ -1684,6 +1820,10 @@ async function refreshScmInner(fetchRemote: boolean): Promise<void> {
       rels.delete(rel)
       groups.unsynced.push(makeResource(rel, 'nativeBlocked'))
     }
+    await loadGdignore()
+    for (const rel of [...rels]) {
+      if (isGdignored(rel)) rels.delete(rel)
+    }
     for (const rel of [...rels].sort()) {
       const l = local.get(rel)
       const r = remote.files.get(rel)
@@ -1768,6 +1908,75 @@ function scheduleScmRefresh(fetchRemote: boolean): void {
     scmRefreshTimer = null
     void refreshScm(fetchRemote)
   }, 400)
+}
+
+// --- 競合マージ ---
+//
+// VSCode標準の3-wayマージエディタは、monaco-vscode-api 41の
+// パッケージにcontribution（mergeEditor.contribution）が含まれず
+// （input/modelのみ）、_openMergeEditorコマンドも登録されないため
+// 内蔵拡張からは開けない（実測）。代替として、Drive側⇔ローカルの
+// 差分エディタを開き、通知のボタン／コンテキストメニューで
+// 採用側を選ぶ。ローカルを手でマージ編集してから「ローカルを
+// 採用」すれば、その内容が次回アップロードで反映される。
+// 基準内容（共通祖先）は保持していないため3者表示はできない。
+
+async function resolveConflict(
+  rel: string,
+  choice: 'local' | 'remote'
+): Promise<void> {
+  if (!tokenValid()) return
+  const rootId = await ensureFolder()
+  if (!cachedRemote) cachedRemote = await listRemoteTree(rootId)
+  const remoteFile = cachedRemote.files.get(rel)
+  const baseline = loadBaseline(rootId)
+  if (!remoteFile) {
+    void vscode.window.showWarningMessage(
+      t('drive.mergeNotConflict', { name: rel })
+    )
+    return
+  }
+  if (choice === 'remote') {
+    const bytes = await downloadFile(remoteFile)
+    await writeBytes(`${REAL_WORKSPACE_DIR}/${rel}`, bytes)
+    baseline.entries[rel] = {
+      id: remoteFile.id,
+      localHash: await sha256Hex(bytes),
+      remoteMd5: remoteFile.md5Checksum ?? ''
+    }
+    saveBaseline(baseline)
+    void vscode.window.showInformationMessage(
+      t('drive.mergeResolvedRemote', { name: rel })
+    )
+  } else {
+    // 基準のDrive側md5を現在値へ進め、ローカル側だけ変更ありの
+    // 状態にする。次回アップロード／同期でローカルが上書きする
+    baseline.entries[rel] = {
+      id: remoteFile.id,
+      localHash: '',
+      remoteMd5: remoteFile.md5Checksum ?? ''
+    }
+    saveBaseline(baseline)
+    void vscode.window.showInformationMessage(
+      t('drive.mergeResolvedLocal', { name: rel })
+    )
+  }
+  log(`競合解消（${choice}採用）: ${rel}`)
+  scheduleScmRefresh(false)
+}
+
+async function openMergeCommand(rel: string): Promise<void> {
+  await openDiffCommand(rel)
+  const choice = await vscode.window.showInformationMessage(
+    t('drive.mergePrompt', { name: rel }),
+    t('drive.mergeKeepLocal'),
+    t('drive.mergeKeepRemote')
+  )
+  if (choice === t('drive.mergeKeepLocal')) {
+    await resolveConflict(rel, 'local')
+  } else if (choice === t('drive.mergeKeepRemote')) {
+    await resolveConflict(rel, 'remote')
+  }
 }
 
 async function openDiffCommand(rel: string): Promise<void> {
@@ -1967,9 +2176,7 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
     provideOriginalResource: (uri) => {
       const rel = relFromUri(uri)
       if (!rel || !tokenValid() || !cachedRemote) return undefined
-      if (rel.split('/').some((part) => EXCLUDE_DIRS.has(part))) {
-        return undefined
-      }
+      if (isGdignored(rel)) return undefined
       if (cachedRemote.native.has(rel)) return undefined
       const remoteFile = cachedRemote.files.get(rel)
       if (remoteFile) return contentUri(remoteFile, rel)
@@ -2133,6 +2340,24 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
     api.commands.registerCommand(
       'browser-ide.drive.openDiff',
       (rel: string) => openDiffCommand(rel)
+    ),
+    api.commands.registerCommand(
+      'browser-ide.drive.openMerge',
+      (arg?: DriveResourceState | string) =>
+        openMergeCommand(typeof arg === 'string' ? arg : (arg?.rel ?? ''))
+    ),
+    api.commands.registerCommand(
+      'browser-ide.drive.resolveConflictLocal',
+      (arg?: DriveResourceState | string) =>
+        resolveConflict(typeof arg === 'string' ? arg : (arg?.rel ?? ''), 'local')
+    ),
+    api.commands.registerCommand(
+      'browser-ide.drive.resolveConflictRemote',
+      (arg?: DriveResourceState | string) =>
+        resolveConflict(
+          typeof arg === 'string' ? arg : (arg?.rel ?? ''),
+          'remote'
+        )
     ),
     api.commands.registerCommand(
       'browser-ide.drive.historyForFile',
