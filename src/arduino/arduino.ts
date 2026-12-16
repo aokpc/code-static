@@ -733,7 +733,7 @@ function compileInWorker(
   onProgress: (message: string, percent?: number) => void,
   attempt: number
 ): Promise<CompileResult> {
-  const worker = createModuleWorker(arduinoWorkerUrl)
+  const worker = createModuleWorker(arduinoWorkerUrl, 'arduino')
   const id = nextCompileId++
   onProgress(t('arduino.compileWorkerStart', { attempt }))
   return new Promise((resolve, reject) => {
@@ -1306,7 +1306,7 @@ function openEmulatorPanel(): EmulatorSession {
     vscode.ViewColumn.Beside,
     { enableScripts: true, retainContextWhenHidden: true }
   )
-  const worker = createModuleWorker(emulatorWorkerUrl)
+  const worker = createModuleWorker(emulatorWorkerUrl, 'emulator')
   const session: EmulatorSession = {
     panel,
     worker,

@@ -71,6 +71,7 @@ import {
   watchExtensionManagement
 } from './debug'
 import { registerInstalledExtensionsView } from './extensions-view'
+import { attachConsoleChannel } from './console-channel'
 import {
   ARDUINO_EXAMPLES,
   copyExampleToWorkspace,
@@ -242,6 +243,11 @@ const coreExtension: BuiltinExtension = {
             description:
               t('config.debugEnabled')
           },
+          'browser-ide.console.enabled': {
+            type: 'boolean',
+            default: true,
+            description: t('config.consoleEnabled')
+          },
           'browser-ide.memory.idleShutdownMinutes': {
             type: 'number',
             default: 10,
@@ -318,6 +324,9 @@ const coreExtension: BuiltinExtension = {
       }
     }
     const disposables: vscode.Disposable[] = [
+      // console・全エラーの出力チャンネル「console」（捕捉自体は
+      // main.tsで起動直後から仕掛けてあり、ここで流し込む）
+      ...attachConsoleChannel(api),
       api.commands.registerCommand('browser-ide.installVsix', () =>
         installVsixCommand(api)
       ),

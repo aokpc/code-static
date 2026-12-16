@@ -4,6 +4,11 @@
 // 設定 browser-ide.locale の値はlocalStorageへ写してあり（既定ja）、
 // 切替時はリロードで反映される。
 import { currentLocale, t } from './i18n'
+import { installConsoleCapture } from './core/console-channel'
+
+// ページ上のconsole・全エラーを出力チャンネル「console」へ転送する。
+// 起動中のエラーも拾うため、workbench読み込みより先に仕掛ける
+installConsoleCapture()
 
 function showBootError(error: unknown): void {
   const loading = document.getElementById('loading')

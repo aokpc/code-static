@@ -18,6 +18,7 @@ export const en: Messages = {
   'view.extensionsContainer': 'Extensions',
   'view.installedExtensions': 'Installed (including built-in)',
   'config.locale': 'Workbench display language (ja=Japanese, en=English). Changes take effect after reload',
+  'config.consoleEnabled': 'Write console.log/error etc. and all errors (uncaught errors, promise rejections, resource load errors) from the page and workers to the "console" output panel. The browser console is unchanged',
   'config.debugEnabled': 'Write debug logs (extension install records, etc.) to the "Browser IDE Debug" output panel, for on-device troubleshooting. The "Browser IDE: Show Debug Information" command works regardless of this setting',
   'config.idleShutdown': 'Minutes of idleness before large Workers (clang / Python execution, clangd / Pyright with no target file open) are stopped to free memory. 0 disables. Next use after a stop takes a few seconds to reinitialize, and imported Python modules are lost',
   'config.collectRoot': 'File collection scope before running clang / Python / Node / ELF, etc. cwd: under the current directory only (default). home: under /home/user (excluding system data under .local). workspace: under /home/user/workspace. The working directory does not change, and files outside the cwd become accessible. Wider scopes increase startup copying and memory use. If the cwd is outside the scope, only the cwd subtree is collected',

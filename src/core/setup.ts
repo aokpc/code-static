@@ -93,25 +93,38 @@ import {
 // ?worker importでViteにバンドルさせる（new URL方式だと小さい再exportファイルが
 // data: URL化されてbare specifierが解決できなくなる）
 import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker'
-import ExtensionHostWorker from '@codingame/monaco-vscode-api/workers/extensionHost.worker?worker'
+import editorWorkerUrl from 'monaco-editor/esm/vs/editor/editor.worker.js?worker&url'
 import extensionHostWorkerUrl from '@codingame/monaco-vscode-api/workers/extensionHost.worker?worker&url'
-import TextMateWorker from '@codingame/monaco-vscode-textmate-service-override/worker?worker'
-import OutputLinkDetectionWorker from '@codingame/monaco-vscode-output-service-override/worker?worker'
-import LocalFileSearchWorker from '@codingame/monaco-vscode-search-service-override/worker?worker'
-import NotebookWorker from '@codingame/monaco-vscode-notebook-service-override/worker?worker'
+import textMateWorkerUrl from '@codingame/monaco-vscode-textmate-service-override/worker?worker&url'
+import outputLinkWorkerUrl from '@codingame/monaco-vscode-output-service-override/worker?worker&url'
+import localFileSearchWorkerUrl from '@codingame/monaco-vscode-search-service-override/worker?worker&url'
+import notebookWorkerUrl from '@codingame/monaco-vscode-notebook-service-override/worker?worker&url'
+import { createModuleWorker } from './worker-blob'
 
-const workerConstructors: Record<string, new () => Worker> = {
-  editorWorkerService: EditorWorker,
-  extensionHostWorkerMain: ExtensionHostWorker,
-  TextMateWorker,
-  OutputLinkDetectionWorker,
-  LocalFileSearchWorker,
-  NotebookEditorWorker: NotebookWorker
+// 内部Workerもconsole捕捉付きBlob経由で起動し、console・エラーが
+// 出力チャンネル「console」へ転送されるようにする
+const workerUrls: Record<string, string> = {
+  editorWorkerService: editorWorkerUrl,
+  extensionHostWorkerMain: extensionHostWorkerUrl,
+  TextMateWorker: textMateWorkerUrl,
+  OutputLinkDetectionWorker: outputLinkWorkerUrl,
+  LocalFileSearchWorker: localFileSearchWorkerUrl,
+  NotebookEditorWorker: notebookWorkerUrl
 }
 
+// extension hostはiframe内でWorkerを生成し、転送メッセージの受け手が
+// メイン側に無いため捕捉コードは注入しない（未知メッセージで拡張
+// ホストのプロトコルを壊す恐れがある）。拡張ホスト内のconsoleは
+// ブラウザコンソール止まりで、未捕捉エラーはメインへ伝播する分を
+// 捕捉する。Web拡張のconsole出力は各拡張の出力チャンネルにも出る
+
 window.MonacoEnvironment = {
-  getWorker: (_moduleId: string, label: string) =>
-    new (workerConstructors[label] ?? EditorWorker)(),
+  getWorker: (_moduleId: string, label: string) => {
+    const url = workerUrls[label]
+    return url != null
+      ? createModuleWorker(url, label)
+      : new EditorWorker()
+  },
   // extension hostはiframe内でWorkerを生成するためURLも必要
   getWorkerUrl: (_moduleId: string, label: string) =>
     label === 'extensionHostWorkerMain' ? extensionHostWorkerUrl : '',

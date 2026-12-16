@@ -17,6 +17,7 @@ export const ja = {
   'view.extensionsContainer': '拡張機能一覧',
   'view.installedExtensions': 'インストール済み（内蔵含む）',
   'config.locale': 'workbenchの表示言語（ja=日本語、en=英語）。変更はリロード後に反映されます',
+  'config.consoleEnabled': 'ページ上・Worker内のconsole.log/error等と全てのエラー（未捕捉エラー、Promise拒否、リソース読み込みエラー）を出力パネル「console」へ出す。ブラウザのコンソール表示は変わりません',
   'config.debugEnabled': 'デバッグログ（拡張機能のインストール記録等）を出力パネル「Browser IDE Debug」へ出す。実機での切り分け用。「Browser IDE: デバッグ情報を表示」コマンドはこの設定によらず使えます',
   'config.idleShutdown': 'アイドル時に大型Worker（clang / Python実行、対象ファイルが開いていないclangd / Pyright）を停止してメモリを解放するまでの分数。0で無効。停止後の次回利用では再初期化に数秒かかり、Pythonのimport済みモジュールは失われます',
   'config.collectRoot': 'clang / Python / Node / ELF等の実行前にファイル収集する範囲。cwd: カレントディレクトリ配下のみ（既定）。home: /home/user配下（.local配下のシステムデータは除く）。workspace: /home/user/workspace配下。作業ディレクトリは変わらず、cwd外のファイルも開けるようになります。範囲が広いほど開始時のコピーとメモリ使用量が増えます。cwdが範囲外の場合はcwd配下のみになります',

@@ -241,7 +241,7 @@ async function startClangd(
   }
 
   const workerUrl = new URL('lsp/clangd.worker.js', document.baseURI)
-  const worker = createClassicWorker(workerUrl)
+  const worker = createClassicWorker(workerUrl, 'clangd')
   let messageHandler: ((message: Record<string, unknown>) => void) | null = null
   let errorHandler: ((message: string) => void) | null = null
   let workerError: Error | null = null
