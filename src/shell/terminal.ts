@@ -190,9 +190,11 @@ class ShellSession {
       const historyText = await shellFileSystem.read(BASH_HISTORY_PATH)
       if (this.disposed) return
       const lines = historyText.split('\n').filter((l) => l.trim() !== '')
-      this.history = lines.slice(-MAX_HISTORY_LINES)
-      // ファイル自体も際限なく育たないよう、大きすぎたら切り詰めて書き直す
-      if (lines.length > MAX_HISTORY_LINES * 2) {
+      // 連続する同一コマンドは1件に潰す（HISTCONTROL=ignoredups相当）
+      const deduped = lines.filter((l, i) => i === 0 || l !== lines[i - 1])
+      this.history = deduped.slice(-MAX_HISTORY_LINES)
+      // ファイル自体も際限なく育たないよう、大きすぎるか連続重複があれば書き直す
+      if (lines.length > MAX_HISTORY_LINES * 2 || deduped.length !== lines.length) {
         void shellFileSystem
           .write(BASH_HISTORY_PATH, this.history.join('\n') + '\n', false)
           .catch(() => {})
@@ -625,7 +627,8 @@ class ShellSession {
     this.historyIndex = -1
     this.historyStash = ''
     this.applyColorSetting()
-    if (line.trim() !== '') {
+    // 直前と同一コマンドの連続実行では履歴を増やさない（ignoredups相当）
+    if (line.trim() !== '' && this.history[this.history.length - 1] !== line) {
       this.history.push(line)
       if (this.history.length > MAX_HISTORY_LINES) {
         this.history.splice(0, this.history.length - MAX_HISTORY_LINES)
