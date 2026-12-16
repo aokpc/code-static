@@ -3597,6 +3597,12 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   保存・失効・切断時revoke、プライバシーポリシーへの
   Dropbox記載追加を必須条件とする
 
+### 決定: 凍結（2026-12-17）
+
+ユーザー決定「凍結して後で検討」により、Dropbox連携の実装は
+凍結する。再開条件はユーザーの明示指示のみとし、それまで
+着手・再提案しない。調査結果は本節に残す。
+
 根拠（公式）:
 - OAuth・権限モデル: https://docs.dropboxapi.com/dropbox-api/docs/oauth
 - 開発者ガイド・Production承認: https://docs.dropboxapi.com/riviera/docs/developer-resources/developer-guide
