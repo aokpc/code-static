@@ -4081,3 +4081,25 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   別タブで実行する経路の試作、または(2) ELF経路でaptの
   QtWidgetsアプリをXWaylandシムで試すこと。Python経路は
   PYSIDE-962／公式pyemscripten wheelの出現を待つ
+
+## 初回起動workspaceを~/workspaceに（2026-12-17）
+
+- 従来は実体 /home/user/workspace を /workspace シンボリックリンク
+  経由で開き、workspaceファイル（実体
+  /home/user/workspace.code-workspace）も起動のたびに
+  folders=[/workspace] で上書きしていた
+- ユーザー指示で、初回起動時に開くワークスペースを実体
+  ~/workspace（/home/user/workspace）に変更した。workspaceファイルが
+  無い（または空の）ときだけ folders=[/home/user/workspace] で作成し、
+  既存ファイルは保存済みのワークスペース選択（folders・settings等）
+  として上書きしない。初期エディタ（main.c / README.md）も
+  保存済みfolders先頭のパスに合わせる（初回は ~/workspace 配下）
+- seed投入先（実体 ~/workspace）・ターミナルcwd・シェル初期cwdは
+  従来どおり実体パスで整合。/workspace リンクは互換用に残し、
+  LSP・SCM等の /workspace 前提経路もそのまま（aliasPathsで両経路通知）
+- 検証: ヘッドレスChrome新規プロファイルで初回起動し、
+  workspaceFolders=/home/user/workspace、workspaceファイル内容、
+  seed投入、初期タブ2件が実体パスであることを確認。続けて
+  folders=[/workspace]+独自settingsへ書き換えてリロードし、
+  foldersとファイル内容が上書きされないことを確認。pageerrorなし。
+  typecheck / check-i18n（1030キー）/ build通過

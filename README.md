@@ -93,7 +93,11 @@ https://aokpc.github.io/code-static/ に残し、起動時に新版への
   （README.md / main.c / main.py / main.js / main.mjs / site/）は
   空のときだけ初期投入し、既存ワークスペースは上書きしない。
   `~/.bashrc` と `~/.bash_history` もここ
+- 初回起動時に開くワークスペースは `~/workspace`
+  （`/home/user/workspace`）。既存のworkspaceファイルがある場合は
+  その保存済みfoldersを尊重し、上書きしない
 - `/workspace` … `/home/user/workspace` へのシンボリックリンク
+  （互換用）
 - `/tmp` … VFSデーモン所有（実行プロセスと同一実体。
   デーモン起動時に空になる）
 - `/mnt/<名前>` … 開いた実フォルダ（直接編集。Chrome/Edgeのみ。

@@ -119,7 +119,8 @@ GL描画は未対応です。表示自体を止めたい場合は設定
   右クリックから再度開く・マウント解除もできます
 - フォルダのアップロード: エクスプローラでフォルダを右クリック→
   「Browser IDE: フォルダをアップロード」で中身をコピーできます
-- `/home/user/workspace`（`~/workspace`、`/workspace` はリンク）は
+- 初回起動時に開くワークスペースは `/home/user/workspace`
+  （`~/workspace`、`/workspace` は互換用リンク）で、
   OPFS（不可時はIndexedDB）に永続化されます（リロードしても残ります）
 
 ## Google Drive連携

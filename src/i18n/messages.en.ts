@@ -594,7 +594,7 @@ export const en: Messages = {
   'cmd.driveSync': 'Browser IDE: Sync with Google Drive now',
   'cmd.driveImport': 'Browser IDE: Import files from Google Drive',
   'cmd.driveOpenFolder': 'Browser IDE: Open Google Drive folder',
-  'config.driveFolderName': 'Name of the dedicated folder created in Google Drive. The workspace (/workspace) syncs with this folder (excluding .git / node_modules / __pycache__). pages.dev and github.io share the same folder',
+  'config.driveFolderName': 'Name of the dedicated folder created in Google Drive. The workspace (~/workspace) syncs with this folder (excluding .git / node_modules / __pycache__). pages.dev and github.io share the same folder',
   'config.driveSyncInterval': 'Google Drive auto-sync interval in minutes. 0 means manual sync only. Auto-sync stops with a notice when the token expires',
   'cmd.driveSignIn': 'Sign in to Google Drive',
   'drive.accountProviderLabel': 'Google Drive',
