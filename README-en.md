@@ -237,7 +237,12 @@ input becomes EOF while piped/redirected input still works).
   (@horang-corp/avr-gcc-wasm), lazy-loaded from a CDN, linked against
   Arduino core / avr-libc / Wire / SPI / Servo etc. to produce a .hex.
   Flash (max 32256 bytes) and SRAM (2048 bytes) usage is shown.
-  An object cache (content hash, IndexedDB) speeds up recompiles
+  An object cache (content hash, IndexedDB) speeds up recompiles.
+  Each compile stage (asset fetch, tool fetch/wasm instantiation,
+  cc1plus/avr-as/avr-ld/avr-objcopy runs) is logged with timings to
+  the Arduino output channel. If progress and logs stop for 120
+  seconds, the worker is terminated and compilation retries once
+  automatically (self-recovery for hangs seen on Safari)
 - Upload uses WebSerial + STK500v1 (Uno/Nano 115200 bps, Nano old
   bootloader 57600 bps, DTR reset and verification).
   WebSerial requires desktop Chrome/Edge

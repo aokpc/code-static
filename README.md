@@ -247,7 +247,12 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   （@horang-corp/avr-gcc-wasm）をCDNから遅延ロードし、Arduino core /
   avr-libc / Wire / SPI / Servo等とリンクして.hexを生成する。
   フラッシュ（上限32256バイト）とSRAM（2048バイト）使用量を表示。
-  オブジェクトキャッシュ（内容ハッシュ、IndexedDB）で再コンパイルを短縮
+  オブジェクトキャッシュ（内容ハッシュ、IndexedDB）で再コンパイルを短縮。
+  コンパイルの各段階（資産取得・ツール取得/wasmインスタンス化・
+  cc1plus/avr-as/avr-ld/avr-objcopy実行）は所要時間付きでArduino
+  出力チャンネルへ詳細ログを出す。進捗・ログが120秒途絶えたら
+  Workerを破棄して1回だけ自動再試行する（Safariで無応答のまま
+  止まるケースへの自己回復）
 - 書き込みはWebSerial + STK500v1（Uno/Nano 115200bps、Nano旧
   ブートローダ57600bps、DTRリセット・ベリファイ付き）。
   WebSerialはChrome/Edgeデスクトップのみ

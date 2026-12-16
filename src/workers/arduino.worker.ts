@@ -44,6 +44,7 @@ export interface ArduinoCompileRequest {
 
 export type ArduinoCompileResponse =
   | { type: 'progress'; id: number; message: string; percent?: number }
+  | { type: 'log'; id: number; message: string }
   | {
       type: 'done'
       id: number
@@ -64,12 +65,64 @@ export { UNO_APP_FLASH_BYTES }
 
 const post = postToMain<ArduinoCompileResponse>
 
-async function fetchBytes(path: string): Promise<Uint8Array> {
-  return fetchBytesCapped(
-    new URL(path, CDN_BASE).href,
-    64 * 1024 * 1024,
-    t('worker.arduino.assetLabel', { path })
-  )
+type LogFn = (message: string) => void
+
+async function fetchBytes(path: string, log?: LogFn): Promise<Uint8Array> {
+  const url = new URL(path, CDN_BASE).href
+  // SafariではCDN取得が無応答のまま止まることがある（Chromeでは再現
+  // しない）。取得失敗・ストール時は1回だけ再試行し、詳細ログに残す
+  for (let attempt = 1; ; attempt++) {
+    const started = performance.now()
+    try {
+      const bytes = await fetchBytesCapped(
+        url,
+        64 * 1024 * 1024,
+        t('worker.arduino.assetLabel', { path })
+      )
+      const ms = Math.round(performance.now() - started)
+      if (ms >= 5000 || attempt > 1) {
+        log?.(
+          t('worker.arduino.logFetch', {
+            path,
+            bytes: bytes.length,
+            ms,
+            attempt
+          })
+        )
+      }
+      return bytes
+    } catch (error) {
+      const ms = Math.round(performance.now() - started)
+      log?.(
+        t('worker.arduino.logFetchFailed', {
+          path,
+          ms,
+          attempt,
+          message: error instanceof Error ? error.message : String(error)
+        })
+      )
+      if (attempt >= 2) throw error
+    }
+  }
+}
+
+function withTimeout<T>(
+  promise: Promise<T>,
+  ms: number,
+  label: string
+): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((_resolve, reject) =>
+      setTimeout(
+        () =>
+          reject(
+            new Error(t('worker.arduino.logTimeout', { label, seconds: ms / 1000 }))
+          ),
+        ms
+      )
+    )
+  ])
 }
 
 /** ツールJS（.mjs）のSHA-256。wasm資産はlocateFile経由で対象外。 */
@@ -151,26 +204,84 @@ async function runTool(
   args: string[],
   setup: (fs: AnyModule) => Promise<void> | void,
   outputPath: string,
-  stderr: string[]
+  stderr: string[],
+  log: LogFn = () => {}
 ): Promise<Uint8Array> {
   const expected = TOOL_SHA256[tool]
   if (expected == null) throw new Error(t('worker.arduino.unsupportedTool', { tool }))
+  const toolStarted = performance.now()
+  log(t('worker.arduino.logToolFetch', { tool, url: `${CDN_BASE}tools/${tool}.mjs` }))
   const factory = (
-    await importVerifiedModule<{
-      default: (options: Record<string, unknown>) => Promise<AnyModule>
-    }>(`${CDN_BASE}tools/${tool}.mjs`, expected, {
-      label: `${tool}.mjs`
-    })
+    await withTimeout(
+      importVerifiedModule<{
+        default: (options: Record<string, unknown>) => Promise<AnyModule>
+      }>(`${CDN_BASE}tools/${tool}.mjs`, expected, {
+        label: `${tool}.mjs`
+      }),
+      90_000,
+      `${tool}.mjs import`
+    )
   ).default
-  const mod = await factory({
+  log(
+    t('worker.arduino.logToolInstantiate', {
+      tool,
+      ms: Math.round(performance.now() - toolStarted),
+      url: `${CDN_BASE}tools/${tool}.wasm`
+    })
+  )
+  const instantiateStarted = performance.now()
+  const mod = await withTimeout(
+    factory({
     noInitialRun: true,
     locateFile: (path: string) =>
       path.endsWith('.wasm') ? `${CDN_BASE}tools/${tool}.wasm` : path,
+    // Safariでは同一ページ2回目のコンパイルでリンク段階（avr-ld）が
+    // 無応答になる報告がある。Workerはコンパイルごとに作り直しており
+    // 再利用していないため、SWキャッシュ済みwasmに対する
+    // WebAssembly.instantiateStreaming経路を疑い、バイト列取得
+    // （ストールタイムアウト＋再試行付き）→通常instantiateへ寄せる
+    instantiateWasm: (
+      imports: WebAssembly.Imports,
+      success: (instance: WebAssembly.Instance) => void
+    ) => {
+      void (async () => {
+        const bytes = await fetchBytes(`tools/${tool}.wasm`, log)
+        log(
+          t('worker.arduino.logWasmBytes', { tool, bytes: bytes.length })
+        )
+        const { instance } = await WebAssembly.instantiate(
+          bytes as BufferSource,
+          imports
+        )
+        success(instance)
+      })().catch((error: unknown) => {
+        log(
+          t('worker.arduino.logFailed', {
+            ms: Math.round(performance.now() - toolStarted),
+            message:
+              error instanceof Error ? error.message : String(error)
+          })
+        )
+        throw error
+      })
+      return {}
+    },
     print: () => {},
-    printErr: (line: string) => {
-      if (line) stderr.push(line)
-    }
-  })
+      printErr: (line: string) => {
+        if (line) stderr.push(line)
+      }
+    }),
+    120_000,
+    `${tool}.wasm instantiate`
+  )
+  log(
+    t('worker.arduino.logToolRun', {
+      tool,
+      ms: Math.round(performance.now() - instantiateStarted),
+      args: args.join(' ')
+    })
+  )
+  const runStarted = performance.now()
   await setup(mod.FS)
   try {
     mod.callMain(args)
@@ -181,7 +292,17 @@ async function runTool(
     }
   }
   try {
-    return mod.FS.readFile(outputPath) as Uint8Array
+    const output = mod.FS.readFile(outputPath) as Uint8Array
+    log(
+      t('worker.arduino.logToolDone', {
+        tool,
+        ms: Math.round(performance.now() - runStarted),
+        totalMs: Math.round(performance.now() - toolStarted),
+        output: outputPath,
+        bytes: output.length
+      })
+    )
+    return output
   } catch {
     throw new Error(
         t('worker.arduino.toolNoOutput', { tool, output: outputPath })
@@ -319,6 +440,14 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
   const libSources = [...new Set(req.userLibraries?.sources ?? [])]
   const totalSteps = 4 + libSources.length
   let step = 0
+  const compileStarted = performance.now()
+  const log: LogFn = (message) => {
+    post({
+      type: 'log',
+      id: req.id,
+      message: `[arduino +${((performance.now() - compileStarted) / 1000).toFixed(1)}s] ${message}`
+    })
+  }
   const progress = (message: string): void => {
     step++
     post({
@@ -330,13 +459,36 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
   }
   try {
     progress(t('worker.arduino.loading'))
+    log(
+      t('worker.arduino.logStart', {
+        includes: req.includes.join(', ') || '-',
+        libs: libSources.length,
+        cached: Object.keys(req.cachedObjects ?? {}).length,
+        localFiles: Object.keys(req.localFiles).length
+      })
+    )
+    const manifestStarted = performance.now()
     const manifest = await fetchArduinoManifest()
+    log(
+      t('worker.arduino.logManifest', {
+        ms: Math.round(performance.now() - manifestStarted),
+        headers: manifest.headerFiles.length
+      })
+    )
     const headers = selectArduinoHeaders(manifest, req.includes)
+    const headersStarted = performance.now()
     const headerData = await Promise.all(
       headers.map(async (path) => ({
         path,
-        data: await fetchBytes(`assets/fs${path}`)
+        data: await fetchBytes(`assets/fs${path}`, log)
       }))
+    )
+    log(
+      t('worker.arduino.logHeaders', {
+        count: headerData.length,
+        bytes: headerData.reduce((sum, h) => sum + h.data.length, 0),
+        ms: Math.round(performance.now() - headersStarted)
+      })
     )
     progress(t('worker.arduino.compiling'))
     const userLibs = req.userLibraries ?? {
@@ -360,7 +512,8 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       compileArgs('/build/sketch.cpp', '/build/sketch.s', userLibs.includeDirs),
       setupFs,
       '/build/sketch.s',
-      stderr
+      stderr,
+      log
     )
     if (stderr.some((line) => line.includes('fatal error'))) {
       throw new Error(t('worker.arduino.compileFailed'))
@@ -370,7 +523,8 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       ['-mmcu=atmega328p', '-o', '/build/sketch.o', '/build/sketch.s'],
       (fs) => writeFile(fs, '/build/sketch.s', assembly),
       '/build/sketch.o',
-      stderr
+      stderr,
+      log
     )
     // ユーザーライブラリのソースもコンパイルする（同一ソースは1回だけ。
     // キャッシュ済みオブジェクトがあれば再利用する）
@@ -396,14 +550,16 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
         compileArgs(sourcePath, asmPath, userLibs.includeDirs),
         setupFs,
         asmPath,
-        stderr
+        stderr,
+        log
       )
       const libObject = await runTool(
         'avr-as',
         ['-mmcu=atmega328p', '-o', objPath, asmPath],
         (fs) => writeFile(fs, asmPath, libAssembly),
         objPath,
-        stderr
+        stderr,
+        log
       )
       userObjects.push({ path: objPath, data: libObject })
       compiledObjects[sourcePath] = toBase64(libObject)
@@ -413,17 +569,27 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       Promise.all(
         objectPaths.map(async (path) => ({
           path,
-          data: await fetchBytes(`assets${path}`)
+          data: await fetchBytes(`assets${path}`, log)
         }))
       ),
       Promise.all(
         manifest.libs.map(async (path) => ({
           path,
-          data: await fetchBytes(`assets${path}`)
+          data: await fetchBytes(`assets${path}`, log)
         }))
       ),
-      fetchBytes('assets/ldscripts/avr5.xn')
+      fetchBytes('assets/ldscripts/avr5.xn', log)
     ])
+    log(
+      t('worker.arduino.logLinkAssets', {
+        objects: objectData.length,
+        libs: libData.length,
+        bytes: [...objectData, ...libData].reduce(
+          (sum, o) => sum + o.data.length,
+          0
+        )
+      })
+    )
     progress(t('worker.arduino.linking'))
     const elf = await runTool(
       'avr-ld',
@@ -454,7 +620,8 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
         }
       },
       '/build/sketch.elf',
-      stderr
+      stderr,
+      log
     )
     progress(t('worker.arduino.hexGenerating'))
     const hexBytes = await runTool(
@@ -462,9 +629,17 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       ['-O', 'ihex', '-R', '.eeprom', '/build/sketch.elf', '/build/sketch.hex'],
       (fs) => writeFile(fs, '/build/sketch.elf', elf),
       '/build/sketch.hex',
-      stderr
+      stderr,
+      log
     )
     const hex = new TextDecoder().decode(hexBytes)
+    log(
+      t('worker.arduino.logDone', {
+        ms: Math.round(performance.now() - compileStarted),
+        flash: flashBytesOfHex(hex),
+        sram: sramBytesOfElf(elf)
+      })
+    )
     post({
       type: 'done',
       id: req.id,
@@ -475,6 +650,12 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       compiledObjects
     })
   } catch (error) {
+    log(
+      t('worker.arduino.logFailed', {
+        ms: Math.round(performance.now() - compileStarted),
+        message: error instanceof Error ? error.message : String(error)
+      })
+    )
     post({
       type: 'error',
       id: req.id,

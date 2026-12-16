@@ -31,6 +31,7 @@ import {
 } from './arduino-serial-ui'
 import { DEFAULT_DIAGRAM } from './emulator-core'
 import { emulatorPanelHtml } from './emulator-view'
+import { loadElementsScript } from './part-catalog'
 import type { ExternalContext } from '../shell/shell'
 import { writeBytes, zenfsPromises } from '../core/vfs'
 import arduinoWorkerUrl from '../workers/arduino.worker?worker&url'
@@ -692,32 +693,101 @@ async function compileSketchInner(
     )
   }
   const cachedObjects = await readCachedObjects(userLibraries, localFiles)
+  // SafariではコンパイルWorkerが無応答のまま止まることがある
+  // （50%＝スケッチのcc1plus段階で報告。Chromeでは再現しない）。
+  // 進捗・ログが一定時間途絶えたらWorkerを破棄して1回だけ再試行する
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await compileInWorker(
+        source,
+        localFiles,
+        includes,
+        userLibraries,
+        cachedObjects,
+        onProgress,
+        attempt
+      )
+    } catch (error) {
+      if (attempt >= 2 || !(error instanceof CompileStalledError)) throw error
+      onProgress(t('arduino.compileRetry'))
+    }
+  }
+}
+
+class CompileStalledError extends Error {}
+
+/** Workerからの進捗・ログが途絶えたら停止とみなすまでの時間 */
+const COMPILE_STALL_TIMEOUT_MS = 120_000
+
+function compileInWorker(
+  source: string,
+  localFiles: Record<string, string>,
+  includes: string[],
+  userLibraries: Awaited<ReturnType<typeof collectUserLibraries>> | undefined,
+  cachedObjects: Record<string, string> | undefined,
+  onProgress: (message: string, percent?: number) => void,
+  attempt: number
+): Promise<CompileResult> {
   const worker = createModuleWorker(arduinoWorkerUrl)
   const id = nextCompileId++
+  onProgress(t('arduino.compileWorkerStart', { attempt }))
   return new Promise((resolve, reject) => {
+    let settled = false
+    let stallTimer: ReturnType<typeof setTimeout> | null = null
+    const finish = (fn: () => void): void => {
+      if (settled) return
+      settled = true
+      if (stallTimer != null) clearTimeout(stallTimer)
+      worker.terminate()
+      fn()
+    }
+    const armStallTimer = (): void => {
+      if (stallTimer != null) clearTimeout(stallTimer)
+      stallTimer = setTimeout(() => {
+        onProgress(
+          t('arduino.compileStalled', {
+            seconds: COMPILE_STALL_TIMEOUT_MS / 1000
+          })
+        )
+        finish(() =>
+          reject(new CompileStalledError(t('arduino.compileStalledShort')))
+        )
+      }, COMPILE_STALL_TIMEOUT_MS)
+    }
+    armStallTimer()
     worker.addEventListener('message', (event: MessageEvent) => {
       const res = event.data as ArduinoCompileResponse
-      if (res.id !== id) return
+      if (res.id !== id || settled) return
+      armStallTimer()
       if (res.type === 'progress') {
         onProgress(res.message, res.percent)
+      } else if (res.type === 'log') {
+        onProgress(res.message)
       } else if (res.type === 'done') {
-        worker.terminate()
-        void storeCompiledObjects(userLibraries, localFiles, res.compiledObjects)
-        resolve({
-          hex: res.hex,
-          flashBytes: res.flashBytes,
-          sramBytes: res.sramBytes,
-          stderr: res.stderr
+        finish(() => {
+          void storeCompiledObjects(
+            userLibraries,
+            localFiles,
+            res.compiledObjects
+          )
+          resolve({
+            hex: res.hex,
+            flashBytes: res.flashBytes,
+            sramBytes: res.sramBytes,
+            stderr: res.stderr
+          })
         })
       } else {
-        worker.terminate()
-        const detail = res.stderr.slice(-20).join('\n')
-        reject(new Error(detail ? `${res.message}\n${detail}` : res.message))
+        finish(() => {
+          const detail = res.stderr.slice(-20).join('\n')
+          reject(new Error(detail ? `${res.message}\n${detail}` : res.message))
+        })
       }
     })
     worker.addEventListener('error', (event) => {
-      worker.terminate()
-      reject(new Error(event.message || t('arduino.workerError')))
+      finish(() =>
+        reject(new Error(event.message || t('arduino.workerError')))
+      )
     })
     const req: ArduinoCompileRequest = {
       type: 'compile',
@@ -1302,6 +1372,12 @@ function openEmulatorPanel(): EmulatorSession {
       session.viewReady = true
       postEmulatorDiagram(session)
       postEmulatorViewState(session, null)
+      // 部品画像バンドルを遅延取得して渡す（失敗時は自前描画）
+      void loadElementsScript().then((script) => {
+        if (script != null) {
+          void panel.webview.postMessage({ type: 'elements', script })
+        }
+      })
     } else if (message.type === 'control') {
       if (
         message.action === 'run' ||
