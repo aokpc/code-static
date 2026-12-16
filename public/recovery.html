@@ -99,9 +99,26 @@
       // 使えない場合は「不明」と表示する（開いて確認すると空DBが作られてしまうため）。
       const ITEMS = [
         {
-          id: 'home',
-          name: 'ホーム / ワークスペース',
-          desc: '/home 配下の全ファイル。ワークスペース（/home/user/workspace）、.bashrc・履歴、.local 配下（apt rootfs、Python site-packages、Arduinoライブラリ）を含みます。消すとファイルが失われます。',
+          id: 'home-opfs',
+          name: 'ホーム / ワークスペース（OPFS・新実体）',
+          desc: '新版の /home 配下の全ファイル（ワークスペース、.bashrc・履歴、.local 配下の apt rootfs / Python site-packages / Arduinoライブラリ等）。OPFS上の code-static-home が実体です。消すとファイルが失われます。旧実体（下の browser-ide-home）とは別で、自動では戻りません。',
+          opfsDirs: ['code-static-home', 'code-static-home-overlay-upper']
+        },
+        {
+          id: 'home-idb',
+          name: 'ホーム / ワークスペース（IndexedDB・フォールバック/ロールバック実体）',
+          desc: 'OPFS不可時のフォールバック、または設定 browser-ide.runtime.fs.backend=indexeddb のときに使う /home 実体。OPFS実体とは別で、切り替えてもファイルは自動では戻りません。',
+          dbs: [
+            'code-static-home-avfs',
+            'code-static-home-avfs-chunks',
+            'async-vfs-overlay-upper',
+            'async-vfs-overlay-upper-chunks'
+          ]
+        },
+        {
+          id: 'home-legacy',
+          name: '旧ホーム / ワークスペース（IndexedDB・旧実体）',
+          desc: '旧版の /home 実体。新版へは移行されず、ここにそのまま残ります。旧版（aokpc.github.io/code-static）で開けます。消すと旧ワークスペースが失われます。',
           dbs: ['browser-ide-home']
         },
         {
@@ -319,11 +336,63 @@
         }
       }
 
+      async function opfsRoot() {
+        if (!navigator.storage || !navigator.storage.getDirectory) return null
+        try {
+          return await navigator.storage.getDirectory()
+        } catch (e) {
+          return null
+        }
+      }
+
+      async function measureOpfsDir(root, name) {
+        let dir
+        try {
+          dir = await root.getDirectoryHandle(name)
+        } catch (e) {
+          return null
+        }
+        let files = 0
+        let bytes = 0
+        const walk = async (handle) => {
+          for await (const [childName, child] of handle.entries()) {
+            if (child.kind === 'directory') {
+              await walk(child)
+            } else {
+              files++
+              try {
+                bytes += (await child.getFile()).size
+              } catch (e) {}
+            }
+          }
+        }
+        await walk(dir).catch(() => {})
+        return { files, bytes }
+      }
+
       async function deleteItem(item) {
         const failures = []
         for (const name of item.dbs || []) {
           const result = await deleteDb(name)
           if (!result.ok) failures.push(name + ': ' + result.detail)
+        }
+        if (item.opfsDirs && item.opfsDirs.length > 0) {
+          const root = await opfsRoot()
+          if (root == null) {
+            failures.push('OPFSを開けませんでした')
+          } else {
+            for (const name of item.opfsDirs) {
+              try {
+                await root.removeEntry(name, { recursive: true })
+              } catch (e) {
+                if (e && e.name !== 'NotFoundError') {
+                  failures.push(
+                    'OPFS ' + name + ': ' + (e.message ? e.message : e)
+                  )
+                }
+              }
+            }
+          }
         }
         const cacheNames = item.allCaches
           ? await caches.keys().catch(() => [])
@@ -361,6 +430,7 @@
       function targetLabel(item) {
         const parts = []
         for (const name of item.dbs || []) parts.push('IndexedDB: ' + name)
+        for (const name of item.opfsDirs || []) parts.push('OPFS: ' + name)
         for (const name of item.caches || []) parts.push('Cache: ' + name)
         if (item.allCaches) parts.push('Cache Storage: 全て')
         if (item.serviceWorkers) parts.push('Service Worker: 全登録')
@@ -451,6 +521,30 @@
                 })
               }
             }
+          }
+          if (item.opfsDirs && item.opfsDirs.length > 0) {
+            stateParts.push('OPFS確認中…')
+            opfsRoot().then(async (root) => {
+              if (root == null) {
+                state.textContent = 'OPFS利用不可'
+                return
+              }
+              const measured = []
+              for (const name of item.opfsDirs) {
+                const m = await measureOpfsDir(root, name)
+                if (m != null) measured.push(m)
+              }
+              if (measured.length === 0) {
+                state.classList.remove('exists')
+                state.textContent = '存在しません'
+                return
+              }
+              const files = measured.reduce((sum, m) => sum + m.files, 0)
+              const bytes = measured.reduce((sum, m) => sum + m.bytes, 0)
+              state.classList.add('exists')
+              state.textContent =
+                '存在します / 約 ' + fmtBytes(bytes) + '（' + files + ' ファイル）'
+            })
           }
           if (item.allCaches) {
             state.classList.toggle('exists', cacheNames.length > 0)

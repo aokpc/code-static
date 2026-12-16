@@ -34,7 +34,9 @@ const walk = (dir) => {
   for (const name of readdirSync(dir)) {
     const path = join(dir, name)
     if (statSync(path).isDirectory()) walk(path)
-    else if (path.endsWith('.ts') && !path.includes('/i18n/')) {
+    // avfs の素JS Worker も t() を使うため .js も対象にする
+    else if ((path.endsWith('.ts') || path.endsWith('.js')) &&
+        !path.includes('/i18n/')) {
       sources.push(readFileSync(path, 'utf8'))
     }
   }

@@ -2,9 +2,18 @@
 // 表示言語（日本語パック）はmain.tsがこのモジュールより先に読み込む。
 import { initialize } from '@codingame/monaco-vscode-api'
 import { activateBuiltinExtensions } from './builtin-extensions'
-import { constructOptions, envOptions, services } from './setup'
+import {
+  constructOptions,
+  envOptions,
+  services,
+  startupFirstLaunch,
+  startupHomeBackend
+} from './setup'
 import { promptPendingInitGitRepo } from './init-git-repo'
-import { notifyOriginGuidance } from './legacy-origin'
+import {
+  notifyHomeBackendGuidance,
+  notifyOriginGuidance
+} from './legacy-origin'
 import './style.css'
 
 const container = document.createElement('div')
@@ -31,8 +40,12 @@ void promptPendingInitGitRepo().catch((e) =>
   console.warn('initgitrepoの処理に失敗:', e)
 )
 
-// オリジンに応じた起動時案内（旧バージョン警告／SAB未対応時の
-// github.io版案内）。リンク付き非モーダル通知を出す
+// オリジンに応じた起動時案内（旧バージョン警告）。
+// SAB未対応時はmain.tsが起動前に旧版案内画面で止める
 void notifyOriginGuidance().catch((e) =>
   console.warn('オリジン案内通知の表示に失敗:', e)
+)
+// /home実体の案内（OPFS新規開始・フォールバック・クォータ目安）
+void notifyHomeBackendGuidance(startupHomeBackend, startupFirstLaunch).catch(
+  (e) => console.warn('/home実体案内通知の表示に失敗:', e)
 )

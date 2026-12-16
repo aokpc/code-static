@@ -77,17 +77,34 @@ https://aokpc.github.io/code-static/ に残し、起動時に新版への
 
 仮想FSはZenFS（@zenfs/core + @zenfs/dom）が中核で、
 エディタ保存・シェル操作のどちらも同じFSに直結する。
+`/home` の実体はVFSデーモンWorkerが所有し、エディタ・シェル・
+新実行基盤（async-vfs）のプロセスが同じ実体を共有する。
 
-- `/home` … IndexedDBで永続化。ワークスペース実体は
+- `/home` … OPFSで永続化（既定。OPFS不可時はIndexedDBへ自動
+  フォールバックし、その旨を起動時に通知）。旧ワークスペース
+  （IndexedDB `browser-ide-home`）は移行されず旧版側に残るため、
+  新版は新規ワークスペースで開始する。必要なファイルは旧版で
+  開くかzipエクスポート/インポート・git cloneし直しで持ち込む。
+  設定 `browser-ide.runtime.fs.backend`（opfs / indexeddb）で
+  実体を切り替えられるが、もう一方の実体のファイルは自動では
+  戻らない（変更はリロード後）。VSCodeユーザーデータ・拡張記録・
+  gitトークンは従来どおりIndexedDB側。ワークスペース実体は
   `/home/user/workspace`（`~/workspace`）。サンプル
   （README.md / main.c / main.py / main.js / main.mjs / site/）は
   空のときだけ初期投入し、既存ワークスペースは上書きしない。
   `~/.bashrc` と `~/.bash_history` もここ
 - `/workspace` … `/home/user/workspace` へのシンボリックリンク
-- `/tmp` … InMemory
+- `/tmp` … VFSデーモン所有（実行プロセスと同一実体。
+  デーモン起動時に空になる）
 - `/mnt/<名前>` … 開いた実フォルダ（直接編集。Chrome/Edgeのみ。
   ハンドルはIndexedDBに保存され再訪時に権限再付与で復元できる。
-  外部変更は3秒間隔ポーリングで検知）
+  VFSデーモン内WebAccessとしてマウントされ、新実行基盤の
+  プロセス・他タブからも同じ実体が見える。
+  外部変更はデーモン側3秒間隔ポーリングで検知）
+- 複数タブ同時利用可（リーダータブがVFSデーモンを所有し、
+  他タブはSharedWorker経由で同じワークスペースを共有する。
+  リーダーを閉じると別タブが引き継ぐ。SharedWorker / Web Locks
+  が無い環境では1タブのみ）
 - フォルダアップロード（webkitdirectory方式。File System Access
   非対応ブラウザでも可。進捗・キャンセル・衝突確認付き）
 
@@ -98,7 +115,7 @@ pwd / cd / mkdir / touch / rm / cp / mv / ln / tree / grep / wc / head /
 tail / env / export / alias / source / bash / sh（スクリプト・-c・
 パイプ入力・サブシェル分離）/ which / chmod / test / clear / whoami /
 date 等。`chmod [-R] <mode> <path>` は8進数（755等）とシンボリック形式
-（u+x等）に対応し、権限ビットはZenFSのinodeに保持され永続化される
+（u+x等）に対応し、権限ビットは/home実体のinodeに保持され永続化される
 （`ls -l` に `-rwxr-xr-x` 形式で表示）。shebang付きスクリプトは
 `./script.sh` で直接実行できる（実行権限が必要。無い場合は126で
 Permission denied相当のエラー。`#!/usr/bin/env python3` 等は
@@ -118,46 +135,45 @@ NO_COLOR / 設定 `browser-ide.shell.color` で無効化可）。
 
 ### 実行系
 
-いずれも専用Workerで遅延ロードし、収集範囲配下をスナップショット
-投入して実行する。収集範囲は設定 `browser-ide.fs.collectRoot` で
-変更できる: `cwd`（既定、カレントディレクトリ配下のみ）/
-`home`（`/home/user` 配下。`.local` 配下のシステムデータは除く）/
-`workspace`（`/home/user/workspace` 配下）。作業ディレクトリは
-変わらず、範囲を広げるとcwd外のファイルも相対・絶対パスで開ける
-（ELFはblinkのマウント仕様上、`../` でマウント外へ出る参照は不可）。
-cwdが範囲外（/mnt配下等）の場合はcwd配下のみになる。
-書き込み・削除・リネームは終了を待たず実行中に
-ワークスペースへ同期される（clangの生成物はコンパイル完了時点）。
-逆方向（エディタ編集→実行中ゲスト）は同期しない。
-収集上限は既定2000ファイル・64MB（Nodeは20000ファイル・256MB）で、
-設定 `browser-ide.fs.collectMaxFiles` / `collectMaxTotalMB` /
-`nodeCollectMaxFiles` / `nodeCollectMaxTotalMB` で変更できる。
-上限は広げた収集範囲全体に適用される。
-Node・wasm（./a.out）・ELFでは、コピー範囲外（収集ルート外や
-`.git` 等の除外ディレクトリ）へのアクセスもSAB遅延読み込みで
-サポートする: アクセス時にホストへ同期依頼してZenFSから取得し、
-Worker側にキャッシュする（再アクセスは往復なし）。範囲外への
-書き込み・削除・リネームもホストへ直接反映される。許可範囲は
-`/home/user` と `/mnt` 配下で、`.git` と `~/.local` 配下への
-書き込みは拒否する。SABが使えない環境では従来どおり範囲外は
-見えない。競合は最終書き込み優先で、実行中のエディタ編集は
-ゲストのキャッシュへ反映されない。collectRootと収集上限は
-「開始時にコピーする範囲」の設定として引き続き有効で、遅延
-読み込みはその外側を補う。Python・clangは未対応（範囲外は
-従来どおり見えない）。
-対話stdinはSharedArrayBuffer + Atomics.waitのブロッキングチャネル
-（cross-origin isolation前提。使えない環境では対話入力のみEOFになり、
-パイプ/リダイレクト入力はそのまま渡る）。
+いずれも専用Workerで遅延ロードし、async-vfs 新実行基盤
+（ProcessManager + デーモンWorker所有の共有FS）で実行する。
+実行前ファイル収集（スナップショット方式）と収集範囲・上限設定
+（旧 `browser-ide.fs.collect*`）・engine切替設定
+（旧 `browser-ide.runtime.<runtime>.engine`）は撤去済みで、
+全実行系が共有FSを直接読み書きする（エディタ編集も実行中
+ゲストからそのまま見え、書き込みも即座に反映される）。
+同時実行は実行系ごとのpool上限
+（`browser-ide.runtime.pool.*`）で制御され、パイプラインは
+全段同時実行・ジョブ制御に対応する。
+例外はJava GUI（ページ内実行）のみで、cwdツリーの
+スナップショット入出力を使う（内部上限2000ファイル/64MB固定）。
+SharedArrayBuffer（cross-origin isolation）が必須で、
+未対応ブラウザでは起動せず旧版
+（https://aokpc.github.io/code-static/）への案内画面が出る。
+対話stdinはSABリング + Atomics.waitのブロッキングチャネル。
 
 - **C/C++**: `clang main.c -o a.out && ./a.out`。
-  YoWASP clang 22 をWorkerでCDNから遅延ロード（初回約23MB、以後キャッシュ）。
-  `./a.out` はWASI（@bjorn3/browser_wasi_shim）で実行。
+  YoWASP clang 22 をWorkerでCDNから遅延ロード（以後キャッシュ）。
+  `./a.out` はWASIで実行。
   scanf等の対話入力、argv、cwd配下ファイルI/Oに対応。wasm32のため
   `sizeof(long)==4`。Ctrl+Cで停止できる。
   `clang -shared foo.c -o foo.so` でEmscripten互換サイドモジュール
   （.so形式wasm）を生成でき、Pythonから `ctypes.CDLL("./foo.so")` で
   呼べる（clang++も可、C++ STL・例外・setjmp対応）。
-  `wasm-ld` コマンドも直接使える。制約: Pythonと同一メモリ空間で
+  `wasm-ld` コマンドも直接使える。
+  YoWASP `llvm.core.wasm` を直接WASI実行し、sysrootは `/usr` への
+  overlayマウント（展開・投入なし）、共有FS直接・同時実行
+  （既定2並列）でコンパイルする。初回のみ約30MB取得
+  （展開後約104MB、SHA-256照合、以後キャッシュ）。
+  生成wasmはそのまま `./a.out` 実行・`-shared` の `.so` は
+  Python ctypes で使える。termios/spawn等のguestスタブは
+  `/usr/include/`（ヘッダ）と `/usr/share/avfs-guest/`（ソース）に
+  あり、スタブソースを一緒にリンクして使う。
+  制約: wasm32出力のみ（ELFは生成できない）、
+  C++例外は通常リンク不可（`-shared` では生成可）、
+  ドライバ引数は対応範囲外を明示エラーにする
+  （依存ファイル生成 `-MF` 等は未対応）。
+  制約: Pythonと同一メモリ空間で
   動くため.so側のバグでPython全体が落ちる、ヘッダはwasi流用のため
   errno（`__errno_location` 経由が正）・pthread型等にABI差異の罠がある、
   スレッド未検証、Safariのwasm例外処理未検証
@@ -167,14 +183,15 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   （micropip経由、`python -m pip` も可）で入れたパッケージは
   `~/.local/lib/python3.14/site-packages` に永続化される
   （pure Python wheelとPyodide公式パッケージのみ）。
+  共有FS直接・同時実行・warm pool（既定2個、常駐メモリ
+  約+130〜150MB、`browser-ide.runtime.python.warmPool` で
+  調整・無効化可）・threading協調実行シム（JSPI前提）。
+  Jupyterセルもカーネルセッション実行になる。
   `subprocess.run` / `Popen`（capture_output・input・text・check・
-  timeout・communicate・poll・wait対応）はホスト側へ委譲され、
-  シェルで実行できるもの（ELF・wasm・clang・node・git・python等）が
-  子プロセスとして動く。制約: 標準入出力は終了時にまとめて返る
-  （inheritでもリアルタイム表示にならない。各8MBまで）、対話的stdinは
-  input= の一括投入のみ、子が書いたファイルは親PythonのFSには
-  反映されず次回Python実行時に見える（親の書き込みは起動前に
-  同期され子から見える）
+  timeout・communicate・poll・wait対応）はspawn委譲で子プロセスを
+  起動し、シェルで実行できるもの（ELF・wasm・clang・node・git・
+  python等）が動く。cwdがPythonマウント範囲
+  （/home・/tmp・/mnt）外の場合は明示エラー。
   **セキュリティ注意: `import js` の直接ブリッジは無効化してあるが
   完全なサンドボックスではない。信頼できないPythonコードは実行しないこと**
 - **Node.js（独自互換実装）**: `node [script.js] [args...]`
@@ -212,14 +229,40 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   installスクリプト実行、CJSからのrequire(ESM)。
   未対応は理由付きエラーになる
 - **Linux ELF**: `./prog.elf` / `elf <file> [args]`。
-  blink（x86-64ユーザーモードエミュレーション）のwasmビルド
-  @specy/x86 7.0.0 をCDNから遅延ロード。x86-64 ELFのみ。
+  blink fork（x86-64ユーザーモードエミュレーション）を
+  同一オリジン資産から遅延ロード（初回のみ約8MB）。x86-64 ELFのみ。
   静的リンクmusl/glibcと動的リンクglibcに対応。
   scanf対話、argv/env、ファイルI/O、終了コードが使える。
   ncurses等の対話型TUIにも対応（代替画面検出でraw入力へ切替、
   画面サイズは起動時のターミナル寸法をCOLUMNS/LINESで渡す）。
   IDE内clangはwasmターゲット専用のためELFは生成できず、
-  持ち込みELFの実行が前提
+  持ち込みELFの実行が前提。
+  共有FS直接・rootfs overlay・同時実行・パイプライン同時実行・
+  ジョブ制御に対応する。
+- **表示タブ（Wayland / XWayland）**: 設定
+  `browser-ide.runtime.display.enabled`（既定true）で、
+  Python（`cv2.imshow` / `tkinter` /
+  PySide6シム）・C/WASI（guestスタブ `wayland-client.c` リンク）・
+  ELF（AF_UNIXのWayland/X11接続）がウィンドウを開くと、
+  全プロセス共有の単一エディタタブとして表示される。
+  接続だけでは開かず、タブを閉じてもプロセスは継続する
+  （再び新規ウィンドウを開くと再表示）。canvasフォーカス中は
+  キー・マウスが全てゲストへ配送されVSCodeキーバインドは
+  効かないため、タブ操作はタブバークリック等でフォーカスを
+  移してから行う。GL描画・GLX/DRI3は未対応、Safari実機未検証
+- **Java**: 設定 `browser-ide.runtime.java.enabled`（既定true）で
+  `java Main.java` / `java -jar app.jar` / `java -cp classes Main` /
+  `javac Main.java` が使える（OpenJDK 21 Zero/Emscripten、
+  emscripten-forge prelinked runtime。初回のみ同一オリジンから
+  約66.5MB取得＋SHA-256照合、以後キャッシュ）。
+  headless実行（javac・`-version`・headless指定含む）はWorkerで
+  共有FS直接・Ctrl+Cでkill可能（1プロセス約464MB級、同時実行既定1）。
+  表示タブ有効時のGUI（AWT/Swing）はページ内実行でXWayland経由
+  表示タブへ表示され（設定 `browser-ide.runtime.java.guiMode` で
+  copy/overlayフォールバックも可）、強制終了はできず協調closeのみ。
+  GUI経路のファイル入出力はcwdツリーのスナップショット＋終了時
+  書き戻し（実行中の編集・範囲外書き込みは反映されない）。
+  stdout/stderrは行単位、Safari実機未検証
 - **dpkg / apt**: `dpkg -i <file.deb>` でDebian/Ubuntuの.deb
   （amd64/all、xz/zst/gz対応）を永続rootfs（`~/.local/rootfs`）へ展開し、
   nano・jq等がPATHから実行できる（TUIも動作。`/usr/games` の `sl` 等も
@@ -404,7 +447,7 @@ CDNから取得するJSは既知のSHA-256と照合してから実行する
 ハッシュ資産の404等を検知するとキャッシュを掃除して一度だけ
 自動再読み込みする自己修復があり、手動復旧用に
 「Browser IDE: キャッシュを全て削除して再読み込み」もある
-（ワークスペース等のIndexedDBデータは消えない）。
+（ワークスペース等のOPFS/IndexedDBデータは消えない）。
 IDE自体が起動しない場合は、Service Workerを通らない復旧ページ
 `recovery.html`（起動失敗画面のリンク、または
 「Browser IDE: 復旧ページを開く（ストレージ消去）」コマンド）から、
@@ -413,8 +456,9 @@ Service Worker登録等を項目ごとに、または全て消去できる。
 
 初回ダウンロード量の目安（gzip換算）: アプリ本体約3.6MB
 （遅延チャンク含む全体で約13.5MB）、HTML/CSS/JS/TS言語資産約5MB、
-clang約27MB、Pyodide約6.4MB、clangd約21.6MB（clang取得済みなら
-約17.3MB）、Pyright約3.2MB。すべて使うと合計約65MB前後。
+clang約27MB（avfs経路は約30MB、展開後約104MB）、Pyodide約6.4MB、clangd約21.6MB（clang取得済みなら
+約17.3MB）、Pyright約3.2MB、Java約66.5MB（有効化して初回実行した場合のみ）。
+Java以外すべて使うと合計約65MB前後。
 
 大型Worker（clangd / Pyright / TS・HTML言語サーバ / clang / Pyodide）は
 常駐しwasmメモリは縮まないため、全部使うとChrome全体で1GB超になる。
@@ -435,7 +479,7 @@ Pythonのimport済みモジュール・REPL変数は失われる）。
   GIGAスクール端末やiPadでも同じ教材・同じ手順で授業できる。
   Arduino実機書き込み（WebSerial）はChrome / Edgeのみ
 - **アカウント不要・無料**: 登録やログインなしで使える。
-  データは原則ブラウザ内（IndexedDB）に保存され、
+  データは原則ブラウザ内（OPFS/IndexedDB）に保存され、
   ワークスペース内容がサーバーへ送られることはない
   （共同編集・プレビュー配信・git push等、明示的に使う機能を除く）
 - **オフライン再訪可能**: 初回取得後はService Workerに
@@ -576,10 +620,12 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
   CDN照合（integrity.ts）、ツールチェーンURL単一定義（toolchain.ts）、
   MIME表（mime.ts）、走査・上限・検証等の共通基盤
 - `src/shell/` … シェル本体（shell.ts）、実行系メイン側（tools.ts）、
-  疑似ターミナル（terminal.ts）、SAB stdin（stdin-channel.ts）、
-  Worker共通プロトコル（tool-protocol.ts）
-- `src/workers/` … clang / wasm / elf / python / arduino / node の
-  各Worker（fs-sync.ts は書き込み時同期の共通処理）
+  新実行基盤接続（avfs-engine.ts）、疑似ターミナル（terminal.ts）、
+  SABプローブ・notebook input（stdin-channel.ts）、
+  共通定数・型（tool-protocol.ts）
+- `src/avfs/` … async-vfs 新実行基盤（VFSデーモン・ProcessManager・
+  Node/WASI/ELF/Python/clang/Javaランタイム・表示基盤）
+- `src/workers/` … Arduino / エミュレーターWorker
 - `src/lsp/` … LSPクライアント、VSCode API橋渡し、clangd / Pyright起動
 - `src/git/` … シェルgit（git.ts）、SCM統合（scm.ts）、
   トークンのホスト紐付け（git-auth-host.ts）
@@ -589,7 +635,7 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
 - `src/arduino/` … Arduinoコンパイル・書き込み・ライブラリ管理・
   example・シリアルUI・エミュレーター連携
 - `src/deb/` … .debインストール（dpkg / apt、rootfs管理）
-- `src/node/` … npmコマンド（npm.ts、ホスト側実装）
+- `src/node/` … npmコマンド（npm.ts）とNodeホスト委譲（host-bridge.ts）
 - `src/i18n/` … メッセージカタログ（messages.ja.ts / messages.en.ts）と
   `t()` / 表示言語解決
 - `public/coi-serviceworker.js` … Service Worker
@@ -600,7 +646,9 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
 - `public/manifest.webmanifest` / `public/icons/` … PWAマニフェストとアイコン
 - `scripts/` … アイコン生成、カタログ検査
 
-検証用に `window.__browserIde` を公開している（完成時に削除予定）。
+検証用フック `window.__browserIde` は通常設置されず、URLに
+`?testhook=1` を付けるか localStorage `browser-ide.testHook`=`1`
+のときだけ公開される。
 
 ## 制約
 
@@ -609,19 +657,15 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
   IndexedDB、WebAssembly、モジュールWorkerが前提）
 - 機能ごとの追加前提: フォルダを開く=File System Access API
   （Chrome / Edgeのみ）、Arduino書き込み=WebSerial（同）、
-  clangd・対話stdin=SharedArrayBuffer（cross-origin isolation必須。
-  SafariはCOEP require-corpで成立させ、clangdは共有メモリ
-  postMessage可否の実測で起動判定する。共有できない環境では
-  clangdなしで編集・コンパイル・実行のみ使える）、共同編集=WebRTC
+  SharedArrayBuffer（cross-origin isolation必須。SafariはCOEP
+  require-corpで成立させる。未対応環境では新版は起動せず旧版案内）、
+  共同編集=WebRTC
 - 拡張機能はWeb拡張のみ。extension host iframeは同一オリジンのため
   外部Web拡張ではサンドボックス警告が出る。
   内蔵拡張の無効化反映はリロード時
-- 実行系の対象は既定ではcwd配下のみ（上限・除外は上記「実行系」
-  参照）。設定 `browser-ide.fs.collectRoot` でホーム/ワークスペース
-  全体へ広げられるが、範囲が広いほど開始時のコピーが重くなる。
-  stdinは行単位（cooked mode相当）で、1文字単位の入力はEnterまで
-  届かない。パイプラインはステージ逐次実行で、キャプチャは32MBで
-  切り捨てる。同じ実行系を複数ターミナルで同時に使うと後発は待つ
+- 実行系は共有FS全体（/home・/tmp・/mnt・rootfs overlay）を
+  直接見る。stdinは行単位（cooked mode相当）が基本で、raw入力は
+  TUI/termios切替時のみ。パイプラインは全段同時実行
 - 外部変更（/mnt）の検知はポーリングのため最大3秒遅れる。
   .git / node_modules配下と5000件超は対象外。判定はmtime+sizeのみ
 - LSP対象は /workspace と /mnt 配下のみ
@@ -636,9 +680,10 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
   fork・シグナル）、Remote SSH / Dev Containers、Jupyter、
   Settings Sync等のVSCode機能はない。Node.js互換・シェル互換には
   天井があり、実物との完全互換ではない
-- OPFS化（大規模ワークスペース向けの上限撤廃・開始高速化）は
-  設計を [DESIGN.md](DESIGN.md) に記録して凍結中。
-  現行IndexedDB方式で通常用途は十分使える
+- `/home` はOPFS実体（不可時はIndexedDBフォールバック）で、
+  旧ワークスペースは移行されない（上記「ファイルシステム」参照）。
+  SharedArrayBuffer未対応ブラウザでは新版は起動せず、
+  旧版（aokpc.github.io/code-static）への案内画面が出る
 
 ## 使用ライブラリ
 
@@ -648,12 +693,9 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
 |---|---|---|
 | @codingame/monaco-vscode-api 41.0.0 ほか @codingame系 | VSCode workbench・サービス・default-extension・日本語パック | MIT |
 | @zenfs/core 3.0.0 / @zenfs/dom 1.4.0 | 仮想FS | MIT |
-| @bjorn3/browser_wasi_shim 0.4.2 | WASI実行 | MIT / Apache-2.0 |
 | isomorphic-git 1.45.10 / buffer 6.0.3 | git | MIT |
 | yjs 13.6 / y-webrtc 10.3 | 共同編集 | MIT |
-| memfs 4.80.1 | Node互換fs | Apache-2.0 |
 | acorn 8.15 / semver 7.8 | ESM指定子書き換え / npm semver解決 | MIT / ISC |
-| events 3.3 / path-browserify 1.0 | Node互換polyfill | MIT |
 | esbuild-wasm 0.28.2 | TypeScript/JSX変換（遅延ロード、wasm 14MB） | MIT |
 | Vite 8.3 / TypeScript 7（dev） | ビルド・型検査 | MIT / Apache-2.0 |
 

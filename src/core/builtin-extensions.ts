@@ -47,11 +47,13 @@ import { registerPreviewUi } from '../preview/preview-ui'
 import { registerGitScm } from '../git/scm'
 import {
   registerExternalCommand,
+  registerPipelineHandler,
   setRootfsCommandFinder,
   setRootfsCommandLister,
   setRootfsCommandPathFinder
 } from '../shell/shell'
 import { registerPdfViewer } from '../pdf/pdf-viewer'
+import { registerDisplay, setDisplayEnabled } from '../display/display-tab'
 import { registerDrive } from '../drive/drive'
 import { registerJupyter } from '../jupyter/notebook'
 import { uploadFolderCommand } from './upload'
@@ -99,6 +101,12 @@ import {
 } from '../arduino/arduino'
 import { clearCacheAndReloadCommand, openRecoveryPageCommand } from './cache'
 import {
+  homeBackendInfo,
+  refreshHomeBackendInfo,
+  setHomeBackendPreference,
+  type HomeBackendPreference
+} from './avfs-home'
+import {
   applyLightweightPresetCommand,
   restoreLightweightPresetCommand
 } from './lightweight'
@@ -106,10 +114,12 @@ import { findRootfsCommand, listRootfsCommands, setAptMirrorUrl } from '../deb/d
 import { manCommand } from '../deb/man'
 import {
   aptCommandHandler,
+  avfsPipelineHandler,
   clangCommandHandler,
   dpkgCommandHandler,
   elfCommandHandler,
   elfPathHandler,
+  javaCommandHandler,
   nodeBinHandler,
   nodeCommandHandler,
   nodePathHandler,
@@ -117,11 +127,11 @@ import {
   pipCommandHandler,
   pythonCommandHandler,
   rootfsPathHandler,
-  setCollectLimits,
-  setIdleShutdownMinutes,
-  terminateClangWorkers,
-  terminateElfWorker,
-  terminateNodeWorker,
+  setJavaEnabled,
+  setJavaGuiMode,
+  setMemoryBudgetMB,
+  setPythonWarmPool,
+  setRuntimePool,
   terminatePythonWorker,
   wasmCommandHandler
 } from '../shell/tools'
@@ -175,6 +185,10 @@ const coreExtension: BuiltinExtension = {
         {
           command: 'browser-ide.debug.showInfo',
           title: t('cmd.debugShowInfo')
+        },
+        {
+          command: 'browser-ide.display.open',
+          title: t('cmd.displayOpen')
         },
         {
           command: 'browser-ide.clearCacheAndReload',
@@ -255,40 +269,87 @@ const coreExtension: BuiltinExtension = {
             description:
               t('config.idleShutdown')
           },
-          'browser-ide.fs.collectRoot': {
+          'browser-ide.runtime.pool.clang': {
+            type: 'number',
+            default: 2,
+            minimum: 1,
+            description:
+              t('config.runtimePoolClang')
+          },
+          'browser-ide.runtime.python.warmPool': {
+            type: 'number',
+            default: 2,
+            minimum: 0,
+            description:
+              t('config.runtimePythonWarmPool')
+          },
+          'browser-ide.runtime.pool.python': {
+            type: 'number',
+            default: 0,
+            minimum: 0,
+            description:
+              t('config.runtimePoolPython')
+          },
+          'browser-ide.runtime.memoryBudgetMB': {
+            type: 'number',
+            default: 512,
+            minimum: 64,
+            description:
+              t('config.runtimeMemoryBudget')
+          },
+          'browser-ide.runtime.pool.elf': {
+            type: 'number',
+            default: 4,
+            minimum: 1,
+            description:
+              t('config.runtimePoolElf')
+          },
+          'browser-ide.runtime.pool.node': {
+            type: 'number',
+            default: 8,
+            minimum: 1,
+            description:
+              t('config.runtimePoolNode')
+          },
+          'browser-ide.runtime.pool.wasi': {
+            type: 'number',
+            default: 8,
+            minimum: 1,
+            description:
+              t('config.runtimePoolWasi')
+          },
+          'browser-ide.runtime.fs.backend': {
             type: 'string',
-            enum: ['cwd', 'home', 'workspace'],
-            default: 'cwd',
+            enum: ['opfs', 'indexeddb'],
+            default: 'opfs',
             description:
-              t('config.collectRoot')
+              t('config.runtimeFsBackend')
           },
-          'browser-ide.fs.collectMaxFiles': {
+          'browser-ide.runtime.display.enabled': {
+            type: 'boolean',
+            default: true,
+            description:
+              t('config.runtimeDisplayEnabled')
+          },
+          'browser-ide.runtime.java.enabled': {
+            type: 'boolean',
+            default: true,
+            description:
+              t('config.runtimeJavaEnabled')
+          },
+          'browser-ide.runtime.java.guiMode': {
+            type: 'string',
+            enum: ['xwayland', 'copy', 'overlay'],
+            default: 'xwayland',
+            description:
+              t('config.runtimeJavaGuiMode')
+          },
+          'browser-ide.runtime.pool.java': {
             type: 'number',
-            default: 2000,
+            default: 1,
             minimum: 1,
             description:
-              t('config.collectMaxFiles')
-          },
-          'browser-ide.fs.collectMaxTotalMB': {
-            type: 'number',
-            default: 64,
-            minimum: 1,
-            description:
-              t('config.collectMaxTotalMB')
-          },
-          'browser-ide.fs.nodeCollectMaxFiles': {
-            type: 'number',
-            default: 20000,
-            minimum: 1,
-            description:
-              t('config.nodeCollectMaxFiles')
-          },
-          'browser-ide.fs.nodeCollectMaxTotalMB': {
-            type: 'number',
-            default: 256,
-            minimum: 1,
-            description:
-              t('config.nodeCollectMaxTotalMB')
+              t('config.runtimePoolJava')
           }
         }
       }
@@ -327,6 +388,7 @@ const coreExtension: BuiltinExtension = {
       // console・全エラーの出力チャンネル「console」（捕捉自体は
       // main.tsで起動直後から仕掛けてあり、ここで流し込む）
       ...attachConsoleChannel(api),
+      ...registerDisplay(api),
       api.commands.registerCommand('browser-ide.installVsix', () =>
         installVsixCommand(api)
       ),
@@ -373,38 +435,65 @@ const coreExtension: BuiltinExtension = {
         if (action === t('common.reloadNow')) window.location.reload()
       })
     ]
-    // アイドル時Worker停止の設定をtools側へ反映する（LSP側はlsp/index.tsが読む）
-    const applyIdleShutdown = (): void => {
-      setIdleShutdownMinutes(
+    // 新実行基盤（async-vfs）の pool / warmPool 等を設定から反映する
+    const applyRuntimeEngines = (): void => {
+      // 同時実行上限はProcessManager生成時に固定される（変更はリロード後）
+      const pool = api.workspace.getConfiguration('browser-ide.runtime.pool')
+      setRuntimePool('elf', pool.get<number>('elf', 4))
+      setRuntimePool('node', pool.get<number>('node', 8))
+      setRuntimePool('wasi', pool.get<number>('wasi', 8))
+      setRuntimePool('clang', pool.get<number>('clang', 2))
+      // python は 0 = 動的上限（コア数・メモリから 2〜6）
+      setRuntimePool('python', pool.get<number>('python', 0))
+      setPythonWarmPool(
         api.workspace
-          .getConfiguration('browser-ide.memory')
-          .get<number>('idleShutdownMinutes', 10)
+          .getConfiguration('browser-ide.runtime.python')
+          .get<number>('warmPool', 2)
       )
+      setMemoryBudgetMB(
+        api.workspace
+          .getConfiguration('browser-ide.runtime')
+          .get<number>('memoryBudgetMB', 512)
+      )
+      setDisplayEnabled(
+        api.workspace
+          .getConfiguration('browser-ide.runtime.display')
+          .get<boolean>('enabled', true)
+      )
+      setRuntimePool('java', pool.get<number>('java', 1))
+      const javaConfig = api.workspace.getConfiguration(
+        'browser-ide.runtime.java'
+      )
+      setJavaEnabled(javaConfig.get<boolean>('enabled', true))
+      setJavaGuiMode(javaConfig.get<string>('guiMode', 'xwayland'))
     }
-    applyIdleShutdown()
+    applyRuntimeEngines()
+    // /home保存実体の切替はデーモン起動時に決まるためリロード後に効く。
+    // 起動時の希望値と違う値へ変えたらリロードを案内する
+    // （実体を戻してもファイルは自動では戻らない旨も文面に含む）
+    const startupBackend = homeBackendInfo()?.requested
+    const applyHomeBackend = async (): Promise<void> => {
+      const backend = api.workspace
+        .getConfiguration('browser-ide.runtime.fs')
+        .get<string>('backend', 'opfs')
+      const preference: HomeBackendPreference =
+        backend === 'indexeddb' ? 'indexeddb' : 'opfs'
+      setHomeBackendPreference(preference)
+      if (startupBackend != null && preference !== startupBackend) {
+        const action = await api.window.showInformationMessage(
+          t('homeBackend.reloadPrompt'),
+          t('common.reloadNow')
+        )
+        if (action === t('common.reloadNow')) window.location.reload()
+      }
+    }
     disposables.push(
       api.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration('browser-ide.memory')) {
-          applyIdleShutdown()
+        if (event.affectsConfiguration('browser-ide.runtime')) {
+          applyRuntimeEngines()
         }
-      })
-    )
-    // 実行前ファイル収集の上限を設定からtools側へ反映する
-    const applyCollectLimits = (): void => {
-      const config = api.workspace.getConfiguration('browser-ide.fs')
-      setCollectLimits({
-        maxFiles: config.get<number>('collectMaxFiles', 2000),
-        maxTotalMB: config.get<number>('collectMaxTotalMB', 64),
-        nodeMaxFiles: config.get<number>('nodeCollectMaxFiles', 20000),
-        nodeMaxTotalMB: config.get<number>('nodeCollectMaxTotalMB', 256),
-        root: config.get<'cwd' | 'home' | 'workspace'>('collectRoot', 'cwd')
-      })
-    }
-    applyCollectLimits()
-    disposables.push(
-      api.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration('browser-ide.fs')) {
-          applyCollectLimits()
+        if (event.affectsConfiguration('browser-ide.runtime.fs.backend')) {
+          void applyHomeBackend()
         }
       })
     )
@@ -422,8 +511,21 @@ const coreExtension: BuiltinExtension = {
     void syncExtensionBackup(api).catch((e) =>
       debugLog(`拡張機能: バックアップ同期に失敗: ${String(e)}`)
     )
-    // IndexedDB eviction対策（ワークスペース・設定・拡張記録の保護）
+    // eviction対策（/home実体・設定・拡張記録の保護）
     void requestStoragePersistence()
+    // /home実体とクォータ目安をデバッグログへ出す（表示用）
+    void refreshHomeBackendInfo().then((home) => {
+      if (home != null) {
+        debugLog(
+          `/home実体: requested=${home.requested} actual=${home.actual}` +
+            (home.fallbackReason != null
+              ? ` fallbackReason=${home.fallbackReason}`
+              : '') +
+            ` persisted=${home.persisted} usage=${home.usage ?? '?'} ` +
+            `quota=${home.quota ?? '?'}`
+        )
+      }
+    })
     // 拡張機能ビュー内の「インストール済み（内蔵含む）」一覧
     disposables.push(
       ...registerInstalledExtensionsView(api, () =>
@@ -513,6 +615,8 @@ const shellExtension: BuiltinExtension = {
         })
         terminal.show()
       }),
+      // 全段avfs対象のパイプラインを同時実行へ接続する
+      registerPipelineHandler(avfsPipelineHandler),
       {
         dispose: () => {
           setShellEnabled(false)
@@ -567,7 +671,6 @@ const clangExtension: BuiltinExtension = {
       helpLines: [t('help.wasm')],
       handler: wasmCommandHandler
     }),
-    { dispose: terminateClangWorkers }
   ]
 }
 
@@ -658,7 +761,6 @@ const elfExtension: BuiltinExtension = {
         priority: -2,
         handler: rootfsPathHandler
       }),
-      { dispose: terminateElfWorker }
     ]
   }
 }
@@ -726,7 +828,21 @@ const nodeExtension: BuiltinExtension = {
       priority: -1,
       handler: nodeBinHandler
     }),
-    { dispose: terminateNodeWorker }
+  ]
+}
+
+const javaExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'java',
+    displayName: 'Browser IDE Java (OpenJDK 21)',
+    description: t('ext.java.description')
+  }),
+  activate: () => [
+    registerExternalCommand({
+      names: ['java', 'javac'],
+      helpLines: [t('help.java')],
+      handler: javaCommandHandler
+    })
   ]
 }
 
@@ -1646,6 +1762,7 @@ const builtinExtensions: BuiltinExtension[] = [
   elfExtension,
   pythonExtension,
   nodeExtension,
+  javaExtension,
   clangdExtension,
   pyrightExtension,
   gitExtension,
@@ -1829,9 +1946,12 @@ export async function activateBuiltinExtensions(): Promise<void> {
     await activateExtension(state)
   }
   installTestHook()
-  // 検証・デバッグ用: 実行中の有効化/無効化（後始末の確認に使う）
-  const hook = (window as unknown as { __browserIde: Record<string, unknown> })
-    .__browserIde
+  // 検証・デバッグ用: 実行中の有効化/無効化（後始末の確認に使う）。
+  // フックは ?testhook=1 等の明示有効化時のみ存在する（第7段階）
+  const hook = (
+    window as unknown as { __browserIde?: Record<string, unknown> }
+  ).__browserIde
+  if (hook == null) return
   hook.extensions = {
     list: () =>
       [...states.entries()].map(([id, state]) => ({ id, active: state.active })),

@@ -369,22 +369,7 @@ export default defineConfig({
     ]
   },
   resolve: {
-    dedupe: ['vscode', 'monaco-editor', ...codingameDeps],
-    // memfs（独自Node.js実装のfs）の依存が参照するnode:組み込みを
-    // ブラウザ向けpolyfill/シムへ向ける
-    alias: [
-      { find: /^node:buffer$/, replacement: 'buffer' },
-      { find: /^node:events$/, replacement: 'events' },
-      { find: /^node:path$/, replacement: 'path-browserify' },
-      {
-        find: /^node:stream$/,
-        replacement: path.resolve('src/workers/node-stream-shim.ts')
-      },
-      {
-        find: /^node:url$/,
-        replacement: path.resolve('src/workers/node-url-shim.ts')
-      }
-    ]
+    dedupe: ['vscode', 'monaco-editor', ...codingameDeps]
   },
   server: {
     headers: coopCoepHeaders

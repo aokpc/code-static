@@ -16,6 +16,7 @@ import { getClangdDiagnostics, getLspStates } from '../lsp'
 import { sharedMemoryProbe } from '../shell/stdin-channel'
 import { getPreviewServerApi } from '../preview/preview-server'
 import { getToolWorkerStates } from '../shell/tools'
+import { refreshHomeBackendInfo } from './avfs-home'
 
 const CHANNEL_NAME = 'Browser IDE Debug'
 const MAX_LOG_LINES = 500
@@ -383,9 +384,9 @@ async function confirmRecordSaved(id: string): Promise<void> {
 }
 
 /**
- * ストレージの永続化を要求する（Android Chrome等でのIndexedDB
- * eviction対策）。ワークスペース・設定・拡張記録はすべてIndexedDB
- * のため、起動時に一度要求して結果をログへ出す。
+ * ストレージの永続化を要求する（eviction対策）。
+ * /home実体（OPFS/IndexedDB）・設定・拡張記録を守るため、
+ * 起動時に一度要求して結果をログへ出す。
  */
 export async function requestStoragePersistence(): Promise<void> {
   try {
@@ -397,7 +398,7 @@ export async function requestStoragePersistence(): Promise<void> {
     }
     const granted = await navigator.storage.persist()
     debugLog(
-      `ストレージ: 永続化要求の結果=${granted ? '許可' : '不許可（容量逼迫時にIndexedDBが消える可能性）'}`
+      `ストレージ: 永続化要求の結果=${granted ? '許可' : '不許可（容量逼迫時にデータが消える可能性）'}`
     )
   } catch (e) {
     debugLog(`ストレージ: 永続化要求に失敗: ${String(e)}`)
@@ -601,6 +602,16 @@ async function collectDebugInfo(
     push(
       `Storage: usage=${estimate?.usage ?? '?'} quota=${estimate?.quota ?? '?'} persisted=${persisted}`
     )
+    const home = await refreshHomeBackendInfo()
+    push(
+      home == null
+        ? 'HomeBackend: (未初期化)'
+        : `HomeBackend: requested=${home.requested} actual=${home.actual} ` +
+            `fallbackReason=${home.fallbackReason ?? '-'} ` +
+            `persisted=${home.persisted} usage=${home.usage ?? '?'} ` +
+            `quota=${home.quota ?? '?'} role=${home.role ?? '-'} ` +
+            `multiTabShared=${home.multiTabShared}`
+    )
   } catch (e) {
     push(`Storage: 取得失敗 ${String(e)}`)
   }
@@ -655,7 +666,7 @@ async function collectDebugInfo(
   // サブシステム
   push('')
   push('[サブシステム]')
-  push(`実行Worker: ${JSON.stringify(getToolWorkerStates())}`)
+  push(`実行系pool: ${JSON.stringify(getToolWorkerStates())}`)
   push(`LSP: ${JSON.stringify(getLspStates())}`)
   const previewApi = getPreviewServerApi()
   push(

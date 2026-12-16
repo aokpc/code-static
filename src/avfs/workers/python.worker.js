@@ -1,0 +1,1377 @@
+// Python (Pyodide) Worker（移行第3段階）。
+//
+// async-vfs-runtime の python.worker.js を土台に、staticode 既存
+// Python 経路の機能（スクリプト / -c / -m / --version / REPL /
+// pip(micropip) / Jupyter セル、JS ブリッジ無効化、Pyodide 資産の
+// SHA-256 照合）を共有 FS 上で動く形へ移したもの。
+//
+// - FS: カスタム Emscripten FS（runtimes/python.js）で /home・/tmp・/mnt を
+//   デーモン所有の共有 FS（OPFS 実体）へ直接マウントする。収集・
+//   書き戻し・site-packages 全体同期は無い。pip の配置先
+//   /home/user/.local/lib/python3.14/site-packages も共有 FS 上の
+//   同じパスで、legacy 経路と同一実体を共有する（移行方針は
+//   docs/async-vfs-migration.md 第3段階節）。
+// - warm pool: prewarm で Pyodide を事前ロードし、init を複数回
+//   受け付ける。実行ごとに FS セッション（SAB/ポート）は差し替え、
+//   グローバル・追加 import モジュール・environ・sys.path は
+//   リセットする（session 分離）。ヒープ量を exit で報告し、
+//   ProcessManager がリサイクル要否を判断する。
+// - Jupyter: session-init / session-exec でカーネル相当の常駐
+//   セッションを保持する（変数はセル間で保持、restart でリセット）。
+//   ProcessManager の pool には入れず、tools.ts が専用 Worker として
+//   管理する（manager の spawn は 1 init = 1 プロセスのため）。
+// - threading シム（display/python-shim/ の threading 系）は
+//   表示チャネルの有無によらず常時設置する。JSPI 前提で、JSPI 無し
+//   環境ではブロッキング操作・Thread.start が RuntimeError になる。
+// - 表示シム（cv2 / tkinter / PySide6（QThread 含む）/
+//   opencv_imshow、第5段階）は表示チャネル付き実行でのみ有効化する。
+//   設置先は /avfs-shims（threading と同居）。ブリッジ
+//   （builtins.__avfs_display_bridge__）は表示実行の間だけ差し込み
+//   終了時に外すため、表示なし実行でシムを import しても
+//   DisplayUnavailable になる（warm 再利用でも漏れない）。
+// - subprocess は ProcessManager の exec / posix_spawn 委譲
+//   （SpawnClient）で実プロセスを起動するシムを常時設置する
+//   （workers/python-subprocess.js。legacy ホスト委譲の再実装で、
+//   run / Popen / capture_output / shell=True 等が使える。
+//   Jupyter セッションも session-init の spawnSab で同じ経路）。
+import { AsyncFsClient, SyncFsClient } from '../vfs/clients.js'
+import { StdinReader } from '../vfs/protocol.js'
+import { mountPyodideFs, probePyodideFs } from '../runtimes/python.js'
+import { importVerifiedModule } from '../../core/integrity.ts'
+import { setLocaleOverride, t } from '../../i18n/index.ts'
+import { waitNotebookInput } from '../../shell/stdin-channel.ts'
+import { DisplayBridge } from '../display/python-shim/bridge.js'
+import { SpawnClient } from '../process/spawn.js'
+import { SUBPROCESS_PY, makeSubprocessHost } from './python-subprocess.js'
+import threadingShimPy from '../display/python-shim/_avfs_threading.py?raw'
+import threadingPy from '../display/python-shim/threading.py?raw'
+import lowThreadPy from '../display/python-shim/_thread.py?raw'
+import queuePy from '../display/python-shim/queue.py?raw'
+import avfsDisplayPy from '../display/python-shim/_avfs_display.py?raw'
+import cv2Py from '../display/python-shim/cv2.py?raw'
+import tkinterPy from '../display/python-shim/tkinter.py?raw'
+import opencvImshowPy from '../display/python-shim/opencv_imshow.py?raw'
+import pysideInitPy from '../display/python-shim/PySide6/__init__.py?raw'
+import pysideQtCorePy from '../display/python-shim/PySide6/QtCore.py?raw'
+import pysideQtGuiPy from '../display/python-shim/PySide6/QtGui.py?raw'
+import pysideQtWidgetsPy from '../display/python-shim/PySide6/QtWidgets.py?raw'
+import pysideQtQmlPy from '../display/python-shim/PySide6/QtQml.py?raw'
+import pysideQtQuickPy from '../display/python-shim/PySide6/QtQuick.py?raw'
+
+const SITE_PACKAGES_DIR = '/home/user/.local/lib/python3.14/site-packages'
+
+let pyodide = null
+let loading = null
+let baselineModules = null
+let baselinePath = null
+let baselineEnviron = null
+let mounted = false
+let currentGuest = null
+let threadingShimsInstalled = false
+let threadGeneration = 0
+
+// Python 側 `import js` が見るオブジェクト。legacy 経路と同じく
+// 空オブジェクトへ差し替え、pip（micropip）実行中だけ一時復元する。
+const jsGlobals = Object.create(null)
+
+// マウントは1回だけ。背後の fsSync は実行ごとに差し替える委譲プロキシ。
+const delegatingFsSync = new Proxy({}, {
+  get(_target, prop) {
+    const client = currentGuest?.fsSync
+    if (client == null) throw new Error('EIO: no active FS session')
+    const value = client[prop]
+    return typeof value === 'function' ? value.bind(client) : value
+  },
+  set(_target, prop, value) {
+    if (currentGuest != null) currentGuest.fsSync[prop] = value
+    return true
+  }
+})
+
+function heapBytes() {
+  return pyodide?._module?.wasmMemory?.buffer?.byteLength ??
+    pyodide?._module?.memory?.buffer?.byteLength ?? 0
+}
+
+function disableJsBridge(py) {
+  for (const key of Object.keys(jsGlobals)) delete jsGlobals[key]
+  try {
+    py.unregisterJsModule('pyodide_js')
+  } catch {
+    // 既に解除済み
+  }
+  try {
+    py.runPython(
+      'import sys\n' +
+        'for _n in [m for m in list(sys.modules) if m == "pyodide_js" or m == "micropip" or m.startswith("micropip.") or m == "pyodide.http"]:\n' +
+        '    del sys.modules[_n]\n'
+    )
+  } catch {
+    // 無視
+  }
+}
+
+async function withJsBridge(py, fn) {
+  Object.assign(jsGlobals, {
+    fetch: globalThis.fetch.bind(globalThis),
+    Object,
+    AbortController,
+    AbortSignal,
+    Request,
+    XMLHttpRequest: globalThis.XMLHttpRequest
+  })
+  try {
+    py.registerJsModule('pyodide_js', py)
+  } catch {
+    // 既に登録済み
+  }
+  try {
+    return await fn()
+  } finally {
+    disableJsBridge(py)
+  }
+}
+
+async function ensurePyodide(options = {}) {
+  if (pyodide != null) return pyodide
+  if (loading == null) {
+    currentGuest?.emitProgress?.(t('worker.python.loading'))
+    const started = performance.now()
+    loading = (async () => {
+      const url = options.pyodideUrl ??
+        'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs'
+      const mod = options.pyodideSha256 != null
+        ? await importVerifiedModule(url, options.pyodideSha256, {
+            label: 'pyodide.mjs'
+          })
+        : await import(/* @vite-ignore */ url)
+      const py = await mod.loadPyodide({
+        ...(options.pyodideIndexURL != null
+          ? { indexURL: options.pyodideIndexURL } : {}),
+        jsglobals: jsGlobals
+      })
+      disableJsBridge(py)
+      console.info(
+        `[browser-ide] pyodide(avfs) load=${Math.round(performance.now() - started)}ms`)
+      pyodide = py
+      baselineModules = new Set(
+        py.runPython('import sys; list(sys.modules)').toJs())
+      baselinePath = py.runPython('import sys; list(sys.path)').toJs()
+      baselineEnviron = py.runPython(
+        'import os; dict(os.environ)').toJs({ dict_converter: Object.fromEntries })
+      return py
+    })().catch((e) => {
+      loading = null
+      throw e
+    })
+  }
+  return loading
+}
+
+// マウントは FS セッションがある初回実行で行う（prewarm 時は無い）。
+function ensureMounted() {
+  if (mounted || pyodide == null) return
+  const probe = probePyodideFs(pyodide)
+  if (!probe.canRegister) {
+    throw new Error(
+      `custom FS registration unavailable (${probe.reason ?? 'unknown'})`)
+  }
+  mountPyodideFs(pyodide, delegatingFsSync, [
+    { path: '/home' }, { path: '/tmp' }, { path: '/mnt' }
+  ])
+  mounted = true
+}
+
+/** warm 再利用時の状態分離: 追加モジュール・environ・sys.path を戻す。 */
+function resetInterpreter() {
+  if (pyodide == null || baselineModules == null) return
+  const added = pyodide.runPython('import sys; list(sys.modules)').toJs()
+    .filter((name) => !baselineModules.has(name))
+  pyodide.globals.set('__avfs_reset', pyodide.toPy({
+    added,
+    path: baselinePath,
+    environ: baselineEnviron
+  }))
+  pyodide.runPython(
+    'import os, sys\n' +
+    'for _name in __avfs_reset["added"]:\n' +
+    '    sys.modules.pop(_name, None)\n' +
+    'sys.path[:] = list(__avfs_reset["path"])\n' +
+    'os.environ.clear()\n' +
+    'os.environ.update(__avfs_reset["environ"])\n' +
+    'del __avfs_reset')
+}
+
+// tty/raw モード: stream.tty.ops に実状態を返す ops を差し込む
+// （移管元 python.worker.js と同じ。termios / TIOCGWINSZ が実値になる）。
+function defaultTermiosState() {
+  const cc = new Array(32).fill(0)
+  cc[0] = 3   // VINTR ^C
+  cc[1] = 28  // VQUIT
+  cc[2] = 127 // VERASE
+  cc[3] = 21  // VKILL
+  cc[4] = 4   // VEOF ^D
+  cc[5] = 0   // VTIME
+  cc[6] = 1   // VMIN
+  cc[8] = 17  // VSTART ^Q
+  cc[9] = 19  // VSTOP ^S
+  cc[10] = 26 // VSUSP ^Z
+  cc[12] = 18 // VREPRINT
+  cc[13] = 15 // VDISCARD
+  cc[14] = 23 // VWERASE
+  cc[15] = 22 // VLNEXT
+  return {
+    c_iflag: 0x100 | 0x400, c_oflag: 0x1 | 0x2,
+    c_cflag: 0x30 | 0x80 | 0x400,
+    c_lflag: 0x1 | 0x2 | 0x8 | 0x10 | 0x20 | 0x8000,
+    c_cc: cc
+  }
+}
+
+function installTtyOps(guest) {
+  guest.termiosState = defaultTermiosState()
+  const FS = pyodide._module.FS
+  for (const fd of [0, 1, 2]) {
+    const stream = FS.getStream?.(fd)
+    if (stream?.tty?.ops == null) continue
+    stream.tty.ops.ioctl_tcgets = () => ({
+      ...guest.termiosState, c_cc: [...guest.termiosState.c_cc]
+    })
+    stream.tty.ops.ioctl_tcsets = (tty, optional, data) => {
+      guest.termiosState = { ...data, c_cc: [...data.c_cc] }
+      self.postMessage({
+        type: 'termios',
+        canonical: (data.c_lflag & 0x2) !== 0,
+        echo: (data.c_lflag & 0x8) !== 0,
+        isig: (data.c_lflag & 0x1) !== 0,
+        lflag: data.c_lflag, iflag: data.c_iflag, oflag: data.c_oflag
+      })
+      return 0
+    }
+    stream.tty.ops.ioctl_tiocgwinsz = () => [
+      guest.terminalSize?.rows ?? 24, guest.terminalSize?.cols ?? 80
+    ]
+  }
+}
+
+// threading シム設置（表示チャネル不要・常時）。シム本体は MEMFS の
+// /avfs-shims に置き sys.path 先頭へ足す（/tmp は共有 FS のため使わない）。
+function installThreadingShims() {
+  if (threadingShimsInstalled || pyodide == null) return true
+  try {
+    pyodide.FS.mkdirTree('/avfs-shims')
+    pyodide.FS.writeFile('/avfs-shims/_avfs_threading.py', threadingShimPy)
+    pyodide.FS.writeFile('/avfs-shims/threading.py', threadingPy)
+    pyodide.FS.writeFile('/avfs-shims/_thread.py', lowThreadPy)
+    pyodide.FS.writeFile('/avfs-shims/queue.py', queuePy)
+  } catch (e) {
+    currentGuest?.emitStderr(new TextEncoder().encode(
+      `warning: threading shim unavailable (${e}); ` +
+      'falling back to stock threading\n'))
+    return false
+  }
+  threadingShimsInstalled = true
+  return true
+}
+
+function makeThreadBridge() {
+  return {
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    deferred: () => {
+      let resolve
+      const promise = new Promise((r) => { resolve = r })
+      return { promise, resolve }
+    },
+    start: (fn) => {
+      const promise = fn.callWithOptions({ promising: true })
+      promise.catch(() => {})
+      return promise
+    }
+  }
+}
+
+/**
+ * 実行ごとに threading シムを新鮮な状態で差し込む（移管元と同じ手順）。
+ * baseline モジュールが掴んだ本物 threading 参照もシムへ差し替える。
+ */
+function activateThreadingShim(guest) {
+  guest.threadingShim = installThreadingShims()
+  if (!guest.threadingShim) return
+  threadGeneration++
+  pyodide.globals.set('__avfs_thread_bridge__', makeThreadBridge())
+  pyodide.globals.set('__avfs_thread_generation__', threadGeneration)
+  pyodide.runPython(
+    'import builtins, sys\n' +
+    "if '/avfs-shims' not in sys.path:\n" +
+    "    sys.path.insert(0, '/avfs-shims')\n" +
+    'builtins.__avfs_thread_bridge__ = __avfs_thread_bridge__\n' +
+    'builtins.__avfs_thread_generation__ = __avfs_thread_generation__\n' +
+    'del __avfs_thread_bridge__, __avfs_thread_generation__\n' +
+    '_real_threading = sys.modules.get("threading")\n' +
+    "for _name in ('threading', '_thread', '_avfs_threading', 'queue'):\n" +
+    '    sys.modules.pop(_name, None)\n' +
+    'import threading as _avfs_threading_module\n' +
+    'for _mod in list(sys.modules.values()):\n' +
+    '    if _mod is not None and getattr(_mod, "threading", None) ' +
+    'is _real_threading:\n' +
+    '        _mod.threading = _avfs_threading_module\n' +
+    'del _real_threading, _mod\n' +
+    'import importlib.util as _ilu\n' +
+    "_spec = _ilu.spec_from_file_location(\n" +
+    "    '_thread', '/avfs-shims/_thread.py')\n" +
+    '_low = _ilu.module_from_spec(_spec)\n' +
+    "sys.modules['_thread'] = _low\n" +
+    '_spec.loader.exec_module(_low)\n' +
+    'del _ilu, _spec, _low\n' +
+    'builtins.__avfs_threading_module__ = _avfs_threading_module\n' +
+    'del _avfs_threading_module, _name')
+}
+
+// 表示シム設置（初回のみファイル配置。有効化は実行ごとに sys.path 操作）
+let displayShimsInstalled = false
+function installDisplayShims() {
+  if (displayShimsInstalled || pyodide == null) return true
+  try {
+    pyodide.FS.mkdirTree('/avfs-shims/PySide6')
+    const files = {
+      '_avfs_display.py': avfsDisplayPy,
+      'cv2.py': cv2Py,
+      'tkinter.py': tkinterPy,
+      'opencv_imshow.py': opencvImshowPy,
+      'PySide6/__init__.py': pysideInitPy,
+      'PySide6/QtCore.py': pysideQtCorePy,
+      'PySide6/QtGui.py': pysideQtGuiPy,
+      'PySide6/QtWidgets.py': pysideQtWidgetsPy,
+      'PySide6/QtQml.py': pysideQtQmlPy,
+      'PySide6/QtQuick.py': pysideQtQuickPy
+    }
+    for (const [name, text] of Object.entries(files)) {
+      pyodide.FS.writeFile(`/avfs-shims/${name}`, text)
+    }
+  } catch (e) {
+    currentGuest?.emitStderr(new TextEncoder().encode(
+      `warning: display shim unavailable (${e})\n`))
+    return false
+  }
+  displayShimsInstalled = true
+  return true
+}
+
+/**
+ * 表示チャネル付き実行でブリッジと表示シムを有効化する。
+ * display は {channel, buffers}（manager 経由）か
+ * {c2s, s2c, poolSab, poolHandle}（Jupyter セッション経由）。
+ */
+function activateDisplay(guest, display) {
+  if (display == null || guest.displayBridge != null) return
+  if (!installDisplayShims()) return
+  const channel = display.channel ?? display
+  const pool = display.buffers?.[0] ??
+    { handle: display.poolHandle ?? 1, sab: display.poolSab }
+  guest.displayBridge = new DisplayBridge({
+    c2s: channel.c2s,
+    s2c: channel.s2c,
+    poolSab: pool.sab,
+    poolHandle: pool.handle
+  })
+  pyodide.globals.set('__avfs_display_bridge__', guest.displayBridge)
+  pyodide.runPython(
+    'import builtins, sys\n' +
+    "if '/avfs-shims' not in sys.path:\n" +
+    "    sys.path.insert(0, '/avfs-shims')\n" +
+    'builtins.__avfs_display_bridge__ = __avfs_display_bridge__\n' +
+    'del __avfs_display_bridge__')
+}
+
+function deactivateDisplay(guest, { closeBridge = true } = {}) {
+  if (guest.displayBridge == null) return
+  try {
+    pyodide?.runPython(
+      'import builtins\nbuiltins.__avfs_display_bridge__ = None')
+  } catch { /* 無視 */ }
+  try {
+    if (closeBridge) guest.displayBridge.close()
+    else guest.displayBridge.destroyAllWindows()
+  } catch { /* 無視 */ }
+  if (closeBridge) guest.displayBridge = null
+}
+
+/**
+ * subprocess シムを設置する。ホストは実行ごとに作り直す
+ * （warm 再利用で前実行の子状態を持ち越さない。未終了の子は
+ * manager が親終了時に kill する）。Jupyter セッションだけは
+ * セル間で Popen オブジェクトを持ち回れるようホストを保持する。
+ * spawn チャネルが無い Worker（manager 外起動）でもシムは入れ、
+ * Popen 時に OSError(ENOSYS) になる。
+ */
+function activateSubprocess(guest) {
+  if (!guest.session || guest.subprocessHost == null) {
+    guest.subprocessHost = makeSubprocessHost({
+      spawnClient: guest.spawnClient ?? null
+    })
+  }
+  pyodide.globals.set('__avfs_subprocess_host', guest.subprocessHost)
+  pyodide.runPython(SUBPROCESS_PY)
+  pyodide.globals.delete('__avfs_subprocess_host')
+}
+
+function abortThreads(guest) {
+  if (!guest.threadingShim || pyodide == null) return
+  try {
+    pyodide.runPython(
+      'import builtins\n' +
+      'builtins.__avfs_threading_module__._avfs_abort_all()')
+  } catch { /* 無視 */ }
+}
+
+// --- 実行モード（legacy python.worker.ts と同じ引数解釈） ---
+
+function parseArgs(args) {
+  if (args.length === 0) return { mode: 'repl', argv: [''] }
+  const [first, ...rest] = args
+  if (first === '--version' || first === '-V') return { mode: 'version', argv: [''] }
+  if (first === '-c') {
+    if (rest.length === 0) return { error: t('worker.python.needCode') }
+    return { mode: 'code', argv: ['-c', ...rest.slice(1)], code: rest[0] }
+  }
+  if (first === '-m') {
+    if (rest.length === 0) return { error: t('worker.python.needModule') }
+    if (rest[0] === 'pip') return { mode: 'pip', argv: rest.slice(1) }
+    return { mode: 'module', argv: [rest[0], ...rest.slice(1)] }
+  }
+  if (first.startsWith('-')) {
+    return { error: t('worker.python.unsupportedOption', { option: first }) }
+  }
+  return { mode: 'script', argv: [first, ...rest] }
+}
+
+const BOOTSTRAP = `
+import os, sys, traceback
+
+def __browser_ide_main():
+    mode = __browser_ide_mode
+    argv = list(__browser_ide_argv)
+    cwd = __browser_ide_cwd
+    env = dict(__browser_ide_env)
+    os.chdir(cwd)
+    os.environ.update(env)
+    sys.argv = argv
+    # /avfs-shims（threading シム）を最優先に保つため cwd はその次へ
+    if cwd in sys.path:
+        sys.path.remove(cwd)
+    sys.path.insert(1 if sys.path and sys.path[0] == '/avfs-shims' else 0, cwd)
+    __site = '${SITE_PACKAGES_DIR}'
+    os.makedirs(__site, exist_ok=True)
+    if __site not in sys.path:
+        sys.path.insert(2 if sys.path and sys.path[0] == '/avfs-shims' else 1, __site)
+    # warm再利用・他プロセスのpip install直後でも新しいモジュールが
+    # 見えるようimportキャッシュ（ディレクトリ一覧）を捨てる
+    import importlib
+    importlib.invalidate_caches()
+    try:
+        if mode == 'script':
+            import runpy
+            runpy.run_path(argv[0], run_name='__main__')
+        elif mode == 'code':
+            code = compile(__browser_ide_code, '<string>', 'exec')
+            exec(code, {'__name__': '__main__', '__file__': '<string>'})
+        elif mode == 'module':
+            import runpy
+            runpy.run_module(argv[0], run_name='__main__', alter_sys=True)
+        elif mode == 'version':
+            print('Python ' + sys.version.split()[0])
+        return 0
+    except SystemExit as e:
+        if e.code is None:
+            return 0
+        if isinstance(e.code, int):
+            return e.code
+        print(e.code, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        traceback.print_exc()
+        return 130
+    except BaseException:
+        traceback.print_exc()
+        return 1
+
+__browser_ide_main()
+`
+
+/** stdin SAB から1行読む（REPL用）。EOF は null。 */
+function makeLineReader(guest) {
+  let buffer = new Uint8Array(0)
+  const decoder = new TextDecoder()
+  return () => {
+    for (;;) {
+      const nl = buffer.indexOf(0x0a)
+      if (nl !== -1) {
+        const line = decoder.decode(buffer.subarray(0, nl)).replace(/\r$/, '')
+        buffer = buffer.subarray(nl + 1)
+        return line
+      }
+      const reader = guest.stdinReader
+      if (reader == null) {
+        if (buffer.length === 0) return null
+        const line = decoder.decode(buffer)
+        buffer = new Uint8Array(0)
+        return line
+      }
+      const chunk = reader.read(4096)
+      if (chunk.length === 0) {
+        if (buffer.length === 0) return null
+        const line = decoder.decode(buffer)
+        buffer = new Uint8Array(0)
+        return line
+      }
+      const next = new Uint8Array(buffer.length + chunk.length)
+      next.set(buffer)
+      next.set(chunk, buffer.length)
+      buffer = next
+    }
+  }
+}
+
+async function runRepl(guest, cwd, env) {
+  pyodide.globals.set('__browser_ide_cwd', cwd)
+  pyodide.globals.set('__browser_ide_env', pyodide.toPy(env))
+  pyodide.runPython(
+    'import code as __code, os, sys\n' +
+    'os.chdir(__browser_ide_cwd)\n' +
+    'os.environ.update(__browser_ide_env)\n' +
+    'sys.argv = [""]\n' +
+    `os.makedirs('${SITE_PACKAGES_DIR}', exist_ok=True)\n` +
+    `if '${SITE_PACKAGES_DIR}' not in sys.path:\n` +
+    `    sys.path.insert(1, '${SITE_PACKAGES_DIR}')\n` +
+    "if __browser_ide_cwd not in sys.path:\n" +
+    '    sys.path.insert(1, __browser_ide_cwd)\n' +
+    'import importlib; importlib.invalidate_caches()\n' +
+    "__browser_ide_console = __code.InteractiveConsole({'__name__': '__main__'})")
+  const console_ = pyodide.globals.get('__browser_ide_console')
+  const version = pyodide.runPython('import sys; sys.version.split()[0]')
+  const enc = new TextEncoder()
+  guest.emitStdout(enc.encode(`Python ${version} (Pyodide)\n`))
+  const readLine = makeLineReader(guest)
+  let more = false
+  for (;;) {
+    guest.emitStdout(enc.encode(more ? '... ' : '>>> '))
+    const line = readLine()
+    if (line == null) {
+      guest.emitStdout(enc.encode('\n'))
+      return 0
+    }
+    try {
+      more = Boolean(console_.push(line))
+    } catch (e) {
+      const type = e?.type
+      const message = e instanceof Error ? e.message : String(e)
+      if (type === 'SystemExit' || message.includes('SystemExit')) return 0
+      if (type === 'KeyboardInterrupt' || message.includes('KeyboardInterrupt')) {
+        guest.emitStderr(enc.encode('KeyboardInterrupt\n'))
+      } else {
+        guest.emitStderr(enc.encode(message + '\n'))
+      }
+      console_.resetbuffer()
+      more = false
+    }
+  }
+}
+
+// --- pip（micropip + 共有 FS 上の site-packages） ---
+// legacy と同じコマンド面。配置先は共有 FS の同一パスへ直接書くため
+// 終了時の全体同期・書き戻しは無い。micropip 自体は既定
+// site-packages（MEMFS）へ入れるため、install は差分を共有側へ
+// コピーする（コピー先が write-through で即座に他プロセスへ見える）。
+
+const PIP_PY = `
+import csv, io, os, re, shutil, sys
+
+SITE = '${SITE_PACKAGES_DIR}'
+
+def __pip_norm(name):
+    return re.sub(r'[-_.]+', '-', name).lower()
+
+def __pip_dists():
+    out = []
+    if os.path.isdir(SITE):
+        for name in sorted(os.listdir(SITE)):
+            if not name.endswith('.dist-info'):
+                continue
+            meta = {}
+            try:
+                with open(os.path.join(SITE, name, 'METADATA'), encoding='utf-8', errors='replace') as f:
+                    text = f.read()
+            except OSError:
+                continue
+            for line in text.splitlines():
+                if not line.strip():
+                    break
+                if ':' in line:
+                    k, v = line.split(':', 1)
+                    meta.setdefault(k.strip().lower(), []).append(v.strip())
+            out.append((name, meta))
+    return out
+
+def __pip_purge(top_levels):
+    for mod_name in list(sys.modules):
+        top = mod_name.split('.')[0]
+        mod = sys.modules.get(mod_name)
+        path = getattr(mod, '__file__', None) or ''
+        if top in top_levels or path.startswith(SITE + '/'):
+            del sys.modules[mod_name]
+
+def __pip_list():
+    dists = __pip_dists()
+    if not dists:
+        return 0
+    rows = [(m.get('name', ['?'])[0], m.get('version', ['?'])[0]) for _, m in dists]
+    width = max(len('Package'), max(len(r[0]) for r in rows))
+    print('Package'.ljust(width), 'Version')
+    print('-' * width, '-------')
+    for name, version in rows:
+        print(name.ljust(width), version)
+    return 0
+
+def __pip_freeze():
+    for _, meta in __pip_dists():
+        print(f"{meta.get('name', ['?'])[0]}=={meta.get('version', ['?'])[0]}")
+    return 0
+
+def __pip_show(names):
+    dists = __pip_dists()
+    code = 0
+    for name in names:
+        found = [m for _, m in dists if __pip_norm(m.get('name', [''])[0]) == __pip_norm(name)]
+        if not found:
+            print(f'WARNING: Package(s) not found: {name}', file=sys.stderr)
+            code = 1
+            continue
+        meta = found[0]
+        requires = []
+        for req in meta.get('requires-dist', []):
+            m = re.match(r'[A-Za-z0-9_.-]+', req)
+            if m:
+                requires.append(m.group(0))
+        print('Name:', meta.get('name', ['?'])[0])
+        print('Version:', meta.get('version', ['?'])[0])
+        print('Summary:', meta.get('summary', [''])[0])
+        print('Location:', SITE)
+        print('Requires:', ', '.join(requires))
+        print('---')
+    return code
+
+def __pip_uninstall(names, default_site):
+    code = 0
+    for name in names:
+        dists = __pip_dists()
+        match = [(d, m) for d, m in dists if __pip_norm(m.get('name', [''])[0]) == __pip_norm(name)]
+        if not match:
+            print(f'WARNING: Skipping {name} as it is not installed.', file=sys.stderr)
+            continue
+        dist_dir, meta = match[0]
+        version = meta.get('version', ['?'])[0]
+        top_levels = set()
+        try:
+            with open(os.path.join(SITE, dist_dir, 'top_level.txt'), encoding='utf-8') as f:
+                top_levels = {l.strip() for l in f if l.strip()}
+        except OSError:
+            pass
+        record_path = os.path.join(SITE, dist_dir, 'RECORD')
+        files = []
+        try:
+            with open(record_path, encoding='utf-8', newline='') as f:
+                for row in csv.reader(f):
+                    if row:
+                        files.append(row[0])
+        except OSError:
+            files = [dist_dir + '/METADATA']
+        for base in (SITE, default_site):
+            if not base:
+                continue
+            for rel in files:
+                path = os.path.normpath(os.path.join(base, rel))
+                if not path.startswith(base + '/'):
+                    continue
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+            shutil.rmtree(os.path.join(base, dist_dir), ignore_errors=True)
+            for root, dirs, _files in os.walk(base, topdown=False):
+                for d in dirs:
+                    try:
+                        os.rmdir(os.path.join(root, d))
+                    except OSError:
+                        pass
+        __pip_purge(top_levels)
+        print(f'Successfully uninstalled {meta.get("name", [name])[0]}-{version}')
+    return code
+
+def __pip_main():
+    mode = __pip_mode
+    args = list(__pip_args)
+    if mode == 'list':
+        return __pip_list()
+    if mode == 'freeze':
+        return __pip_freeze()
+    if mode == 'show':
+        return __pip_show(args)
+    if mode == 'uninstall':
+        return __pip_uninstall(args, __pip_default_site)
+    return 2
+
+__pip_main()
+`
+
+function snapshotSizes(dir) {
+  const out = new Map()
+  const walk = (d, prefix) => {
+    let names
+    try {
+      names = pyodide.FS.readdir(d)
+    } catch {
+      return
+    }
+    for (const name of names) {
+      if (name === '.' || name === '..' || name === '__pycache__') continue
+      const path = `${d}/${name}`
+      const rel = prefix === '' ? name : `${prefix}/${name}`
+      const st = pyodide.FS.stat(path)
+      if (pyodide.FS.isDir(st.mode)) walk(path, rel)
+      else if (pyodide.FS.isFile(st.mode)) out.set(rel, st.size)
+    }
+  }
+  walk(dir, '')
+  return out
+}
+
+function defaultSitePackages() {
+  return String(pyodide.runPython(
+    "import sysconfig; sysconfig.get_path('purelib')"))
+}
+
+function readRequirements(cwd, file, seen) {
+  const path = file.startsWith('/') ? file : `${cwd}/${file}`
+  if (seen.has(path)) return []
+  seen.add(path)
+  let text
+  try {
+    text = new TextDecoder().decode(pyodide.FS.readFile(path))
+  } catch {
+    throw new Error(t('worker.pip.requirementsOpenFailed', { file }))
+  }
+  const specs = []
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.replace(/\s+#.*$/, '').trim()
+    if (line === '' || line.startsWith('#')) continue
+    if (line.startsWith('-r ') || line.startsWith('--requirement ')) {
+      const nested = line.replace(/^(-r|--requirement)\s+/, '')
+      specs.push(...readRequirements(cwd, nested, seen))
+    } else if (line.startsWith('-')) {
+      throw new Error(t('worker.pip.requirementsUnsupported', { line }))
+    } else {
+      specs.push(line.replace(/\s+\\$/, ''))
+    }
+  }
+  return specs
+}
+
+async function runPip(guest, argv, cwd) {
+  const enc = new TextEncoder()
+  const err = (text) => guest.emitStderr(enc.encode(text + '\n'))
+  const out = (text) => guest.emitStdout(enc.encode(text + '\n'))
+  const [sub, ...rest] = argv
+  pyodide.FS.mkdirTree(SITE_PACKAGES_DIR)
+  if (sub == null || sub === '--help' || sub === '-h' || sub === 'help') {
+    out(t('worker.pip.help'))
+    return 0
+  }
+  if (sub === '--version' || sub === '-V') {
+    const version = pyodide.runPython('import sys; sys.version.split()[0]')
+    out(`pip (micropip) from ${SITE_PACKAGES_DIR} (python ${version})`)
+    return 0
+  }
+  if (sub === 'install') {
+    const specs = []
+    let deps = true
+    let reinstall = false
+    try {
+      for (let i = 0; i < rest.length; i++) {
+        const arg = rest[i]
+        if (arg === '-r' || arg === '--requirement') {
+          if (rest[i + 1] == null) throw new Error(t('worker.pip.needRequirementsFile'))
+          specs.push(...readRequirements(cwd, rest[++i], new Set()))
+        } else if (arg.startsWith('-r') && arg.length > 2) {
+          specs.push(...readRequirements(cwd, arg.slice(2), new Set()))
+        } else if (arg === '--no-deps') deps = false
+        else if (arg === '-U' || arg === '--upgrade') reinstall = true
+        else if (arg === '-q' || arg === '--quiet') continue
+        else if (arg.startsWith('-')) throw new Error(t('worker.pip.unsupportedOption', { arg }))
+        else specs.push(arg)
+      }
+    } catch (e) {
+      err(`ERROR: ${e instanceof Error ? e.message : String(e)}`)
+      return 1
+    }
+    if (specs.length === 0) {
+      err(t('worker.pip.needPackage'))
+      return 1
+    }
+    for (const spec of specs) out(`Collecting ${spec}`)
+    await pyodide.loadPackage('micropip', {
+      messageCallback: (msg) => err(msg)
+    })
+    const defaultSite = defaultSitePackages()
+    const before = snapshotSizes(defaultSite)
+    try {
+      pyodide.globals.set('__pip_specs', pyodide.toPy(specs))
+      pyodide.globals.set('__pip_deps', deps)
+      pyodide.globals.set('__pip_reinstall', reinstall)
+      await withJsBridge(pyodide, () =>
+        pyodide.runPythonAsync(
+          'import micropip\nawait micropip.install(__pip_specs, deps=__pip_deps, reinstall=__pip_reinstall)'))
+    } catch (e) {
+      const after = snapshotSizes(defaultSite)
+      for (const rel of after.keys()) {
+        if (!before.has(rel)) {
+          try {
+            pyodide.FS.unlink(`${defaultSite}/${rel}`)
+          } catch {
+            // 無視
+          }
+        }
+      }
+      const message = e instanceof Error ? e.message : String(e)
+      err(`ERROR: ${message}`)
+      if (/pure Python|compatible wheel|No matching distribution/i.test(message)) {
+        err(t('worker.pip.noWheel'))
+      }
+      return 1
+    }
+    // 既定 site-packages（MEMFS）へ増えた分を共有 FS 側へコピーする。
+    // コピー先は write-through のため、完了時点で他プロセス・
+    // エディタ・legacy 経路からそのまま見える（全体同期は不要）。
+    const after = snapshotSizes(defaultSite)
+    const installed = []
+    const replacedNames = new Set()
+    for (const [rel, size] of after) {
+      if (before.get(rel) === size) continue
+      const distInfo = rel.match(/^([^/]+)\.dist-info\/METADATA$/)
+      if (distInfo != null) {
+        const meta = new TextDecoder().decode(
+          pyodide.FS.readFile(`${defaultSite}/${rel}`))
+        const name = meta.match(/^Name:\s*(.+)$/m)?.[1]?.trim()
+        const version = meta.match(/^Version:\s*(.+)$/m)?.[1]?.trim()
+        if (name != null) {
+          installed.push(version != null ? `${name}-${version}` : name)
+          replacedNames.add(name.toLowerCase().replace(/[-_.]+/g, '-'))
+        }
+      }
+    }
+    // 共有側に旧版がある場合だけ先に消す（初回installで警告を出さない）
+    const existingNames = [...replacedNames].filter((name) => {
+      try {
+        return pyodide.FS.readdir(SITE_PACKAGES_DIR).some((entry) =>
+          entry.endsWith('.dist-info') &&
+          entry.slice(0, -'.dist-info'.length)
+            .replace(/-[^-]*$/, '')
+            .toLowerCase().replace(/[-_.]+/g, '-') === name)
+      } catch {
+        return false
+      }
+    })
+    if (existingNames.length > 0) {
+      pyodide.globals.set('__pip_mode', 'uninstall')
+      pyodide.globals.set('__pip_args', pyodide.toPy(existingNames))
+      pyodide.globals.set('__pip_default_site', '')
+      const prevStdout = guest.suppressStdout
+      guest.suppressStdout = true
+      try {
+        pyodide.runPython(PIP_PY)
+      } finally {
+        guest.suppressStdout = prevStdout
+      }
+    }
+    for (const [rel, size] of after) {
+      if (before.get(rel) === size) continue
+      const dest = `${SITE_PACKAGES_DIR}/${rel}`
+      pyodide.FS.mkdirTree(dest.slice(0, dest.lastIndexOf('/')))
+      pyodide.FS.writeFile(dest, pyodide.FS.readFile(`${defaultSite}/${rel}`))
+    }
+    pyodide.runPython(
+      'import sys\nfor _n in list(sys.modules):\n' +
+      "    _p = getattr(sys.modules[_n], '__file__', None) or ''\n" +
+      `    if _p.startswith(${JSON.stringify(SITE_PACKAGES_DIR + '/')}):\n` +
+      '        del sys.modules[_n]')
+    if (installed.length > 0) {
+      out(`Successfully installed ${installed.join(' ')}`)
+    } else {
+      out('Requirement already satisfied')
+    }
+    return 0
+  }
+  if (sub === 'uninstall' || sub === 'list' || sub === 'freeze' || sub === 'show') {
+    const names = rest.filter((arg) => arg !== '-y' && arg !== '--yes')
+    if ((sub === 'uninstall' || sub === 'show') && names.length === 0) {
+      err(t('worker.pip.needPackageName', { sub }))
+      return 1
+    }
+    pyodide.globals.set('__pip_mode', sub)
+    pyodide.globals.set('__pip_args', pyodide.toPy(names))
+    pyodide.globals.set('__pip_default_site', defaultSitePackages())
+    return Number(pyodide.runPython(PIP_PY))
+  }
+  err(t('worker.pip.unsupportedCommand', { sub }))
+  return 2
+}
+
+// --- Jupyter セル実行（legacy NB_PY と同じヘルパー） ---
+
+let nbGlobals = null
+const nbModules = new Set()
+let nbHelperReady = false
+
+const NB_PY = `
+import ast, base64, inspect, io, os, sys, traceback, warnings
+
+warnings.filterwarnings('ignore', message='.*non-interactive.*')
+os.environ.setdefault('MPLBACKEND', 'Agg')
+
+def __nb_bundle(obj):
+    bundle = {}
+    for mime, attr in (
+        ('image/png', '_repr_png_'),
+        ('image/jpeg', '_repr_jpeg_'),
+        ('image/svg+xml', '_repr_svg_'),
+        ('text/html', '_repr_html_'),
+        ('text/markdown', '_repr_markdown_'),
+    ):
+        fn = getattr(obj, attr, None)
+        if callable(fn):
+            try:
+                value = fn()
+            except Exception:
+                value = None
+            if value is not None:
+                if isinstance(value, tuple):
+                    value = value[0]
+                if isinstance(value, bytes):
+                    value = base64.b64encode(value).decode('ascii')
+                bundle[mime] = value if isinstance(value, str) else str(value)
+    try:
+        bundle['text/plain'] = repr(obj)
+    except Exception:
+        bundle['text/plain'] = object.__repr__(obj)
+    return bundle
+
+def __nb_make_input(fn):
+    def __nb_input(prompt=''):
+        result = fn(str(prompt))
+        if result is None:
+            raise EOFError('EOF when reading a line')
+        return result
+    return __nb_input
+
+def __nb_collect_figures(displays):
+    plt = sys.modules.get('matplotlib.pyplot')
+    if plt is None:
+        return
+    try:
+        for num in list(plt.get_fignums()):
+            fig = plt.figure(num)
+            buf = io.BytesIO()
+            fig.savefig(buf, format='png', bbox_inches='tight')
+            displays.append({
+                'image/png': base64.b64encode(buf.getvalue()).decode('ascii'),
+                'text/plain': '<Figure>',
+            })
+        plt.close('all')
+    except Exception:
+        pass
+
+async def __nb_exec(code, g, displays):
+    try:
+        kept = []
+        for line in code.splitlines():
+            stripped = line.strip()
+            if stripped.startswith('%matplotlib'):
+                continue
+            if stripped.startswith('%') or stripped.startswith('!'):
+                raise NotImplementedError(
+                    'unsupported magic/shell escape: ' + stripped.split()[0]
+                )
+            kept.append(line)
+        code = '\\n'.join(kept)
+        tree = ast.parse(code, '<cell>', 'exec')
+        flags = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
+        result = None
+        last_expr = None
+        if tree.body and isinstance(tree.body[-1], ast.Expr):
+            if not code.rstrip().endswith(';'):
+                last_expr = tree.body.pop().value
+            else:
+                tree.body.pop()
+        if tree.body:
+            module = ast.Module(body=tree.body, type_ignores=[])
+            compiled = compile(module, '<cell>', 'exec', flags=flags, dont_inherit=True)
+            outcome = eval(compiled, g)
+            if inspect.iscoroutine(outcome):
+                await outcome
+        if last_expr is not None:
+            expression = ast.Expression(last_expr)
+            compiled = compile(expression, '<cell>', 'eval', flags=flags, dont_inherit=True)
+            value = eval(compiled, g)
+            if inspect.iscoroutine(value):
+                value = await value
+            if value is not None:
+                result = __nb_bundle(value)
+        return [result, None]
+    except BaseException as e:
+        tb = traceback.format_exception(type(e), e, e.__traceback__)
+        lines = []
+        for chunk in tb:
+            for line in chunk.splitlines():
+                if '__nb_exec' in line or 'NB_PY' in line:
+                    continue
+                lines.append(line)
+        return [None, {
+            'name': type(e).__name__,
+            'message': str(e),
+            'traceback': lines,
+        }]
+    finally:
+        __nb_collect_figures(displays)
+`
+
+function resetNotebookKernel() {
+  nbGlobals = null
+  if (nbModules.size > 0 && pyodide != null) {
+    pyodide.globals.set('__nb_drop_modules', pyodide.toPy([...nbModules]))
+    pyodide.runPython(
+      'import sys\nfor _n in list(__nb_drop_modules):\n    sys.modules.pop(_n, None)')
+    nbModules.clear()
+  }
+}
+
+async function runNotebookCell(guest, msg) {
+  if (!nbHelperReady) {
+    pyodide.runPython(NB_PY)
+    nbHelperReady = true
+  }
+  if (msg.restart === true) resetNotebookKernel()
+  if (nbGlobals == null) {
+    nbGlobals = pyodide.runPython("dict(__name__='__main__')")
+  }
+  pyodide.globals.set('__nb_cwd', msg.cwd)
+  pyodide.runPython(
+    'import os, sys\n' +
+    'os.chdir(__nb_cwd)\n' +
+    "if '/avfs-shims' not in sys.path:\n    sys.path.insert(0, '/avfs-shims')\n" +
+    'if __nb_cwd not in sys.path:\n    sys.path.insert(1, __nb_cwd)\n' +
+    `os.makedirs('${SITE_PACKAGES_DIR}', exist_ok=True)\n` +
+    `if '${SITE_PACKAGES_DIR}' not in sys.path:\n` +
+    `    sys.path.insert(2, '${SITE_PACKAGES_DIR}')\n` +
+    "os.environ.setdefault('HOME', '/home/user')\n" +
+    'import importlib; importlib.invalidate_caches()')
+  const displays = pyodide.toPy([])
+  const bundleOf = pyodide.globals.get('__nb_bundle')
+  nbGlobals.set('display', (obj) => {
+    displays.append(bundleOf(obj))
+  })
+  const inputSab = msg.inputSab ?? null
+  const makeInput = pyodide.globals.get('__nb_make_input')
+  nbGlobals.set('input', makeInput((prompt) => {
+    if (inputSab == null) return null
+    self.postMessage({ type: 'notebook-input', id: msg.id, prompt })
+    const text = waitNotebookInput(inputSab)
+    if (text != null) {
+      guest.emitStdout(new TextEncoder().encode(`${prompt}${text}\n`))
+    }
+    return text
+  }))
+  if (msg.code.trim() === '') return { displays: [] }
+  try {
+    await pyodide.loadPackagesFromImports(msg.code, {
+      messageCallback: (message) =>
+        guest.emitStderr(new TextEncoder().encode(message + '\n'))
+    })
+  } catch (e) {
+    console.warn('[browser-ide] loadPackagesFromImports failed', e)
+  }
+  const modulesBefore = new Set(
+    pyodide.runPython('import sys; list(sys.modules)').toJs())
+  pyodide.globals.set('__nb_code', msg.code)
+  pyodide.globals.set('__nb_globals', nbGlobals)
+  pyodide.globals.set('__nb_displays', displays)
+  const outcome = await pyodide.runPythonAsync(
+    'await __nb_exec(__nb_code, __nb_globals, __nb_displays)')
+  const modulesAfter = pyodide
+    .runPython('import sys; list(sys.modules)').toJs()
+  for (const name of modulesAfter) {
+    if (!modulesBefore.has(name)) nbModules.add(name)
+  }
+  const [result, error] = outcome.toJs({ dict_converter: Object.fromEntries })
+  const displayList = displays.toJs({ dict_converter: Object.fromEntries })
+  return {
+    result: result ?? undefined,
+    displays: displayList,
+    error: error ?? undefined
+  }
+}
+
+// --- guest 準備（init / session 共通） ---
+
+function makeGuest(msg, session) {
+  const guest = {
+    session,
+    stdinReader: msg.stdinSab != null ? new StdinReader(msg.stdinSab) : null,
+    stdinIsTty: msg.stdinIsTty ?? false,
+    terminalSize: msg.terminalSize ?? null,
+    termiosState: null,
+    threadingShim: false,
+    displayBridge: null,
+    // exec / posix_spawn 委譲（subprocess 用。manager / カーネルが発行）
+    spawnClient: msg.spawnSab != null
+      ? new SpawnClient({
+          sab: msg.spawnSab,
+          pipes: msg.spawnPipes ?? [],
+          cwd: msg.cwd ?? '/home/user/workspace',
+          env: msg.env ?? {}
+        })
+      : null,
+    subprocessHost: null,
+    suppressStdout: false,
+    fsSync: new SyncFsClient(msg.sab, msg.cwd ?? '/home/user/workspace'),
+    fsAsync: msg.fsPort != null
+      ? new AsyncFsClient(msg.fsPort, msg.cwd ?? '/home/user/workspace')
+      : null,
+    emitStdout(data) {
+      if (guest.suppressStdout) return
+      const copy = new Uint8Array(data)
+      self.postMessage(
+        session
+          ? { type: 'stdout', id: guest.execId, data: copy }
+          : { type: 'stdout', data: copy },
+        [copy.buffer])
+    },
+    emitStderr(data) {
+      const copy = new Uint8Array(data)
+      self.postMessage(
+        session
+          ? { type: 'stderr', id: guest.execId, data: copy }
+          : { type: 'stderr', data: copy },
+        [copy.buffer])
+    },
+    emitProgress(message) {
+      self.postMessage(session
+        ? { type: 'progress', id: guest.execId, message }
+        : { type: 'progress', message })
+    }
+  }
+  return guest
+}
+
+async function prepareGuest(guest, msg) {
+  setLocaleOverride(msg.options?.locale ?? null)
+  currentGuest = guest
+  await ensurePyodide(msg.options ?? {})
+  ensureMounted()
+  pyodide.setStdout({
+    isatty: guest.stdinIsTty,
+    write: (buffer) => {
+      guest.emitStdout(buffer)
+      return buffer.length
+    }
+  })
+  pyodide.setStderr({
+    isatty: guest.stdinIsTty,
+    write: (buffer) => {
+      guest.emitStderr(buffer)
+      return buffer.length
+    }
+  })
+  pyodide.setStdin({
+    isatty: guest.stdinIsTty,
+    read: (buffer) => {
+      const reader = currentGuest?.stdinReader
+      if (reader == null) return 0
+      const termios = currentGuest?.termiosState
+      const data = termios != null && (termios.c_lflag & 0x2) === 0
+        ? reader.readTimed(buffer.length, {
+            vmin: termios.c_cc[6], vtimeMs: termios.c_cc[5] * 100 })
+        : reader.read(buffer.length)
+      buffer.set(data)
+      return data.length
+    }
+  })
+  if (msg.options?.interruptSab != null) {
+    pyodide.setInterruptBuffer(new Int32Array(msg.options.interruptSab))
+  }
+  if (guest.stdinIsTty) installTtyOps(guest)
+}
+
+async function finishGuest(guest) {
+  try {
+    pyodide?.runPython('import sys; sys.stdout.flush(); sys.stderr.flush()')
+  } catch { /* 無視 */ }
+  // 表示ブリッジは通常実行では終了時に閉じる。Jupyter セッションは
+  // セル間で保持し、カーネル再起動時にウィンドウだけ畳む
+  if (!guest.session) deactivateDisplay(guest)
+  abortThreads(guest)
+  // abort 例外で各スタックが巻き戻る猶予
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+// Jupyter セッション guest（常駐。exec ごとに execId を差し替える）
+let sessionGuest = null
+let sessionBusy = false
+
+self.addEventListener('message', async (event) => {
+  const msg = event.data
+  if (msg.type === 'prewarm') {
+    try {
+      setLocaleOverride(msg.options?.locale ?? null)
+      await ensurePyodide(msg.options ?? {})
+      self.postMessage({ type: 'warm-ready', heapBytes: heapBytes() })
+    } catch (e) {
+      self.postMessage({ type: 'warm-ready', heapBytes: 0, error: String(e) })
+    }
+    return
+  }
+  if (msg.type === 'terminal-resize') {
+    if (currentGuest != null) {
+      currentGuest.terminalSize = { cols: msg.cols, rows: msg.rows }
+    }
+    return
+  }
+  if (msg.type === 'session-init') {
+    try {
+      sessionGuest = makeGuest(msg, true)
+      await prepareGuest(sessionGuest, msg)
+      activateThreadingShim(sessionGuest)
+      activateSubprocess(sessionGuest)
+      activateDisplay(sessionGuest, msg.display ?? null)
+      self.postMessage({ type: 'session-ready', heapBytes: heapBytes() })
+    } catch (e) {
+      self.postMessage({
+        type: 'session-error', message: String(e?.stack ?? e)
+      })
+    } finally {
+      currentGuest = null
+    }
+    return
+  }
+  if (msg.type === 'session-exec') {
+    if (sessionGuest == null || sessionBusy) {
+      self.postMessage({
+        type: 'session-result', id: msg.id,
+        result: {
+          displays: [],
+          error: {
+            name: 'RuntimeError',
+            message: 'notebook kernel is not ready',
+            traceback: ['RuntimeError: notebook kernel is not ready']
+          }
+        }
+      })
+      return
+    }
+    sessionBusy = true
+    const guest = sessionGuest
+    guest.execId = msg.id
+    guest.stdinIsTty = false
+    let result
+    try {
+      await prepareGuest(guest, { ...msg, options: msg.options ?? {} })
+      // セル間では変数・モジュール・threading 世代を保持する
+      // （resetInterpreter しない）。カーネル再起動時だけ世代を進めて
+      // 前世代の daemon スレッドを畳む
+      if (msg.restart === true) {
+        activateThreadingShim(guest)
+        activateSubprocess(guest)
+        deactivateDisplay(guest, { closeBridge: false })
+        // 再起動後も表示シムを使えるようブリッジを張り直す
+        if (guest.displayBridge != null) {
+          pyodide.globals.set(
+            '__avfs_display_bridge__', guest.displayBridge)
+          pyodide.runPython(
+            'import builtins\n' +
+            'builtins.__avfs_display_bridge__ = ' +
+            '__avfs_display_bridge__\n' +
+            'del __avfs_display_bridge__')
+        }
+      }
+      result = await runNotebookCell(guest, msg)
+      if (guest.threadingShim) {
+        await pyodide.runPythonAsync(
+          'import builtins\n' +
+          'builtins.__avfs_threading_module__._avfs_join_non_daemon()')
+      }
+    } catch (e) {
+      result = {
+        displays: [],
+        error: {
+          name: 'RuntimeError',
+          message: String(e?.message ?? e),
+          traceback: [String(e?.stack ?? e)]
+        }
+      }
+    } finally {
+      await finishGuest(guest)
+      currentGuest = null
+      sessionBusy = false
+    }
+    self.postMessage({ type: 'session-result', id: msg.id, result })
+    return
+  }
+  if (msg.type !== 'init') return
+  const guest = makeGuest(msg, false)
+  let code = 0
+  try {
+    await prepareGuest(guest, msg)
+    resetInterpreter()
+    activateThreadingShim(guest)
+    activateSubprocess(guest)
+    if (msg.displayChannel != null) {
+      activateDisplay(guest, {
+        channel: msg.displayChannel,
+        buffers: msg.displayBuffers ?? []
+      })
+    }
+    const cwd = msg.cwd ?? '/home/user/workspace'
+    const env = { HOME: '/home/user', ...(msg.env ?? {}) }
+    const job = parseArgs(msg.argv ?? [])
+    if ('error' in job) {
+      guest.emitStderr(new TextEncoder().encode(job.error + '\n'))
+      code = 2
+    } else if (job.mode === 'repl') {
+      code = await runRepl(guest, cwd, env)
+    } else if (job.mode === 'pip') {
+      pyodide.FS.chdir(cwd)
+      code = await runPip(guest, job.argv, cwd)
+    } else {
+      pyodide.globals.set('__browser_ide_mode', job.mode)
+      pyodide.globals.set('__browser_ide_argv', pyodide.toPy(job.argv))
+      pyodide.globals.set('__browser_ide_cwd', cwd)
+      pyodide.globals.set('__browser_ide_env', pyodide.toPy(env))
+      pyodide.globals.set('__browser_ide_code', job.code ?? '')
+      code = Number(await pyodide.runPythonAsync(BOOTSTRAP))
+      if (guest.threadingShim) {
+        await pyodide.runPythonAsync(
+          'import builtins\n' +
+          'builtins.__avfs_threading_module__._avfs_join_non_daemon()')
+      }
+    }
+  } catch (e) {
+    guest.emitStderr(new TextEncoder().encode(
+      String(e?.stack ?? e?.message ?? e) + '\n'))
+    code = 1
+  } finally {
+    await finishGuest(guest)
+    currentGuest = null
+    self.postMessage({
+      type: 'exit', code, heapBytes: heapBytes(), reusable: true
+    })
+  }
+})

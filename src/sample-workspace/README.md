@@ -89,7 +89,7 @@ C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
 - フォルダのアップロード: エクスプローラでフォルダを右クリック→
   「Browser IDE: フォルダをアップロード」で中身をコピーできます
 - `/home/user/workspace`（`~/workspace`、`/workspace` はリンク）は
-  IndexedDBに永続化されます（リロードしても残ります）
+  OPFS（不可時はIndexedDB）に永続化されます（リロードしても残ります）
 
 ## Google Drive連携
 

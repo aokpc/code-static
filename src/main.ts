@@ -5,6 +5,7 @@
 // 切替時はリロードで反映される。
 import { currentLocale, t } from './i18n'
 import { installConsoleCapture } from './core/console-channel'
+import { sabSupported } from './shell/stdin-channel'
 
 // ページ上のconsole・全エラーを出力チャンネル「console」へ転送する。
 // 起動中のエラーも拾うため、workbench読み込みより先に仕掛ける
@@ -38,16 +39,76 @@ window.addEventListener('error', (event) => {
   if (!booted) showBootError(event.error ?? event.message)
 })
 
+const LEGACY_VERSION_URL = 'https://aokpc.github.io/code-static/'
+
+/**
+ * SAB未対応時はIDEを起動せず旧版案内画面で止める（2026-12-17決定:
+ * 新版はSAB必須、互換経路は残さない）。ただし初回訪問では
+ * coi-serviceworkerの登録→リロードで隔離が成立してSABが使える
+ * ようになるため、隔離未成立かつSWリロード試行が残っている間は
+ * リロードを待つ（案内を先に出すと使える環境でも旧版へ誘導して
+ * しまう）。隔離成立済みでSAB不可、SW不可、試行上限到達の
+ * いずれかなら即案内する。
+ */
+async function waitForSabOrShowLegacyGuidance(): Promise<boolean> {
+  if (sabSupported()) return true
+  const coiReloadPending = (): boolean => {
+    if (window.crossOriginIsolated) return false
+    if (!window.isSecureContext || !('serviceWorker' in navigator)) return false
+    try {
+      const parsed = JSON.parse(
+        sessionStorage.getItem('browser-ide-coi-reloaded') ?? 'null'
+      ) as { count?: unknown } | null
+      if (parsed != null && typeof parsed.count === 'number' && parsed.count >= 3) {
+        return false
+      }
+    } catch {
+      // sessionStorage不可でもリロード待ちは試みる
+    }
+    return true
+  }
+  if (coiReloadPending()) {
+    // SW登録・有効化・リロード完了を待つ。リロードが起きれば
+    // この文書自体が破棄され、次文書で再判定される
+    await new Promise((resolve) => setTimeout(resolve, 15000))
+    if (sabSupported()) return true
+  }
+  const loading = document.getElementById('loading')
+  const message = document.getElementById('loading-msg')
+  if (loading != null && message != null) {
+    loading.classList.remove('done')
+    const bar = loading.querySelector('.bar')
+    if (bar instanceof HTMLElement) bar.style.display = 'none'
+    message.textContent = t('sabUnsupported.warning')
+    if (document.getElementById('loading-legacy-link') == null) {
+      const link = document.createElement('a')
+      link.id = 'loading-legacy-link'
+      link.href = LEGACY_VERSION_URL
+      link.textContent = t('sabUnsupported.openLegacy')
+      link.style.cssText = 'color:#4daafc;font-size:15px'
+      loading.appendChild(link)
+    }
+    const recovery = document.getElementById('loading-recovery')
+    if (recovery != null) recovery.hidden = true
+  }
+  return false
+}
+
 try {
   document.documentElement.lang = currentLocale()
   const loadingMsg = document.getElementById('loading-msg')
   if (loadingMsg != null) loadingMsg.textContent = t('boot.loading')
+  if (!(await waitForSabOrShowLegacyGuidance())) {
+    // SAB未対応: 旧版案内画面のまま止める（IDEは起動しない）
+    booted = true
+  } else {
   // ?lang=ja|en は初回起動時（保存済み言語が無い場合）のみ適用される
   if (currentLocale() === 'ja') {
     await import('@codingame/monaco-vscode-language-pack-ja')
   }
   await import('./core/app')
   booted = true
+  }
 } catch (error) {
   showBootError(error)
   throw error

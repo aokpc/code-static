@@ -49,7 +49,16 @@ export interface NodeHostBridgeDeps {
   runNestedNode: (options: NestedNodeOptions) => Promise<number>
 }
 
+type BridgePost = (
+  message: NodeHostReply,
+  transfer?: Transferable[]
+) => void
+
 interface ExecState {
+  /** 委譲元 Worker の実行ID（avfs では pid。親・子で seq が衝突するため） */
+  runId: number
+  /** 委譲元 Worker への返信先 */
+  post: BridgePost
   request: NodeExecRequest
   proc: RunningProcess | null
   stdinQueue: string[]
@@ -75,16 +84,24 @@ function shellQuote(arg: string): string {
 }
 
 export class NodeHostBridge {
-  private execs = new Map<number, ExecState>()
+  // キーは `${runId}:${seq}`。avfs では親・委譲子・nested 子が
+  // 同じ bridge を共有し、seq は Worker ごとに独立している
+  private execs = new Map<string, ExecState>()
   private httpServers = new Map<
     string,
-    { registration: NodeHttpPreviewRegistration; port: number }
+    {
+      registration: NodeHttpPreviewRegistration
+      port: number
+      runId: number
+      post: BridgePost
+    }
   >()
   private httpPending = new Map<
     number,
     {
       resolve: (response: NodeHttpPreviewResponse) => void
       timer: ReturnType<typeof setTimeout>
+      serverId: string
     }
   >()
   private httpReqSeq = 0
@@ -100,22 +117,29 @@ export class NodeHostBridge {
     this.runId = runId
   }
 
-  /** Workerからのメッセージを処理する（対象外ならfalse）。 */
-  handle(message: NodeHostMessage): boolean {
+  /**
+   * Workerからのメッセージを処理する（対象外ならfalse）。
+   * postOverride は avfs 経路で委譲子・nested 子からの返信先を
+   * 指定するために使う（未指定は deps.post）。
+   */
+  handle(message: NodeHostMessage, postOverride?: BridgePost): boolean {
+    const post = postOverride ?? this.deps.post
+    const runId = message.id ?? this.runId
     switch (message.type) {
       case 'node-host-request': {
         const request = message.request
         if (request.kind === 'exec') {
-          void this.startExec(request)
+          void this.startExec(request, runId, post)
         } else if (request.kind === 'http-listen') {
-          void this.httpListen(request.seq, request.serverId, request.port)
+          void this.httpListen(
+            request.seq, request.serverId, request.port, runId, post)
         } else if (request.kind === 'http-close') {
-          void this.httpClose(request.seq, request.serverId)
+          void this.httpClose(request.seq, request.serverId, runId, post)
         }
         return true
       }
       case 'node-host-stdin': {
-        const state = this.execs.get(message.seq)
+        const state = this.execs.get(`${runId}:${message.seq}`)
         if (state != null) {
           if (message.data != null) {
             this.feedStdin(state, decoder.decode(message.data))
@@ -125,7 +149,7 @@ export class NodeHostBridge {
         return true
       }
       case 'node-host-kill': {
-        const state = this.execs.get(message.seq)
+        const state = this.execs.get(`${runId}:${message.seq}`)
         if (state != null && !state.finished) {
           state.killedSignal = message.signal ?? 'SIGTERM'
           state.proc?.interrupt()
@@ -133,7 +157,7 @@ export class NodeHostBridge {
         return true
       }
       case 'node-host-ipc': {
-        const state = this.execs.get(message.seq)
+        const state = this.execs.get(`${runId}:${message.seq}`)
         if (state != null) {
           const payload = message.message as
             | { __browserIdeDisconnect?: boolean }
@@ -186,6 +210,33 @@ export class NodeHostBridge {
       })
     }
     this.httpPending.clear()
+  }
+
+  /** 特定 Worker（runId）の委譲だけ後始末する（avfs の子終了時）。 */
+  disposeFor(runId: number): void {
+    for (const [key, state] of [...this.execs.entries()]) {
+      if (state.runId !== runId) continue
+      this.execs.delete(key)
+      if (!state.finished) {
+        state.killedSignal = 'SIGTERM'
+        state.proc?.interrupt()
+      }
+    }
+    for (const [serverId, entry] of [...this.httpServers.entries()]) {
+      if (entry.runId !== runId) continue
+      this.httpServers.delete(serverId)
+      void entry.registration.dispose()
+      for (const [reqId, pending] of [...this.httpPending.entries()]) {
+        if (pending.serverId !== serverId) continue
+        this.httpPending.delete(reqId)
+        clearTimeout(pending.timer)
+        pending.resolve({
+          status: 503,
+          headers: [['Content-Type', 'text/plain; charset=utf-8']],
+          body: encoder.encode('server stopped')
+        })
+      }
+    }
   }
 
   // --- child_process ---
@@ -241,10 +292,10 @@ export class NodeHostBridge {
       return
     }
     const copy = new Uint8Array(data)
-    this.deps.post(
+    state.post(
       {
         type: 'node-host-event',
-        id: this.runId,
+        id: state.runId,
         seq: state.request.seq,
         event,
         data: copy
@@ -260,7 +311,7 @@ export class NodeHostBridge {
   ): void {
     if (state.finished) return
     state.finished = true
-    this.execs.delete(state.request.seq)
+    this.execs.delete(`${state.runId}:${state.request.seq}`)
     const signal = state.killedSignal
     const finalCode = signal != null ? null : code
     if (state.request.syncSab != null) {
@@ -290,17 +341,17 @@ export class NodeHostBridge {
       return
     }
     if (error != null) {
-      this.deps.post({
+      state.post({
         type: 'node-host-event',
-        id: this.runId,
+        id: state.runId,
         seq: state.request.seq,
         event: 'error',
         message: error.message
       })
     }
-    this.deps.post({
+    state.post({
       type: 'node-host-event',
-      id: this.runId,
+      id: state.runId,
       seq: state.request.seq,
       event: 'exit',
       code: finalCode,
@@ -308,8 +359,14 @@ export class NodeHostBridge {
     })
   }
 
-  private async startExec(request: NodeExecRequest): Promise<void> {
+  private async startExec(
+    request: NodeExecRequest,
+    runId: number,
+    post: BridgePost
+  ): Promise<void> {
     const state: ExecState = {
+      runId,
+      post,
       request,
       proc: null,
       stdinQueue: [],
@@ -325,7 +382,7 @@ export class NodeHostBridge {
       ipcSender: null,
       ipcDisconnector: null
     }
-    this.execs.set(request.seq, state)
+    this.execs.set(`${runId}:${request.seq}`, state)
     const attachProcess = (proc: RunningProcess | null) => {
       state.proc = proc
       if (proc != null) {
@@ -384,18 +441,18 @@ export class NodeHostBridge {
             this.emitOutput(state, 'stderr', encoder.encode(text)),
           attachProcess,
           onIpc: (message) => {
-            this.deps.post({
+            state.post({
               type: 'node-host-event',
-              id: this.runId,
+              id: state.runId,
               seq: request.seq,
               event: 'ipc',
               message
             })
           },
           onIpcDisconnect: () => {
-            this.deps.post({
+            state.post({
               type: 'node-host-event',
-              id: this.runId,
+              id: state.runId,
               seq: request.seq,
               event: 'disconnect'
             })
@@ -500,7 +557,9 @@ export class NodeHostBridge {
   private async httpListen(
     seq: number,
     serverId: string,
-    port: number
+    port: number,
+    runId: number,
+    post: BridgePost
   ): Promise<void> {
     try {
       const registration = await registerNodeHttpPreview(async (request) => {
@@ -531,11 +590,11 @@ export class NodeHostBridge {
                 body: encoder.encode('http handler timeout')
               })
             }, 60000)
-            this.httpPending.set(reqId, { resolve, timer })
-            this.deps.post(
+            this.httpPending.set(reqId, { resolve, timer, serverId })
+            post(
               {
                 type: 'node-http-request',
-                id: this.runId,
+                id: runId,
                 serverId,
                 reqId,
                 method: request.method,
@@ -549,7 +608,7 @@ export class NodeHostBridge {
         )
         return response
       })
-      this.httpServers.set(serverId, { registration, port })
+      this.httpServers.set(serverId, { registration, port, runId, post })
       if (registration.url != null) {
         this.deps.writeErr(
           t('node.httpListening', { port, url: registration.url })
@@ -557,17 +616,17 @@ export class NodeHostBridge {
       } else {
         this.deps.writeErr(t('node.httpPreviewNoSw', { port }))
       }
-      this.deps.post({
+      post({
         type: 'node-host-response',
-        id: this.runId,
+        id: runId,
         seq,
         ok: true,
         result: { port, url: registration.url }
       })
     } catch (e) {
-      this.deps.post({
+      post({
         type: 'node-host-response',
-        id: this.runId,
+        id: runId,
         seq,
         ok: false,
         error: e instanceof Error ? e.message : String(e)
@@ -575,15 +634,20 @@ export class NodeHostBridge {
     }
   }
 
-  private async httpClose(seq: number, serverId: string): Promise<void> {
+  private async httpClose(
+    seq: number,
+    serverId: string,
+    runId: number,
+    post: BridgePost
+  ): Promise<void> {
     const entry = this.httpServers.get(serverId)
     if (entry != null) {
       this.httpServers.delete(serverId)
       await entry.registration.dispose().catch(() => {})
     }
-    this.deps.post({
+    post({
       type: 'node-host-response',
-      id: this.runId,
+      id: runId,
       seq,
       ok: true,
       result: {}

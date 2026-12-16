@@ -5,6 +5,39 @@ import { t } from '../i18n'
 import * as vscode from 'vscode'
 import { uploadFolderFiles } from './upload'
 import {
+  closeDisplayPanel,
+  displaySamplePixel,
+  displayState,
+  openDisplayPanel,
+  setDisplayEnabled
+} from '../display/display-tab'
+import {
+  ensureClangAssets,
+  ensureJavaAssets,
+  getAvfsManager,
+  peekClangAssets,
+  peekJavaAssetsReady,
+  pythonWorkerOptions,
+  setJavaEnabled,
+  setJavaGuiMode,
+  setMemoryBudgetMB,
+  setPythonWarmPool,
+  setRuntimePool
+} from '../shell/avfs-engine'
+import {
+  avfsPipelineHandler,
+  clangCommandHandler,
+  javaCommandHandler,
+  pipCommandHandler,
+  pythonCommandHandler,
+  runNotebookCell
+} from '../shell/tools'
+import {
+  ensureAvfsHome,
+  homeBackendInfo,
+  refreshHomeBackendInfo
+} from './avfs-home'
+import {
   mountDirectoryHandle,
   mountedFolders,
   unmountDirectoryHandle,
@@ -232,11 +265,54 @@ export async function promptReopenLastFolder(): Promise<void> {
   }
 }
 
-/** 検証・デバッグ用フック（ヘッドレス検証でOPFSハンドルをマウントする等）。 */
+/**
+ * 検証・デバッグ用フック（ヘッドレス検証でOPFSハンドルをマウントする等）。
+ * 第7段階で常時設置をやめ、URL に ?testhook=1 を付けるか
+ * localStorage 'browser-ide.testHook'='1' のときだけ設置する
+ * （通常利用では window.__browserIde は存在しない）。
+ */
+export function testHookEnabled(): boolean {
+  try {
+    return (
+      new URLSearchParams(location.search).get('testhook') === '1' ||
+      localStorage.getItem('browser-ide.testHook') === '1'
+    )
+  } catch {
+    return false
+  }
+}
+
 export function installTestHook(): void {
+  if (!testHookEnabled()) return
   ;(window as unknown as { __browserIde: unknown }).__browserIde = {
     mountDirectoryHandle: mountAndAddFolder,
     mountedFolders,
+    // async-vfs移行の検証用
+    getAvfsManager,
+    ensureClangAssets,
+    peekClangAssets,
+    clangCommandHandler,
+    javaCommandHandler,
+    ensureJavaAssets,
+    peekJavaAssetsReady,
+    setJavaEnabled,
+    setJavaGuiMode,
+      setRuntimePool,
+    setPythonWarmPool,
+    setMemoryBudgetMB,
+    pythonWorkerOptions,
+    runNotebookCell,
+    pythonCommandHandler,
+    pipCommandHandler,
+    avfsPipelineHandler,
+    ensureAvfsHome,
+    displayState,
+    setDisplayEnabled,
+    openDisplayPanel,
+    closeDisplayPanel,
+    displaySamplePixel,
+    homeBackendInfo,
+    refreshHomeBackendInfo,
     fs: zenfsPromises,
     vscode,
     uploadFolderFiles: (

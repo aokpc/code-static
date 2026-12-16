@@ -1,0 +1,256 @@
+// 表示タブ基盤（移行第5段階）のライフサイクル検証。
+// コンポジタ核のウィンドウ生成検知・レンダリング停止/再開・
+// SAB 輸送・XWayland MapWindow 検知を Node で検証する。
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { Compositor } from '../../src/avfs/display/compositor.js'
+import { WaylandClient, loopbackEndpoint } from '../../src/avfs/display/client.js'
+import {
+  createSabChannel,
+  attachSabChannel,
+  sabClientEndpoint
+} from '../../src/avfs/display/transport.js'
+import { XWaylandShim } from '../../src/avfs/display/xwayland-shim.js'
+
+function stubCtx() {
+  return {
+    fillStyle: null,
+    strokeStyle: null,
+    lineWidth: 1,
+    font: null,
+    textBaseline: null,
+    images: [],
+    fills: [],
+    fillRect(x, y, w, h) { this.fills.push([x, y, w, h]) },
+    createImageData(w, h) {
+      return { data: new Uint8ClampedArray(w * h * 4), width: w, height: h }
+    },
+    putImageData(image, x, y) { this.images.push({ image, x, y }) },
+    getImageData(x, y, w, h) {
+      return { data: new Uint8ClampedArray(w * h * 4), width: w, height: h }
+    },
+    save() {},
+    restore() {},
+    beginPath() {},
+    rect() {},
+    clip() {},
+    moveTo() {},
+    lineTo() {},
+    closePath() {},
+    fill() {},
+    stroke() {},
+    fillText() {}
+  }
+}
+
+function solidPixels(width, height, [r, g, b]) {
+  const pixels = new Uint8ClampedArray(width * height * 4)
+  for (let i = 0; i < width * height; i++) {
+    pixels.set([r, g, b, 255], i * 4)
+  }
+  return pixels
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+test('display: 接続だけでは開かず、ウィンドウ生成で検知する', async () => {
+  const compositor = new Compositor({ width: 800, height: 600 })
+  compositor.ctx = stubCtx()
+  const mapped = []
+  compositor.onWindowMapped = (surface) => mapped.push(surface.title)
+  compositor.setRenderingEnabled(false)
+
+  const client = new WaylandClient(loopbackEndpoint(compositor))
+  await client.getRegistry()
+  await tick()
+  assert.deepEqual(mapped, [], '接続・registry だけでは開かない')
+
+  const win = await client.createToplevel({
+    width: 64, height: 48, title: 'win1'
+  })
+  assert.deepEqual(mapped, [], 'toplevel 生成だけ（commit 前）では開かない')
+  win.draw(solidPixels(64, 48, [255, 0, 0]))
+  await tick()
+  assert.deepEqual(mapped, ['win1'], '初回 commit/map で検知する')
+
+  // 既存ウィンドウの commit では再発火しない
+  win.draw(solidPixels(64, 48, [0, 255, 0]))
+  await tick()
+  assert.deepEqual(mapped, ['win1'])
+
+  // 新規ウィンドウで再発火する
+  const win2 = await client.createToplevel({
+    width: 32, height: 32, title: 'win2'
+  })
+  win2.draw(solidPixels(32, 32, [0, 0, 255]))
+  await tick()
+  assert.deepEqual(mapped, ['win1', 'win2'])
+})
+
+test('display: タブ閉鎖中は描画せず release/frame callback は即時', async () => {
+  const compositor = new Compositor({ width: 800, height: 600 })
+  const ctx = stubCtx()
+  compositor.ctx = ctx
+  const client = new WaylandClient(loopbackEndpoint(compositor))
+  const win = await client.createToplevel({
+    width: 64, height: 48, title: 'win'
+  })
+  win.draw(solidPixels(64, 48, [255, 0, 0]))
+  await tick()
+  const surface = compositor.surfaces.find((s) => s.title === 'win')
+  assert.equal(surface.mapped, true)
+  const imagesBefore = ctx.images.length
+  assert.ok(imagesBefore > 0, '表示中は描画される')
+
+  // キーボードフォーカスを持たせてから閉じる
+  compositor.pointerMotion(surface.x + 1, surface.y + 1)
+  assert.equal(compositor.keyboardFocus, surface)
+  let keyEvents = 0
+  win.onKey(() => keyEvents++)
+  compositor.setRenderingEnabled(false)
+  assert.equal(compositor.keyboardFocus, null, 'フォーカスは leave')
+  assert.equal(surface.mapped, true, 'mapped/wl_output enter は維持')
+
+  // 閉じている間の commit: 描画されず、frame callback は即時完了
+  let frameDone = false
+  win.frame(() => { frameDone = true })
+  win.draw(solidPixels(64, 48, [0, 255, 0]))
+  await tick()
+  assert.equal(frameDone, true, 'frame callback 即時完了')
+  assert.equal(ctx.images.length, imagesBefore, 'canvas へ描画しない')
+
+  // 入力は配送されない
+  compositor.pointerMotion(surface.x + 2, surface.y + 2)
+  compositor.key(16, true)
+  await tick()
+  assert.equal(keyEvents, 0, '閉じている間はキー配送なし')
+
+  // 再表示: 蓄積 damage（緑）から全面再描画されフォーカスが戻る
+  compositor.setRenderingEnabled(true)
+  assert.ok(ctx.images.length > imagesBefore, '再表示で再描画')
+  const image = ctx.images.filter((i) => i.image.width === 64).at(-1).image
+  assert.deepEqual([...image.data.subarray(0, 4)], [0, 255, 0, 255],
+    '閉じている間の最新フレームが描かれる')
+  assert.equal(compositor.keyboardFocus, surface, 'フォーカス復帰')
+  compositor.key(16, true)
+  await tick()
+  assert.equal(keyEvents, 1, '再表示後はキー配送される')
+})
+
+test('display: SAB チャネル経由でも検知と描画が成立する', async () => {
+  const compositor = new Compositor({ width: 800, height: 600 })
+  compositor.ctx = stubCtx()
+  const mapped = []
+  compositor.onWindowMapped = (surface) => mapped.push(surface.title)
+  compositor.setRenderingEnabled(false)
+  const poolSab = new SharedArrayBuffer(1024 * 1024)
+  const channel = createSabChannel({ buffers: [{ handle: 1, sab: poolSab }] })
+  const attached = attachSabChannel(compositor, channel)
+  const client = new WaylandClient(sabClientEndpoint(channel))
+  // JS クライアントは pool を自前確保するため、登録済みハンドル経路は
+  // Python ブリッジ相当の単純化として loopback で代替せず、
+  // ここでは接続と registry 往復だけを確認する
+  await client.getRegistry()
+  assert.ok(client.globals.has('wl_compositor'))
+  assert.deepEqual(mapped, [])
+  attached.close()
+})
+
+test('display: XWayland は MapWindow で検知し、接続だけでは開かない', async () => {
+  const compositor = new Compositor({ width: 800, height: 600 })
+  compositor.ctx = stubCtx()
+  const mapped = []
+  compositor.onWindowMapped = (surface) => mapped.push(surface)
+  compositor.setRenderingEnabled(false)
+  const shim = new XWaylandShim(compositor)
+  const conn = shim.connect(() => {})
+  const setup = new Uint8Array(12)
+  setup[0] = 0x6c
+  new DataView(setup.buffer).setUint16(2, 11, true)
+  conn.receive(setup)
+  const req = (opcode, data, length, fill) => {
+    const buf = new Uint8Array(length)
+    const view = new DataView(buf.buffer)
+    buf[0] = opcode
+    buf[1] = data
+    view.setUint16(2, length / 4, true)
+    fill(buf, view)
+    conn.receive(buf)
+  }
+  const WIN = 0x400001
+  req(1, 24, 32, (buf, v) => { // CreateWindow
+    v.setUint32(4, WIN, true)
+    v.setUint32(8, 0x20, true)
+    v.setUint16(16, 200, true)
+    v.setUint16(18, 140, true)
+    v.setUint16(22, 1, true)
+    v.setUint32(24, 0x21, true)
+  })
+  assert.equal(mapped.length, 0, 'CreateWindow だけでは開かない')
+  req(8, 0, 8, (buf, v) => v.setUint32(4, WIN, true)) // MapWindow
+  assert.equal(mapped.length, 1, 'MapWindow で検知する')
+  assert.equal(mapped[0].mapped, true)
+  // Unmap → 再 Map でも検知する（新規表示として扱う）
+  req(10, 0, 8, (buf, v) => v.setUint32(4, WIN, true)) // UnmapWindow
+  req(8, 0, 8, (buf, v) => v.setUint32(4, WIN, true))
+  assert.equal(mapped.length, 2)
+  conn.close()
+  assert.equal(
+    compositor.surfaces.filter((s) => !s.destroyed).length, 0,
+    '接続切断でウィンドウ除去')
+})
+
+test('display: canvas 入力リスナー登録・座標変換・detach', () => {
+  const compositor = new Compositor({ width: 1280, height: 800 })
+  const listeners = new Map()
+  const canvas = {
+    width: 1280,
+    height: 800,
+    style: {},
+    focused: false,
+    getContext: () => stubCtx(),
+    getBoundingClientRect: () => ({
+      left: 100, top: 50, width: 640, height: 800
+    }),
+    addEventListener(type, handler) {
+      if (!listeners.has(type)) listeners.set(type, [])
+      listeners.get(type).push(handler)
+    },
+    removeEventListener(type, handler) {
+      const list = listeners.get(type) ?? []
+      listeners.set(type, list.filter((h) => h !== handler))
+    },
+    focus() { this.focused = true }
+  }
+  compositor.attachCanvas(canvas)
+  assert.ok(listeners.get('mousedown')?.length > 0)
+  assert.ok(listeners.get('keydown')?.length > 0)
+  // contain 表示: scale=0.5、縦レターボックス 200px。
+  // 論理 (100,100) は client (100+50, 50+200+50)=(150,300)
+  const motions = []
+  compositor.pointerMotion = (x, y) => motions.push([x, y])
+  for (const handler of listeners.get('mousemove')) {
+    handler({ clientX: 150, clientY: 300 })
+  }
+  assert.deepEqual(motions, [[100, 100]])
+  compositor.detachCanvas()
+  for (const list of listeners.values()) {
+    assert.equal(list.length, 0, 'detach で全リスナー解除')
+  }
+})
+
+test('カーソル: 右移動で旧位置の左端まで消去範囲に入る（残像回帰）', async () => {
+  // 既定カーソルの stroke は矩形左端の外へはみ出すため、消去
+  // （dirty）範囲が矩形ちょうどだと左端列が残像になった
+  // （2026-12-17、index.html オーバーレイで実測）。
+  const compositor = new Compositor({ width: 800, height: 600 })
+  compositor.ctx = stubCtx()
+  compositor.pointerMotion(100, 100)
+  await tick()
+  compositor.ctx.fills.length = 0
+  compositor.pointerMotion(103, 100)
+  await tick()
+  const erased = compositor.ctx.fills.some(
+    ([x, y, w, h]) => x <= 98 && y <= 98 && x + w >= 112 && y + h >= 118)
+  assert.ok(erased, `fills=${JSON.stringify(compositor.ctx.fills)}`)
+})

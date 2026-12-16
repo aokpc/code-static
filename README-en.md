@@ -82,9 +82,20 @@ staticode.f5.si redirects to the current URL).
 ### File system
 
 The virtual FS is ZenFS (@zenfs/core + @zenfs/dom); editor saves and
-shell operations act on the same FS directly.
+shell operations act on the same FS directly. The `/home` storage is
+owned by a VFS daemon Worker, shared by the editor, shell, and
+new-runtime (async-vfs) processes.
 
-- `/home` … persisted in IndexedDB. The workspace lives at
+- `/home` … persisted in OPFS by default (falls back to IndexedDB
+  automatically when OPFS is unavailable, with a startup notice).
+  The old workspace (IndexedDB `browser-ide-home`) is not migrated
+  and stays on the legacy version, so this version starts with a
+  fresh workspace; bring files over via zip export/import or a
+  fresh git clone. The `browser-ide.runtime.fs.backend` setting
+  (opfs / indexeddb) switches the backend, but files in the other
+  backend do not come back automatically (takes effect after
+  reload). VSCode user data, extension records, and git tokens stay
+  in IndexedDB as before. The workspace lives at
   `/home/user/workspace` (`~/workspace`). Sample files
   (README.md / main.c / main.py / main.js / main.mjs / site/) are seeded
   only when empty; an existing workspace is never overwritten.
@@ -639,9 +650,12 @@ complete).
   control, fork, signals), Remote SSH / Dev Containers, Jupyter, or
   Settings Sync. Node.js and shell compatibility have ceilings and are
   not fully compatible with the real thing
-- OPFS migration (removing size limits and speeding up startup for
-  large workspaces) is designed in [DESIGN.md](DESIGN.md) and frozen.
-  The current IndexedDB approach is sufficient for ordinary use
+- `/home` uses OPFS storage (IndexedDB fallback when unavailable)
+  and the old workspace is not migrated (see "File system" above).
+  Opening multiple tabs of the same origin at once is not supported
+  yet (the later tab fails to start). Browsers without
+  SharedArrayBuffer cannot use the new runtime and are directed to
+  the legacy version (aokpc.github.io/code-static)
 
 ## Libraries used
 
