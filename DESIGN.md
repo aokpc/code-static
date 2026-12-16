@@ -3653,6 +3653,31 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   発見した。20MB×3 分割配置＋取得時結合（fetch 横取り）へ
   変更した。分割ファイルも SHA-256 照合する
 
+## 組み込みシムの型スタブをPyrightへ供給（2026-12-17）
+
+- PySide6 / cv2 は wasm 版が無く pip で入らないため組み込みシムで
+  代替しているが、エディタ上では import が解決できず補完・hover・
+  診断が効かなかった。シム本体（無注釈）の AST から公開 API
+  （_ で始まらないクラス・関数・メソッド・定数・Signal）だけを
+  抽出した .pyi スタブを `scripts/gen-shim-stubs.py` で生成し、
+  `src/lsp/shim-stubs/` に置く。シム API を変えたら再生成する
+  （`--check` で鮮度確認可）。シム未対応 API はスタブにも含めない
+- 供給経路: Pyright 起動時に仮想 FS の
+  `/__browser_ide_shim_stubs__/` へ初期投入し、extraPaths の末尾へ
+  追加する（ワークスペースや pip 実パッケージを優先）
+- Signal は descriptor の戻り型（_BoundSignal: connect /
+  disconnect / emit）を補い、`button.clicked.connect` まで補完が
+  届く。相対 import の公開名は再輸出として明示する
+  （QtWidgets.QAction 等）
+- tkinter / threading / queue は typeshed の標準ライブラリ
+  スタブが既に解決するため供給しない（シムはサブセットだが、
+  型情報の豊富さでは typeshed が勝る。未対応 API でも診断は
+  出ない点は制限として残る）
+- スタブだけだと reportMissingModuleSource 警告が import 行に
+  出るため、空の .py を併置して供給する。あわせて Pyright
+  Worker 取得（fetchBytesCapped 経由でなかった）にも 5xx・
+  ネットワークエラーの自動再試行（最大5回）を入れた
+
 ## 仮想ディスプレイ解像度の固定（2026-12-17）
 
 - 現行は表示タブ側の定数 1280×800 固定で、タブサイズには

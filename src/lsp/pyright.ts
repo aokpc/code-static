@@ -22,6 +22,36 @@ import {
   isWorkerConsoleMessage,
   workerConsolePrelude
 } from '../core/console-channel'
+// 組み込みシム（PySide6 / cv2）の型スタブ。シム本体の公開APIから
+// scripts/gen-shim-stubs.py で生成する。wasm版が無くpipで入らない
+// ため、エディタ側のimport解決・補完・hoverはここで供給する
+import pysideInitStub from './shim-stubs/PySide6/__init__.pyi?raw'
+import pysideQtCoreStub from './shim-stubs/PySide6/QtCore.pyi?raw'
+import pysideQtGuiStub from './shim-stubs/PySide6/QtGui.pyi?raw'
+import pysideQtWidgetsStub from './shim-stubs/PySide6/QtWidgets.pyi?raw'
+import pysideQtQmlStub from './shim-stubs/PySide6/QtQml.pyi?raw'
+import pysideQtQuickStub from './shim-stubs/PySide6/QtQuick.pyi?raw'
+import cv2Stub from './shim-stubs/cv2.pyi?raw'
+
+/** シムスタブを置く仮想FS上のルート（実FSには存在しない） */
+const SHIM_STUBS_DIR = '/__browser_ide_shim_stubs__'
+
+const SHIM_STUB_FILES: Record<string, string> = Object.fromEntries(
+  Object.entries({
+    [`${SHIM_STUBS_DIR}/PySide6/__init__.pyi`]: pysideInitStub,
+    [`${SHIM_STUBS_DIR}/PySide6/QtCore.pyi`]: pysideQtCoreStub,
+    [`${SHIM_STUBS_DIR}/PySide6/QtGui.pyi`]: pysideQtGuiStub,
+    [`${SHIM_STUBS_DIR}/PySide6/QtWidgets.pyi`]: pysideQtWidgetsStub,
+    [`${SHIM_STUBS_DIR}/PySide6/QtQml.pyi`]: pysideQtQmlStub,
+    [`${SHIM_STUBS_DIR}/PySide6/QtQuick.pyi`]: pysideQtQuickStub,
+    [`${SHIM_STUBS_DIR}/cv2.pyi`]: cv2Stub
+  }).flatMap(([path, stub]) => [
+    [path, stub],
+    // 空の.pyを併置しないとstub-only扱いで
+    // reportMissingModuleSource警告がimport行に出る
+    [path.replace(/\.pyi$/, '.py'), '']
+  ])
+)
 
 
 export const PYRIGHT_EXTENSIONS = ['.py', '.pyi']
@@ -67,12 +97,38 @@ async function collectSitePackagesFiles(): Promise<Record<string, string>> {
 async function fetchWorkerText(
   onProgress: (message: string) => void
 ): Promise<string> {
-  const response = await fetchWithTimeout(PYRIGHT_WORKER_URL, {}, 60_000)
-  if (!response.ok) {
-    throw new Error(
-      t('pyright.fetchFailed', { status: response.status, url: PYRIGHT_WORKER_URL })
+  // CDN取得の自動再試行方針に合わせ、5xx・ネットワークエラーは
+  // 最大5回まで再試行する（fetchBytesCapped経由でないため個別対応）
+  let response: Response | null = null
+  let lastError: unknown = null
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt > 0) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, 1000 * 2 ** (attempt - 1))
+      )
+    }
+    try {
+      response = await fetchWithTimeout(
+        PYRIGHT_WORKER_URL,
+        attempt > 0 ? { cache: 'reload' } : {},
+        60_000
+      )
+    } catch (error) {
+      lastError = error
+      response = null
+      continue
+    }
+    if (response.ok) break
+    lastError = new Error(
+      t('pyright.fetchFailed', {
+        status: response.status,
+        url: PYRIGHT_WORKER_URL
+      })
     )
+    if (response.status < 500) throw lastError
+    response = null
   }
+  if (response == null) throw lastError
   const total = Number(response.headers.get('content-length')) || 0
   if (response.body == null || total === 0) return response.text()
   const reader = response.body.getReader()
@@ -108,6 +164,7 @@ async function startPyright(
     'pyproject.toml'
   ])
   Object.assign(files, await collectSitePackagesFiles())
+  Object.assign(files, SHIM_STUB_FILES)
 
   onProgress(t('pyright.downloading'))
   const workerText = await fetchWorkerText(onProgress)
@@ -209,8 +266,9 @@ async function startPyright(
         pythonVersion: '3.14',
         autoImportCompletions: true,
         diagnosticMode: 'openFilesOnly',
-        // ワークスペースルート直下のモジュールもimportできるようにする
-        extraPaths: [...workspaceRoots(), SITE_PACKAGES_DIR]
+        // ワークスペースルート直下のモジュールもimportできるようにする。
+        // シムスタブは末尾（ワークスペースやpip実パッケージを優先）
+        extraPaths: [...workspaceRoots(), SITE_PACKAGES_DIR, SHIM_STUBS_DIR]
       }
       // sectionが 'python' でも 'python.analysis' でも読める形で返す
       return { analysis, ...analysis }
