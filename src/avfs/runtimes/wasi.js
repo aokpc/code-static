@@ -355,6 +355,16 @@ export function createWasiImports(options = {}) {
     kind: 'preopen', path: preopenPath, read: true, write: false, flags: 0,
     rightsBase: ALL_RIGHTS, rightsInheriting: ALL_RIGHTS, dirOffset: 0,
   })
+  // cwd の preopen だけだと、wasi-libc の最長 prefix 一致で
+  // cwd 外の絶対パス（/tmp 等）が解決できない。'/' も preopen
+  // しておく（アクセス可否の最終判定は VFS の ACL）。
+  if (preopenPath !== '/') {
+    fds.set(4, {
+      kind: 'preopen', path: '/', read: true, write: false, flags: 0,
+      rightsBase: ALL_RIGHTS, rightsInheriting: ALL_RIGHTS, dirOffset: 0,
+    })
+    nextFd = 5
+  }
 
   function entryOf(fd) {
     const entry = fds.get(fd)

@@ -430,6 +430,11 @@ test('fd_prestat: preopen は cwd', () => {
   assert.equal(nameLen, '/work'.length)
   assert.equal(imports.fd_prestat_dir_name(3, buf + 64, nameLen), 0)
   assert.equal(readStr(buf + 64, nameLen), '/work')
+  // cwd 外の絶対パス用に '/' も preopen されている
+  assert.equal(imports.fd_prestat_get(4, buf), 0)
+  const rootLen = dv().getUint32(buf + 4, true)
+  assert.equal(imports.fd_prestat_dir_name(4, buf + 64, rootLen), 0)
+  assert.equal(readStr(buf + 64, rootLen), '/')
   // preopen でない fd は EBADF
   assert.equal(imports.fd_prestat_get(0, buf), ERRNO.BADF)
 })

@@ -437,6 +437,34 @@ export async function runClangWasi({
   return { code: exitCode ?? 0 }
 }
 
+// wasi-libc の初期 cwd は '/' 固定で、preopen が cwd でも相対パスは
+// '/' 基準に解決され prefix 不一致で ENOENT になる（2026-12-17 実測:
+// fopen("products.csv","w") が失敗、getcwd()="/"）。実行ファイルの
+// リンク時に constructor で環境変数 PWD へ chdir する初期化コードを
+// 混ぜ、シェルの cwd から相対パスが使えるようにする。
+// PWD は実行側（runAvfsWasi / spawn）が cwd へ寄せて渡す。
+const CWD_INIT_SOURCE = `
+#ifdef __cplusplus
+extern "C" {
+#endif
+char *getenv(const char *);
+int chdir(const char *);
+#ifdef __cplusplus
+}
+#endif
+__attribute__((constructor(101)))
+static void avfs_cwd_init(void) {
+  const char *pwd = getenv("PWD");
+  if (pwd != 0 && pwd[0] == '/') chdir(pwd);
+}
+`
+
+function writeCwdInitSource(fsSync, stamp) {
+  const path = `/tmp/avfs-cwd-init-${stamp}.c`
+  fsSync.writeFile(path, new TextEncoder().encode(CWD_INIT_SOURCE))
+  return path
+}
+
 /**
  * clang ドライバ代替: -cc1 → wasm-ld の2段階を直接実行する。
  *
@@ -467,7 +495,8 @@ export async function compileWasi({
   stderr = null,
 } = {}) {
   const objects = []
-  for (const [i, source] of sources.entries()) {
+  const allSources = [...sources, writeCwdInitSource(fsSync, 'wasi')]
+  for (const [i, source] of allSources.entries()) {
     const object = `/tmp/avfs-${i}.o`
     const { code } = await runClangWasi({
       wasmBytes, wasmModule, fsSync, cwd, stdout, stderr,
@@ -893,6 +922,13 @@ export async function compile({
   const objects = [...linkInputs]
   const outputs = []
   const stamp = `${Date.now().toString(36)}-${compileCounter++}`
+  // 実行ファイルのリンク時は cwd 初期化コードを混ぜる（上記参照）。
+  // -shared（side module）・-nostdlib・単一出力では混ぜない
+  if (!singleOutput && !shared && !noStdlib) {
+    sources.push({
+      path: writeCwdInitSource(fsSync, stamp), lang: 'c', cwdInit: true
+    })
+  }
   for (const [index, source] of sources.entries()) {
     const baseName = source.path.split('/').pop().replace(/\.[^.]+$/, '')
     // -E は -o 無指定なら標準出力へ（cc1 の -o -）。-S は .s、
@@ -910,10 +946,15 @@ export async function compile({
         ...(preprocessOnly ? ['-E'] : emitAsm ? ['-S'] : ['-emit-obj']),
         '-main-file-name', source.path.split('/').pop(),
         '-resource-dir', resourceDir ?? sysroot, '-isysroot', sysroot,
-        ...includeArgs, ...systemIncludes,
+        // cwd 初期化コードへはユーザーの -std=c++17 等を渡さない
+        // （C としてコンパイルするためエラーになる）
+        ...(source.cwdInit ? [] : [...includeArgs, ...systemIncludes]),
         ...picArgs, ...exceptionArgs,
         ...(pthread ? ['-pthread'] : []),
-        ...cc1Args,
+        ...(source.cwdInit
+          ? cc1Args.filter((a, i) =>
+              a === '-target-feature' || cc1Args[i - 1] === '-target-feature')
+          : cc1Args),
         '-o', object, '-x', source.lang, source.path
       ]
     })

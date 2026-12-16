@@ -160,6 +160,14 @@ test('compile: ドライバ引数互換（C/C++/-shared/-E/-S/エラー系）',
     await write('/home/user/foo.c',
       'int add(int a, int b) { return a + b; }\n' +
       'int answer(void) { return 42; }\n')
+    await write('/home/user/fileio.c',
+      '#include <stdio.h>\n#include <unistd.h>\n' +
+      'int main(void) { char buf[256]; printf("cwd=%s\\n", getcwd(buf, sizeof buf));' +
+      ' FILE *f = fopen("products.csv", "w"); if (!f) return 1;' +
+      ' fprintf(f, "pen,1.50,10\\n"); fclose(f);' +
+      ' f = fopen("products.csv", "r"); if (!f) return 2;' +
+      ' char line[64]; while (fgets(line, sizeof line, f)) printf("%s", line);' +
+      ' fclose(f); return 0; }\n')
     await write('/home/user/tty.c',
       '#include <termios.h>\n#include <stdio.h>\n' +
       'int main(void) { struct termios t; ' +
@@ -182,7 +190,7 @@ test('compile: ドライバ引数互換（C/C++/-shared/-E/-S/エラー系）',
         let wasmOut = ''
         const { imports, ttyImports, displayImports, spawnImports, setMemory } =
           createWasiImports({
-            fsSync, args: [path], env: {}, cwd: '/home/user', preopenPath: '/',
+            fsSync, args: [path], env: { PWD: '/home/user' }, cwd: '/home/user',
             stdout: { write: (d) => { wasmOut += new TextDecoder().decode(d) } },
             stderr, onExit: () => {}
           })
@@ -220,12 +228,15 @@ test('compile: ドライバ引数互換（C/C++/-shared/-E/-S/エラー系）',
         '/usr/share/avfs-guest/termios.c', '-o', 'tty.wasm'])
       const ttyRun = tty.code === 0
         ? await runWasm('/home/user/tty.wasm') : null
+      const fileio = await run(['clang', 'fileio.c', '-o', 'fileio.wasm'])
+      const fileioRun = fileio.code === 0
+        ? await runWasm('/home/user/fileio.wasm') : null
       const badTarget = await run(['clang', '--target=x86_64-linux-gnu',
         'main.c'])
       const badArg = await run(['clang', '-frobnicate', 'main.c'])
       parentPort.postMessage({
         c, cRun, cxx, cxxRun, shared, sharedCompat, preprocessed, asm,
-        tty, ttyRun, badTarget, badArg, err, out
+        tty, ttyRun, fileio, fileioRun, badTarget, badArg, err, out
       })
     `)
     assert.deepEqual(res.c,
@@ -248,6 +259,9 @@ test('compile: ドライバ引数互換（C/C++/-shared/-E/-S/エラー系）',
     assert.equal(res.tty.code, 0, res.err)
     assert.equal(res.ttyRun.code, 0, res.err)
     assert.match(res.ttyRun.out, /tcgetattr=/)
+    assert.equal(res.fileio.code, 0, res.err)
+    assert.deepEqual(res.fileioRun,
+      { code: 0, out: 'cwd=/home/user\npen,1.50,10' })
     assert.equal(res.badTarget.code, 1)
     assert.equal(res.badTarget.stage, 'args')
     assert.equal(res.badArg.code, 1)

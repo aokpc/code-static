@@ -3864,3 +3864,26 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   （numpy/cv2が名前空間扱い）になる事象があり、次回実行では
   正常だった。大型パッケージの共有FSコピー可視性レースと見られ、
   本変更とは独立の既存経路の問題として残る
+
+## Python/C example検証とC相対パス修正（2026-12-17）
+
+- Web検索で探した通常Python example 5件（argparse、sqlite3、
+  csv/jsonファイルI/O、クラス継承/dataclass、threading/subprocess）と
+  C example 5件（qsort、malloc、struct+ファイル、wordcount、
+  連結リスト）を本番pages.devのターミナルで実行した。
+  Python 5件とC 4件は問題なし。Cのstruct+ファイルだけ
+  `fopen("products.csv","w")` がENOENTで失敗した
+- 原因: wasi-libcの初期cwdは'/'固定で、preopenがcwdでも相対パスは
+  '/'基準に解決されprefix不一致になる。getcwd()も'/'だった。
+  絶対パスは動作していた。環境側の不足と判断し修正した
+- 修正: clangの実行ファイルリンク時に、constructorで環境変数PWDへ
+  chdirする初期化コードを混ぜる（-shared/-nostdlib/単一出力は除く。
+  ユーザーの-std等は初期化コードへ渡さない）。実行側はPWDを
+  シェルcwdへ寄せる。あわせてWASI preopenへcwdに加え'/'も追加し、
+  cwd外の絶対パス（/tmp等）も解決できるようにした
+- 制限: ここでコンパイルしていない既製wasmは初期化コードを持たない
+  ため、相対パスは従来どおり'/'基準になる（絶対パスは可）
+- 検証: ローカルdistのヘッドレスChromeでgetcwdが
+  /home/user/workspace、相対パス書き込み・読み戻し、/tmp絶対パス
+  書き込み・読み戻しを確認。test:avfs 114 pass / 1 skip
+  （clang統合テストへ相対パスファイルI/Oを追加）

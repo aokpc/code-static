@@ -811,11 +811,15 @@ async function runAvfsWasi(
   path: string,
   wasm: Uint8Array
 ): Promise<number> {
+  const base = avfsBaseSpec(ctx)
   return runAvfsSpec(ctx, {
     runtime: 'wasi',
     wasmBytes: wasm,
     argv: [ctx.command, ...ctx.args],
-    ...avfsBaseSpec(ctx)
+    ...base,
+    // wasi-libc の初期 cwd は '/' のため、リンク時に混ぜた
+    // cwd 初期化コードが PWD へ chdir する（clang.js 参照）
+    env: { ...base.env, PWD: base.cwd ?? '/' }
   })
 }
 
