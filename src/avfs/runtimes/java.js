@@ -21,6 +21,42 @@ import { createXWaylandBackend } from '../display/java-xwayland-backend.js'
 
 const factoryCache = new Map()
 
+// jre.data.gz は Cloudflare Pages の 25MiB/ファイル制限のため
+// 20MB×3（.part00〜02）に分割配置されている。Emscripten preRun の
+// fetch を横取りし、分割取得して結合した Response を返す。
+const JRE_DATA_PARTS = [
+  'openjdk21-jre.data.gz.part00',
+  'openjdk21-jre.data.gz.part01',
+  'openjdk21-jre.data.gz.part02'
+]
+let jreFetchInstalled = false
+function installJreDataFetch() {
+  if (jreFetchInstalled || typeof fetch !== 'function') return
+  jreFetchInstalled = true
+  const originalFetch = globalThis.fetch.bind(globalThis)
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input?.url ?? ''
+    if (!url.endsWith('openjdk21-jre.data.gz')) {
+      return originalFetch(input, init)
+    }
+    const parts = await Promise.all(JRE_DATA_PARTS.map(async (name) => {
+      const res = await originalFetch(new URL(name, url).href, init)
+      if (!res.ok) {
+        throw new Error(`java: ${name} の取得に失敗 (${res.status})`)
+      }
+      return new Uint8Array(await res.arrayBuffer())
+    }))
+    const total = parts.reduce((a, b) => a + b.length, 0)
+    const joined = new Uint8Array(total)
+    let offset = 0
+    for (const part of parts) { joined.set(part, offset); offset += part.length }
+    return new Response(joined, {
+      status: 200,
+      headers: { 'Content-Type': 'application/gzip' }
+    })
+  }
+}
+
 async function loadFactory(scriptUrl, fetchImpl, scriptSha256) {
   if (!factoryCache.has(scriptUrl)) {
     const res = await fetchImpl(scriptUrl)
@@ -99,6 +135,7 @@ export async function loadJavaRuntime(options) {
     // GUI経路は files スナップショット前提。どちらも無い呼び出しは誤り
     throw new TypeError('loadJavaRuntime: fsSync か files が必要です')
   }
+  installJreDataFetch()
   const tStart = performance.now()
   const factory = factoryOverride ??
     await loadFactory(scriptUrl, fetchImpl, scriptSha256)
@@ -312,7 +349,7 @@ export async function prefetchJavaAssets(scriptUrl, fetchImpl = fetch) {
   const base = new URL('.', scriptUrl).href
   const names = [
     'openjdk21.js', 'openjdk21.wasm',
-    'openjdk21-jre.json', 'openjdk21-jre.data.gz'
+    'openjdk21-jre.json', ...JRE_DATA_PARTS
   ]
   const sizes = await Promise.all(names.map(async (name) => {
     const res = await fetchImpl(new URL(name, base).href)

@@ -357,7 +357,7 @@ export function ensureJavaAssets(
           asset.bytes,
           `java ${asset.name}`,
           // 進捗は最大の jre.data.gz だけ出す
-          asset.name.endsWith('.data.gz') ? onProgress : undefined,
+          asset.name.includes('.data.gz') ? onProgress : undefined,
           300_000,
           'worker.java.downloading'
         )

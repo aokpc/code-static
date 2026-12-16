@@ -76,11 +76,27 @@ export const JAVA_ASSETS: ReadonlyArray<{
     sha256:
       '65ccb3aed8ca03bc6168d4ac12fb4d29cc847c6d84c0111e7cb803d16a1c95da'
   },
+  // jre.data.gz（58,528,229B、SHA-256
+  // 5609c3a0727911630315326bc227b5f2cb141a209bb8f2affe112b5c4fcaa555）は
+  // Cloudflare Pages の 25MiB/ファイル制限を超えるため 20MB×3 に分割
+  // 配置し、取得時に結合する（src/avfs/runtimes/java.js）
   {
-    name: 'openjdk21-jre.data.gz',
-    bytes: 58_528_229,
+    name: 'openjdk21-jre.data.gz.part00',
+    bytes: 20_000_000,
     sha256:
-      '5609c3a0727911630315326bc227b5f2cb141a209bb8f2affe112b5c4fcaa555'
+      'ca7c37c73d34fe0b24d1dfc6ca67d9d666eaf8bf480501015f68f0ffafc5ad98'
+  },
+  {
+    name: 'openjdk21-jre.data.gz.part01',
+    bytes: 20_000_000,
+    sha256:
+      '13669edbb1751839a018019f742a8dff03dcb0a3aaeb865a579021fcaaaf34b8'
+  },
+  {
+    name: 'openjdk21-jre.data.gz.part02',
+    bytes: 18_528_229,
+    sha256:
+      '53508dad4a11ecf95fee645aa15c83ad6b087351c9008ff6d55c774d5f0e9f41'
   }
 ]
 export const JAVA_SCRIPT_SHA256 = JAVA_ASSETS[0].sha256

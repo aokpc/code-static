@@ -3647,3 +3647,8 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 - SAB 未対応環境は IDE を起動せず旧版案内画面で止まる。
   Safari 実機の IDE 側確認（SAB・JSPI・OPFS・
   SharedWorker/Web Locks）は未検証
+
+- pages.dev 反映確認で、jre.data.gz（58.5MB）が Cloudflare Pages
+  の 25MiB/ファイル制限を超えデプロイが反映されていないことを
+  発見した。20MB×3 分割配置＋取得時結合（fetch 横取り）へ
+  変更した。分割ファイルも SHA-256 照合する

@@ -13,6 +13,8 @@ Java 実行（async-vfs 移行第6段階）の資産。Java 初回実行時に
   の `share/openjdk21-wasm/` から、実行に必要な4ファイル
   （`openjdk21.js` / `openjdk21.wasm` / `openjdk21-jre.json` /
   `openjdk21-jre.data.gz`、計約66.5MB）のみを移管した。
+  jre.data.gz は Cloudflare Pages の 25MiB/ファイル制限のため
+  20MB×3（`.part00`〜`.part02`）に分割配置し、取得時に結合する。
 - 個別ファイルの CDN 配信が無く、conda パッケージ（125MB、
   再リンク用静的ライブラリ込み）から取得するしかないため、
   blink fork と同じ例外として同一オリジンに置く。
