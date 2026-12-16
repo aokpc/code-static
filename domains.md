@@ -49,16 +49,16 @@ allowlist方式。設定 `browser-ide.apt.mirrorUrl` で変更可能。
 | `cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/*` | C/C++コンパイラ（clang/LLD wasm）。実測: `gen/bundle.js`、`gen/llvm-resources.tar` | ○ |
 | `cdn.jsdelivr.net/pyodide/v314.0.8/full/*` | Python実行（Pyodide）。実測: `pyodide.mjs`、`pyodide.asm.wasm`、`python_stdlib.zip`、`pyodide-lock.json`、同梱wheel各種 | ○ |
 | `cdn.jsdelivr.net/npm/browser-basedpyright@1.40.2/dist/pyright.worker.js` | Python言語サーバ（Pyright） | ○ |
-| `cdn.jsdelivr.net/npm/basedpyright@1.40.2/dist/typeshed-fallback/*` | Pyright用typeshed | 未実測（定義値） |
-| `data.jsdelivr.com/v1/packages/npm/basedpyright@1.40.2` | typeshedファイル一覧取得 | 未実測（定義値） |
+| `cdn.jsdelivr.net/npm/basedpyright@1.40.2/dist/typeshed-fallback/*` | Pyright用typeshed | ○（`stdlib/os/__init__.pyi`） |
+| `data.jsdelivr.com/v1/packages/npm/basedpyright@1.40.2` | typeshedファイル一覧取得 | ○ |
 | `unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/dist/clangd.js` / `clangd.wasm` | C/C++言語サーバ（clangd） | ○ |
 | `cdn.jsdelivr.net/npm/@horang-corp/avr-gcc-wasm@0.2.0/*` | Arduinoコンパイラ（avr-gcc wasm＋core資産）。実測: `assets/manifest.json`、`tools/cc1plus.mjs/.wasm`等、`assets/fs/**`、`assets/libs/*` | ○ |
 | `cdn.jsdelivr.net/npm/avr8js@0.21.1/+esm` | Arduinoエミュレーター（ATmega328P実行、MIT） | ○ |
-| `cdn.jsdelivr.net/npm/@wokwi/elements@1.9.2/*` | diagram.jsonエディター／エミュレーターの部品画像 | 未実測（定義値。本番反映後に再実測予定） |
-| `cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.min.mjs` / `pdf.worker.min.mjs` | PDF表示（pdf.js） | 未実測（定義値） |
-| `cdn.jsdelivr.net/npm/@specy/x86@7.0.0/*` | Linux ELF実行（blink） | 未実測（定義値） |
-| `cdn.jsdelivr.net/npm/fzstd@0.1.1/esm/index.mjs` | zstd展開（.deb等） | 未実測（定義値） |
-| `cdn.jsdelivr.net/gh/arduino/arduino-examples@1.10.2/examples/*` ほか `gh/arduino/ArduinoCore-avr@1.8.6/libraries/*`、`gh/arduino-libraries/Servo@1.2.2/examples/*`、`gh/arduino-libraries/LiquidCrystal@1.0.7/examples/*` | Arduino公式サンプル取得 | 未実測（定義値） |
+| `cdn.jsdelivr.net/npm/@wokwi/elements@1.9.2/*` | diagram.jsonエディター／エミュレーターの部品画像 | 未実測（本番でdiagram.jsonエディター／エミュレーターを開いたが、ヘッドレスChromeではWebviewが空白で取得が走らなかった） |
+| `cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/build/pdf.min.mjs` / `pdf.worker.min.mjs` | PDF表示（pdf.js） | 未実測（本番でPDFを開いたが、ヘッドレスChromeではWebviewが空白で取得が走らなかった） |
+| `cdn.jsdelivr.net/npm/@specy/x86@7.0.0/*` | Linux ELF実行（blink） | ○（`dist/index.mjs`等） |
+| `cdn.jsdelivr.net/npm/fzstd@0.1.1/esm/index.mjs` | zstd展開（.deb等） | ○（zstd圧縮.deb展開） |
+| `cdn.jsdelivr.net/gh/arduino/arduino-examples@1.10.2/examples/*` ほか `gh/arduino/ArduinoCore-avr@1.8.6/libraries/*`、`gh/arduino-libraries/Servo@1.2.2/examples/*`、`gh/arduino-libraries/LiquidCrystal@1.0.7/examples/*` | Arduino公式サンプル取得 | ○（公式Blink。ほか3件の取得元は未実測） |
 
 注: C/C++・Pythonファイルを開いただけで clangd / Pyright /
 avr-gcc manifest 等の取得が走る（言語サーバの先行ロード）。
@@ -71,7 +71,7 @@ avr-gcc manifest 等の取得が走る（言語サーバの先行ロード）。
 | `open-vsx.org/vscode/gallery/extensionquery`（POST） | 任意（拡張機能検索） | 拡張機能ギャラリー検索 | ○ |
 | `open-vsx.org/vscode/asset/**` | 任意 | 検索結果アイコン等の資産（実体へリダイレクト） | ○ |
 | `openvsx.eclipsecontent.org/**` | 任意 | アイコン等の実体配信 | ○ |
-| 拡張機能本体（.vsix）ダウンロード先 | 任意（インストール時） | 未実測（検索のみ実施。インストールは未実施） | 未実測 |
+| `open-vsx.org/vscode/unpkg/<publisher>/<name>/<version>/extension` ほか | 任意（インストール時） | 拡張機能本体の取得（.vsixファイルではなく展開済みファイル群。実測: mechatroner.rainbow-csv） | ○ |
 
 ## パッケージ取得
 
@@ -79,14 +79,14 @@ avr-gcc manifest 等の取得が走る（言語サーバの先行ロード）。
 |---|---|---|---|
 | `registry.npmjs.org/<パッケージ名>`、`registry.npmjs.org/<名前>/-/<tarball>.tgz` | 任意（npm install） | npmパッケージ取得 | ○（lodash） |
 | `cdn.jsdelivr.net/pyodide/v314.0.8/full/*.whl` | 任意（pip install） | Pyodide同梱wheel（requests等はここから取得された） | ○ |
-| `pypi.org/*`、`files.pythonhosted.org/*` | 任意（pip install） | 同梱されていないPyPIパッケージの取得（micropip経由） | 未実測（定義値。実測したrequests/sixは同梱wheelで完結した） |
+| `pypi.org/*`、`files.pythonhosted.org/*` | 任意（pip install） | 同梱されていないPyPIパッケージの取得（micropip経由） | ○（tabulate: `pypi.org/simple/tabulate/`、`files.pythonhosted.org/packages/**/*.whl`） |
 
 ## git
 
 | ドメイン／パス | 必須/任意 | 用途 | 実測 |
 |---|---|---|---|
 | `cors.isomorphic-git.org/github.com/<owner>/<repo>.git/info/refs`（GET）、`.../git-upload-pack`（POST） | 任意（git clone/fetch/pull） | GitHubへのCORSプロキシ経由アクセス | ○（octocat/Hello-World clone） |
-| `cors.isomorphic-git.org/<ホスト>/<パス>/git-receive-pack`（POST） | 任意（git push） | push時の送信先 | 未実測（定義値。pushは未実施） |
+| `cors.isomorphic-git.org/<ホスト>/<パス>/info/refs?service=git-receive-pack`（GET）、`.../git-receive-pack`（POST） | 任意（git push） | push時の送信先 | ○（info/refs到達を実測し401。認証情報なしのためPOST本体は未実測） |
 
 gitの通信先ホストはcloneするリポジトリのURL次第で変わる
 （プロキシのパス部分に入る）。直接 `github.com` へは接続しない。
@@ -102,8 +102,8 @@ gitの通信先ホストはcloneするリポジトリのURL次第で変わる
 
 | ドメイン／パス | 必須/任意 | 用途 | 実測 |
 |---|---|---|---|
-| y-webrtc既定の公開シグナリングサーバ（wss） | 任意（共同編集開始時） | WebRTC接続のシグナリング。設定 `browser-ide.collab.signalingUrls` で差し替え可能 | 未実測（開始操作がシグナリング接続まで到達しなかった） |
-| 参加者同士のWebRTC DataChannel（P2P、UDP） | 任意 | ファイル同期・チャット本体 | 未実測 |
+| `y-webrtc-eu.fly.dev`（wss） | 任意（共同編集開始時） | y-webrtc既定の公開シグナリングサーバ。設定 `browser-ide.collab.signalingUrls` で差し替え可能 | ○（接続試行を実測。実測時はサーバが503を返し接続成立せず） |
+| 参加者同士のWebRTC DataChannel（P2P、UDP） | 任意 | ファイル同期・チャット本体 | 未実測（シグナリングサーバ503のため接続成立せず） |
 
 ## まとめ（最小構成）
 
