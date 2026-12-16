@@ -946,7 +946,16 @@ export class Compositor {
   }
 
   _markCursorDirty() {
-    if (this.pointerInside) this._addDirty(this._cursorRect())
+    if (!this.pointerInside) return
+    // 既定カーソルは stroke（lineWidth 1）が矩形の左・上へ 0.5px
+    // はみ出し、アンチエイリアスでさらに外側のピクセルへ薄く乗る。
+    // 矩形ちょうどだけ再描画すると、右へ動かしたときに左端の
+    // ストローク列が消えず残像になる（2026-12-17 実測）。
+    // 消去範囲を全方向へ 2px 広げる。
+    const r = this._cursorRect()
+    this._addDirty({
+      x: r.x - 2, y: r.y - 2, width: r.width + 4, height: r.height + 4
+    })
   }
 
   render(ctx = this.ctx) {
