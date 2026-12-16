@@ -3738,3 +3738,24 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 - 検証: ヘッドレス Chrome（ローカル dist）で Swing JButton
   "Click me" が表示タブで読めることを確認。typecheck /
   check-i18n / build / test:avfs（111 pass / 1 skip）通過
+
+## nano起動失敗（terminfo末尾欠落）修正と初期サンプルへJava追加（2026-12-17）
+
+- ユーザー報告: nano が `Error opening terminal: xterm-256color.`
+  で起動しない。ヘッドレスChrome（ローカルdist）で再現した
+- 切り分け: `/usr/share/terminfo/x/xterm-256color` は overlay
+  下層（rootfs-basics.js）から読め、infocmp は解析できるが、
+  setupterm を使う nano / tput は失敗、less は
+  "terminal is not fully functional" になった。ncurses-base の
+  実ファイルを apt で入れると nano が起動したため、同梱
+  terminfo 自体が原因と確定した
+- 原因: 同梱 terminfo が末尾欠落していた（xterm 3975B /
+  xterm-256color 4050B、完全版は 3991B / 4071B。legacy ELF
+  Worker 時代から同じ欠落で、移行でそのまま移管されていた）。
+  infocmp は読めても setupterm は弾く
+- 修正: rootfs-basics.js の同梱 terminfo 2件を完全な
+  ncurses-base ファイルへ差し替えた。TERM・TERMINFO_DIRS・
+  overlay 経路は正常だったため変更なし
+- 初期サンプルへ `Main.java`（fib、javac+java で実行）を追加し、
+  seed README へ Java の実行方法を追記した。seed は従来どおり
+  ワークスペースが空の初回のみ投入で、既存ファイルは上書きしない

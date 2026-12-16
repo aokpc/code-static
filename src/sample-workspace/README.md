@@ -7,7 +7,7 @@
 ## エディタ・言語
 
 - 左のエクスプローラから `main.c` / `main.py` / `main.js` /
-  `main.mjs` を編集できます。`main.ipynb` はJupyter Notebookで、
+  `main.mjs` / `Main.java` を編集できます。`main.ipynb` はJupyter Notebookで、
   開いてセルをそのまま実行できます（ブラウザ内Python）。
   C/C++（clangd）とPython（Pyright）は診断・補完・hover・定義ジャンプが
   効きます。HTML/CSS/JavaScript/TypeScriptも同様です
@@ -28,6 +28,8 @@
   `pip list` / `pip uninstall <pkg>` も可
 - Node.js: `node main.js` / `node main.mjs` / `node` でREPL。
   `npm install <pkg>` も使えます（詳細は下の「Node.js」節）
+- Java: `javac Main.java && java Main`（OpenJDK 21。
+  初回実行時に資産をダウンロードします）
 - スクリプト: `bash script.sh [args]` / `sh -c '...'` /
   `echo 'echo hi' | bash`（if/for等の複数行構文は未対応）
 - Linux ELF実行: `./prog.elf` / `elf <file>` でx86-64 ELF
