@@ -55,6 +55,10 @@ import '@codingame/monaco-vscode-html-language-features-default-extension'
 import '@codingame/monaco-vscode-javascript-default-extension'
 import '@codingame/monaco-vscode-json-default-extension'
 import '@codingame/monaco-vscode-markdown-basics-default-extension'
+// MarkdownプレビューとNotebookのtext/markdownレンダラー
+// （vscode.markdown-it-renderer）を提供する。basicsだけでは
+// Markdownセルのレンダラーが無く警告表示になる
+import '@codingame/monaco-vscode-markdown-language-features-default-extension'
 import '@codingame/monaco-vscode-notebook-renderers-default-extension'
 import '@codingame/monaco-vscode-python-default-extension'
 import '@codingame/monaco-vscode-typescript-basics-default-extension'

@@ -2612,6 +2612,15 @@ Jupyter関連の既存部品を実物で確認した（2026-12-15、Open VSX / n
   実行できる最小例。サンプル文言は既存サンプルと同じく日本語のみ
 - ノートブック信頼ダイアログはVSCode標準のまま（開くときに
   「作成者を信頼しますか?」が出る。コード実行を伴うため維持する）
+- Markdownセルのレンダラー警告を解消（2026-12-16、ユーザー指示）。
+  原因は、notebook-renderers既定拡張のレンダラーがtext/markdownを
+  含まず、text/markdownレンダラー（vscode.markdown-it-renderer）を
+  提供するmarkdown-language-features既定拡張が未導入だったこと。
+  @codingame/monaco-vscode-markdown-language-features-default-extension
+  41.0.0を追加しsetup.tsでimportした。Markdownプレビュー等の
+  Markdown言語機能も同時に有効になる。distは約73MB→約79MB。
+  ヘッドレスChromeでmain.ipynbを開き、警告なしにMarkdownセルが
+  描画されることと、全セル実行の出力回帰を確認済み
 - NotebookEditorWorkerの登録が必須（未登録だとノートブックを
   開く処理が完了しない。setup.tsのMonacoEnvironmentへ追加済み）
 
