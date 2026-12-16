@@ -16,6 +16,12 @@ import { zenfsPromises } from '../core/vfs'
 import { PYRIGHT_WORKER_URL } from '../core/toolchain'
 import { walkZenfs } from '../core/walk'
 import { fetchWithTimeout } from '../core/net'
+import {
+  attachWorkerConsoleForwarding,
+  attachWorkerErrorForwarding,
+  isWorkerConsoleMessage,
+  workerConsolePrelude
+} from '../core/console-channel'
 
 
 export const PYRIGHT_EXTENSIONS = ['.py', '.pyi']
@@ -110,8 +116,12 @@ async function startPyright(
     '59e01c8e13db9ea4ce2107b6341915ed57987385fc5d116d85ec06dea7ea892b',
     'pyright.worker.js'
   )
+  // console捕捉を先頭へ注入し、Worker内のconsole・エラーも
+  // 出力チャンネル「console」へ転送する（SHA検証は元のworkerTextで済み）
   const blobUrl = URL.createObjectURL(
-    new Blob([workerText], { type: 'text/javascript' })
+    new Blob([workerConsolePrelude() + workerText], {
+      type: 'text/javascript'
+    })
   )
 
   const workers: Worker[] = []
@@ -125,7 +135,9 @@ async function startPyright(
     errorHandler?.(message)
   }
   const createWorker = (): Worker => {
-    const worker = new Worker(blobUrl)
+    const worker = new Worker(blobUrl, { name: 'pyright' })
+    attachWorkerConsoleForwarding(worker, 'pyright')
+    attachWorkerErrorForwarding(worker, 'pyright')
     worker.onerror = (event) => {
       reportError(event.message || t('pyright.workerError'))
     }
@@ -147,6 +159,8 @@ async function startPyright(
   const queued: Record<string, unknown>[] = []
 
   foreground.onmessage = (event: MessageEvent) => {
+    // console転送メッセージはLSPへ流さない
+    if (isWorkerConsoleMessage(event.data)) return
     const msg = event.data as {
       type?: string
       initialData?: unknown

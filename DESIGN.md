@@ -3261,3 +3261,42 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   values=変数色。2つ目のセルのセル間参照 values[-1] 含む）を
   スクリーンショットとspan色ダンプで確認。診断0件
 - mainと旧版ブランチ（legacy/github-io）の両方へ反映する
+
+## console出力チャンネル（2026-12-16）
+
+- ページ上・Worker内のconsoleと全エラーを出力チャンネル「console」へ
+  出す（src/core/console-channel.ts、設定
+  browser-ide.console.enabled、既定true）。実機でブラウザの開発者
+  コンソールが見られない問題への対応。元のconsole動作は壊さず、
+  ブラウザコンソールにも従来通り出る
+- メインスレッド: main.tsの最初に捕捉を仕掛け、
+  log/info/warn/error/debug/trace/assert/count/time/group/table/dir/
+  clear等と、window.onerror（未捕捉エラー＋リソース読み込みエラー）、
+  unhandledrejectionを拾う。出力チャンネルが作れるまではバッファへ
+  溜めて流し込む。形式は `[時刻] [レベル] [発生元] 本文` で、
+  Errorはstack全体＋causeチェーン付き、オブジェクトは循環参照・
+  深さ上限付きで整形、printf形式（%s等）対応。洪水対策として
+  1秒500行超は省略件数だけ出す
+- Worker: 生成Blobの先頭へ捕捉コードを注入し
+  （worker-blob.tsのcreateModuleWorker/createClassicWorker、
+  pyrightは取得テキスト先頭へ注入、Node worker_threads入れ子は
+  親経由で中継）、console各メソッドと未捕捉エラー・
+  unhandledrejection（stack・cause付き）を
+  `{ __browserIdeConsole }` メッセージで転送する。ホスト側リスナーは
+  生成直後に登録してstopImmediatePropagationで既存プロトコルへ
+  未知メッセージを渡さない（VSCode内部Workerのプロトコルが
+  壊れるため。editorWorkerServiceで実測）。対象は
+  clang/wasm/elf/python/node/arduino/emulator/clangd/pyrightと
+  VSCode内部Worker（editor/TextMate/output/search/notebook）。
+  Worker読み込み失敗はホスト側errorイベントでも拾い、
+  Worker内捕捉との二重表示は抑止する
+- 転送できない範囲: 拡張ホストWorker（iframe内で生成され転送
+  メッセージの受け手がメイン側に無い。Web拡張のconsoleは各拡張の
+  出力チャンネルとブラウザコンソールに出る）、Service Worker
+  （coi-serviceworker）、Webview/プレビューiframe内。
+  これらの未捕捉エラーはメインへ伝播する分を捕捉する
+- 検証: ヘッドレスChrome（ローカル配信）で各レベル・trace・
+  assert・count・time・group、Errorのstack＋cause、未捕捉エラー、
+  Promise拒否、リソース読み込みエラー、clangd Workerのwarn転送、
+  ブラウザコンソールにも従来通り出ることを確認
+- mainと旧版ブランチ（legacy/github-io）の両方へ反映する

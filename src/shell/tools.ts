@@ -383,11 +383,15 @@ class ToolWorker {
   }
 }
 
-const clangWorker = new ToolWorker(() => createModuleWorker(clangWorkerUrl))
-const wasmWorker = new ToolWorker(() => createModuleWorker(wasmWorkerUrl))
-const elfWorker = new ToolWorker(() => createModuleWorker(elfWorkerUrl))
-const pythonWorker = new ToolWorker(() => createModuleWorker(pythonWorkerUrl))
-const nodeWorker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl))
+const clangWorker = new ToolWorker(() =>
+  createModuleWorker(clangWorkerUrl, 'clang')
+)
+const wasmWorker = new ToolWorker(() => createModuleWorker(wasmWorkerUrl, 'wasm'))
+const elfWorker = new ToolWorker(() => createModuleWorker(elfWorkerUrl, 'elf'))
+const pythonWorker = new ToolWorker(() =>
+  createModuleWorker(pythonWorkerUrl, 'python')
+)
+const nodeWorker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl, 'node'))
 
 /** アイドル時Worker停止までの時間（ms）。0以下で無効。設定から反映される。 */
 let idleShutdownMs = 10 * 60_000
@@ -1501,7 +1505,7 @@ function runPython(ctx: ExternalContext): Promise<number> {
   // Workerで並行実行する（同じWorkerの直列キューへ入れると、親が
   // SABで子完了を待ち、子は親の終了を待つデッドロックになる）
   if (activePythonRuns > 0) {
-    const worker = new ToolWorker(() => createModuleWorker(pythonWorkerUrl))
+    const worker = new ToolWorker(() => createModuleWorker(pythonWorkerUrl, 'python'))
     ephemeralPythonWorkers.add(worker)
     return runPythonInner(ctx, worker).finally(() => {
       ephemeralPythonWorkers.delete(worker)
@@ -1709,7 +1713,7 @@ async function runNode(
   args: string[] = ctx.args
 ): Promise<number> {
   if (activeNodeRuns > 0) {
-    const worker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl))
+    const worker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl, 'node'))
     ephemeralNodeWorkers.add(worker)
     try {
       return await runNodeExec(ctx, args, worker)
@@ -1799,7 +1803,7 @@ async function runNodeExec(
  * 親nodeのロック・スナップショットと競合させない。
  */
 async function runNestedNode(options: NestedNodeOptions): Promise<number> {
-  const worker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl))
+  const worker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl, 'node'))
   ephemeralNodeWorkers.add(worker)
   let runId = 0
   options.setIpcSender?.((message) => {

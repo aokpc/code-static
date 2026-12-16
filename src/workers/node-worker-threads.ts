@@ -13,6 +13,10 @@ import streamShim from './node-stream-shim'
 import { StdinWriter } from '../shell/stdin-channel'
 import type { FileSyncChange, FileTree } from '../shell/tool-protocol'
 import type { NodeHostMessage } from '../node/host-protocol'
+import {
+  isWorkerConsoleMessage,
+  workerConsolePrelude
+} from '../core/console-channel'
 
 type AnyFn = (...args: any[]) => void
 
@@ -236,8 +240,15 @@ export function makeWorkerThreadsModule(
       if (options.stdout === true) this.stdout = new Readable()
       if (options.stderr === true) this.stderr = new Readable()
 
+      // console捕捉を先にimportし、入れ子Workerのconsole・エラーも
+      // 親経由で出力チャンネル「console」へ転送する
+      const preludeUrl = URL.createObjectURL(
+        new Blob([workerConsolePrelude()], { type: 'text/javascript' })
+      )
       const blob = new Blob(
-        [`import ${JSON.stringify(deps.entryUrl)}`],
+        [
+          `import ${JSON.stringify(preludeUrl)};\nimport ${JSON.stringify(deps.entryUrl)};`
+        ],
         { type: 'text/javascript' }
       )
       this.worker = new Worker(URL.createObjectURL(blob), {
@@ -315,6 +326,14 @@ export function makeWorkerThreadsModule(
 
     private handleChildMessage(message: any): void {
       if (message == null || typeof message !== 'object') return
+      if (isWorkerConsoleMessage(message)) {
+        // ホスト側のconsole転送購読へそのまま中継する
+        const { level, text } = message.__browserIdeConsole
+        ;(globalThis as unknown as Worker).postMessage({
+          __browserIdeConsole: { level, text: `[worker_threads] ${text}` }
+        })
+        return
+      }
       switch (message.type) {
         case 'stdout': {
           const data = message.data as Uint8Array
