@@ -41,6 +41,10 @@ import type { XConnection, XWaylandShim } from '../avfs/display/xwayland-shim.js
 
 export const DISPLAY_WIDTH = 1280
 export const DISPLAY_HEIGHT = 800
+export const DISPLAY_MIN_WIDTH = 320
+export const DISPLAY_MAX_WIDTH = 3840
+export const DISPLAY_MIN_HEIGHT = 240
+export const DISPLAY_MAX_HEIGHT = 2160
 export const WAYLAND_SOCKET_PATH = '/run/user/1000/wayland-0'
 export const X11_SOCKET_PATH = '/tmp/.X11-unix/X0'
 
@@ -61,6 +65,10 @@ export interface DisplayAttachment {
 }
 
 let enabled = true
+// 仮想ディスプレイ解像度（設定 browser-ide.runtime.display.width/height
+// で固定。タブサイズには追従せず、表示は CSS で拡縮する）
+let displayWidth = DISPLAY_WIDTH
+let displayHeight = DISPLAY_HEIGHT
 let api: typeof vscode | null = null
 let compositor: Compositor | null = null
 let compositorPromise: Promise<Compositor> | null = null
@@ -78,6 +86,31 @@ export function setDisplayEnabled(value: boolean): void {
 
 export function displayEnabled(): boolean {
   return enabled
+}
+
+export function displayResolution(): { width: number; height: number } {
+  return { width: displayWidth, height: displayHeight }
+}
+
+/**
+ * 解像度を設定する。コンポジタ生成前は生成時の寸法になり、生成後は
+ * 即時反映する（wl_output mode 再通知・X ルート追従・canvas 実寸変更）。
+ * 実行中 Java GUI のルート寸法は起動時固定のため次回起動から効く。
+ */
+export function setDisplayResolution(width: number, height: number): void {
+  const clamp = (v: number, min: number, max: number, fallback: number) =>
+    Number.isFinite(v)
+      ? Math.min(max, Math.max(min, Math.round(v)))
+      : fallback
+  displayWidth = clamp(width, DISPLAY_MIN_WIDTH, DISPLAY_MAX_WIDTH,
+    DISPLAY_WIDTH)
+  displayHeight = clamp(height, DISPLAY_MIN_HEIGHT, DISPLAY_MAX_HEIGHT,
+    DISPLAY_HEIGHT)
+  compositor?.resize(displayWidth, displayHeight)
+  if (fallbackCanvas != null) {
+    fallbackCanvas.width = displayWidth
+    fallbackCanvas.height = displayHeight
+  }
 }
 
 /**
@@ -112,8 +145,8 @@ async function ensureCompositor(): Promise<Compositor> {
     compositorModule = compMod
     transport = transMod
     const comp = new compMod.Compositor({
-      width: DISPLAY_WIDTH,
-      height: DISPLAY_HEIGHT
+      width: displayWidth,
+      height: displayHeight
     })
     comp.onWindowMapped = (surface) => {
       if (!enabled) return
@@ -329,7 +362,7 @@ function displayPanelHtml(): string {
 </style>
 </head>
 <body>
-<canvas id="display" width="${DISPLAY_WIDTH}" height="${DISPLAY_HEIGHT}" tabindex="0"></canvas>
+<canvas id="display" width="${displayWidth}" height="${displayHeight}" tabindex="0"></canvas>
 <script>
   const vscode = acquireVsCodeApi()
   const canvas = document.getElementById('display')
@@ -401,8 +434,8 @@ function stopFallback(): void {
 function startFallback(): void {
   if (compositor == null || panel == null) return
   fallbackCanvas = document.createElement('canvas')
-  fallbackCanvas.width = DISPLAY_WIDTH
-  fallbackCanvas.height = DISPLAY_HEIGHT
+  fallbackCanvas.width = displayWidth
+  fallbackCanvas.height = displayHeight
   compositor.attachCanvas(fallbackCanvas)
   compositor.setRenderingEnabled(true)
   const sendFrame = (): void => {
@@ -507,6 +540,8 @@ export function registerDisplay(
 /** 検証・デバッグ用状態。 */
 export function displayState(): {
   enabled: boolean
+  width: number
+  height: number
   panelOpen: boolean
   renderingEnabled: boolean
   attachments: number
@@ -522,6 +557,8 @@ export function displayState(): {
 } {
   return {
     enabled,
+    width: compositor?.width ?? displayWidth,
+    height: compositor?.height ?? displayHeight,
     panelOpen: panel != null,
     renderingEnabled: compositor?.renderingEnabled ?? false,
     attachments: attachmentCount,

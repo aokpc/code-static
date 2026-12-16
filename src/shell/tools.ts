@@ -47,9 +47,8 @@ import { ensureAvfsHome } from '../core/avfs-home'
 import {
   attachDisplay,
   attachJavaDisplay,
-  DISPLAY_HEIGHT,
-  DISPLAY_WIDTH,
   displayEnabled,
+  displayResolution,
   ensureDisplayCompositor
 } from '../display/display-tab'
 // 素JSモジュール。型宣言は src/avfs/vfs/protocol.d.ts
@@ -1110,8 +1109,8 @@ async function buildAvfsJavaSpec(
     options: gui
       ? {
           ...javaWorkerOptions(),
-          displayWidth: DISPLAY_WIDTH,
-          displayHeight: DISPLAY_HEIGHT
+          displayWidth: displayResolution().width,
+          displayHeight: displayResolution().height
         }
       : javaWorkerOptions()
   }
@@ -1182,11 +1181,14 @@ async function runJavaGui(ctx: ExternalContext): Promise<number> {
     if (mode === 'overlay') {
       rootEl.style.cssText =
         'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);' +
-        'width:min(1280px,95vw);height:min(800px,90vh);background:#fff;' +
+        `width:min(${displayResolution().width}px,95vw);` +
+        `height:min(${displayResolution().height}px,90vh);background:#fff;` +
         'z-index:10000;box-shadow:0 8px 40px rgba(0,0,0,.5);overflow:hidden'
     } else {
       rootEl.style.cssText =
-        'position:fixed;left:0;top:0;width:1280px;height:800px;' +
+        'position:fixed;left:0;top:0;' +
+        `width:${displayResolution().width}px;` +
+        `height:${displayResolution().height}px;` +
         'opacity:0;pointer-events:none;z-index:-1;overflow:hidden'
     }
     document.body.appendChild(rootEl)

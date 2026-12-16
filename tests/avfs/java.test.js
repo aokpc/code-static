@@ -129,7 +129,7 @@ test('loadJavaRuntime: GUI経路（fsSyncなし・files配置・moduleArg追加�
   assert.equal(new TextDecoder().decode(capture.written[0][1]), 'class Gui {}')
 })
 
-test('prefetchJavaAssets: 4資産を取得し合計バイト数を返す', async () => {
+test('prefetchJavaAssets: 6資産を取得し合計バイト数を返す', async () => {
   const urls = []
   const bytes = await prefetchJavaAssets(
     'https://example.invalid/jvm/openjdk21.js',
@@ -137,9 +137,10 @@ test('prefetchJavaAssets: 4資産を取得し合計バイト数を返す', async
       urls.push(url)
       return { ok: true, arrayBuffer: async () => new ArrayBuffer(10) }
     })
-  assert.equal(bytes, 40)
+  assert.equal(bytes, 60)
   assert.deepEqual(urls.map((u) => u.split('/').pop()), [
     'openjdk21.js', 'openjdk21.wasm',
-    'openjdk21-jre.json', 'openjdk21-jre.data.gz'
+    'openjdk21-jre.json', 'openjdk21-jre.data.gz.part00',
+    'openjdk21-jre.data.gz.part01', 'openjdk21-jre.data.gz.part02'
   ])
 })

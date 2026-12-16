@@ -254,3 +254,37 @@ test('カーソル: 右移動で旧位置の左端まで消去範囲に入る（
     ([x, y, w, h]) => x <= 98 && y <= 98 && x + w >= 112 && y + h >= 118)
   assert.ok(erased, `fills=${JSON.stringify(compositor.ctx.fills)}`)
 })
+
+test('display: 解像度変更が wl_output mode と X ルートへ通知される', async () => {
+  const compositor = new Compositor({ width: 1280, height: 800 })
+  compositor.ctx = stubCtx()
+  const client = new WaylandClient(loopbackEndpoint(compositor))
+  await client.getRegistry()
+  const outputId = client.bind('wl_output')
+  const modes = []
+  client.on(outputId, 'mode', (flags, w, h) => modes.push([w, h]))
+  await client.roundtrip()
+  assert.deepEqual(modes.at(-1), [1280, 800], '初期 mode')
+
+  const shim = new XWaylandShim(compositor)
+  const conn = shim.connect(() => {})
+  const root = [...conn.windows.values()].find((w) => w.isRoot)
+  assert.deepEqual([root.width, root.height], [1280, 800], 'X ルート初期寸法')
+
+  assert.equal(compositor.resize(1024, 600), true)
+  await tick()
+  assert.deepEqual(modes.at(-1), [1024, 600], '変更後 mode 再通知')
+  assert.deepEqual([root.width, root.height], [1024, 600], 'X ルート追従')
+  assert.equal(compositor.resize(1024, 600), false, '同寸法は無変更')
+
+  // attachCanvas は解像度を変えず canvas 実寸を合わせる
+  const canvas = {
+    width: 640, height: 480, style: {},
+    getContext: () => stubCtx(),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 640, height: 480 }),
+    addEventListener() {}, removeEventListener() {}, focus() {}
+  }
+  compositor.attachCanvas(canvas)
+  assert.deepEqual([canvas.width, canvas.height], [1024, 600])
+  assert.deepEqual([compositor.width, compositor.height], [1024, 600])
+})

@@ -53,7 +53,11 @@ import {
   setRootfsCommandPathFinder
 } from '../shell/shell'
 import { registerPdfViewer } from '../pdf/pdf-viewer'
-import { registerDisplay, setDisplayEnabled } from '../display/display-tab'
+import {
+  registerDisplay,
+  setDisplayEnabled,
+  setDisplayResolution
+} from '../display/display-tab'
 import { registerDrive } from '../drive/drive'
 import { registerJupyter } from '../jupyter/notebook'
 import { uploadFolderCommand } from './upload'
@@ -331,6 +335,20 @@ const coreExtension: BuiltinExtension = {
             description:
               t('config.runtimeDisplayEnabled')
           },
+          'browser-ide.runtime.display.width': {
+            type: 'number',
+            default: 1280,
+            minimum: 320,
+            maximum: 3840,
+            description: t('config.runtimeDisplayWidth')
+          },
+          'browser-ide.runtime.display.height': {
+            type: 'number',
+            default: 800,
+            minimum: 240,
+            maximum: 2160,
+            description: t('config.runtimeDisplayHeight')
+          },
           'browser-ide.runtime.java.enabled': {
             type: 'boolean',
             default: true,
@@ -455,10 +473,13 @@ const coreExtension: BuiltinExtension = {
           .getConfiguration('browser-ide.runtime')
           .get<number>('memoryBudgetMB', 512)
       )
-      setDisplayEnabled(
-        api.workspace
-          .getConfiguration('browser-ide.runtime.display')
-          .get<boolean>('enabled', true)
+      const displayConfig = api.workspace.getConfiguration(
+        'browser-ide.runtime.display'
+      )
+      setDisplayEnabled(displayConfig.get<boolean>('enabled', true))
+      setDisplayResolution(
+        displayConfig.get<number>('width', 1280),
+        displayConfig.get<number>('height', 800)
       )
       setRuntimePool('java', pool.get<number>('java', 1))
       const javaConfig = api.workspace.getConfiguration(

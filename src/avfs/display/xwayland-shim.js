@@ -229,6 +229,17 @@ export class XWaylandShim {
     this.connections = new Set()
     this.xiDevices = XI_DEVICES.map((d) => ({ ...d, enabled: true }))
     this.nextXiDeviceId = 6
+    // 解像度変更へ既存接続のルート寸法を追従させる。新規接続の
+    // setup 応答は compositor 寸法を直接読むため自動で一致する
+    compositor.onResize?.((width, height) => {
+      for (const conn of this.connections) {
+        const root = conn.windows.get(ROOT_ID)
+        if (root == null) continue
+        root.width = width
+        root.height = height
+        resizeBacking(root, width, height)
+      }
+    })
   }
 
   /**

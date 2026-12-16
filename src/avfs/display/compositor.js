@@ -268,10 +268,77 @@ export class Compositor {
     this._fullRender = true
     this.renderingEnabled = true
     this.onWindowMapped = null // (surface) ウィンドウ生成検知
+    this._resizeListeners = new Set() // (width, height) 解像度変更通知
     this._detachCanvasInput = null
   }
 
   nextSerial() { return ++this.serial }
+
+  /** 解像度変更リスナーを登録する（XWayland シムのルート寸法追従用）。 */
+  onResize(listener) {
+    this._resizeListeners.add(listener)
+    return () => this._resizeListeners.delete(listener)
+  }
+
+  /**
+   * 仮想ディスプレイ解像度を変更する。単一 output（非明示）では
+   * wl_output の mode/geometry を bind 済みクライアントへ再通知し、
+   * 最大化/全画面ウィンドウへ configure を送り直す。canvas が
+   * 接続済みなら実寸も合わせる（表示スケーリングは CSS 側）。
+   */
+  resize(width, height) {
+    width = Math.max(1, Math.round(width))
+    height = Math.max(1, Math.round(height))
+    if (width === this.width && height === this.height) return false
+    this.width = width
+    this.height = height
+    if (!this._outputsExplicit && this.outputs.length === 1) {
+      const output = this.outputs[0]
+      output.width = width
+      output.height = height
+      for (const client of this.clients) {
+        for (const [id, obj] of client.objects) {
+          if (obj.interface !== 'wl_output' ||
+              obj.data.output !== output) continue
+          client.sendEvent(id, 'wl_output', 'geometry',
+            [output.x, output.y,
+             Math.round(output.width * 25.4 / 96),
+             Math.round(output.height * 25.4 / 96), 0,
+             output.make, output.model, 0])
+          client.sendEvent(id, 'wl_output', 'mode',
+            [3, output.width, output.height, output.refresh])
+          if (obj.version >= 2) {
+            client.sendEvent(id, 'wl_output', 'done', [])
+          }
+        }
+      }
+    }
+    if (this.canvas != null &&
+        (this.canvas.width !== width || this.canvas.height !== height)) {
+      this.canvas.width = width
+      this.canvas.height = height
+      this.ctx = this.canvas.getContext('2d')
+    }
+    for (const surface of this.surfaces) {
+      if (surface.destroyed) continue
+      if (surface.maximized || surface.fullscreen) {
+        this._applyWindowState(surface)
+      } else if (surface.role === 'toplevel') {
+        // 縮小時に画面外へ取り残されないよう位置を収める
+        surface.x = Math.min(Math.max(0, surface.x),
+          Math.max(0, width - surface.width))
+        const title = surface.decorated ? TITLE_BAR_HEIGHT : 0
+        surface.y = Math.min(Math.max(title, surface.y),
+          Math.max(title, height - surface.height))
+      }
+    }
+    for (const listener of this._resizeListeners) {
+      try { listener(width, height) } catch { /* リスナー例外で落とさない */ }
+    }
+    this._fullRender = true
+    this.requestPresent()
+    return true
+  }
 
   /** registry へ通知する global 一覧（output ごとに wl_output 1つ）。 */
   globals() {
@@ -299,13 +366,13 @@ export class Compositor {
   attachCanvas(canvas) {
     this._detachCanvasInput?.()
     this.canvas = canvas
-    this.ctx = canvas.getContext('2d')
-    this.width = canvas.width
-    this.height = canvas.height
-    if (!this._outputsExplicit && this.outputs.length === 1) {
-      this.outputs[0].width = canvas.width
-      this.outputs[0].height = canvas.height
+    // 解像度はコンポジタ側（設定で固定）が正。canvas 実寸を合わせ、
+    // タブサイズへの追従は CSS の表示スケーリングに任せる
+    if (canvas.width !== this.width || canvas.height !== this.height) {
+      canvas.width = this.width
+      canvas.height = this.height
     }
+    this.ctx = canvas.getContext('2d')
     // カーソルはコンポジタ側で描くのでネイティブカーソルは隠す
     if (canvas.style != null) canvas.style.cursor = 'none'
     this._detachCanvasInput = attachCanvasInput(canvas, this)

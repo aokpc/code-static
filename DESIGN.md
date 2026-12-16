@@ -3652,3 +3652,22 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   の 25MiB/ファイル制限を超えデプロイが反映されていないことを
   発見した。20MB×3 分割配置＋取得時結合（fetch 横取り）へ
   変更した。分割ファイルも SHA-256 照合する
+
+## 仮想ディスプレイ解像度の固定（2026-12-17）
+
+- 現行は表示タブ側の定数 1280×800 固定で、タブサイズには
+  追従せず CSS（object-fit: contain）で表示だけ拡縮していた。
+  設定 `browser-ide.runtime.display.width`（既定1280、
+  320〜3840）と `.height`（既定800、240〜2160）で固定値を
+  変えられるようにした
+- 変更は即時反映（リロード不要）。コンポジタ生成前は生成時
+  寸法、生成後は `Compositor.resize` で wl_output の
+  geometry/mode/done を bind 済みクライアントへ再通知し、
+  最大化/全画面へ configure を送り直し、縮小時はウィンドウ
+  位置を画面内へ収める。XWayland シムは既存接続のルート
+  寸法・backing を追従させ、新規接続の setup 応答も一致する
+- attachCanvas は解像度を canvas から逆算せず、canvas 実寸を
+  解像度へ合わせる（表示スケーリングは CSS 側のまま）
+- Java 経路: xwayland モードの Worker へ渡す displayWidth/Height
+  と copy/overlay のルート要素寸法は設定値を読む。実行中
+  Java GUI のルート寸法は起動時固定のため次回起動から効く

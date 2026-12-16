@@ -40,6 +40,8 @@ export declare class Compositor {
   onWindowMapped: ((surface: DisplaySurface) => void) | null
   onRender: (() => void) | null
   attachCanvas(canvas: HTMLCanvasElement): void
+  resize(width: number, height: number): boolean
+  onResize(listener: (width: number, height: number) => void): () => void
   detachCanvas(): void
   setRenderingEnabled(enabled: boolean): void
   notifyWindowMapped(

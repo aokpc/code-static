@@ -9,7 +9,8 @@ import {
   displaySamplePixel,
   displayState,
   openDisplayPanel,
-  setDisplayEnabled
+  setDisplayEnabled,
+  setDisplayResolution
 } from '../display/display-tab'
 import {
   ensureClangAssets,
@@ -308,6 +309,7 @@ export function installTestHook(): void {
     ensureAvfsHome,
     displayState,
     setDisplayEnabled,
+    setDisplayResolution,
     openDisplayPanel,
     closeDisplayPanel,
     displaySamplePixel,
