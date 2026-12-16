@@ -22,7 +22,6 @@ import {
   setJavaGuiMode,
   setMemoryBudgetMB,
   setPythonWarmPool,
-  setRuntimeEngine,
   setRuntimePool
 } from '../shell/avfs-engine'
 import {
@@ -298,8 +297,7 @@ export function installTestHook(): void {
     peekJavaAssetsReady,
     setJavaEnabled,
     setJavaGuiMode,
-    setRuntimeEngine,
-    setRuntimePool,
+      setRuntimePool,
     setPythonWarmPool,
     setMemoryBudgetMB,
     pythonWorkerOptions,

@@ -23,8 +23,8 @@
 // Emscripten side module）。資産は初回コンパイル時に遅延取得＋
 // SHA-256 照合し、コンパイル済み Module を Worker へ渡す。
 //
-// 切替フラグ（browser-ide.runtime.<runtime>.engine）が 'avfs' の
-// 実行系だけがここを通る。既定は 'avfs'（2026-12-17決定）。
+// engine 切替フラグと legacy 経路は撤去済み（2026-12-17決定）。
+// 全実行系がここを通る。SAB未対応環境はmain.tsが旧版案内画面で止める。
 import { ensureAvfsHome, onHomeLeaderChange } from '../core/avfs-home'
 import { shellFileSystem, zenfsPromises } from '../core/vfs'
 import {
@@ -59,19 +59,6 @@ import pythonWorkerUrl from '../avfs/workers/python.worker.js?worker&url'
 import clangWorkerUrl from '../avfs/workers/clang.worker.js?worker&url'
 import javaWorkerUrl from '../avfs/workers/java.worker.js?worker&url'
 
-export type RuntimeEngine = 'legacy' | 'avfs'
-
-const engines: Record<string, RuntimeEngine> = {}
-
-/** 設定 browser-ide.runtime.*.engine の反映先（builtin-extensions から）。 */
-export function setRuntimeEngine(runtime: string, engine: RuntimeEngine): void {
-  engines[runtime] = engine
-}
-
-export function runtimeEngine(runtime: string): RuntimeEngine {
-  return engines[runtime] ?? 'avfs'
-}
-
 // --- Java（第6段階） ---
 // 既存 staticode に Java 実行経路は無いため engine 切替ではなく
 // 有効化フラグ（browser-ide.runtime.java.enabled、既定 true。資産取得は初回実行時のみ）。
@@ -95,11 +82,6 @@ export function setJavaGuiMode(mode: string): void {
 
 export function getJavaGuiMode(): JavaGuiMode {
   return javaGuiMode
-}
-
-/** SAB 同期RPCが使えるか。新エンジンは SAB 必須（未対応は旧版案内）。 */
-export function avfsSupported(): boolean {
-  return typeof SharedArrayBuffer !== 'undefined' && crossOriginIsolated
 }
 
 // --- pool 上限（設定 browser-ide.runtime.pool.*） ---
@@ -175,7 +157,7 @@ export function elfModuleUrl(): string {
 // --- clang 資産（llvm.core.wasm + sysroot overlay） ---
 //
 // 初回コンパイル時に CDN から遅延取得する（SW キャッシュ対象は
-// legacy bundle と同じ CLANG_CDN_BASE 配下）。取得したバイト列は
+// CLANG_CDN_BASE 配下）。取得したバイト列は
 // SHA-256 照合してから使う。core.wasm はメインスレッドで1回だけ
 // WebAssembly.compile し、Module を各 clang Worker へ渡す
 // （Worker ごとの再取得・再コンパイルを避ける。Module は
@@ -661,10 +643,10 @@ export function getAvfsManager(): Promise<ProcessManagerType> {
       warmPool: { python: pythonWarmPool }
     }) as ProcessManagerType
     managerInstance = manager
-    // Python が avfs のときだけ warm pool を事前起動する
-    // （Pyodide 約12MB取得＋常駐RSSが発生するため legacy 時は起動しない）。
+    // Python warm pool を事前起動する（設定 warmPool、既定2、0で無効）。
+    // Pyodide 約12MB取得＋常駐RSSが発生する。
     // 失敗しても初回 spawn が新規起動するので握りつぶす。
-    if (runtimeEngine('python') === 'avfs' && pythonWarmPool > 0) {
+    if (pythonWarmPool > 0) {
       void manager
         .prewarm('python', pythonWorkerOptions())
         .catch(() => {})

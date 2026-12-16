@@ -605,7 +605,7 @@ async function collectDebugInfo(
     const home = await refreshHomeBackendInfo()
     push(
       home == null
-        ? 'HomeBackend: legacy-indexeddb (browser-ide-home, SAB未対応時の旧経路)'
+        ? 'HomeBackend: (未初期化)'
         : `HomeBackend: requested=${home.requested} actual=${home.actual} ` +
             `fallbackReason=${home.fallbackReason ?? '-'} ` +
             `persisted=${home.persisted} usage=${home.usage ?? '?'} ` +
@@ -666,7 +666,7 @@ async function collectDebugInfo(
   // サブシステム
   push('')
   push('[サブシステム]')
-  push(`実行Worker: ${JSON.stringify(getToolWorkerStates())}`)
+  push(`実行系pool: ${JSON.stringify(getToolWorkerStates())}`)
   push(`LSP: ${JSON.stringify(getLspStates())}`)
   const previewApi = getPreviewServerApi()
   push(

@@ -6,13 +6,13 @@
 //                不可時はIndexedDBフォールバック。avfs-home.ts参照。
 //                実体は /home/user/workspace、.bashrc・.bash_historyもここ。
 //                旧IndexedDBストアbrowser-ide-homeは移行せず旧版側に残す。
-//                SAB未対応環境では従来どおりbrowser-ide-homeを使う）
+//                SAB未対応環境はmain.tsが旧版案内画面で止める）
 //   /workspace   /home/user/workspace へのシンボリックリンク
 //   /usr, /etc等 rootfs（/home/user/.local/rootfs）のトップレベルを
 //                / へシンボリック展開したもの（refreshRootfsLinks）。
 //                apt/dpkgで入れた内容がシェル・エディタからも
-//                /usr/bin/... の形で見える。ELFゲストへは従来どおり
-//                rootfs全体を別経路で供給する（tools.ts/elf.worker）
+//                /usr/bin/... の形で見える。ELFゲストへはデーモンの
+//                rootfs overlay（/usr等）経由で見える
 //   /workspace.code-workspace
 //                /home/user/workspace.code-workspace へのシンボリックリンク
 //   /tmp         デーモン所有（第7段階。ゲストと同一実体、
@@ -28,14 +28,7 @@
 // VSCode側はオーバーレイFSプロバイダ（優先度1）として登録し、
 // シェルも同じZenFSを共有する。どちらで変更しても onDidChangeFile を発火する。
 import { t } from '../i18n'
-import {
-  InMemory,
-  configure,
-  fs,
-  resolveMountConfig,
-  umount
-} from '@zenfs/core'
-import { IndexedDB, WebAccess } from '@zenfs/dom'
+import { configure, fs } from '@zenfs/core'
 import {
   FileChangeType,
   FilePermission,
@@ -53,7 +46,6 @@ import {
   readdirBuiltin,
   statBuiltin
 } from './builtin-files'
-import { EXCLUDE_DIRS_KEEP_PYCACHE } from './limits'
 import type { ShellFileSystem } from '../shell/shell'
 import { ROOTFS_DIR } from '../shell/tool-protocol'
 import {
@@ -285,22 +277,6 @@ function fireChanges(changes: IFileChange[]): void {
   for (const listener of changeListeners) listener(changes)
 }
 
-/** 自分（エディタ保存・シェル操作）による変更。ポーリングでの二重通知を抑える。 */
-const ownWrites = new Map<string, number>()
-function markOwnWrite(path: string): void {
-  // ポーリング対象は/mnt配下だけ。それ以外を記録すると、
-  // マウントが無い環境では掃除されずパス数だけ増え続ける
-  if (!path.startsWith('/mnt/')) return
-  const now = Date.now()
-  ownWrites.set(path, now)
-  // ポーリングが止まっていても無制限に溜まらないよう古い分を掃除する
-  if (ownWrites.size > 4096) {
-    for (const [p, at] of ownWrites) {
-      if (now - at > POLL_INTERVAL_MS * 4) ownWrites.delete(p)
-    }
-  }
-}
-
 function parentOf(path: string): string {
   const i = path.lastIndexOf('/')
   return i <= 0 ? '/' : path.slice(0, i)
@@ -344,7 +320,6 @@ export function notifyChange(path: string, type: FileChangeType): void {
   }
   const changes: IFileChange[] = []
   for (const alias of aliasPaths(path)) {
-    markOwnWrite(alias)
     changes.push({ type, resource: vscode.Uri.file(alias) })
     if (alias !== '/') {
       changes.push({
@@ -746,17 +721,12 @@ export interface InitVfsOptions {
    * 自動では戻らない。変更はリロード後に効く。
    */
   homeBackendPreference?: HomeBackendPreference
-  /**
-   * デーモンWorker実体を使うか。SAB未対応環境ではfalseにして
-   * 従来のIndexedDB（browser-ide-home）で継続し、旧版案内を出す。
-   */
-  useAvfsHome?: boolean
 }
 
 export interface InitVfsResult {
   /** ワークスペース未作成の初回起動か */
   firstLaunch: boolean
-  /** /home実体の情報。SAB未対応で旧経路の場合はnull */
+  /** /home実体の情報 */
   homeBackend: HomeBackendInfo | null
 }
 
@@ -804,46 +774,35 @@ async function initVfsInner(
   sampleFiles: Record<string, string>,
   options: InitVfsOptions
 ): Promise<InitVfsResult> {
-  let homeBackend: HomeBackendInfo | null = null
-  if (options.useAvfsHome !== false) {
-    setHomeBackendPreference(options.homeBackendPreference ?? 'opfs')
-    // 実行プロセス等の書き込みをエディタ・LSPへ通知する
-    setHomeWatchHandler((path, type) => {
-      notifyChange(
-        path,
-        type === 'create'
-          ? FileChangeType.ADDED
-          : type === 'delete'
-            ? FileChangeType.DELETED
-            : FileChangeType.UPDATED
-      )
-    })
-    const home = await ensureAvfsHome().catch((e) => {
-      if ((e as { code?: string })?.code === 'EBUSY') {
-        throw new Error(t('homeBackend.locked'))
-      }
-      throw e
-    })
-    homeBackend = home.info
-    daemonHomeActive = true
-    await configure({
-      mounts: {
-        '/home': home.fileSystem,
-        '/tmp': home.tmpFileSystem,
-        '/mnt': home.mntFileSystem
-      }
-    })
-  } else {
-    // SAB未対応: 新実行基盤は使わず、旧IndexedDB実体のまま継続する
-    // （旧版案内はlegacy-origin.ts。OPFS不可はここには来ない）
-    await configure({
-      mounts: {
-        '/home': { backend: IndexedDB, storeName: 'browser-ide-home' },
-        '/tmp': InMemory,
-        '/mnt': InMemory
-      }
-    })
-  }
+  // /home・/tmp・/mntはデーモンWorker所有の実体（SAB必須。
+  // SAB未対応環境はmain.tsが起動前に旧版案内画面で止める。
+  // OPFS不可時はデーモン側でIndexedDB新実体へフォールバック）
+  setHomeBackendPreference(options.homeBackendPreference ?? 'opfs')
+  // 実行プロセス等の書き込みをエディタ・LSPへ通知する
+  setHomeWatchHandler((path, type) => {
+    notifyChange(
+      path,
+      type === 'create'
+        ? FileChangeType.ADDED
+        : type === 'delete'
+          ? FileChangeType.DELETED
+          : FileChangeType.UPDATED
+    )
+  })
+  const home = await ensureAvfsHome().catch((e) => {
+    if ((e as { code?: string })?.code === 'EBUSY') {
+      throw new Error(t('homeBackend.locked'))
+    }
+    throw e
+  })
+  const homeBackend: HomeBackendInfo | null = home.info
+  await configure({
+    mounts: {
+      '/home': home.fileSystem,
+      '/tmp': home.tmpFileSystem,
+      '/mnt': home.mntFileSystem
+    }
+  })
   // 初回判定はseed・.bashrc投入の前に行う。ワークスペースが空で、
   // .bashrcも無く、起動済みマーカーも無い場合だけ初回とみなす
   // （全ファイル削除後の再訪を初回扱いしてcloneで上書きしないため）
@@ -1026,10 +985,6 @@ export const shellFileSystem: ShellFileSystem = {
 
 // --- 実フォルダのマウント ---
 const mounts = new Map<string, FileSystemDirectoryHandle>()
-/** デーモン実体が有効か（SAB対応時）。/mnt はデーモン内化される */
-let daemonHomeActive = false
-/** デーモンへマウント済みの /mnt/<name>（SAB未対応時は空） */
-const daemonMounts = new Set<string>()
 
 export function mountedFolders(): string[] {
   return [...mounts.keys()]
@@ -1066,25 +1021,13 @@ async function mountDirectoryHandleInner(
   for (let i = 2; mounts.has(mountPoint); i++) {
     mountPoint = `/mnt/${base}-${i}`
   }
-  if (daemonHomeActive) {
-    // 第7段階: デーモン内 WebAccess としてマウントする。
-    // ZenFS /mnt はデーモン実体そのもののため、別途 ZenFS マウントは
-    // 張らない。外部変更ポーリングもデーモン側（watch 経由で通知）。
-    // 他タブが同名でマウント済みの場合はデーモン側で差し替わる
-    // （マウント名のタブ間調停は未対応。同一フォルダ前提では実害なし）
-    await mountDaemonWebAccess(mountPoint, handle)
-    mounts.set(mountPoint, handle)
-    daemonMounts.add(mountPoint)
-    notifyChange(mountPoint, FileChangeType.ADDED)
-    return mountPoint
-  }
-  // SAB未対応（旧版案内対象）: 従来の ZenFS WebAccess マウント
-  await pfs.mkdir(mountPoint, { recursive: true })
-  const filesystem = await resolveMountConfig({ backend: WebAccess, handle })
-  fs.mount(mountPoint, filesystem)
+  // デーモン内 WebAccess としてマウントする。ZenFS /mnt は
+  // デーモン実体そのもののため、別途 ZenFS マウントは張らない。
+  // 外部変更ポーリングもデーモン側（watch 経由で通知）。
+  // 他タブが同名でマウント済みの場合はデーモン側で差し替わる
+  // （マウント名のタブ間調停は未対応。同一フォルダ前提では実害なし）
+  await mountDaemonWebAccess(mountPoint, handle)
   mounts.set(mountPoint, handle)
-  await refreshSnapshot(mountPoint)
-  startPolling()
   notifyChange(mountPoint, FileChangeType.ADDED)
   return mountPoint
 }
@@ -1101,164 +1044,9 @@ async function unmountDirectoryHandleInner(
 ): Promise<boolean> {
   if (!mounts.has(mountPoint)) return false
   mounts.delete(mountPoint)
-  if (daemonMounts.delete(mountPoint)) {
-    await unmountDaemonWebAccess(mountPoint).catch(() => {})
-    notifyChange(mountPoint, FileChangeType.DELETED)
-    return true
-  }
-  if (mounts.size === 0) stopPolling()
-  for (const path of [...snapshot.keys()]) {
-    if (path === mountPoint || path.startsWith(`${mountPoint}/`)) {
-      snapshot.delete(path)
-    }
-  }
-  await umount(mountPoint).catch(() => {})
+  await unmountDaemonWebAccess(mountPoint).catch(() => {})
   notifyChange(mountPoint, FileChangeType.DELETED)
   return true
-}
-
-// --- 外部変更のポーリング（/mnt 配下のみ、3秒間隔） ---
-const POLL_INTERVAL_MS = 3000
-const POLL_MAX_ENTRIES = 5000
-const POLL_EXCLUDE = EXCLUDE_DIRS_KEEP_PYCACHE
-// path -> `${mtime}:${size}:${種別}`。File System Access APIから取れるのは
-// lastModifiedとsizeだけのため、同サイズ・同mtime（1ms未満の連続編集や
-// mtimeを保持するコピー）の外部変更は検知できない。全ファイル内容ハッシュは
-// 3秒ごとの全読みになるため行わない（既知の制約としてREADMEにも明記）
-const snapshot = new Map<string, string>()
-let pollTimer: ReturnType<typeof setInterval> | null = null
-let pollInFlight = false
-let pollAgain = false
-
-async function walkMount(
-  dir: string,
-  out: Map<string, string>,
-  budget: { remaining: number; truncated: boolean }
-): Promise<void> {
-  let entries
-  try {
-    entries = await pfs.readdir(dir, { withFileTypes: true })
-  } catch {
-    return
-  }
-  for (const entry of entries) {
-    if (budget.remaining-- <= 0) {
-      // 上限超過で走査しきれなかった分がある。未走査を「削除」と
-      // 誤判定しないよう呼び出し側へ伝える
-      budget.truncated = true
-      return
-    }
-    if (POLL_EXCLUDE.has(entry.name)) continue
-    const path = `${dir}/${entry.name}`
-    try {
-      const st = await pfs.stat(path)
-      out.set(path, `${st.mtimeMs}:${st.size}:${entry.isDirectory() ? 'd' : 'f'}`)
-      if (entry.isDirectory()) await walkMount(path, out, budget)
-    } catch {
-      // 走査中に消えた等は無視
-    }
-  }
-}
-
-async function refreshSnapshot(mountPoint: string): Promise<void> {
-  const current = new Map<string, string>()
-  await walkMount(mountPoint, current, {
-    remaining: POLL_MAX_ENTRIES,
-    truncated: false
-  })
-  for (const path of [...snapshot.keys()]) {
-    if (path === mountPoint || path.startsWith(`${mountPoint}/`)) snapshot.delete(path)
-  }
-  for (const [path, sig] of current) snapshot.set(path, sig)
-}
-
-function startPolling(): void {
-  if (pollTimer != null) return
-  pollTimer = setInterval(() => {
-    void pollOnce()
-  }, POLL_INTERVAL_MS)
-  // 非表示中はポーリングを止め、再表示時に即1回走らせる
-  // （バックグラウンドタブで3秒ごとに全走査し続けない）
-  document.addEventListener('visibilitychange', onVisibilityChange)
-}
-
-function stopPolling(): void {
-  if (pollTimer != null) clearInterval(pollTimer)
-  pollTimer = null
-  document.removeEventListener('visibilitychange', onVisibilityChange)
-}
-
-function onVisibilityChange(): void {
-  if (document.visibilityState === 'visible') void pollOnce()
-}
-
-async function pollOnce(): Promise<void> {
-  // 再入防止: 走査が3秒を超える大きなマウントで前回と並行に走ると
-  // snapshotを二重に更新し、変更通知の重複・取りこぼしが起きる。
-  // 実行中に来た分は完了後にもう1回だけ走らせる
-  if (pollInFlight) {
-    pollAgain = true
-    return
-  }
-  if (mounts.size === 0) return
-  if (document.visibilityState === 'hidden') return
-  pollInFlight = true
-  try {
-    await pollOnceInner()
-  } finally {
-    pollInFlight = false
-    if (pollAgain) {
-      pollAgain = false
-      void pollOnce()
-    }
-  }
-}
-
-async function pollOnceInner(): Promise<void> {
-  const now = Date.now()
-  for (const mountPoint of [...mounts.keys()]) {
-    const current = new Map<string, string>()
-    const budget = { remaining: POLL_MAX_ENTRIES, truncated: false }
-    await walkMount(mountPoint, current, budget)
-    // 走査中にunmountされたら結果を捨てる（削除済みマウントの
-    // 変更通知・snapshot再登録を防ぐ）
-    if (!mounts.has(mountPoint)) continue
-    const changes: IFileChange[] = []
-    const seen = new Set<string>()
-    for (const [path, sig] of current) {
-      seen.add(path)
-      const before = snapshot.get(path)
-      if (before === sig) continue
-      snapshot.set(path, sig)
-      // 自分の書き込み直後は通知済みなので二重通知しない
-      const ownAt = ownWrites.get(path)
-      if (ownAt != null && now - ownAt < POLL_INTERVAL_MS * 2) continue
-      changes.push({
-        type: before == null ? FileChangeType.ADDED : FileChangeType.UPDATED,
-        resource: vscode.Uri.file(path)
-      })
-    }
-    // 上限超過で走査しきれなかった場合は削除判定をしない
-    // （未走査分を全てDELETED通知してしまうため）
-    for (const path of budget.truncated ? [] : [...snapshot.keys()]) {
-      if (!path.startsWith(`${mountPoint}/`) || seen.has(path)) continue
-      snapshot.delete(path)
-      const ownAt = ownWrites.get(path)
-      if (ownAt != null && now - ownAt < POLL_INTERVAL_MS * 2) continue
-      changes.push({ type: FileChangeType.DELETED, resource: vscode.Uri.file(path) })
-    }
-    if (changes.length > 0) {
-      changes.push({
-        type: FileChangeType.UPDATED,
-        resource: vscode.Uri.file(mountPoint)
-      })
-      fireChanges(changes)
-    }
-  }
-  // 古い ownWrites を掃除
-  for (const [path, at] of ownWrites) {
-    if (now - at > POLL_INTERVAL_MS * 4) ownWrites.delete(path)
-  }
 }
 
 /** バイナリ書き込み（clang出力・python書き戻し用）。親ディレクトリも作る。 */

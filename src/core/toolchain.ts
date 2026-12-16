@@ -9,19 +9,15 @@
 // バージョンを上げるときはこのファイルだけを変更する
 // （SHA-256照合値を持つ資産は integrity 照合側のハッシュも更新が必要）。
 
-/** YoWASP clang（clang.worker / sysroot tar 共有）。 */
+/** YoWASP clang（llvm.core.wasm / sysroot tar）。 */
 export const CLANG_CDN_BASE =
   'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/'
-export const CLANG_BUNDLE_URL = `${CLANG_CDN_BASE}gen/bundle.js`
 export const SYSROOT_TAR_URL = `${CLANG_CDN_BASE}gen/llvm-resources.tar`
 /**
- * avfs clang（移行第4段階）: bundle 経由ではなく素の preview1
- * モジュール llvm.core.wasm（74,467,624 B）を直接 WASI 実行し、
- * sysroot tar（29,634,560 B）は overlay 下層として /usr へ
- * マウントする。どちらもコンパイル初回時に遅延取得し、SHA-256
- * 照合してから使う（SW キャッシュ対象は CLANG_CDN_BASE 配下で
- * legacy と共通。取得単位が変わるため初回ダウンロード量は
- * legacy の bundle 経由と異なる。README の表参照）。
+ * clang: 素の preview1 モジュール llvm.core.wasm
+ * （74,467,624 B）を直接 WASI 実行し、sysroot tar
+ * （29,634,560 B）は overlay 下層として /usr へマウントする。
+ * どちらもコンパイル初回時に遅延取得し、SHA-256 照合してから使う。
  */
 export const CLANG_CORE_WASM_URL = `${CLANG_CDN_BASE}gen/llvm.core.wasm`
 export const CLANG_CORE_WASM_SHA256 =
@@ -29,10 +25,10 @@ export const CLANG_CORE_WASM_SHA256 =
 export const SYSROOT_TAR_SHA256 =
   '3687836b08a7412da059c8ca041610a62fd74ec7b7e04f789f95a7f7ac2a4915'
 
-/** Pyodide（python.worker）。 */
+/** Pyodide（Python Worker）。 */
 export const PYODIDE_VERSION = '314.0.8'
 export const PYODIDE_CDN_BASE = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`
-/** pyodide.mjs の SHA-256（legacy / avfs 両 Python Worker で共用）。 */
+/** pyodide.mjs の SHA-256。 */
 export const PYODIDE_MJS_SHA256 =
   '1bb8cc14f9405aaa7cd4e00c12edd0a8539de9cc026618d6ee5a9663f367dc70'
 
@@ -45,17 +41,6 @@ export const TYPESHD_LISTING_URL = `https://data.jsdelivr.com/v1/packages/npm/ba
 /** clangd wasm（public/lsp/clangd.worker.js へは clangd.ts 経由で渡る）。 */
 export const CLANGD_BASE_URL =
   'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/dist'
-
-/**
- * ELF実行（blink wasm化 @specy/x86。glibc資産含む）。
- * 旧経路はこのCDN版を使う。新基盤（avfs）用のblink forkは
- * CDN未公開のため public/blink-fork/ に同一オリジンで置き、
- * 初回ELF実行時に遅延importする（URLは avfs-engine.ts の
- * elfModuleUrl()。CDN公開後はそこを差し替える）。
- */
-export const ELF_CDN_BASE = 'https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/'
-export const ELF_BUNDLE_URL = `${ELF_CDN_BASE}dist/index.mjs`
-export const ELF_DIST_BASE = `${ELF_CDN_BASE}dist/`
 
 /**
  * Java（移行第6段階）: emscripten-forge openjdk21 21.0.10 build1 の
@@ -153,7 +138,6 @@ export const TOOLCHAIN_CACHE_PREFIXES: readonly string[] = [
   `https://cdn.jsdelivr.net/npm/basedpyright@${PYRIGHT_VERSION}/`,
   `https://data.jsdelivr.com/v1/packages/npm/basedpyright@${PYRIGHT_VERSION}`,
   'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/',
-  ELF_CDN_BASE,
   'https://files.pythonhosted.org/',
   'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/',
   'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/',

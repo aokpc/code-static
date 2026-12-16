@@ -279,7 +279,7 @@ self.addEventListener('message', async (event) => {
       code = runtime.process.exitCode ?? 0
     } else {
       const filename = msg.filename ?? options.filename ?? `${cwd}/[eval]`
-      code = await runtime.run(msg.code ?? '', filename)
+      code = await runtime.run(msg.code ?? '', filename, { esm: options.esm === true })
     }
     exit(code)
   } catch (e) {

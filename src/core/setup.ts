@@ -77,7 +77,6 @@ import {
   validateInitGitRepoUrl
 } from './init-git-repo'
 import { loadInstalledVsixExtensions } from './vsix'
-import { sabSupported } from './legacy-origin'
 import type { HomeBackendPreference } from './avfs-home'
 import {
   HOME_DIR,
@@ -146,12 +145,11 @@ const { firstLaunch, homeBackend } = await initWorkspace({
   skipSeedIfFirstLaunch:
     initGitRepoRaw != null && validateInitGitRepoUrl(initGitRepoRaw) != null,
   knownInitialized: knownInitialized(),
-  homeBackendPreference,
-  // SAB未対応環境は新実行基盤を使わず旧IndexedDB実体で継続し、
-  // 旧版案内を出す（OPFS不可はデーモン側でIndexedDBへフォールバック）
-  useAvfsHome: sabSupported()
+  homeBackendPreference
+  // SAB未対応環境はmain.tsが起動前に旧版案内画面で止める。
+  // OPFS不可はデーモン側でIndexedDB（新実体）へフォールバックする
 })
-/** 起動時の/home実体情報（案内通知用。旧経路ではnull） */
+/** 起動時の/home実体情報（案内通知用） */
 export const startupHomeBackend = homeBackend
 export const startupFirstLaunch = firstLaunch
 markInitialized()

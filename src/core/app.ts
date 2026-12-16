@@ -40,8 +40,8 @@ void promptPendingInitGitRepo().catch((e) =>
   console.warn('initgitrepoの処理に失敗:', e)
 )
 
-// オリジンに応じた起動時案内（旧バージョン警告／SAB未対応時の
-// github.io版案内）。リンク付き非モーダル通知を出す
+// オリジンに応じた起動時案内（旧バージョン警告）。
+// SAB未対応時はmain.tsが起動前に旧版案内画面で止める
 void notifyOriginGuidance().catch((e) =>
   console.warn('オリジン案内通知の表示に失敗:', e)
 )

@@ -1,13 +1,10 @@
-# async-vfs-runtime 移管計画（第0段階〜第7段階）
+# async-vfs-runtime 移管計画（第0段階〜第7段階＋最終段階）
 
-> **状態: 第0段階＋第1段階（移管・接続）＋第1.5段階（OPFS移行）＋
-> 第2段階（ELF / rootfs overlay / apt接続 / パイプライン・jobs）＋
-> 第3段階（Python / Jupyter / warm pool / pip共有FS）＋
-> 第4段階（clang 直接 WASI 実行 / sysroot overlay / -shared→ctypes）＋
-> 第5段階（表示タブ: Wayland/XWayland・Python/C/ELF 表示接続）＋
-> 第6段階（Java）＋第7段階（所有権移行・多タブ共有・掃除）完了
-> （2026-12-16〜17、既定は legacy・表示無効のまま。既定変更と
-> legacy 撤去は §8 の判断事項）**
+> **状態: 第0段階〜第7段階＋最終段階（SAB未対応互換・legacy
+> engine・collect設定の完全撤去）完了（2026-12-17）。
+> engine既定avfs（設定自体を撤去）・Java既定有効・表示タブ既定
+> 有効・Python warmPool既定2（0で無効）。判断事項は §8 で
+> 全て決定済み・実施済み。**
 > 根拠文書は async-vfs-runtime 側 `docs/staticode-integration.md`
 > （統合ステップ確定版、2026-12-16）。矛盾する場合はそちらを正とする。
 > 本書はその第0段階〜第7段階を、このリポジトリ
@@ -18,10 +15,10 @@
 ## 0. 前提（確定済み決定の再掲）
 
 - **SAB必須**: 新実行基盤は SharedArrayBuffer 対応環境を必須とする。
-  SAB未対応環境向けの互換モード（現行スナップショット方式フォールバック）は
+  SAB未対応環境向けの互換モード（スナップショット方式フォールバック）は
   新版に残さない。SAB未対応環境は旧版
   （`https://aokpc.github.io/code-static/`、凍結版）で対応し、新版では
-  検出時に旧版への案内通知を出す（§5）。
+  起動前に旧版案内画面で止める（§5、最終段階で実施済み）。
 - **OPFSは第1.5段階（実装済み）**: `/home` 全体をデーモンWorker所有の
   OPFS実体（`<OPFS>/code-static-home/{records,chunks}/`）とし、
   **IndexedDB からの移行はしない**（OPFSで新規開始、旧ストア
@@ -34,7 +31,8 @@
   gitトークン等は従来どおり IndexedDB 側に残る。
 - **Javaは第6段階（実装済み）**: 既存 staticode に Java 実行経路は
   無かったため engine 切替ではなく新規追加とし、設定
-  `browser-ide.runtime.java.enabled`（既定 false）で有効化する。
+  `browser-ide.runtime.java.enabled`（既定 true、2026-12-17決定。
+  資産取得は初回実行時のみ）で有効化する。
   GUI は XWayland 経由既定、copy/overlay はフォールバック。
 - **x86-64出力なし**: clang は wasm32 出力のみ、ELF は既存バイナリ実行のみ。
   「gcc → ELF → blink 実行」経路は作らない。LLVM 自前ビルド資産は移管対象外。
@@ -214,8 +212,10 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 
 補足:
 
-- `engine` 系は移行期のみのキーであり、対応段階の完了＋安定確認後に
-  旧経路ごと撤去する。`pool` / `warmPool` / `memoryBudgetMB` は恒常設定。
+- `engine` 系は移行期のみのキーであり、最終段階（2026-12-17）で
+  旧経路ごと撤去済み（§8）。`pool` / `warmPool` / `memoryBudgetMB` は恒常設定。
+  上表の engine 行と既定値（legacy / display・java false）は
+  移行期の記録であり、現行は engine 設定なし・display/java 既定 true。
 - Java（第6段階）は既存経路が無いため `java.enabled`（既定 false）＋
   `java.guiMode`＋`pool.java` を登録した。無効化がロールバック手段。
 - FS所有権の最終移行（第7段階）は原則切り戻し不可のため、
@@ -657,18 +657,23 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     変更していない。判断材料は §8。
 
 
-## 5. SAB未対応時の案内
+## 5. SAB未対応時の案内（最終段階で実施済み）
 
-- 既存実装 `src/core/legacy-origin.ts` が既にこの案内を持っている:
-  新版オリジン（`code-static.pages.dev`）で SAB 未対応を検出したら、
-  旧版（`aokpc.github.io/code-static/`）へのリンク付き警告を
-  非モーダル通知で出す。SAB判定は実測プローブ
-  （`sharedMemoryProbe`、`src/shell/stdin-channel`）を再利用する。
-- 案内文面は「新実行基盤は利用できないため旧版へ」へ更新済み
-  （i18n キー `sabUnsupported.warning` / `sabUnsupported.openLegacy`）。
-  SAB未対応時は `/home` も旧 IndexedDB 実体のまま継続する。
-- OPFS不可は旧版案内の理由にしない（IndexedDB フォールバックで継続）。
-  旧版案内の対象は SAB 未対応環境のみ。
+- `src/main.ts` が workbench 読み込み前に実測プローブ
+  （`sharedMemoryProbe`、`src/shell/stdin-channel.ts` の
+  `sabSupported()`）で判定し、SAB未対応時は IDE を起動せず
+  旧版（`https://aokpc.github.io/code-static/`）へのリンク付き
+  案内画面で止める。旧 IndexedDB 実体（`browser-ide-home`）で
+  継続する経路は撤去済み（旧ストア自体は開かず旧版側に残る）。
+- 初回訪問では coi-serviceworker の登録→リロードで隔離が成立して
+  SAB が使えるようになるため、隔離未成立かつ SW リロード試行が
+  残っている間は最大15秒リロードを待ってから案内する
+  （使える環境を旧版へ誤誘導しない）。隔離成立済みで SAB 不可・
+  SW 不可・試行上限到達のいずれかなら即案内する。
+- OPFS不可は旧版案内の理由にしない（新実体 IndexedDB
+  `code-static-home-avfs` へフォールバックして継続。SABとは独立）。
+- 旧版オリジン（aokpc.github.io）で新版コードが動いた場合の
+  新版案内通知（`legacy-origin.ts`）は残置。
 
 ## 6. 検証手順
 
@@ -952,16 +957,82 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   切る設定は無い（SharedWorker が無い環境では自動で
   単一タブ方式になる）。
 
-## 8. 判断事項（ユーザー最終判断待ち）
+- 最終段階（legacy 撤去）: engine 設定・旧経路が無いため
+  設定での切り戻しは不可。切り戻しは本段階のコミット revert
+  （ワークスペース実体は同一のためデータ移行は不要。
+  旧ストア `browser-ide-home` は無変更で旧版利用は常に可能）。
 
-第7段階の掃除・既定値のうち、機能喪失や利用者影響を伴う
-ものは既定を変えずにここへ残す。
+## 8. 判断事項（決定済み・実施済み）
 
-| # | 事項 | 現状 | 撤去/変更すると失われるもの・影響 | 推奨 |
-|---|---|---|---|---|
-| 1 | legacy engine 撤去（node/wasi/elf/python/clang の旧経路＋collect 設定の完全撤去） | engine 既定 legacy、avfs は設定で切替。collect 設定は legacy 専用として残置 | Node REPL・http 疑似サーバ・child_process ホスト委譲（avfs Node は http/net 明示エラー、REPL 無し）、SAB未対応環境での実行。撤去はこれらの機能廃止と同義 | 先に engine 既定を avfs へ寄せて実利用で安定確認し、Node http/REPL の要否を決めてから撤去（Python subprocess は 2026-12-17 に avfs へ再実装済み） |
-| 2 | engine 既定を avfs へ寄せるか | 既定 legacy（第1〜4段階の検証は avfs 経路で実施済み、多タブ・`/mnt` も avfs 前提で揃った） | 既定変更直後から全利用者が新経路になる。warm pool 常駐（Python 約+130〜150MB）は python engine=avfs 時のみ事前起動するため、既定 avfs 化で常駐メモリが増える | avfs 既定化が移行の本来の到達点。ただしメモリ常駐と Safari 実機未検証を踏まえ、時期はユーザーが決める |
-| 3 | 表示タブ既定（display.enabled） | 既定 false | 有効化すると表示チャネル付き実行で Python 16MB / WASI arena 32MB の SAB を確保する | Java GUI・cv2 等を使う利用者向けに既定 true 化も可能だが、SAB 確保コストと合わせて判断 |
-| 4 | Java 有効化既定（java.enabled） | 既定 false、初回約66.5MB取得 | 既定 true でも取得は初回実行時のみ。java コマンドが常時使えるようになる | 需要次第。資産サイズを README で明示した上で既定 true 化は可能 |
-| 5 | SAB未対応環境の扱い | 旧版案内＋新版内では旧 IndexedDB 実体で継続（互換経路が残っている） | 完全撤去すると SAB未対応環境では新版が起動できなくなる（旧版案内のみ）。2026-12-16 決定は「切り捨て、旧版で対応」だが、現行実装は継続動作している | 決定どおり撤去するなら、案内画面で止める形にするか継続を許すかを再確認してから実施 |
-| 6 | `__browserIde` フック完全削除 | `?testhook=1` 等の明示有効化時のみ設置 | 削除するとヘッドレス QA の入口が無くなる | 当面 gating のまま残し、QA 手順が別入口へ移ったら削除 |
+2026-12-17 のユーザー決定に基づき、全項目を実施済み。
+
+| # | 事項 | 決定・実施内容 |
+|---|---|---|
+| 1 | legacy engine 撤去 | **実施済み**。node/wasi/elf/python/clang の旧経路（`src/workers/*.worker.ts` 等・lazy-fs・fs-sync・ToolWorker/runTool・書き戻し/書き込み時同期・site-packages/rootfs 同期）と collect 設定を撤去。Node http/REPL/child_process・Python subprocess は事前に avfs へ移行済み（77d284d）。ESM エントリ（.mjs/.mts/`"type":"module"`/`--input-type=module`）・crypto・zlib・TypeScript 実行も legacy から avfs へ移行した（下記）。Java GUI の cwd スナップショット入出力だけは main thread 実行のため残置し、上限は内部固定値（2000ファイル/64MB） |
+| 2 | engine 既定 | **avfs 既定化の上で設定自体を撤去**。`browser-ide.runtime.<runtime>.engine` は削除し、既存 settings.json に残っていても無視される（avfs 固定）。理由: 旧経路が無い以上、選択肢として残す意味が無く、残すと「legacy に戻せる」誤解を招くため |
+| 3 | 表示タブ既定 | **既定 true**（`browser-ide.runtime.display.enabled`） |
+| 4 | Java 有効化既定 | **既定 true**（`browser-ide.runtime.java.enabled`、資産取得は初回実行時のみ） |
+| 5 | SAB未対応環境 | **完全撤去**。新版は SAB 必須で、未対応時は旧版案内画面で止め IDE を起動しない（§5）。旧 IndexedDB 実体での継続経路・ZenFS WebAccess マウント・外部変更ポーリングも撤去（/mnt はデーモン内 WebAccess のみ） |
+| 6 | `__browserIde` フック | **gating 残置**（`?testhook=1` 等の明示有効化時のみ設置）。削除は QA 手順が別入口へ移った時点で再判断 |
+
+### collect 設定の定義（撤去済み。ユーザー質問対応の記録）
+
+旧設定 `browser-ide.fs.collectRoot` / `collectMaxFiles` /
+`collectMaxTotalMB` / `nodeCollectMaxFiles` / `nodeCollectMaxTotalMB`
+は、legacy スナップショット方式における**実行前ファイル収集の
+範囲と上限**の設定だった。
+
+- legacy 実行系は Worker 内に独立 FS（memfs / Pyodide MEMFS 等）を
+  持つため、実行開始前にホスト FS（ZenFS）からファイル群を
+  コピーして投入し、終了時に差分を書き戻していた。
+- `collectRoot` はコピー範囲: `cwd`（既定、カレント配下のみ）/
+  `home`（`/home/user` 配下、`.local` 除外）/
+  `workspace`（`/home/user/workspace` 配下）。範囲外ファイルは
+  ゲストから見えなかった（Node/wasm/ELF は SAB 遅延 FS で一部補完）。
+- `collectMaxFiles`（既定2000）/ `collectMaxTotalMB`（既定64）は
+  clang/Python/ELF 等の収集ファイル数・合計サイズ上限、
+  `nodeCollectMaxFiles`（既定20000）/ `nodeCollectMaxTotalMB`
+  （既定256）は node_modules を含む Node 用の緩和上限。
+  超過すると実行前にエラーになった。
+- avfs では全実行系がデーモン所有の共有 FS を直接読み書きする
+  ため、実行前コピー自体が無く、範囲・上限の設定は不要になった。
+  既存 settings.json に残っていても無視される。
+- 例外として Java GUI（ページ main thread 実行、共有 FS へ同期
+  接続不可）の cwd スナップショットだけが残り、上限は旧既定値
+  （2000ファイル/64MB）を内部定数で使う（設定ではない）。
+  LSP（clangd/Pyright）のワークスペース収集とプレビュー配信の
+  ファイル収集は別機構であり、本設定とは無関係に残置。
+
+### ESM / 不足 builtin の扱い（最終段階で移行）
+
+- **ESM**: legacy の acorn 解析＋指定子 Blob URL 書き換え方式を
+  `src/avfs/runtimes/node-esm.js` へ移行。`.mjs` / `.mts` /
+  `"type":"module"` 配下 `.js` エントリ、`--input-type=module`
+  （-e / stdin）、静的 import/export・動的 import()・
+  `import.meta`・CJS/builtin/JSON 相互運用・循環参照シム・
+  exports の `import` 条件解決に対応。require(ESM) は
+  `ERR_REQUIRE_ESM` の明示エラー（実 Node と同じ）。
+- **crypto / zlib**: legacy 実装を `node-crypto.js` /
+  `node-zlib.js` へ移行し builtin 登録（hash/HMAC/PBKDF2/
+  scrypt/HKDF/乱数、gzip 等の非同期圧縮。zlib 同期版と
+  brotli は明示エラー）。
+- **TypeScript**: esbuild-wasm 変換を移行（`node-typescript.js`
+  遅延ロード）。ESM 経由は都度変換、CJS 同期 require 用は
+  実行開始前に cwd 配下（node_modules/.git 除外、上限200件/8MB）を
+  走査して事前変換。実行中に生成された TS の同期 require は
+  明示エラー。
+- その他 legacy にあって avfs に無い builtin は無し
+  （http/https/net 疑似実装・child_process・worker_threads・
+  readline・repl 等は移行済み）。dns/tls/dgram/http2 等は
+  従来どおり理由付き明示エラー。
+- Python cwd がマウント範囲（/home・/tmp・/mnt）外の場合と、
+  ホスト委譲 fork は明示エラー（legacy フォールバックは無い）。
+
+### 最終段階の検証
+
+- `npm run typecheck` / `check-i18n`（未使用キー0）/ `build` /
+  `test:avfs`（ESM/crypto/zlib テスト追加）pass。
+- ヘッドレス Chrome QA: 通常起動、Node（CJS/ESM/TS/crypto）/
+  Python/ELF/clang 実行、SAB未対応を模した旧版案内表示、
+  warmPool=0 で prewarm しないことを確認。
+- Safari 実機・WebAccess 実ピッカーは従来どおり未検証（§6.3）。

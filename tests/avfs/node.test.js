@@ -798,3 +798,100 @@ test('stdin: data リスナーは EOF まで延命する', async () => {
   assert.equal(code, 0)
   assert.ok(out.join('').includes('stdin end'), out.join(''))
 })
+
+// --- ESM / crypto / zlib（legacy 撤去に伴う avfs 移行） ---
+
+function makeEsmRuntime(files) {
+  const out = []
+  const runtime = createNodeRuntime({
+    fsSync: fakeFsSync(files), fsAsync: {}, cwd: '/app', argv: [], env: {},
+    stdout: { write: (d) => out.push(String(d)) },
+    stderr: { write: (d) => out.push(String(d)) }
+  })
+  return { runtime, out }
+}
+
+test('ESM: .mjs エントリ・相対 import・CJS/builtin/JSON 相互運用・import.meta', async () => {
+  const { runtime, out } = makeEsmRuntime({
+    '/app/main.mjs': `
+      import { double } from './lib.mjs'
+      import cjs from './cjs.js'
+      import { readFileSync } from 'node:fs'
+      import data from './data.json'
+      console.log(double(21), cjs.name, typeof readFileSync, data.value)
+      console.log(import.meta.url, import.meta.dirname)
+      const dyn = await import('./lib.mjs')
+      console.log('dyn', dyn.double(2))
+    `,
+    '/app/lib.mjs': 'export const double = (n) => n * 2',
+    '/app/cjs.js': "module.exports = { name: 'cjs' }",
+    '/app/data.json': '{"value": 42}'
+  })
+  const code = await runtime.run('', '/app/main.mjs')
+  assert.equal(code, 0, out.join(''))
+  assert.ok(out.join('').includes('42 cjs function 42'), out.join(''))
+  assert.ok(out.join('').includes('file:///app/main.mjs /app'), out.join(''))
+  assert.ok(out.join('').includes('dyn 4'), out.join(''))
+})
+
+test('ESM: "type":"module" 配下 .js と --input-type=module 相当', async () => {
+  const { runtime, out } = makeEsmRuntime({
+    '/app/package.json': '{"type": "module"}',
+    '/app/main.js': "import { x } from './x.js'; console.log('x', x)",
+    '/app/x.js': 'export const x = 7'
+  })
+  assert.equal(await runtime.run('', '/app/main.js'), 0, out.join(''))
+  assert.ok(out.join('').includes('x 7'), out.join(''))
+  const { runtime: rt2, out: out2 } = makeEsmRuntime({
+    '/app/lib.mjs': 'export const y = 9'
+  })
+  const code = await rt2.run(
+    "import { y } from './lib.mjs'; console.log('y', y)",
+    '/app/[eval].mjs', { esm: true })
+  assert.equal(code, 0, out2.join(''))
+  assert.ok(out2.join('').includes('y 9'), out2.join(''))
+})
+
+test('ESM: exports の import 条件と循環参照シム', async () => {
+  const { runtime, out } = makeEsmRuntime({
+    '/app/main.mjs': `
+      import pkg from 'condpkg'
+      import { aName, bName } from './a.mjs'
+      console.log(pkg, aName, bName)
+    `,
+    '/app/node_modules/condpkg/package.json':
+      '{"exports": {".": {"import": "./esm.mjs", "require": "./cjs.js"}}}',
+    '/app/node_modules/condpkg/esm.mjs': "export default 'esm-entry'",
+    '/app/node_modules/condpkg/cjs.js': "module.exports = 'cjs-entry'",
+    '/app/a.mjs': "import { bName } from './b.mjs'; export const aName = 'a'; export { bName }",
+    '/app/b.mjs': "import { aName } from './a.mjs'; export const bName = 'b'; console.log('b sees', aName)"
+  })
+  const code = await runtime.run('', '/app/main.mjs')
+  assert.equal(code, 0, out.join(''))
+  assert.ok(out.join('').includes('esm-entry a b'), out.join(''))
+})
+
+test('crypto/zlib builtin: hash・hmac・gzip 往復・同期版は明示エラー', async () => {
+  const { runtime, out } = makeEsmRuntime({})
+  const code = await runtime.run(`
+    const crypto = require('node:crypto')
+    const zlib = require('node:zlib')
+    console.log(crypto.createHash('sha256').update('abc').digest('hex'))
+    console.log(crypto.createHmac('sha256', 'key').update('abc').digest('hex'))
+    console.log(crypto.randomUUID().length, crypto.randomBytes(4).length)
+    const gz = await new Promise((resolve, reject) =>
+      zlib.gzip('hello zlib', (e, buf) => e ? reject(e) : resolve(buf)))
+    const back = await new Promise((resolve, reject) =>
+      zlib.gunzip(gz, (e, buf) => e ? reject(e) : resolve(buf)))
+    console.log('zlib', back.toString())
+    try { zlib.gzipSync('x'); console.log('sync ok') } catch (e) {
+      console.log('sync', e.code)
+    }
+  `, '/app/[eval]')
+  assert.equal(code, 0, out.join(''))
+  const text = out.join('')
+  assert.ok(text.includes(
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'), text)
+  assert.ok(text.includes('zlib hello zlib'), text)
+  assert.ok(text.includes('sync ERR_NOT_SUPPORTED'), text)
+})

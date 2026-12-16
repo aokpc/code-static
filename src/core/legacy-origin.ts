@@ -4,9 +4,8 @@
 //   code-static.pages.devへ移行済みで、github.io側は旧バージョン
 //   として残る。新バージョンへのリンク付き警告を出す。データは
 //   オリジンごとに別（IndexedDB）で自動では引き継がれない。
-// - 新バージョン（code-static.pages.dev）でSAB未対応: 新実行基盤が
-//   使えないため、github.io版（旧版）への案内を出す。
-//   SAB判定は既存の実測プローブ（sharedMemoryProbe）を再利用する。
+// SAB未対応時はmain.tsが起動前に旧版案内画面で止めるため、
+// ここでは扱わない（新版はSAB必須、互換経路なし）。
 // - /home実体の案内（第1.5段階）: OPFS新規開始で旧ワークスペースが
 //   移行されない旨、OPFS不可時のIndexedDBフォールバック（旧版案内は
 //   しない）、クォータ使用量目安を出す。
@@ -14,7 +13,6 @@
 // いずれも起動のたびに非モーダル通知で出す（作業は妨げない）。
 import * as vscode from 'vscode'
 import { t } from '../i18n'
-import { sharedMemoryProbe } from '../shell/stdin-channel'
 import {
   refreshHomeBackendInfo,
   type HomeBackendInfo
@@ -29,19 +27,6 @@ export function isLegacyOrigin(origin: string): boolean {
   return origin === LEGACY_ORIGIN
 }
 
-/** SAB対応か。stdinチャネル（sab＋複製可）とclangd（共有メモリ＋複製可）の両条件。 */
-export function sabSupported(): boolean {
-  const probe = sharedMemoryProbe()
-  return probe.sab && probe.sharedMemory && probe.sabCloneable
-}
-
-export function shouldNotifySabUnsupported(
-  origin: string,
-  supported: boolean
-): boolean {
-  return origin === NEW_VERSION_ORIGIN && !supported
-}
-
 export async function notifyOriginGuidance(): Promise<void> {
   const origin = window.location.origin
   if (isLegacyOrigin(origin)) {
@@ -53,15 +38,6 @@ export async function notifyOriginGuidance(): Promise<void> {
       window.open(NEW_VERSION_URL, '_blank')
     }
     return
-  }
-  if (shouldNotifySabUnsupported(origin, sabSupported())) {
-    const action = await vscode.window.showWarningMessage(
-      t('sabUnsupported.warning'),
-      t('sabUnsupported.openLegacy')
-    )
-    if (action === t('sabUnsupported.openLegacy')) {
-      window.open(LEGACY_VERSION_URL, '_blank')
-    }
   }
 }
 

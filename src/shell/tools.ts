@@ -1,6 +1,11 @@
-// 外部コマンド（clang / clang++ / ./a.out / python）のメインスレッド側実装。
-// 各ツールは専用Workerで動き、stdinはSABチャネルでターミナルとつながる。
-import { currentLocale, t } from '../i18n'
+// 外部コマンド（clang / clang++ / ./a.out / python / node / java）の
+// メインスレッド側実装。実行は全て async-vfs 新基盤
+// （ProcessManager + 共有FS）を通る。legacy スナップショット方式と
+// engine 切替・collect 設定は撤去済み（docs/async-vfs-migration.md §8）。
+// 例外は Java GUI（ページ main thread 実行）のみで、共有FSへ同期
+// 接続できないため cwd ツリーのスナップショット入出力を使う
+// （内部上限は固定値。設定ではない）。
+import { t } from '../i18n'
 import { aptCommand, dpkgCommand, findRootfsCommand } from '../deb/deb'
 import { npmCommand } from '../node/npm'
 import { NodeHostBridge, type NestedNodeOptions } from '../node/host-bridge'
@@ -15,32 +20,14 @@ import type {
   PipelineStageContext
 } from './shell'
 import type { SpawnSpec } from '../avfs/index.js'
-import {
-  NotebookInputWriter,
-  StdinWriter,
-  stdinChannelSupported
-} from './stdin-channel'
-import { createLazyFsHost } from './lazy-fs-host'
-import type { LazyFsHost } from './lazy-fs-channel'
+import { NotebookInputWriter } from './stdin-channel'
 import {
   ROOTFS_DIR,
-  SITE_PACKAGES_DIR,
-  type FileSyncChange,
   type FileTree,
-  type NotebookCellResult,
-  type ToolRequest,
-  type ToolResponse
+  type NotebookCellResult
 } from './tool-protocol'
-import { deletePath, onVfsChange, writeBytes, zenfsPromises } from '../core/vfs'
-
-import clangWorkerUrl from '../workers/clang.worker?worker&url'
-import elfWorkerUrl from '../workers/elf.worker?worker&url'
-import pythonWorkerUrl from '../workers/python.worker?worker&url'
-import nodeWorkerUrl from '../workers/node.worker?worker&url'
-import wasmWorkerUrl from '../workers/wasm.worker?worker&url'
-import { createModuleWorker } from '../core/worker-blob'
+import { deletePath, writeBytes, zenfsPromises } from '../core/vfs'
 import {
-  avfsSupported,
   clangWorkerOptions,
   createAvfsPythonWorker,
   elfModuleUrl,
@@ -51,8 +38,8 @@ import {
   isJavaEnabled,
   javaScriptUrl,
   javaWorkerOptions,
-  pythonWorkerOptions,
-  runtimeEngine
+  peekAvfsManager,
+  pythonWorkerOptions
 } from './avfs-engine'
 import { JAVA_SCRIPT_SHA256 } from '../core/toolchain'
 import { ensureAvfsHome } from '../core/avfs-home'
@@ -73,65 +60,21 @@ export {
   setJavaGuiMode,
   setMemoryBudgetMB,
   setPythonWarmPool,
-  setRuntimeEngine,
   setRuntimePool
 } from './avfs-engine'
 
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 
 /**
- * 実行前ファイル収集の上限。設定 browser-ide.fs.* から反映される
- * （既定は通常2000ファイル/64MB、Nodeはnode_modules込みのため
- * 20000ファイル/256MB）。site-packages/rootfs等のシステムデータは
- * ワークスペース規模と無関係なため内部定数のまま。
+ * Java GUI スナップショット収集の内部上限（固定値）。
+ * 旧 collect 設定（browser-ide.fs.collect*）は legacy 実行系の
+ * 実行前収集用であり、共有FS直接実行では不要なため撤去した。
+ * Java GUI だけは main thread 実行のため cwd 配下の
+ * スナップショットが残り、その暴走防止として旧既定値
+ * （2000ファイル / 64MB）を内部定数で使う。
  */
-/** 実行前ファイル収集の範囲（設定 browser-ide.fs.collectRoot）。 */
-export type CollectRootMode = 'cwd' | 'home' | 'workspace'
-
-export interface CollectLimits {
-  maxFiles: number
-  maxTotalMB: number
-  nodeMaxFiles: number
-  nodeMaxTotalMB: number
-  root: CollectRootMode
-}
-
-const DEFAULT_COLLECT_LIMITS: CollectLimits = {
-  maxFiles: 2000,
-  maxTotalMB: 64,
-  nodeMaxFiles: 20000,
-  nodeMaxTotalMB: 256,
-  root: 'cwd'
-}
-
-let collectLimits: CollectLimits = { ...DEFAULT_COLLECT_LIMITS }
-
-/** 0・負数・非有限・1未満は既定値へフォールバックする。 */
-function sanitizeLimit(value: number, fallback: number): number {
-  return Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback
-}
-
-export function setCollectLimits(limits: CollectLimits): void {
-  collectLimits = {
-    maxFiles: sanitizeLimit(limits.maxFiles, DEFAULT_COLLECT_LIMITS.maxFiles),
-    maxTotalMB: sanitizeLimit(
-      limits.maxTotalMB,
-      DEFAULT_COLLECT_LIMITS.maxTotalMB
-    ),
-    nodeMaxFiles: sanitizeLimit(
-      limits.nodeMaxFiles,
-      DEFAULT_COLLECT_LIMITS.nodeMaxFiles
-    ),
-    nodeMaxTotalMB: sanitizeLimit(
-      limits.nodeMaxTotalMB,
-      DEFAULT_COLLECT_LIMITS.nodeMaxTotalMB
-    ),
-    root:
-      limits.root === 'home' || limits.root === 'workspace'
-        ? limits.root
-        : 'cwd'
-  }
-}
+const JAVA_GUI_SNAPSHOT_MAX_FILES = 2000
+const JAVA_GUI_SNAPSHOT_MAX_BYTES = 64 * 1024 * 1024
 
 const HOME_DIR = '/home/user'
 const WORKSPACE_REAL_DIR = '/home/user/workspace'
@@ -146,423 +89,30 @@ function normalizeWorkspaceAlias(path: string): string {
 }
 
 /**
- * 設定 collectRoot から収集ルートとWorkerへ渡すcwdを決める。
- * 作業ディレクトリは従来どおりcwdで、収集範囲だけを広げる。
- * cwdが対象範囲の外（/mnt配下等）の場合は従来どおりcwd配下のみ。
+ * Java GUI スナップショットの収集ルート。cwd 配下のみ
+ * （旧 collectRoot 設定の home/workspace 拡張は撤去）。
  */
 function resolveCollect(cwd: string): { root: string; cwd: string } {
-  const mode = collectLimits.root
-  if (mode === 'cwd') return { root: cwd, cwd }
-  const normalized = normalizeWorkspaceAlias(cwd)
-  const root = mode === 'home' ? HOME_DIR : WORKSPACE_REAL_DIR
-  if (normalized === root || normalized.startsWith(`${root}/`)) {
-    return { root, cwd: normalized }
-  }
   return { root: cwd, cwd }
 }
 
-class Interrupted extends Error {
-  constructor() {
-    super('interrupted')
-    this.name = 'Interrupted'
-  }
-}
-
-/** Workerからホストへの委譲メッセージ（独自Node / ノートブックinput）。 */
-export type HostMessage =
-  | NodeHostMessage
-  | { type: 'notebook-input'; id: number; prompt: string }
-
-interface Pending {
-  resolve: (result: {
-    code: number
-    files?: FileTree
-    sitePackages?: FileTree
-    notebook?: NotebookCellResult
-  }) => void
-  reject: (e: Error) => void
-  onStdout: (data: Uint8Array) => void
-  onStderr: (data: Uint8Array) => void
-  onProgress: (message: string) => void
-  onFsSync: (changes: FileSyncChange[]) => void
-  /** 独自Nodeのホスト委譲（child_process / http）。対象外ツールは未設定 */
-  onHostMessage?: (message: HostMessage) => void
-}
-
-/**
- * Workerを1つ保持し、リクエストをFIFO直列に処理する。
- * 複数ターミナルから同時に呼ばれてもWorker内では1件だけ実行され、
- * 残りはキューで待つ。割り込み（cancelActive）は実行中の1件だけを
- * 落とし、他ターミナルの待機中リクエストは新しいWorkerで続行する。
- * terminate（拡張無効化）は待機中も含めて全て打ち切る。
- */
-class ToolWorker {
-  private worker: Worker | null = null
-  /** Worker再生成のたびに増える（site-packages再同期の判定用）。 */
-  generation = 0
-  private nextId = 1
-  private active: { id: number; pending: Pending } | null = null
-  private queue: Array<{
-    request: Omit<ToolRequest, 'type' | 'id'>
-    handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress' | 'onFsSync' | 'onHostMessage'>
-    resolve: Pending['resolve']
-    reject: Pending['reject']
-  }> = []
-
-  constructor(private create: () => Worker) {}
-
-  /** 次回callで使われるgeneration（未生成なら生成後の値）。 */
-  peekGeneration(): number {
-    return this.generation + (this.worker == null ? 1 : 0)
-  }
-
-  /** デバッグ情報用: 起動状態と実行中・待機中リクエスト数。 */
-  get state(): string {
-    if (this.worker == null && this.queue.length === 0) return 'stopped'
-    const parts: string[] = []
-    if (this.active != null) parts.push('running')
-    if (this.queue.length > 0) parts.push(`queued(${this.queue.length})`)
-    return parts.length > 0 ? parts.join('+') : 'idle'
-  }
-
-  private ensure(): Worker {
-    if (this.worker == null) {
-      this.generation++
-      const worker = this.create()
-      this.worker = worker
-      worker.onmessage = (event: MessageEvent<ToolResponse>) => {
-        if (this.worker !== worker) return
-        const msg = event.data
-        if (this.active == null || this.active.id !== msg.id) return
-        const pending = this.active.pending
-        if (msg.type.startsWith('node-') || msg.type === 'notebook-input') {
-          pending.onHostMessage?.(msg as unknown as HostMessage)
-          return
-        }
-        switch (msg.type) {
-          case 'stdout':
-            pending.onStdout(msg.data)
-            break
-          case 'stderr':
-            pending.onStderr(msg.data)
-            break
-          case 'progress':
-            pending.onProgress(msg.message)
-            break
-          case 'fsync':
-            pending.onFsSync(msg.changes)
-            break
-          case 'done':
-            this.active = null
-            pending.resolve({
-              code: msg.code,
-              files: msg.files,
-              sitePackages: msg.sitePackages,
-              notebook: msg.notebook
-            })
-            this.pump()
-            break
-          case 'error':
-            this.active = null
-            pending.reject(new Error(msg.message))
-            this.pump()
-            break
-        }
-      }
-      worker.onerror = (event) => {
-        if (this.worker !== worker) return
-        // 実行中の1件だけを失敗させ、待機中は新しいWorkerで続行する
-        // （全件rejectすると無関係なターミナルの実行まで巻き込む）
-        this.worker = null
-        const active = this.active
-        this.active = null
-        active?.pending.reject(new Error(event.message || t('tools.workerError')))
-        this.pump()
-      }
-    }
-    return this.worker
-  }
-
-  /** 実行中Workerへの追加メッセージ（独自Nodeのホスト委譲返信等）。 */
-  postMessage(message: NodeHostReply, transfer: Transferable[] = []): void {
-    this.worker?.postMessage(message, transfer)
-  }
-
-  call(
-    request: Omit<ToolRequest, 'type' | 'id'>,
-    handlers: Pick<Pending, 'onStdout' | 'onStderr' | 'onProgress' | 'onFsSync' | 'onHostMessage'>
-  ): Promise<{
-    code: number
-    files?: FileTree
-    sitePackages?: FileTree
-    notebook?: NotebookCellResult
-  }> {
-    this.clearIdleTimer()
-    return new Promise((resolve, reject) => {
-      this.queue.push({
-        request,
-        handlers,
-        resolve: (result) => {
-          this.scheduleIdleShutdown()
-          resolve(result)
-        },
-        reject: (error) => {
-          this.scheduleIdleShutdown()
-          reject(error)
-        }
-      })
-      this.pump()
-    })
-  }
-
-  private pump(): void {
-    if (this.active != null) return
-    const next = this.queue.shift()
-    if (next == null) {
-      this.scheduleIdleShutdown()
-      return
-    }
-    let worker: Worker
-    try {
-      worker = this.ensure()
-    } catch (e) {
-      next.reject(e instanceof Error ? e : new Error(String(e)))
-      this.pump()
-      return
-    }
-    const id = this.nextId++
-    this.active = {
-      id,
-      pending: { resolve: next.resolve, reject: next.reject, ...next.handlers }
-    }
-    // ファイル群のバッファはtransferしてメイン側のコピーを残さない
-    // （構造化クローンだとcwd全体が両側に残る）。書き戻し比較は
-    // 呼び出し側がハッシュで持つ
-    const transfer = new Set<ArrayBuffer>()
-    for (const tree of [next.request.files, next.request.sitePackages, next.request.rootfs]) {
-      if (tree == null) continue
-      for (const data of Object.values(tree)) {
-        if (data.buffer instanceof ArrayBuffer) transfer.add(data.buffer)
-      }
-    }
-    if (next.request.wasm?.buffer instanceof ArrayBuffer) {
-      transfer.add(next.request.wasm.buffer)
-    }
-    try {
-      worker.postMessage(
-        {
-          type: 'run',
-          id,
-          locale: currentLocale(),
-          ...next.request
-        } satisfies ToolRequest,
-        [...transfer]
-      )
-    } catch (e) {
-      this.active = null
-      next.reject(e instanceof Error ? e : new Error(String(e)))
-      this.pump()
-    }
-  }
-
-  private idleTimer: ReturnType<typeof setTimeout> | null = null
-
-  /** 設定変更時にアイドルタイマーを張り直す。 */
-  refreshIdleTimer(): void {
-    this.scheduleIdleShutdown()
-  }
-
-  private clearIdleTimer(): void {
-    if (this.idleTimer != null) clearTimeout(this.idleTimer)
-    this.idleTimer = null
-  }
-
-  /**
-   * アイドルが続いたらWorkerを落として常駐メモリ（clang/Pyodideの
-   * wasmメモリ等）を解放する。次回実行で再生成される（資産はSW
-   * キャッシュから読むため再ダウンロードは無いが、初期化は数秒かかる。
-   * Pythonのimport済みモジュール・REPL変数は失われる）。
-   * 実行中・待機中は落とさない。
-   */
-  private scheduleIdleShutdown(): void {
-    this.clearIdleTimer()
-    if (
-      idleShutdownMs <= 0 ||
-      this.worker == null ||
-      this.active != null ||
-      this.queue.length > 0
-    ) {
-      return
-    }
-    this.idleTimer = setTimeout(() => {
-      this.idleTimer = null
-      if (this.active == null && this.queue.length === 0) this.terminate()
-    }, idleShutdownMs)
-  }
-
-  /** Ctrl+C: 実行中の1件だけWorkerごと落とす。待機中は新Workerで続行。 */
-  cancelActive(): void {
-    this.clearIdleTimer()
-    const active = this.active
-    if (active == null) return
-    this.active = null
-    this.worker?.terminate()
-    this.worker = null
-    active.pending.reject(new Interrupted())
-    this.pump()
-  }
-
-  /** 拡張無効化・アイドル停止: 待機中も含めて全て打ち切る。 */
-  terminate(): void {
-    this.clearIdleTimer()
-    this.worker?.terminate()
-    this.worker = null
-    const active = this.active
-    this.active = null
-    active?.pending.reject(new Interrupted())
-    for (const queued of this.queue.splice(0)) {
-      queued.reject(new Interrupted())
-    }
-  }
-}
-
-const clangWorker = new ToolWorker(() => createModuleWorker(clangWorkerUrl))
-const wasmWorker = new ToolWorker(() => createModuleWorker(wasmWorkerUrl))
-const elfWorker = new ToolWorker(() => createModuleWorker(elfWorkerUrl))
-const pythonWorker = new ToolWorker(() => createModuleWorker(pythonWorkerUrl))
-const nodeWorker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl))
-
-/** アイドル時Worker停止までの時間（ms）。0以下で無効。設定から反映される。 */
-let idleShutdownMs = 10 * 60_000
-
-/** デバッグ情報用: 各実行Workerの状態。 */
+/** デバッグ情報用: 各実行系の pool 状態（未生成なら stopped）。 */
 export function getToolWorkerStates(): Record<string, string> {
-  return {
-    clang: clangWorker.state,
-    wasm: wasmWorker.state,
-    elf: elfWorker.state,
-    python: pythonWorker.state,
-    node: nodeWorker.state
+  const manager = peekAvfsManager()
+  if (manager == null) return { avfs: 'stopped' }
+  const states: Record<string, string> = {}
+  for (const runtime of ['node', 'wasi', 'elf', 'python', 'clang', 'java'] as const) {
+    const stats = manager.stats(runtime)
+    const parts: string[] = []
+    if (stats.running > 0) parts.push(`running(${stats.running})`)
+    if (stats.queued > 0) parts.push(`queued(${stats.queued})`)
+    if (stats.idleWarm > 0) parts.push(`warm(${stats.idleWarm})`)
+    states[runtime] = parts.length > 0 ? parts.join('+') : 'idle'
   }
-}
-
-export function setIdleShutdownMinutes(minutes: number): void {
-  idleShutdownMs = minutes > 0 ? minutes * 60_000 : 0
-  for (const worker of [clangWorker, wasmWorker, pythonWorker, elfWorker, nodeWorker]) {
-    worker.refreshIdleTimer()
-  }
-}
-
-
-// --- コマンド全体の直列化 ---
-// ToolWorker.callの直列化だけでは、収集（collectTree）→実行→書き戻しが
-// 複数ターミナルで交錯し、古いスナップショットで書き戻してしまう。
-// そのため収集から書き戻しまでをWorker単位でFIFO直列化する。
-// 待機中も仮プロセスをattachし、stdinはバッファして開始時に再生、
-// Ctrl+Cは待機を取り消す（実行中なら内側プロセスへ転送）。
-
-interface ToolLockState {
-  active: boolean
-  queue: Array<{ grant: () => void; cancel: () => void }>
-}
-const toolLocks = new Map<ToolWorker, ToolLockState>()
-
-async function withToolLock<T>(
-  worker: ToolWorker,
-  ctx: ExternalContext,
-  onCancelled: () => T,
-  fn: (ctx: ExternalContext) => Promise<T>
-): Promise<T> {
-  let state = toolLocks.get(worker)
-  if (state == null) {
-    state = { active: false, queue: [] }
-    toolLocks.set(worker, state)
-  }
-  let started = false
-  let cancelled = false
-  let inner: { writeStdin(data: string): void; closeStdin(): void; interrupt(): void } | null =
-    null
-  const bufferedStdin: string[] = []
-  let stdinClosed = false
-  let cancelWait: (() => void) | null = null
-
-  const placeholder = {
-    writeStdin: (data: string) => {
-      if (inner != null) inner.writeStdin(data)
-      else bufferedStdin.push(data)
-    },
-    closeStdin: () => {
-      stdinClosed = true
-      inner?.closeStdin()
-    },
-    interrupt: () => {
-      cancelled = true
-      if (!started) cancelWait?.()
-      else inner?.interrupt()
-    }
-  }
-  ctx.attachProcess(placeholder)
-  const wrapped: ExternalContext = {
-    ...ctx,
-    interrupted: () => cancelled,
-    attachProcess: (proc) => {
-      inner = proc
-      if (proc == null) {
-        ctx.attachProcess(placeholder)
-        return
-      }
-      ctx.attachProcess(proc)
-      for (const data of bufferedStdin.splice(0)) proc.writeStdin(data)
-      if (stdinClosed) proc.closeStdin()
-    }
-  }
-  try {
-    if (state.active) {
-      const granted = await new Promise<boolean>((resolve) => {
-        const entry = {
-          grant: () => resolve(true),
-          cancel: () => resolve(false)
-        }
-        state.queue.push(entry)
-        cancelWait = () => {
-          const index = state.queue.indexOf(entry)
-          if (index >= 0) state.queue.splice(index, 1)
-          entry.cancel()
-        }
-      })
-      if (!granted) return onCancelled()
-      if (cancelled) {
-        // grant直後にキャンセルされた場合は次の待機者へ権利を渡す
-        // （渡さないとactiveが立ったまま後続が永久に待つ）
-        const next = state.queue.shift()
-        if (next != null) next.grant()
-        else state.active = false
-        return onCancelled()
-      }
-    }
-    state.active = true
-    started = true
-    try {
-      if (cancelled) return onCancelled()
-      return await fn(wrapped)
-    } finally {
-      const next = state.queue.shift()
-      if (next != null) next.grant()
-      else state.active = false
-    }
-  } finally {
-    ctx.attachProcess(null)
-  }
+  return states
 }
 
 // --- ファイルツリーの収集と書き戻し ---
-
-interface CollectOptions {
-  /** node_modulesを含める（Node実行用。永続化先がワークスペースのため） */
-  includeNodeModules?: boolean
-  /** Node用の緩和上限（設定 browser-ide.fs.nodeCollect*）を使う */
-  relaxedLimits?: boolean
-}
 
 /** 並行度制限付きで非同期処理を実行する簡易セマフォ。 */
 function makeLimiter(limit: number): <T>(fn: () => Promise<T>) => Promise<T> {
@@ -583,8 +133,6 @@ function makeLimiter(limit: number): <T>(fn: () => Promise<T>) => Promise<T> {
 interface CollectSpec {
   maxFiles: number
   maxBytes: number
-  /** 上限超過エラーの末尾に付ける、変更可能な設定キーの案内 */
-  limitHint?: string
   /** エントリを除外するか（名前・相対prefix・ディレクトリか） */
   exclude: (name: string, prefix: string, isDirectory: boolean) => boolean
   /** シンボリックリンクを links へ記録するか（rootfs用）。falseなら実体を辿る */
@@ -634,7 +182,7 @@ async function collectFiles(
         if (stat == null || !stat.isFile()) return
         if (++count > spec.maxFiles) {
           throw new Error(
-            t('tools.tooManyFiles', { max: spec.maxFiles, hint: spec.limitHint ?? '' })
+            t('tools.tooManyFiles', { max: spec.maxFiles, hint: '' })
           )
         }
         total += stat.size
@@ -642,7 +190,7 @@ async function collectFiles(
           throw new Error(
             t('tools.tooLarge', {
               maxMb: Math.round(spec.maxBytes / 1024 / 1024),
-              hint: spec.limitHint ?? ''
+              hint: ''
             })
           )
         }
@@ -661,26 +209,14 @@ async function collectFiles(
   return { files, links }
 }
 
-async function collectTree(
-  root: string,
-  options: CollectOptions = {}
-): Promise<FileTree> {
-  const relaxed = options.relaxedLimits === true
+async function collectTree(root: string): Promise<FileTree> {
   const { files } = await collectFiles(root, {
-    maxFiles: relaxed ? collectLimits.nodeMaxFiles : collectLimits.maxFiles,
-    maxBytes:
-      (relaxed ? collectLimits.nodeMaxTotalMB : collectLimits.maxTotalMB) *
-      1024 *
-      1024,
-    limitHint: relaxed
-      ? t('tools.limitHintNode')
-      : t('tools.limitHint'),
+    maxFiles: JAVA_GUI_SNAPSHOT_MAX_FILES,
+    maxBytes: JAVA_GUI_SNAPSHOT_MAX_BYTES,
     exclude: (name, prefix) =>
-      (EXCLUDE_DIRS.has(name) &&
-        !(options.includeNodeModules === true && name === 'node_modules')) ||
-      // ホーム全体を収集する場合、.local配下（rootfs / site-packages /
-      // Arduinoライブラリ等のシステムデータ）は別経路で供給されるため
-      // 二重に集めない。書き戻し・書き込み時同期でも同じ範囲を弾く
+      EXCLUDE_DIRS.has(name) ||
+      // ホーム全体がルートの場合、.local配下（rootfs / site-packages /
+      // Arduinoライブラリ等のシステムデータ）は二重に集めない
       (root === HOME_DIR && prefix === '' && name === '.local')
   })
   return files
@@ -823,430 +359,6 @@ async function writeBackTree(
   }
 }
 
-/** 書き込み時同期の相対パスとして安全か（収集ルート外・除外を弾く）。 */
-function isSyncableRelPath(
-  rel: string,
-  allowNodeModules = false,
-  base?: string
-): boolean {
-  if (rel === '' || rel.startsWith('/') || rel.includes('\\')) return false
-  if (base === HOME_DIR && (rel === '.local' || rel.startsWith('.local/'))) {
-    return false
-  }
-  const parts = rel.split('/')
-  return parts.every(
-    (part) =>
-      part !== '' &&
-      part !== '.' &&
-      part !== '..' &&
-      (!EXCLUDE_DIRS.has(part) ||
-        (allowNodeModules && part === 'node_modules'))
-  )
-}
-
-/**
- * 書き込み時同期の変更をZenFSへ適用する（全実行系共通。nodejsも同じ形）。
- * beforeは適用済み状態へ更新し、終了時の書き戻しで二重に書かない。
- * 逆方向（エディタ編集→ゲスト）は対象外で、実行中に同じファイルを
- * 編集するとゲスト側の書き込みで上書きされる。
- */
-async function applyFsSync(
-  base: string,
-  before: TreeDigest,
-  changes: FileSyncChange[],
-  allowNodeModules = false
-): Promise<void> {
-  const syncable = (rel: string) =>
-    isSyncableRelPath(rel, allowNodeModules, base)
-  for (const change of changes) {
-    if (change.kind === 'write') {
-      if (!syncable(change.path)) continue
-      const digest = digestBytes(change.data)
-      if (before.get(change.path) === digest) continue
-      if (await writeBackFile(base, change.path, change.data, allowNodeModules)) {
-        before.set(change.path, digest)
-      }
-    } else if (change.kind === 'delete') {
-      if (!syncable(change.path)) continue
-      // 既知のファイルだけ消す（ディレクトリ削除通知で、ゲストに見えて
-      // いない除外ファイルまで再帰削除しないため）
-      if (!before.has(change.path)) continue
-      if (await deleteBackFile(base, change.path, allowNodeModules)) {
-        before.delete(change.path)
-      }
-    } else {
-      if (!syncable(change.to)) continue
-      if (change.data != null) {
-        const digest = digestBytes(change.data)
-        if (before.get(change.to) !== digest) {
-          await writeBackFile(base, change.to, change.data, allowNodeModules)
-        }
-        before.set(change.to, digest)
-      } else if (
-        syncable(change.from) &&
-        !(await hasSymlinkAncestor(base, change.from)) &&
-        !(await hasSymlinkAncestor(base, change.to))
-      ) {
-        // 内容が送られていない場合はZenFS上のリネームで済ませる
-        const digest = before.get(change.from)
-        try {
-          await zenfsPromises.rename(`${base}/${change.from}`, `${base}/${change.to}`)
-          if (digest != null) before.set(change.to, digest)
-        } catch {
-          // 元が無ければ何もしない（終了時書き戻しが保険になる）
-        }
-      }
-      if (
-        change.from !== change.to &&
-        syncable(change.from) &&
-        before.has(change.from)
-      ) {
-        if (await deleteBackFile(base, change.from, allowNodeModules)) {
-          before.delete(change.from)
-        }
-      }
-    }
-  }
-}
-
-// --- pip永続site-packagesの同期 ---
-
-const MAX_SITE_PACKAGES_FILES = 20000
-const MAX_SITE_PACKAGES_BYTES = 512 * 1024 * 1024
-
-/** ZenFS上のsite-packages全体を集める（無ければ空）。 */
-async function collectSitePackages(): Promise<FileTree> {
-  const { files } = await collectFiles(SITE_PACKAGES_DIR, {
-    maxFiles: MAX_SITE_PACKAGES_FILES,
-    maxBytes: MAX_SITE_PACKAGES_BYTES,
-    exclude: (name) => name === '__pycache__'
-  })
-  return files
-}
-
-/** pip install/uninstall後のsite-packagesをZenFSへ反映する（削除含む）。 */
-async function writeBackSitePackages(
-  before: TreeDigest,
-  after: FileTree | undefined
-): Promise<void> {
-  if (after == null) return
-  // site-packages配下でも ../ 等で外へ書かせない（__pycache__は許容）
-  const isSafeSiteRel = (rel: string): boolean =>
-    rel !== '' &&
-    !rel.startsWith('/') &&
-    !rel.includes('\0') &&
-    rel.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
-  for (const rel of before.keys()) {
-    if (!(rel in after) && isSafeSiteRel(rel)) {
-      if (!(await hasSymlinkAncestor(SITE_PACKAGES_DIR, rel))) {
-        await deletePath(`${SITE_PACKAGES_DIR}/${rel}`)
-      }
-    }
-  }
-  for (const [rel, data] of Object.entries(after)) {
-    if (!isSafeSiteRel(rel)) continue
-    if (before.get(rel) === digestBytes(data)) continue
-    if (await hasSymlinkAncestor(SITE_PACKAGES_DIR, rel)) continue
-    const dest = `${SITE_PACKAGES_DIR}/${rel}`
-    const lst = await zenfsPromises.lstat(dest).catch(() => null)
-    if (lst?.isSymbolicLink()) await deletePath(dest)
-    await writeBytes(dest, data)
-  }
-}
-
-/**
- * Workerへsite-packagesを同期済みの状態。
- * Worker再生成時と、pipで内容が変わった直後だけ全体を送り直す。
- */
-let syncedSitePackages: { generation: number; version: number } | null = null
-let sitePackagesVersion = 0
-
-// pip以外（エディタ・シェル）でsite-packagesを直接編集した場合も
-// 次回Python実行でWorkerへ再同期する。pip書き戻し自身の変更でも
-// バージョンは進むが、書き戻し後にsyncedへ最新値を記録するため
-// 無駄な再同期にはならない。
-onVfsChange((path) => {
-  if (path === SITE_PACKAGES_DIR || path.startsWith(`${SITE_PACKAGES_DIR}/`)) {
-    sitePackagesVersion++
-  }
-})
-
-// --- rootfs（dpkg / aptで導入した.deb）の同期 ---
-
-const MAX_ROOTFS_FILES = 20000
-const MAX_ROOTFS_BYTES = 512 * 1024 * 1024
-
-/**
- * ZenFS上のrootfs全体を集める（無ければundefined）。
- * 毎回読み直す（dpkg導入直後の実行に反映するため。規模が大きい場合は
- * 上限でエラーにする）。
- */
-async function collectRootfs(): Promise<
-  { files: FileTree; links: Record<string, string> } | undefined
-> {
-  const { files, links } = await collectFiles(ROOTFS_DIR, {
-    maxFiles: MAX_ROOTFS_FILES,
-    maxBytes: MAX_ROOTFS_BYTES,
-    // .wh.* は avfs overlay の whiteout（削除マーカー）で、旧経路の
-    // ゲストへ実ファイルとして渡してはいけない
-    exclude: (name, prefix) =>
-      (prefix === '' && name === '.browser-ide') || name.startsWith('.wh.'),
-    recordLinks: true
-  })
-  if (Object.keys(files).length === 0 && Object.keys(links).length === 0) {
-    return undefined
-  }
-  return { files, links }
-}
-
-// --- 共通の実行ブリッジ ---
-
-interface RunOptions {
-  worker: ToolWorker
-  request: Omit<
-    ToolRequest,
-    'type' | 'id' | 'stdinSab' | 'stdinBytes' | 'stdinIsTty' | 'interruptSab'
-  >
-  ctx: ExternalContext
-  /** Ctrl+C時の挙動。既定はWorker terminate。 */
-  onInterrupt?: (stdin: StdinWriter | null) => void
-  /** Python割り込みバッファを使う場合に渡す */
-  interruptSab?: SharedArrayBuffer
-  /**
-   * TUI対応（ELF実行）: 代替画面への出入りをstdoutで検出して
-   * ターミナル入力をrawモードへ切り替え、出力は改行変換なしで流す。
-   * blinkのfakettyはTCSETSを無視する（raw切替をゲストから検知できない）
-   * ため、ncurses等が必ず出す代替画面シーケンスを合図にする。
-   */
-  tui?: boolean
-  /**
-   * 書き込み時同期の適用先。Workerから届くfsync変更をZenFSへ適用し、
-   * before（実行前ダイジェスト）を適用済み状態へ更新する。
-   */
-  fsSync?: { base: string; before: TreeDigest; allowNodeModules?: boolean }
-  /** 独自Nodeのホスト委譲メッセージ（child_process / http） */
-  onHostMessage?: (message: HostMessage) => void
-  /**
-   * stdinをパイプとして開いたままにする（child_processの子node用）。
-   * ctx.stdinのbytesは初期入力として書き、EOFはattachProcess経由で送る。
-   * stdinIsTtyはfalseになる。
-   */
-  stdinStreaming?: boolean
-  /** SAB遅延FSを有効化する（コピー範囲外アクセスをホストへ依頼） */
-  lazyFs?: boolean
-}
-
-/**
- * Workerを1回実行し、stdout/stderr/stdinをターミナル（またはパイプ）とつなぐ。
- * 割り込み時は130を返す。
- */
-async function runTool(
-  options: RunOptions
-): Promise<{
-  code: number
-  files?: FileTree
-  sitePackages?: FileTree
-  notebook?: NotebookCellResult
-}> {
-  const { ctx } = options
-  const stdoutDecoder = new TextDecoder()
-  const stderrDecoder = new TextDecoder()
-  let progressShown = false
-  const clearProgress = () => {
-    if (progressShown) {
-      ctx.writeErr('\r\x1b[K')
-      progressShown = false
-    }
-  }
-
-  // stdinチャネル: 対話でもパイプでもSAB経由（パイプは書いてEOF）
-  let stdin: StdinWriter | null = null
-  if (stdinChannelSupported()) {
-    stdin = new StdinWriter()
-    if (ctx.stdin.kind === 'bytes') {
-      stdin.write(ctx.stdin.data)
-      if (options.stdinStreaming !== true) stdin.eof()
-    }
-  } else if (ctx.stdin.kind === 'terminal') {
-    // SAB無し: 対話入力は不可（EOF）。パイプ/リダイレクト入力は
-    // stdinBytesでそのまま渡すため警告なしで動く
-    ctx.writeErr(
-      t('tools.noInteractive')
-    )
-  }
-
-  const lazyHost: LazyFsHost | null =
-    options.lazyFs === true && stdinChannelSupported()
-      ? createLazyFsHost()
-      : null
-
-  // TUI検出: 代替画面の出入り（DECSET/DECRST 1049・1047・47）を見る。
-  // チャンク境界でシーケンスが割れても拾えるよう末尾を持ち越す
-  const tuiEnabled =
-    options.tui === true &&
-    ctx.stdin.kind === 'terminal' &&
-    ctx.setRawInput != null &&
-    ctx.writeRaw != null
-  let tuiActive = false
-  let tuiTail = ''
-  const ALT_ENTER = /\x1b\[\?(?:1049|1047|47)h/
-  const ALT_EXIT = /\x1b\[\?(?:1049|1047|47)l/
-  const writeStdout = (text: string) => {
-    if (!tuiEnabled) {
-      ctx.write(text)
-      return
-    }
-    const probe = tuiTail + text
-    tuiTail = probe.slice(-16)
-    if (!tuiActive && ALT_ENTER.test(probe)) {
-      tuiActive = true
-      ctx.setRawInput!(true)
-    }
-    if (tuiActive) ctx.writeRaw!(text)
-    else ctx.write(text)
-    if (tuiActive && ALT_EXIT.test(probe)) {
-      tuiActive = false
-      ctx.setRawInput!(false)
-    }
-  }
-
-  // 書き込み時同期: 届いた順に直列適用する（postMessageはFIFO）。
-  // 割り込み・異常終了でも受信済みの変更は適用してから返す
-  let fsSyncChain: Promise<void> = Promise.resolve()
-  const onFsSync = (changes: FileSyncChange[]) => {
-    const target = options.fsSync
-    if (target == null) return
-    fsSyncChain = fsSyncChain
-      .then(() =>
-        applyFsSync(
-          target.base,
-          target.before,
-          changes,
-          target.allowNodeModules === true
-        )
-      )
-      .catch((e) => {
-        console.warn('[browser-ide] 書き込み時同期の適用に失敗', e)
-      })
-  }
-
-  let interrupted = false
-  ctx.attachProcess({
-    writeStdin: (data) => stdin?.writeText(data),
-    closeStdin: () => stdin?.eof(),
-    interrupt: () => {
-      interrupted = true
-      if (options.onInterrupt != null) options.onInterrupt(stdin)
-      else options.worker.cancelActive()
-    }
-  })
-  try {
-    if (ctx.interrupted?.() === true) return { code: 130 }
-    const result = await options.worker.call(
-      {
-        ...options.request,
-        stdinSab: stdin?.sab,
-        stdinBytes:
-          stdin == null && ctx.stdin.kind === 'bytes'
-            ? ctx.stdin.data
-            : undefined,
-        stdinIsTty:
-          ctx.stdin.kind === 'terminal' && options.stdinStreaming !== true,
-        interruptSab: options.interruptSab,
-        lazyFsSab: lazyHost?.sab
-      },
-      {
-        onStdout: (data) => {
-          clearProgress()
-          writeStdout(stdoutDecoder.decode(data, { stream: true }))
-        },
-        onStderr: (data) => {
-          clearProgress()
-          const text = stderrDecoder.decode(data, { stream: true })
-          // TUI中はstderrも改行変換なし（画面描画を壊さない）
-          if (tuiActive) ctx.writeRaw!(text)
-          else ctx.writeErr(text)
-        },
-        onProgress: (message) => {
-          ctx.writeErr(`\r\x1b[K${message}`)
-          progressShown = true
-        },
-        onFsSync,
-        onHostMessage: options.onHostMessage
-      }
-    )
-    await fsSyncChain
-    clearProgress()
-    const restOut = stdoutDecoder.decode()
-    if (restOut !== '') writeStdout(restOut)
-    const restErr = stderrDecoder.decode()
-    if (restErr !== '') ctx.writeErr(restErr)
-    return interrupted ? { ...result, code: 130 } : result
-  } catch (e) {
-    await fsSyncChain
-    clearProgress()
-    if (e instanceof Interrupted) return { code: 130 }
-    throw e
-  } finally {
-    // TUIが代替画面を戻さず終わっても端末状態を復元する
-    if (tuiActive) {
-      tuiActive = false
-      ctx.setRawInput?.(false)
-    }
-    ctx.attachProcess(null)
-    lazyHost?.dispose()
-    // 64KB超入力の未供給キュー・再開待ちを残さない
-    stdin?.dispose()
-  }
-}
-
-// --- 各コマンド ---
-
-async function runClangInner(ctx: ExternalContext): Promise<number> {
-  const { root, cwd } = resolveCollect(ctx.cwd)
-  const files = await collectTree(root)
-  const before = await digestTree(files)
-  const result = await runTool({
-    worker: clangWorker,
-    ctx,
-    fsSync: { base: root, before },
-    request: {
-      args: [ctx.command, ...ctx.args],
-      cwd,
-      env: ctx.env,
-      files,
-      filesRoot: root
-    }
-  })
-  await writeBackTree(root, before, result.files)
-  if (result.code === 0) {
-    // リンク出力（-o 指定、無ければa.out）に実行ビットを付ける。
-    // ./a.out の直接実行は実行権限を判定するため、生成側で+xが要る。
-    // -c（オブジェクト生成）や -shared（.so）の出力は対象外
-    const isCompileOnly = ctx.args.some(
-      (a) => a === '-c' || a === '-shared' || a === '-E' || a === '-S'
-    )
-    if (!isCompileOnly) {
-      const outIndex = ctx.args.findIndex(
-        (a) => a === '-o' || a.startsWith('-o')
-      )
-      const outName =
-        outIndex >= 0
-          ? ctx.args[outIndex] === '-o'
-            ? ctx.args[outIndex + 1]
-            : ctx.args[outIndex].slice(2)
-          : 'a.out'
-      if (outName != null && outName !== '') {
-        const outPath = outName.startsWith('/')
-          ? outName
-          : `${ctx.cwd}/${outName.replace(/^\.\//, '')}`
-        await zenfsPromises.chmod(outPath, 0o755).catch(() => {})
-      }
-    }
-  }
-  return result.code
-}
-
 async function runWasm(ctx: ExternalContext): Promise<number | null> {
   const path = ctx.command.startsWith('/')
     ? ctx.command
@@ -1268,19 +380,13 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
     ctx.writeErr(t('tools.notWasm', { command: ctx.command }))
     return 126
   }
-  if (runtimeEngine('wasi') === 'avfs' && avfsSupported()) {
-    return runAvfsWasi(ctx, path, wasm)
-  }
-  return withToolLock(wasmWorker, ctx, () => 130, (lockedCtx) =>
-    runWasmExec(lockedCtx, path, wasm)
-  )
+  return runAvfsWasi(ctx, path, wasm)
 }
 
 /**
  * avfs プロセスの stdout/stderr をターミナルへ流す書き手。
  * ELF の TUI（代替画面）と termios raw 切替の両方で raw 入力へ
- * 切り替える。legacy 経路（runTool の tui）は代替画面検出のみ
- * だったが、blink fork は TCSETS を通知するため raw 判定が正確。
+ * 切り替える。blink fork は TCSETS を通知するため raw 判定が正確。
  */
 class AvfsTerminalWriter {
   private stdoutDecoder = new TextDecoder()
@@ -1380,15 +486,9 @@ function avfsBaseSpec(input: {
   }
 }
 
-/** デーモン FS の範囲内か。第7段階で /mnt 実フォルダもデーモン内
- * WebAccess として見えるため、現状は全パスが対象。 */
-function isAvfsPath(_path: string): boolean {
-  return true
-}
-
 /**
  * avfs Python のマウントは /home・/tmp・/mnt（Pyodide FS の他領域は
- * MEMFS）。cwd がその外（/usr 等）の場合は legacy 経路へ回す。
+ * MEMFS）。cwd がその外（/usr 等）の場合は明示エラーにする。
  */
 function isAvfsPythonPath(path: string): boolean {
   const normalized = normalizeWorkspaceAlias(path)
@@ -1439,8 +539,7 @@ function buildAvfsElfSpec(
     env.LINES ??= String(size.rows)
   }
   env.PWD = normalizeWorkspaceAlias(input.cwd)
-  // HOME は実在する /home/user のまま（legacy はゲスト FS に
-  // 無かったため /root へ寄せていた）
+  // HOME は実在する /home/user のまま
   return {
     runtime: 'elf',
     elfBytes: elf,
@@ -1453,14 +552,15 @@ function buildAvfsElfSpec(
 }
 
 /**
- * Node 実行 spec。legacy と同じ引数解釈をする:
+ * Node 実行 spec。実 Node と同じ引数解釈をする:
  * - 引数なし + ターミナル: REPL / 引数なし + パイプ: stdin スクリプト
  * - -e/--eval, -p/--print, -v/--version, -h/--help, -- 以降スクリプト
  * - スクリプトファイル（拡張子補完・ディレクトリ・不存在エラー）
  * http 疑似サーバのプレビュー登録と、spawn 委譲で解決できない
  * コマンドのホスト委譲は NodeHostBridge を spec へ接続する
  * （委譲子・nested 子からも同じ bridge へ届く）。
- * ESM エントリ（.mjs / --input-type=module）だけは null で旧経路へ。
+ * ESM エントリ（.mjs / .mts / "type":"module" 配下 / 
+ * --input-type=module）と TS（.ts 等）も avfs Node が処理する。
  */
 async function buildAvfsNodeSpec(input: {
   args: string[]
@@ -1470,7 +570,7 @@ async function buildAvfsNodeSpec(input: {
   terminalSize?: ExternalContext['terminalSize']
   write?: (text: string) => void
   writeErr?: (text: string) => void
-}): Promise<SpawnSpec | null> {
+}): Promise<SpawnSpec> {
   const cwd = normalizeWorkspaceAlias(input.cwd)
   const env = { ...input.env }
   env.HOME ??= HOME_DIR
@@ -1509,9 +609,24 @@ async function buildAvfsNodeSpec(input: {
       rest.length = 0
       break
     }
-    if (arg === '--input-type=module') {
-      // ESM 評価は旧経路（loadEsm）に残す
-      return null
+    if (arg === '--input-type=module' || arg === '--input-type') {
+      // ESM 評価（-e / stdin）。実 Node と同じくスクリプトファイル
+      // 指定とは併用できないが、ここでは評価コード側を優先する
+      options.esm = true
+      rest.shift()
+      if (arg === '--input-type') {
+        if (rest[0] !== 'module') {
+          code =
+            `process.stderr.write(${JSON.stringify(
+              t('worker.node.unknownOption', { arg: `--input-type=${rest[0] ?? ''}` })
+            )}); process.exitCode = 9`
+          decided = true
+          rest.length = 0
+          break
+        }
+        rest.shift()
+      }
+      continue
     }
     if (arg === '--') {
       rest.shift()
@@ -1531,7 +646,7 @@ async function buildAvfsNodeSpec(input: {
 
   if (evalCode != null) {
     code = evalCode
-    filename = `${cwd}/[eval]`
+    filename = options.esm === true ? `${cwd}/[eval].mjs` : `${cwd}/[eval]`
     if (printEval) options.printEval = true
   } else if (!decided && rest.length === 0) {
     if (input.stdin.kind === 'terminal') {
@@ -1543,7 +658,8 @@ async function buildAvfsNodeSpec(input: {
     } else {
       // パイプ入力はスクリプトとして実行する（実 Node と同じ）
       code = new TextDecoder().decode(input.stdin.data)
-      filename = `${cwd}/[stdin]`
+      filename =
+        options.esm === true ? `${cwd}/[stdin].mjs` : `${cwd}/[stdin]`
       stdinOverride = {
         stdinPipe: false,
         stdinData: undefined,
@@ -1553,7 +669,6 @@ async function buildAvfsNodeSpec(input: {
   } else if (!decided) {
     const scriptArg = rest[0]
     scriptArgs = rest.slice(1)
-    if (scriptArg.endsWith('.mjs')) return null
     const rawPath = scriptArg.startsWith('/')
       ? scriptArg
       : `${input.cwd}/${scriptArg.replace(/^\.\//, '')}`
@@ -1561,7 +676,9 @@ async function buildAvfsNodeSpec(input: {
     // ファイル / 拡張子補完 / ディレクトリの順で解決する
     let resolved: string | null = null
     let isDirectory = false
-    for (const candidate of [path, `${path}.js`, `${path}.cjs`, `${path}.json`]) {
+    for (const candidate of [path, `${path}.js`, `${path}.mjs`, `${path}.cjs`,
+      `${path}.json`, `${path}.ts`, `${path}.tsx`, `${path}.mts`,
+      `${path}.cts`, `${path}.jsx`]) {
       const stat = await zenfsPromises.stat(candidate).catch(() => null)
       if (stat?.isFile()) {
         resolved = candidate
@@ -1663,8 +780,8 @@ async function runAvfsSpec(
     writeStdin: (data) => handle.writeStdin(data),
     closeStdin: () => handle.closeStdin(),
     interrupt: () => {
-      // REPL は初回 Ctrl+C で入力中行の破棄、2秒以内の2回目で終了
-      // （legacy と同じ）。それ以外は即 kill
+      // REPL は初回 Ctrl+C で入力中行の破棄、2秒以内の2回目で終了。
+      // それ以外は即 kill
       const now = Date.now()
       if (runOptions?.repl === true && now - lastReplInterrupt > 2000) {
         lastReplInterrupt = now
@@ -1700,23 +817,21 @@ async function runAvfsWasi(
 
 /**
  * 新基盤（async-vfs）でNodeを実行する。
- * REPL（引数なし）/ -e / -p / -v / -h / スクリプト / http 疑似
- * サーバ / child_process 委譲まで対応。ESM エントリ等だけ null
- * を返し旧経路へ回す。
+ * REPL（引数なし）/ -e / -p / -v / -h / スクリプト（CJS/ESM/TS）/
+ * http 疑似サーバ / child_process 委譲まで対応。
  */
 async function runAvfsNode(
   ctx: ExternalContext,
   args: string[]
-): Promise<number | null> {
+): Promise<number> {
   const spec = await buildAvfsNodeSpec({ ...ctx, args })
-  if (spec == null) return null
   const repl = (spec.options as { repl?: boolean } | undefined)?.repl === true
   return runAvfsSpec(ctx, spec, { repl })
 }
 
 /**
  * Python 実行 spec。argv はコマンド名を除いた引数列で、Worker 側が
- * legacy と同じ解釈（スクリプト / -c / -m / REPL / pip）をする。
+ * スクリプト / -c / -m / REPL / pip を解釈する。
  * /workspace 表記のスクリプトパスは実体パスへ寄せる。
  */
 function buildAvfsPythonSpec(
@@ -1751,7 +866,7 @@ function buildAvfsPythonSpec(
  * ProcessManager の pool（動的上限＋メモリ予算）で制御される。
  * Ctrl+C は割り込みバッファで KeyboardInterrupt を起こし、
  * 効かない場合（C 拡張内の無限ループ等）は猶予後に kill する。
- * REPL は 2 回目の Ctrl+C（2 秒以内）で kill する（legacy と同じ）。
+ * REPL は 2 回目の Ctrl+C（2 秒以内）で kill する。
  */
 async function runAvfsPython(ctx: ExternalContext): Promise<number> {
   const manager = await getAvfsManager()
@@ -2095,7 +1210,7 @@ async function runJavaGui(ctx: ExternalContext): Promise<number> {
 }
 
 async function runJava(ctx: ExternalContext): Promise<number> {
-  if (!isJavaEnabled() || !avfsSupported()) {
+  if (!isJavaEnabled()) {
     ctx.writeErr(t('tools.javaDisabled') + '\n')
     return 1
   }
@@ -2124,24 +1239,21 @@ export const javaCommandHandler = (ctx: ExternalContext) => runJava(ctx)
 /**
  * パイプライン1段分の avfs spec を解決する。
  * 全段が解決できた場合だけ ProcessManager.pipeline で同時実行し、
- * 1段でも対象外（legacy 実行系・ビルトイン・python 等）なら
+ * 1段でも対象外（ビルトイン等）なら
  * null を返してシェルの逐次実行へ戻す。
  */
 async function buildAvfsStageSpec(
   stage: PipelineStageContext
 ): Promise<SpawnSpec | null> {
-  if (!avfsSupported() || !isAvfsPath(stage.cwd)) return null
   const { command, args } = stage
   const input = { ...stage }
   if (command === 'node') {
-    if (runtimeEngine('node') !== 'avfs') return null
     // REPL（引数なし + ターミナル）はパイプライン段にしない
     if (args.length === 0 && stage.stdin.kind === 'terminal') return null
     return buildAvfsNodeSpec(input)
   }
   if (command === 'python' || command === 'python3' ||
       command === 'pip' || command === 'pip3') {
-    if (runtimeEngine('python') !== 'avfs') return null
     if (!isAvfsPythonPath(stage.cwd)) return null
     // REPL（引数なし python）はパイプライン段にしない
     const args =
@@ -2153,7 +1265,6 @@ async function buildAvfsStageSpec(
   }
   if (command === 'clang' || command === 'clang++' ||
       command === 'wasm-ld') {
-    if (runtimeEngine('clang') !== 'avfs') return null
     return buildAvfsClangSpec(input)
   }
   if (command === 'java' || command === 'javac') {
@@ -2161,11 +1272,10 @@ async function buildAvfsStageSpec(
     return buildAvfsJavaSpec(input)
   }
   if (command === 'elf') {
-    if (runtimeEngine('elf') !== 'avfs' || args.length === 0) return null
+    if (args.length === 0) return null
     const path = args[0].startsWith('/')
       ? args[0]
       : `${stage.cwd}/${args[0].replace(/^\.\//, '')}`
-    if (!isAvfsPath(path)) return null
     const elf = await zenfsPromises
       .readFile(path)
       .then((data) => new Uint8Array(data))
@@ -2191,14 +1301,13 @@ async function buildAvfsStageSpec(
     // rootfs の bin（/usr/bin 等）にあるコマンド
     path = await findRootfsCommand(command).catch(() => null)
   }
-  if (path == null || !isAvfsPath(path)) return null
+  if (path == null) return null
   const data = await zenfsPromises
     .readFile(path)
     .then((bytes) => new Uint8Array(bytes))
     .catch(() => null)
   if (data == null) return null
   if (isElf(data)) {
-    if (runtimeEngine('elf') !== 'avfs') return null
     if (data[4] !== 2 || data[18] !== 62 || data[19] !== 0) return null
     const guestPath = path.startsWith(`${ROOTFS_DIR}/`)
       ? path.slice(ROOTFS_DIR.length)
@@ -2212,7 +1321,6 @@ async function buildAvfsStageSpec(
     data[2] === 0x73 &&
     data[3] === 0x6d
   ) {
-    if (runtimeEngine('wasi') !== 'avfs') return null
     return {
       runtime: 'wasi',
       wasmBytes: data,
@@ -2231,23 +1339,7 @@ async function buildAvfsStageSpec(
  */
 export const avfsPipelineHandler: PipelineHandler = {
   canHandle(commands: string[]): boolean {
-    if (!avfsSupported()) return false
-    return commands.every(
-      (command) =>
-        command !== '' &&
-        ((command === 'node' && runtimeEngine('node') === 'avfs') ||
-          ((command === 'python' || command === 'python3' ||
-            command === 'pip' || command === 'pip3') &&
-            runtimeEngine('python') === 'avfs') ||
-          (command === 'elf' && runtimeEngine('elf') === 'avfs') ||
-          ((command === 'clang' || command === 'clang++' ||
-            command === 'wasm-ld') &&
-            runtimeEngine('clang') === 'avfs') ||
-          ((command === 'java' || command === 'javac') &&
-            isJavaEnabled()) ||
-          command.includes('/') ||
-          runtimeEngine('elf') === 'avfs')
-    )
+    return commands.every((command) => command !== '')
   },
   async run(ctx: PipelineContext): Promise<number | null> {
     const specs: SpawnSpec[] = []
@@ -2301,38 +1393,6 @@ export const avfsPipelineHandler: PipelineHandler = {
   }
 }
 
-async function runWasmExec(
-  ctx: ExternalContext,
-  path: string,
-  wasm: Uint8Array
-): Promise<number> {
-  const { root, cwd } = resolveCollect(ctx.cwd)
-  const files = await collectTree(root)
-  // 実行ファイル自体はpreopenに含めない（書き戻しで壊さないため）
-  const execPath = normalizeWorkspaceAlias(path)
-  const rel = execPath.startsWith(`${root}/`)
-    ? execPath.slice(root.length + 1)
-    : null
-  if (rel != null) delete files[rel]
-  const before = await digestTree(files)
-  const result = await runTool({
-    worker: wasmWorker,
-    ctx,
-    lazyFs: true,
-    fsSync: { base: root, before },
-    request: {
-      args: [ctx.command, ...ctx.args],
-      cwd,
-      env: ctx.env,
-      files,
-      filesRoot: root,
-      wasm
-    }
-  })
-  await writeBackTree(root, before, result.files, true)
-  return result.code
-}
-
 /** ELFかどうか（マジックのみ）。wasm実行との判別に使う。 */
 function isElf(data: Uint8Array): boolean {
   return (
@@ -2381,76 +1441,9 @@ async function runElf(
     )
     return 126
   }
-  // 新基盤（blink fork + 共有FS）へ切替可能。/mnt 実フォルダも
-  // デーモン内 WebAccess として見える（第7段階）
-  if (
-    runtimeEngine('elf') === 'avfs' &&
-    avfsSupported() &&
-    isAvfsPath(path) &&
-    isAvfsPath(ctx.cwd)
-  ) {
-    return runAvfsElf(ctx, command, args, path, elf)
-  }
-  return withToolLock(elfWorker, ctx, () => 130, (lockedCtx) =>
-    runElfExec(lockedCtx, command, args, path, elf)
-  )
-}
-
-async function runElfExec(
-  ctx: ExternalContext,
-  command: string,
-  args: string[],
-  path: string,
-  elf: Uint8Array
-): Promise<number> {
-  const { root, cwd } = resolveCollect(ctx.cwd)
-  const files = await collectTree(root)
-  // 実行ファイル自体は収集ツリーに含めない（書き戻しで壊さないため）
-  const execPath = normalizeWorkspaceAlias(path)
-  const rel = execPath.startsWith(`${root}/`)
-    ? execPath.slice(root.length + 1)
-    : null
-  if (rel != null) delete files[rel]
-  const before = await digestTree(files)
-  const rootfs = await collectRootfs()
-  const env = { ...ctx.env }
-  if (rootfs != null) {
-    // rootfsのbinとmultiarchライブラリを検索対象にする
-    env.PATH = `/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:/usr/games:/usr/local/games${env.PATH ? `:${env.PATH}` : ''}`
-    env.LD_LIBRARY_PATH = `/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu:/usr/local/lib${env.LD_LIBRARY_PATH ? `:${env.LD_LIBRARY_PATH}` : ''}`
-  }
-  // TUI（ncurses等）向け端末環境。blinkのfakettyはTIOCGWINSZが
-  // 80x24固定のため、実際の寸法はCOLUMNS/LINESで渡す
-  // （ncursesは環境変数をwinsizeより優先する。実行中のリサイズは
-  // SIGWINCHを届ける手段が無く未対応）
-  env.TERM ??= 'xterm-256color'
-  const size = ctx.terminalSize?.() ?? null
-  if (size != null) {
-    env.COLUMNS ??= String(size.cols)
-    env.LINES ??= String(size.rows)
-  }
-  // ゲストのuidは0で、シェルのHOME（/home/user）はゲストFSに無い。
-  // nanoの履歴等が書けるよう既定HOMEだけ/rootへ寄せる
-  if (env.HOME === '/home/user') env.HOME = '/root'
-  const result = await runTool({
-    worker: elfWorker,
-    ctx,
-    lazyFs: true,
-    tui: true,
-    fsSync: { base: root, before },
-    request: {
-      args: [command, ...args],
-      cwd,
-      env,
-      files,
-      filesRoot: root,
-      wasm: elf,
-      rootfs: rootfs?.files,
-      rootfsLinks: rootfs?.links
-    }
-  })
-  await writeBackTree(root, before, result.files, true)
-  return result.code
+  // blink fork + 共有FS。/mnt 実フォルダもデーモン内
+  // WebAccess として見える
+  return runAvfsElf(ctx, command, args, path, elf)
 }
 
 /** elf コマンド: `elf <path> [args...]` */
@@ -2462,156 +1455,22 @@ async function runElfCommand(ctx: ExternalContext): Promise<number> {
   return (await runElf(ctx, ctx.args[0], ctx.args.slice(1), true)) ?? 126
 }
 
-async function runPythonInner(
-  ctx: ExternalContext,
-  worker: ToolWorker = pythonWorker
-): Promise<number> {
-  activePythonRuns++
-  try {
-    return await runPythonExec(ctx, worker)
-  } finally {
-    activePythonRuns--
-  }
-}
-
-async function runPythonExec(
-  ctx: ExternalContext,
-  worker: ToolWorker
-): Promise<number> {
-  const { root, cwd } = resolveCollect(ctx.cwd)
-  const files = await collectTree(root)
-  const before = await digestTree(files)
-  // site-packagesはWorker再生成後・pip更新後の初回だけ全体を同期する。
-  // 専用Worker（subprocessの子python等）は常に全体を同期する
-  const generation = worker.peekGeneration()
-  const needSiteSync =
-    worker !== pythonWorker ||
-    syncedSitePackages == null ||
-    syncedSitePackages.generation !== generation ||
-    syncedSitePackages.version !== sitePackagesVersion
-  const sitePackagesBefore = needSiteSync
-    ? await collectSitePackages()
-    : null
-  const sitePackagesDigest =
-    sitePackagesBefore != null ? await digestTree(sitePackagesBefore) : null
-  const interruptSab = stdinChannelSupported() ? new SharedArrayBuffer(4) : undefined
-  const interruptView = interruptSab != null ? new Int32Array(interruptSab) : null
-  const isRepl = ctx.args.length === 0
-  let interruptCount = 0
-  let lastInterruptAt = 0
-  let finished = false
-  let graceTimer: ReturnType<typeof setTimeout> | null = null
-  // Python subprocessのホスト委譲。Node child_processと同じ
-  // NodeHostBridgeでシェル外部コマンドレジストリへ実行依頼する。
-  // 返信は同期SAB経由のためpostは不要（http等の応答は使わない）
-  const bridge = new NodeHostBridge(0, {
-    post: () => {},
-    write: (text) => ctx.write(text),
-    writeErr: (text) => ctx.writeErr(text),
-    runNestedNode: (options: NestedNodeOptions) => runNestedNode(options)
-  })
-  const result = await runTool({
-    worker,
-    ctx,
-    interruptSab,
-    fsSync: { base: root, before },
-    onHostMessage: (message) => {
-      if (message.type === 'notebook-input') return
-      bridge.setRunId(message.id)
-      bridge.handle(message)
-    },
-    request: {
-      args: ctx.args,
-      cwd,
-      env: ctx.env,
-      files,
-      filesRoot: root,
-      sitePackages: sitePackagesBefore ?? undefined
-    },
-    onInterrupt: (stdin) => {
-      interruptCount++
-      const now = Date.now()
-      // 割り込みバッファでKeyboardInterruptを起こし、stdin読み取りも起こす。
-      // スクリプト実行で効かない場合（C拡張内の無限ループ等）は猶予後にWorkerを落とす。
-      // REPLは2回目のCtrl+C（2秒以内）で落とす。
-      if (interruptView != null) Atomics.store(interruptView, 0, 2)
-      stdin?.interrupt()
-      if (isRepl) {
-        if (interruptCount >= 2 && now - lastInterruptAt < 2000) worker.cancelActive()
-      } else {
-        if (graceTimer != null) clearTimeout(graceTimer)
-        graceTimer = setTimeout(() => {
-          graceTimer = null
-          if (!finished) worker.cancelActive()
-        }, 1000)
-      }
-      lastInterruptAt = now
-    }
-  })
-  finished = true
-  bridge.dispose()
-  if (graceTimer != null) clearTimeout(graceTimer)
-  graceTimer = null
-  await writeBackTree(root, before, result.files, true)
-  if (result.sitePackages != null) {
-    // pip install/uninstall: 永続化して、次回は再同期不要にする
-    const digest =
-      sitePackagesDigest ?? (await digestTree(await collectSitePackages()))
-    await writeBackSitePackages(digest, result.sitePackages)
-    sitePackagesVersion++
-    if (worker === pythonWorker) {
-      syncedSitePackages = { generation, version: sitePackagesVersion }
-    }
-  } else if (sitePackagesBefore != null && worker === pythonWorker) {
-    syncedSitePackages = { generation, version: sitePackagesVersion }
-  }
-  return result.code
-}
-
 /** pip / pip3 コマンド（python -m pip へ委譲）。 */
 async function runPip(ctx: ExternalContext): Promise<number> {
   return runPython({ ...ctx, command: 'python', args: ['-m', 'pip', ...ctx.args] })
 }
 
 function runClang(ctx: ExternalContext): Promise<number> {
-  // 新基盤（共有FS + sysroot overlay + 同時実行）へ切替可能。
-  if (
-    runtimeEngine('clang') === 'avfs' &&
-    avfsSupported() &&
-    isAvfsPath(ctx.cwd)
-  ) {
-    return runAvfsClang(ctx)
-  }
-  return withToolLock(clangWorker, ctx, () => 130, runClangInner)
+  return runAvfsClang(ctx)
 }
 
-let activePythonRuns = 0
-const ephemeralPythonWorkers = new Set<ToolWorker>()
-
 function runPython(ctx: ExternalContext): Promise<number> {
-  // 新基盤（共有FS + warm pool + 同時実行）へ切替可能。
-  // cwd がマウント範囲外（/mnt 等）の場合は legacy へ回す
-  if (
-    runtimeEngine('python') === 'avfs' &&
-    avfsSupported() &&
-    isAvfsPythonPath(ctx.cwd)
-  ) {
-    return runAvfsPython(ctx)
+  // cwd が Python マウント範囲外（/usr 等）は明示エラー
+  if (!isAvfsPythonPath(ctx.cwd)) {
+    ctx.writeErr(t('tools.pythonCwdUnsupported', { cwd: ctx.cwd }) + '\n')
+    return Promise.resolve(1)
   }
-  // subprocessの子python等、既にpython実行が走っている場合は専用
-  // Workerで並行実行する（同じWorkerの直列キューへ入れると、親が
-  // SABで子完了を待ち、子は親の終了を待つデッドロックになる）
-  if (activePythonRuns > 0) {
-    const worker = new ToolWorker(() => createModuleWorker(pythonWorkerUrl))
-    ephemeralPythonWorkers.add(worker)
-    return runPythonInner(ctx, worker).finally(() => {
-      ephemeralPythonWorkers.delete(worker)
-      worker.terminate()
-    })
-  }
-  return withToolLock(pythonWorker, ctx, () => 130, (lockedCtx) =>
-    runPythonInner(lockedCtx, pythonWorker)
-  )
+  return runAvfsPython(ctx)
 }
 
 export interface NotebookCellOptions {
@@ -2821,7 +1680,7 @@ async function runAvfsNotebookCell(
             options.onStderr(
               stderrDecoder.decode(msg.data, { stream: true }))
           } else if (msg.type === 'progress') {
-            // セル出力には混ぜない（legacy と同じ）
+            // セル出力には混ぜない
           } else if (msg.type === 'notebook-input') {
             void options
               .onInputRequest(msg.prompt ?? '')
@@ -2868,149 +1727,24 @@ async function runAvfsNotebookCell(
 }
 
 /**
- * Jupyterノートブックのセルを実行する。
- * engine=avfs（既定 legacy）では専用カーネルセッション Worker が
- * 共有 FS を直接見て実行し、変数はセル間で保持される。
- * legacy では既存Python Worker（Pyodide）と同じWorker・同じ
- * 直列化ロック・同じファイル収集/書き戻し/site-packages同期を使う。
+ * Jupyterノートブックのセルを実行する。専用カーネルセッション
+ * Worker が共有 FS を直接見て実行し、変数はセル間で保持される。
+ * cwd が Python マウント範囲外の場合は明示エラーにする。
  */
 export async function runNotebookCell(
   options: NotebookCellOptions
 ): Promise<NotebookCellResult> {
-  if (
-    runtimeEngine('python') === 'avfs' &&
-    avfsSupported() &&
-    isAvfsPythonPath(options.cwd)
-  ) {
-    return runAvfsNotebookCell(options)
-  }
-  let attached: { interrupt(): void } | null = null
-  let cancelled = false
-  const ctx: ExternalContext = {
-    command: 'python',
-    args: [],
-    cwd: options.cwd,
-    env: {},
-    stdin: { kind: 'bytes', data: new Uint8Array(0) },
-    color: false,
-    write: options.onStdout,
-    // runToolの進捗表示（Pyodideロード中等）はターミナル向けの
-    // 行消去シーケンス付きでwriteErrへ来る。セル出力には混ぜない
-    writeErr: (text) => {
-      if (text.startsWith('\r\x1b[K')) return
-      options.onStderr(text)
-    },
-    attachProcess: (proc) => {
-      attached = proc
-    },
-    interrupted: () => cancelled
-  }
-  options.registerCancel?.(() => {
-    cancelled = true
-    attached?.interrupt()
-  })
-  const result = await withToolLock(
-    pythonWorker,
-    ctx,
-    () => ({ code: 130 }) as { code: number; notebook?: NotebookCellResult },
-    async (lockedCtx) => {
-      activePythonRuns++
-      try {
-      const { root, cwd } = resolveCollect(options.cwd)
-      const files = await collectTree(root)
-      const before = await digestTree(files)
-      const generation = pythonWorker.peekGeneration()
-      const needSiteSync =
-        syncedSitePackages == null ||
-        syncedSitePackages.generation !== generation ||
-        syncedSitePackages.version !== sitePackagesVersion
-      const sitePackagesBefore = needSiteSync
-        ? await collectSitePackages()
-        : null
-      const interruptSab = stdinChannelSupported()
-        ? new SharedArrayBuffer(4)
-        : undefined
-      const interruptView =
-        interruptSab != null ? new Int32Array(interruptSab) : null
-      const inputWriter = stdinChannelSupported()
-        ? new NotebookInputWriter()
-        : null
-      let finished = false
-      let graceTimer: ReturnType<typeof setTimeout> | null = null
-      const bridge = new NodeHostBridge(0, {
-        post: () => {},
-        write: (text) => lockedCtx.write(text),
-        writeErr: (text) => lockedCtx.writeErr(text),
-        runNestedNode: (nested: NestedNodeOptions) => runNestedNode(nested)
-      })
-      const runResult = await runTool({
-        worker: pythonWorker,
-        ctx: lockedCtx,
-        interruptSab,
-        fsSync: { base: root, before },
-        request: {
-          args: [],
-          cwd,
-          env: {},
-          files,
-          filesRoot: root,
-          sitePackages: sitePackagesBefore ?? undefined,
-          notebook: {
-            code: options.code,
-            restart: options.restart === true,
-            inputSab: inputWriter?.sab
-          }
-        },
-        onInterrupt: (stdin) => {
-          if (interruptView != null) Atomics.store(interruptView, 0, 2)
-          stdin?.interrupt()
-          // input()待ちで止まっている場合に備えて取消も送る
-          inputWriter?.respond(null)
-          if (graceTimer != null) clearTimeout(graceTimer)
-          graceTimer = setTimeout(() => {
-            graceTimer = null
-            if (!finished) pythonWorker.cancelActive()
-          }, 1000)
-        },
-        onHostMessage: (message) => {
-          if (message.type !== 'notebook-input') {
-            // Python subprocessのホスト委譲（ターミナル実行と同じ経路）
-            bridge.setRunId(message.id)
-            bridge.handle(message)
-            return
-          }
-          void options
-            .onInputRequest(message.prompt)
-            .then((text) => inputWriter?.respond(text))
-            .catch(() => inputWriter?.respond(null))
-        }
-      })
-      finished = true
-      bridge.dispose()
-      if (graceTimer != null) clearTimeout(graceTimer)
-      await writeBackTree(root, before, runResult.files, true)
-      if (sitePackagesBefore != null) {
-        syncedSitePackages = { generation, version: sitePackagesVersion }
-      }
-      return runResult
-      } finally {
-        activePythonRuns--
-      }
-    }
-  )
-  return (
-    result.notebook ?? {
+  if (!isAvfsPythonPath(options.cwd)) {
+    return {
       displays: [],
-      error:
-        result.code === 130
-          ? {
-              name: 'KeyboardInterrupt',
-              message: '',
-              traceback: ['KeyboardInterrupt']
-            }
-          : undefined
+      error: {
+        name: 'Error',
+        message: t('tools.pythonCwdUnsupported', { cwd: options.cwd }),
+        traceback: []
+      }
     }
-  )
+  }
+  return runAvfsNotebookCell(options)
 }
 
 /**
@@ -3037,160 +1771,23 @@ export const rootfsPathHandler = async (
 }
 export const pythonCommandHandler = (ctx: ExternalContext) => runPython(ctx)
 
-/**
- * 独自Node.js互換ランタイム（node.worker）で実行する。
- * node_modulesはワークスペース内に永続化されるため、収集・書き戻し・
- * 書き込み時同期のいずれでも除外せず、上限も緩める。
- *
- * http疑似サーバのような長時間実行やchild_processの子nodeと
- * 競合しないよう、既にnode実行が走っている場合は専用Workerを
- * 追加生成して並行実行する（スナップショットは実行ごとに独立し、
- * 書き戻しは差分のみのため通常は競合しない）。
- */
-let activeNodeRuns = 0
-const ephemeralNodeWorkers = new Set<ToolWorker>()
-
 async function runNode(
   ctx: ExternalContext,
   args: string[] = ctx.args
 ): Promise<number> {
-  if (runtimeEngine('node') === 'avfs' && avfsSupported()) {
-    const code = await runAvfsNode(ctx, args)
-    if (code != null) return code
-  }
-  if (activeNodeRuns > 0) {
-    const worker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl))
-    ephemeralNodeWorkers.add(worker)
-    try {
-      return await runNodeExec(ctx, args, worker)
-    } finally {
-      ephemeralNodeWorkers.delete(worker)
-      worker.terminate()
-    }
-  }
-  return withToolLock(nodeWorker, ctx, () => 130, (lockedCtx) =>
-    runNodeExec(lockedCtx, args, nodeWorker)
-  )
-}
-
-interface RunNodeExtra {
-  fork?: boolean
-  stdinStreaming?: boolean
-  onIpc?: (message: unknown) => void
-  onIpcDisconnect?: () => void
-  setIpcSender?: (send: (message: unknown) => void) => void
-  setIpcDisconnector?: (disconnect: () => void) => void
-  onRunId?: (runId: number) => void
-}
-
-async function runNodeExec(
-  ctx: ExternalContext,
-  args: string[],
-  worker: ToolWorker,
-  extra: RunNodeExtra = {}
-): Promise<number> {
-  activeNodeRuns++
-  const bridge = new NodeHostBridge(0, {
-    post: (message, transfer) => worker.postMessage(message, transfer),
-    write: (text) => ctx.write(text),
-    writeErr: (text) => ctx.writeErr(text),
-    runNestedNode: (options: NestedNodeOptions) => runNestedNode(options)
-  })
-  try {
-    const { root, cwd } = resolveCollect(ctx.cwd)
-    const files = await collectTree(root, {
-      includeNodeModules: true,
-      relaxedLimits: true
-    })
-    const before = await digestTree(files)
-    const result = await runTool({
-      worker,
-      ctx,
-      lazyFs: true,
-      fsSync: { base: root, before, allowNodeModules: true },
-      stdinStreaming: extra.stdinStreaming,
-      onHostMessage: (message) => {
-        if (message.type === 'notebook-input') return
-        extra.onRunId?.(message.id)
-        if (message.type === 'node-host-ipc' && extra.fork === true) {
-          // fork子からのprocess.sendは親Workerへ中継する
-          const payload = message.message as
-            | { __browserIdeDisconnect?: boolean }
-            | undefined
-          if (payload?.__browserIdeDisconnect === true) {
-            extra.onIpcDisconnect?.()
-          } else {
-            extra.onIpc?.(message.message)
-          }
-          return
-        }
-        bridge.setRunId(message.id)
-        bridge.handle(message)
-      },
-      request: {
-        args,
-        cwd,
-        env: ctx.env,
-        files,
-        filesRoot: root,
-        nodeIpc: extra.fork === true || undefined
-      }
-    })
-    await writeBackTree(root, before, result.files, true, true)
-    return result.code
-  } finally {
-    bridge.dispose()
-    activeNodeRuns--
-  }
+  return runAvfsNode(ctx, args)
 }
 
 /**
- * child_process委譲の子node実行。常に専用Workerで走らせ、
- * 親nodeのロック・スナップショットと競合させない。
+ * child_processホスト委譲の子node実行。avfs Node で実行する。
+ * fork の IPC は avfs Node 内の nested Worker 経路が担当するため、
+ * ホスト委譲へ fork が来た場合は明示エラーにする。
  */
 async function runNestedNode(options: NestedNodeOptions): Promise<number> {
-  // avfs 経路ではホスト委譲で来た node 子も avfs で実行する
-  // （fork の IPC は旧経路に残す。ESM 等 null の場合も旧経路）
-  if (
-    options.fork !== true &&
-    runtimeEngine('node') === 'avfs' &&
-    avfsSupported() &&
-    isAvfsPath(options.cwd)
-  ) {
-    const ctx: ExternalContext = {
-      command: 'node',
-      args: options.args,
-      cwd: options.cwd,
-      env: options.env,
-      stdin: { kind: 'bytes', data: new Uint8Array(0) },
-      color: false,
-      write: options.write,
-      writeErr: options.writeErr,
-      attachProcess: options.attachProcess
-    }
-    const code = await runAvfsNode(ctx, options.args)
-    if (code != null) return code
+  if (options.fork === true) {
+    options.writeErr(t('tools.forkHostUnsupported') + '\n')
+    return 1
   }
-  const worker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl))
-  ephemeralNodeWorkers.add(worker)
-  let runId = 0
-  options.setIpcSender?.((message) => {
-    worker.postMessage({
-      type: 'node-host-event',
-      id: runId,
-      seq: 0,
-      event: 'ipc',
-      message
-    })
-  })
-  options.setIpcDisconnector?.(() => {
-    worker.postMessage({
-      type: 'node-host-event',
-      id: runId,
-      seq: 0,
-      event: 'disconnect'
-    })
-  })
   const ctx: ExternalContext = {
     command: 'node',
     args: options.args,
@@ -3202,20 +1799,7 @@ async function runNestedNode(options: NestedNodeOptions): Promise<number> {
     writeErr: options.writeErr,
     attachProcess: options.attachProcess
   }
-  try {
-    return await runNodeExec(ctx, options.args, worker, {
-      fork: options.fork,
-      stdinStreaming: true,
-      onIpc: options.onIpc,
-      onIpcDisconnect: options.onIpcDisconnect,
-      onRunId: (id) => {
-        runId = id
-      }
-    })
-  } finally {
-    ephemeralNodeWorkers.delete(worker)
-    worker.terminate()
-  }
+  return runAvfsNode(ctx, options.args)
 }
 
 export const nodeCommandHandler = (ctx: ExternalContext) => runNode(ctx)
@@ -3251,22 +1835,7 @@ export const nodeBinHandler = async (
 }
 export const pipCommandHandler = (ctx: ExternalContext) => runPip(ctx)
 
-export function terminateClangWorkers(): void {
-  clangWorker.terminate()
-  wasmWorker.terminate()
-}
-
+/** Python 拡張無効化時: Jupyter カーネルセッションを落とす。 */
 export function terminatePythonWorker(): void {
-  pythonWorker.terminate()
   shutdownAvfsKernel()
-}
-
-export function terminateElfWorker(): void {
-  elfWorker.terminate()
-}
-
-export function terminateNodeWorker(): void {
-  nodeWorker.terminate()
-  for (const worker of [...ephemeralNodeWorkers]) worker.terminate()
-  ephemeralNodeWorkers.clear()
 }

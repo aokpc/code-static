@@ -126,17 +126,11 @@ import {
   pipCommandHandler,
   pythonCommandHandler,
   rootfsPathHandler,
-  setCollectLimits,
-  setIdleShutdownMinutes,
   setJavaEnabled,
   setJavaGuiMode,
   setMemoryBudgetMB,
   setPythonWarmPool,
-  setRuntimeEngine,
   setRuntimePool,
-  terminateClangWorkers,
-  terminateElfWorker,
-  terminateNodeWorker,
   terminatePythonWorker,
   wasmCommandHandler
 } from '../shell/tools'
@@ -268,76 +262,6 @@ const coreExtension: BuiltinExtension = {
             minimum: 0,
             description:
               t('config.idleShutdown')
-          },
-          'browser-ide.fs.collectRoot': {
-            type: 'string',
-            enum: ['cwd', 'home', 'workspace'],
-            default: 'cwd',
-            description:
-              t('config.collectRoot')
-          },
-          'browser-ide.fs.collectMaxFiles': {
-            type: 'number',
-            default: 2000,
-            minimum: 1,
-            description:
-              t('config.collectMaxFiles')
-          },
-          'browser-ide.fs.collectMaxTotalMB': {
-            type: 'number',
-            default: 64,
-            minimum: 1,
-            description:
-              t('config.collectMaxTotalMB')
-          },
-          'browser-ide.fs.nodeCollectMaxFiles': {
-            type: 'number',
-            default: 20000,
-            minimum: 1,
-            description:
-              t('config.nodeCollectMaxFiles')
-          },
-          'browser-ide.fs.nodeCollectMaxTotalMB': {
-            type: 'number',
-            default: 256,
-            minimum: 1,
-            description:
-              t('config.nodeCollectMaxTotalMB')
-          },
-          'browser-ide.runtime.node.engine': {
-            type: 'string',
-            enum: ['legacy', 'avfs'],
-            default: 'avfs',
-            description:
-              t('config.runtimeNodeEngine')
-          },
-          'browser-ide.runtime.wasi.engine': {
-            type: 'string',
-            enum: ['legacy', 'avfs'],
-            default: 'avfs',
-            description:
-              t('config.runtimeWasiEngine')
-          },
-          'browser-ide.runtime.elf.engine': {
-            type: 'string',
-            enum: ['legacy', 'avfs'],
-            default: 'avfs',
-            description:
-              t('config.runtimeElfEngine')
-          },
-          'browser-ide.runtime.python.engine': {
-            type: 'string',
-            enum: ['legacy', 'avfs'],
-            default: 'avfs',
-            description:
-              t('config.runtimePythonEngine')
-          },
-          'browser-ide.runtime.clang.engine': {
-            type: 'string',
-            enum: ['legacy', 'avfs'],
-            default: 'avfs',
-            description:
-              t('config.runtimeClangEngine')
           },
           'browser-ide.runtime.pool.clang': {
             type: 'number',
@@ -502,49 +426,8 @@ const coreExtension: BuiltinExtension = {
         if (action === t('common.reloadNow')) window.location.reload()
       })
     ]
-    // アイドル時Worker停止の設定をtools側へ反映する（LSP側はlsp/index.tsが読む）
-    const applyIdleShutdown = (): void => {
-      setIdleShutdownMinutes(
-        api.workspace
-          .getConfiguration('browser-ide.memory')
-          .get<number>('idleShutdownMinutes', 10)
-      )
-    }
-    applyIdleShutdown()
-    disposables.push(
-      api.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration('browser-ide.memory')) {
-          applyIdleShutdown()
-        }
-      })
-    )
-    // 実行前ファイル収集の上限を設定からtools側へ反映する
-    const applyCollectLimits = (): void => {
-      const config = api.workspace.getConfiguration('browser-ide.fs')
-      setCollectLimits({
-        maxFiles: config.get<number>('collectMaxFiles', 2000),
-        maxTotalMB: config.get<number>('collectMaxTotalMB', 64),
-        nodeMaxFiles: config.get<number>('nodeCollectMaxFiles', 20000),
-        nodeMaxTotalMB: config.get<number>('nodeCollectMaxTotalMB', 256),
-        root: config.get<'cwd' | 'home' | 'workspace'>('collectRoot', 'cwd')
-      })
-    }
-    applyCollectLimits()
-    disposables.push(
-      api.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration('browser-ide.fs')) {
-          applyCollectLimits()
-        }
-      })
-    )
-    // 新実行基盤（async-vfs）への切替フラグをtools側へ反映する
+    // 新実行基盤（async-vfs）の pool / warmPool 等を設定から反映する
     const applyRuntimeEngines = (): void => {
-      for (const runtime of ['node', 'wasi', 'elf', 'python', 'clang']) {
-        const engine = api.workspace
-          .getConfiguration(`browser-ide.runtime.${runtime}`)
-          .get<string>('engine', 'avfs')
-        setRuntimeEngine(runtime, engine === 'legacy' ? 'legacy' : 'avfs')
-      }
       // 同時実行上限はProcessManager生成時に固定される（変更はリロード後）
       const pool = api.workspace.getConfiguration('browser-ide.runtime.pool')
       setRuntimePool('elf', pool.get<number>('elf', 4))
@@ -779,7 +662,6 @@ const clangExtension: BuiltinExtension = {
       helpLines: [t('help.wasm')],
       handler: wasmCommandHandler
     }),
-    { dispose: terminateClangWorkers }
   ]
 }
 
@@ -870,7 +752,6 @@ const elfExtension: BuiltinExtension = {
         priority: -2,
         handler: rootfsPathHandler
       }),
-      { dispose: terminateElfWorker }
     ]
   }
 }
@@ -938,7 +819,6 @@ const nodeExtension: BuiltinExtension = {
       priority: -1,
       handler: nodeBinHandler
     }),
-    { dispose: terminateNodeWorker }
   ]
 }
 

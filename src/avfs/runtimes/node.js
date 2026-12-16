@@ -13,6 +13,10 @@ import streamModule from './node-stream.js'
 import { makeHttpModules } from './node-http.js'
 import { createChildProcess } from './node-child-process.js'
 import { createHostClient } from './node-host.js'
+import { makeCryptoModule } from './node-crypto.js'
+import { makeZlibModule } from './node-zlib.js'
+import { createEsmLoader, rewriteDynamicImport } from './node-esm.js'
+import { cachedTransform, isTypeScriptFile } from './node-ts-cache.js'
 
 export { createChildProcess, createHostClient }
 
@@ -615,7 +619,9 @@ export function unsupportedError(name) {
 //       拡張子省略（.js / .json）とディレクトリ index を許容する。
 //       ただし配列ターゲットは無効・null・条件不一致の要素だけを飛ばし、
 //       実在しないファイルでは次の要素へフォールバックしない（Node と同じ）。
-// 未対応: .node（ネイティブアドオン）、ESM（.mjs / "type":"module"）、
+// ESM（.mjs / "type":"module"）は node-esm.js が import 条件で
+// ここへ解決を委ねる。require からの ESM 読み込みは ERR_REQUIRE_ESM。
+// 未対応: .node（ネイティブアドオン）、
 //         末尾スラッシュのフォルダマッピング（Node でも削除済み）。
 // ---------------------------------------------------------------------------
 
@@ -695,7 +701,10 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
   const canonicalOrSelf = (p) =>
     canonicalIfExists(p) ?? normalizePosix(absolutizeRaw(p))
 
-  const CONDITIONS = new Set(['node', 'require', 'default'])
+  const conditionsFor = (mode) => new Set(
+    mode === 'import'
+      ? ['node', 'import', 'default']
+      : ['node', 'require', 'default'])
 
   // exports / imports ターゲットの解決。
   // 戻り値: {status:'target',value} | {status:'blocked'}（null 封鎖）|
@@ -703,7 +712,7 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
   // 条件オブジェクトはキー挿入順に評価する（Node と同じ）。
   // 一致した条件の値が null なら封鎖で確定し、後の条件へは進まない。
   // 入れ子の条件が全て不一致（none）の場合だけ次の条件へ進む。
-  function resolveTarget(target, capture, kind) {
+  function resolveTarget(target, capture, kind, conditions) {
     if (typeof target === 'string') {
       let value = target
       if (capture != null) {
@@ -738,7 +747,7 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
     if (Array.isArray(target)) {
       let invalid = null
       for (const entry of target) {
-        const r = resolveTarget(entry, capture, kind)
+        const r = resolveTarget(entry, capture, kind, conditions)
         if (r.status === 'target') return r
         if (r.status === 'invalid') invalid ??= r
       }
@@ -746,8 +755,8 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
     }
     if (target != null && typeof target === 'object') {
       for (const [cond, value] of Object.entries(target)) {
-        if (!CONDITIONS.has(cond)) continue
-        const r = resolveTarget(value, capture, kind)
+        if (!conditions.has(cond)) continue
+        const r = resolveTarget(value, capture, kind, conditions)
         if (r.status !== 'none') return r
       }
       return { status: 'none' }
@@ -806,11 +815,11 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
 
   // exports フィールドからターゲット文字列（./ 相対）を得る。
   // 封鎖・未定義・無効は例外（上位へのフォールバックはしない）。
-  function resolveExportsField(exp, subpath, dir) {
+  function resolveExportsField(exp, subpath, dir, conditions) {
     let result
     if (typeof exp === 'string' || Array.isArray(exp)) {
       if (subpath !== '.') throw notExported(subpath, dir)
-      result = resolveTarget(exp, null, 'exports')
+      result = resolveTarget(exp, null, 'exports', conditions)
     } else if (exp != null && typeof exp === 'object') {
       const keys = Object.keys(exp)
       const dotKeys = keys.filter((k) => k.startsWith('.'))
@@ -823,10 +832,10 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
         const match = matchSubpathMap(exp, subpath)
         if (match == null) throw notExported(subpath, dir)
         checkCapture(match, subpath, dir, 'exports')
-        result = resolveTarget(exp[match.key], match.capture, 'exports')
+        result = resolveTarget(exp[match.key], match.capture, 'exports', conditions)
       } else {
         if (subpath !== '.') throw notExported(subpath, dir)
-        result = resolveTarget(exp, null, 'exports')
+        result = resolveTarget(exp, null, 'exports', conditions)
       }
     } else {
       throw packageError('ERR_INVALID_PACKAGE_CONFIG',
@@ -848,7 +857,7 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
   }
 
   // imports フィールドからターゲット文字列（./ 相対か bare）を得る。
-  function resolveImportsField(imports, name, dir, parentDir) {
+  function resolveImportsField(imports, name, dir, parentDir, conditions) {
     if (imports == null || typeof imports !== 'object' ||
         Array.isArray(imports) || name === '#' || name.startsWith('#/')) {
       throw notDefined(name, dir, parentDir)
@@ -862,7 +871,7 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
     const match = matchSubpathMap(map, name)
     if (match == null) throw notDefined(name, dir, parentDir)
     checkCapture(match, name, dir, 'imports')
-    const result = resolveTarget(map[match.key], match.capture, 'imports')
+    const result = resolveTarget(map[match.key], match.capture, 'imports', conditions)
     if (result.status === 'target') return result.value
     if (result.status === 'invalid') {
       if (result.code != null) {
@@ -889,34 +898,36 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
   // ディレクトリ dir をパッケージとして解決。subpath は '.' または './x/y'。
   // exports がある場合は封鎖・ターゲット不存在も例外で確定させる。
   // exports が無く解決できない場合は null（上位 node_modules 探索を許す）。
-  function resolvePackageDir(dir, subpath, seen = new Set()) {
+  function resolvePackageDir(dir, subpath, seen = new Set(), conditions = conditionsFor('require')) {
     dir = canonicalOrSelf(dir)
     const seenKey = `${dir}\0${subpath}`
     if (seen.has(seenKey)) return null
     seen.add(seenKey)
     const pkg = readJson(`${dir === '/' ? '' : dir}/package.json`)
     if (pkg != null && 'exports' in pkg && pkg.exports != null) {
-      const target = resolveExportsField(pkg.exports, subpath, dir)
-      const resolved = resolveAsFileOrDir(joinRaw(dir, target), seen)
+      const target = resolveExportsField(pkg.exports, subpath, dir, conditions)
+      const resolved = resolveAsFileOrDir(joinRaw(dir, target), seen, conditions)
       if (resolved == null) throw moduleNotFound(joinRaw(dir, target), dir)
       return resolved
     }
     if (subpath === '.') {
       const main = typeof pkg?.main === 'string' ? pkg.main : 'index.js'
-      return resolveAsFileOrDir(joinRaw(dir, main), seen) ??
-        resolveAsFileOrDir(`${dir === '/' ? '' : dir}/index.js`, seen)
+      return resolveAsFileOrDir(joinRaw(dir, main), seen, conditions) ??
+        resolveAsFileOrDir(`${dir === '/' ? '' : dir}/index.js`, seen, conditions)
     }
-    return resolveAsFileOrDir(joinRaw(dir, subpath), seen)
+    return resolveAsFileOrDir(joinRaw(dir, subpath), seen, conditions)
   }
 
-  function resolveAsFileOrDir(p, seen = new Set()) {
+  function resolveAsFileOrDir(p, seen = new Set(), conditions = conditionsFor('require')) {
     const base = absolutizeRaw(p).replace(/\/+$/, '') || '/'
-    for (const candidate of [base, `${base}.js`, `${base}.json`, `${base}.node`]) {
+    for (const candidate of [base, `${base}.js`, `${base}.json`, `${base}.mjs`,
+      `${base}.cjs`, `${base}.ts`, `${base}.tsx`, `${base}.mts`,
+      `${base}.cts`, `${base}.jsx`, `${base}.node`]) {
       const canon = canonicalIfExists(candidate)
       if (canon != null && isFile(canon)) return canon
     }
     const canon = canonicalIfExists(base)
-    if (canon != null && isDir(canon)) return resolvePackageDir(canon, '.', seen)
+    if (canon != null && isDir(canon)) return resolvePackageDir(canon, '.', seen, conditions)
     return null
   }
 
@@ -934,13 +945,13 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
     }
   }
 
-  function resolveBare(name, parentDir) {
+  function resolveBare(name, parentDir, conditions = conditionsFor('require')) {
     const { pkgName, subpath } = parseBare(name)
     // self-reference: 自パッケージ名 + exports があればそれを使う
     const scope = findPackageScope(parentDir)
     if (scope != null && scope.pkg.name === pkgName &&
         scope.pkg.exports != null) {
-      return resolvePackageDir(scope.dir, subpath)
+      return resolvePackageDir(scope.dir, subpath, new Set(), conditions)
     }
     let dir = canonicalOrSelf(parentDir)
     for (;;) {
@@ -950,12 +961,12 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
         if (subpath === '.') {
           // ファイル形式（foo.js 等）とディレクトリ形式の両方を見る。
           // exports 封鎖は resolvePackageDir が例外で確定させる。
-          const resolved = resolveAsFileOrDir(candidate)
+          const resolved = resolveAsFileOrDir(candidate, new Set(), conditions)
           if (resolved != null) return resolved
         } else {
           const canon = canonicalIfExists(candidate)
           if (canon != null && isDir(canon)) {
-            const resolved = resolvePackageDir(canon, subpath)
+            const resolved = resolvePackageDir(canon, subpath, new Set(), conditions)
             if (resolved != null) return resolved
           }
         }
@@ -975,37 +986,38 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
     return null
   }
 
-  function resolveImports(name, parentDir) {
+  function resolveImports(name, parentDir, conditions = conditionsFor('require')) {
     const scope = findPackageScope(parentDir)
     if (scope == null || scope.pkg.imports == null) {
       throw notDefined(name, scope?.dir, parentDir)
     }
     const target = resolveImportsField(
-      scope.pkg.imports, name, scope.dir, parentDir)
+      scope.pkg.imports, name, scope.dir, parentDir, conditions)
     if (target.startsWith('./')) {
-      const resolved = resolveAsFileOrDir(joinRaw(scope.dir, target))
+      const resolved = resolveAsFileOrDir(joinRaw(scope.dir, target), new Set(), conditions)
       if (resolved == null) throw moduleNotFound(name, parentDir)
       return { filename: resolved }
     }
     // bare specifier ターゲット（外部パッケージのみ。builtin 名は
     // resolveTarget で無効として弾いている）
-    const resolved = resolveBare(target, scope.dir)
+    const resolved = resolveBare(target, scope.dir, conditions)
     if (resolved == null) throw moduleNotFound(name, parentDir)
     return { filename: resolved }
   }
 
-  function resolve(name, parentDir) {
-    if (name.startsWith('#')) return resolveImports(name, parentDir)
+  function resolve(name, parentDir, mode = 'require') {
+    const conditions = conditionsFor(mode)
+    if (name.startsWith('#')) return resolveImports(name, parentDir, conditions)
     const builtin = builtinResult(name)
     if (builtin != null) return builtin
     let resolved = null
     if (name.startsWith('./') || name.startsWith('../') ||
         name === '.' || name === '..') {
-      resolved = resolveAsFileOrDir(joinRaw(parentDir, name))
+      resolved = resolveAsFileOrDir(joinRaw(parentDir, name), new Set(), conditions)
     } else if (name.startsWith('/')) {
-      resolved = resolveAsFileOrDir(name)
+      resolved = resolveAsFileOrDir(name, new Set(), conditions)
     } else {
-      resolved = resolveBare(name, parentDir)
+      resolved = resolveBare(name, parentDir, conditions)
     }
     if (resolved == null) throw moduleNotFound(name, parentDir)
     return { filename: resolved }
@@ -1023,7 +1035,7 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
       e.code = 'ERR_NOT_SUPPORTED'
       throw e
     }
-    if (filename.endsWith('.mjs')) {
+    if (filename.endsWith('.mjs') || filename.endsWith('.mts')) {
       const e = new Error(
         `ERR_REQUIRE_ESM: '${filename}' は ES Module のため require できない`)
       e.code = 'ERR_REQUIRE_ESM'
@@ -1056,13 +1068,28 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
         }
         const dirname = path.dirname(filename)
         const localRequire = makeRequire(dirname)
+        let jsSource = source
+        if (isTypeScriptFile(filename)) {
+          const transformed = cachedTransform(filename, source, 'cjs')
+          if (transformed == null) {
+            const e = new Error(
+              `ERR_NOT_SUPPORTED: '${filename}' は事前変換されていない ` +
+              'TypeScript のため同期 require できない' +
+              '（実行中に生成された TS ファイルは未対応）')
+            e.code = 'ERR_NOT_SUPPORTED'
+            throw e
+          }
+          jsSource = transformed
+        }
         const fn = new Function(
           'exports', 'require', 'module', '__filename', '__dirname',
           'process', 'console', 'Buffer', 'setTimeout', 'clearTimeout',
           'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate',
           'fetch',
-          source.startsWith('#!')
-            ? source.replace(/^#![^\n]*/, '') : source)
+          rewriteDynamicImport(
+            jsSource.startsWith('#!')
+              ? jsSource.replace(/^#![^\n]*/, '') : jsSource,
+            filename))
         fn(mod.exports, localRequire, mod, filename, dirname,
           globals.process, globals.console, Buffer,
           globals.setTimeout, globals.clearTimeout,
@@ -1745,6 +1772,8 @@ export function createNodeRuntime({
   addBuiltin('https', httpModules.https)
   addBuiltin('net', httpModules.net)
   addBuiltin('console', consoleShim)
+  addBuiltin('crypto', makeCryptoModule(Buffer, (name) => unsupportedError(name)))
+  addBuiltin('zlib', makeZlibModule(Buffer, (name) => unsupportedError(name)))
   builtins['assert/strict'] = builtins.assert
   builtins['node:assert/strict'] = builtins.assert
   builtins['path/posix'] = path
@@ -1937,6 +1966,20 @@ export function createNodeRuntime({
     globals: { process: processShim, console: consoleShim, fetch: fetchShim, ...timers }
   })
 
+  // ESM（.mjs / "type":"module" / --input-type=module）と動的import。
+  // Blob内コードから参照するため globalThis へ置く（1 Worker =
+  // 1 ランタイム前提。nested 子は別 Worker）
+  const esmLoader = createEsmLoader({ fsSync, builtins, moduleSystem, path })
+  globalThis.__avfsDynamicImport = (spec, parentFilename) =>
+    esmLoader.dynamicImport(spec, parentFilename)
+  globalThis.__avfsImportMeta = (filename) => esmLoader.importMeta(filename)
+  globalThis.__avfsEsmRegistry = esmLoader.registry
+  // ESM Blob 内コードは wrapper 引数が無いため、console / process /
+  // Buffer は global 経由でターミナルへ向ける（legacy と同じ）
+  globalThis.console = consoleShim
+  globalThis.process = processShim
+  globalThis.Buffer = Buffer
+
   // イベントループが空になるまで待つ。beforeExit を通知し、
   // 新たにスケジュールされたら待ち続ける（legacy と同じ）。
   async function waitEventLoopIdle() {
@@ -1955,7 +1998,51 @@ export function createNodeRuntime({
     }
   }
 
-  async function run(code, inputFilename) {
+  // CJS の同期 require で読まれる TS を事前に変換する。
+  // cwd 配下（node_modules/.git 除外）を上限付きで走査し、
+  // TS が無ければ esbuild-wasm は読み込まない
+  async function preloadTypeScriptUnderCwd() {
+    if (typeof fsSync.readdir !== 'function') return
+    const files = []
+    let entries = 0
+    const walk = (dir) => {
+      if (entries > 10000 || files.length >= 200) return
+      let list
+      try { list = fsSync.readdir(dir) } catch { return }
+      for (const entry of list) {
+        if (++entries > 10000) return
+        if (entry.name === 'node_modules' || entry.name === '.git') continue
+        const child = `${dir === '/' ? '' : dir}/${entry.name}`
+        if (entry.kind === 'directory') walk(child)
+        else if (entry.kind === 'file' && isTypeScriptFile(entry.name)) {
+          try {
+            files.push({
+              path: child,
+              source: decoder.decode(fsSync.readFile(child))
+            })
+          } catch { /* 読めない分は実行時にエラーになる */ }
+          if (files.length >= 200) return
+        }
+      }
+    }
+    walk(currentCwd)
+    if (files.length === 0) return
+    const { preloadTypeScript } = await import('./node-typescript.js')
+    await preloadTypeScript(files)
+  }
+
+  async function run(code, inputFilename, runOptions = {}) {
+    // --input-type=module の評価コード（ファイル実体は無い）
+    if (runOptions.esm === true) {
+      try {
+        await esmLoader.loadEsm(inputFilename, code)
+      } catch (e) {
+        if (e?.__processExit != null) return e.__processExit
+        throw e
+      }
+      await waitEventLoopIdle()
+      return processShim.exitCode ?? 0
+    }
     // エントリも symlink 経由なら実パスにする（[eval] 等の仮想名はそのまま）
     let filename = inputFilename
     try {
@@ -1964,6 +2051,29 @@ export function createNodeRuntime({
       if (e.code === 'ELOOP') throw e
     }
     const entryDir = path.dirname(filename)
+    const isRealFile = moduleSystem.canonicalize(filename) != null
+    if (isRealFile) await preloadTypeScriptUnderCwd()
+    // ESM エントリ（.mjs / "type":"module" 配下 .js 等）
+    if (isRealFile && esmLoader.moduleTypeOf(filename) === 'esm') {
+      try {
+        await esmLoader.loadEsm(filename)
+      } catch (e) {
+        if (e?.__processExit != null) return e.__processExit
+        throw e
+      }
+      await waitEventLoopIdle()
+      return processShim.exitCode ?? 0
+    }
+    let jsCode = code
+    if (isTypeScriptFile(filename)) {
+      const cached = cachedTransform(filename, code, 'cjs')
+      if (cached != null) {
+        jsCode = cached
+      } else {
+        const { transformTypeScript } = await import('./node-typescript.js')
+        jsCode = await transformTypeScript(code, filename, 'cjs')
+      }
+    }
     const require = moduleSystem.makeRequire(entryDir)
     const mod = { exports: {}, filename, id: filename }
     const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor
@@ -1972,7 +2082,9 @@ export function createNodeRuntime({
       'process', 'console', 'Buffer', 'setTimeout', 'clearTimeout',
       'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate',
       'fetch',
-      code.startsWith('#!') ? code.replace(/^#![^\n]*/, '') : code)
+      rewriteDynamicImport(
+        jsCode.startsWith('#!') ? jsCode.replace(/^#![^\n]*/, '') : jsCode,
+        filename))
     try {
       await fn(mod.exports, require, mod, filename, entryDir,
         processShim, consoleShim, Buffer,
@@ -2019,8 +2131,9 @@ export function createNodeRuntime({
   /** 完了値を返す評価（REPL / -p 用）。Promise は解決値まで待つ。 */
   async function evaluate(code) {
     setupEvalGlobals()
-    const transformed = String(code)
-      .replace(/^(\s*)(let|const)\s+/gm, '$1var ')
+    const transformed = rewriteDynamicImport(
+      String(code).replace(/^(\s*)(let|const)\s+/gm, '$1var '),
+      `${currentCwd}/[repl]`)
     let result
     try {
       result = (0, eval)(transformed)
