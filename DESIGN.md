@@ -2795,6 +2795,39 @@ code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
   ポップアップは非isolation）、GIS・gapi読み込みとボタン有効化まで
   確認。実アカウントでのログイン・同意・Picker選択・実同期は
   未検証（ユーザー実機確認待ち）。Safari実機も未検証
+- 実機テスト結果（2026-12-16、クラウドブラウザ＋実アカウント）:
+  github.io側は接続・専用フォルダ作成・アップロード・変更履歴2版・
+  旧版復元・Picker表示まで成功。pages.dev側は認証・Pickerとも
+  「Popup window closed」で失敗した。原因はCloudflare Pagesの
+  クリーンURLリダイレクト（`/drive-auth.html` → `/drive-auth`）で、
+  SWの素通し条件が `.html` 付きパスだけだったため、リダイレクト先の
+  ナビゲーションをSWが横取りしてCOOP/COEPを付けていた
+  （本番ポップアップがcrossOriginIsolated=trueになることを実測）。
+  対策: SW素通しを拡張子なし表記（drive-auth / recovery）にも広げ、
+  `public/_headers` にも `/drive-auth`・`/drive-auth.html` へ
+  COOP `same-origin-allow-popups` を明示した（IDE本体のisolationは
+  不変）。あわせて見つかった問題も修正した:
+  - ワークスペース一覧取得・新規作成が「Cannot set property message
+    of #<DOMException> which has only a getter」で失敗する場合。
+    ZenFSの例外コンテキスト付与（kerium setUVMessage）が、messageが
+    getterのみのDOMException（IndexedDBの同期的なInvalidStateError等）
+    へ代入して元のエラーを覆い隠すのが原因。読み取り系は1回再試行し、
+    それでも失敗する場合は対処可能な文言のUnavailableエラーへ変換する
+  - エクスプローラーにTimelineセクションが出ない。monaco-vscode-api
+    41にはTimelineのブラウザ側ビュー実装が無く（contrib/timelineは
+    commonのみ）、registerTimelineProviderだけでは表示されないため、
+    エクスプローラーへ自前の「Google Drive 変更履歴」ツリービューを
+    追加した（アクティブファイルのrevisions、差分・復元・コピー・
+    keepForever切替は従来コマンド共用）
+  - アップロード後もソース管理表示が「未同期 ローカルのみ」のまま
+    残る場合。古いキャッシュで始まったSCM更新が後から完了して
+    上書きしていたため、世代番号で古い更新結果を捨て、同期完了時は
+    リモート一覧キャッシュを破棄して取り直す
+  - 再読み込みで「Drive未接続」に戻る。トークンをgit PATと同じ
+    IndexedDB（browser-ide-secrets、キー `drive-access-token`）へ
+    期限付きで保存し、起動時に失効前なら接続状態を復元する。
+    切断・401で保存分も消す。refresh tokenは発行されないため、
+    失効後（約1時間）は再接続が必要
 
 ## Arduinoコンパイル詳細ログとSafari停止対策【2026-12-16】
 

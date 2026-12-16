@@ -164,7 +164,52 @@ export async function refreshRootfsLinks(): Promise<void> {
   }
 }
 
-const pfs = fs.promises
+/**
+ * ZenFSの例外コンテキスト付与（kerium setUVMessage）は、元の例外が
+ * DOMException等でmessageがgetterのみの場合に代入で失敗し、本来の
+ * エラーを「Cannot set property message of #<DOMException> which has
+ * only a getter」というTypeErrorで覆い隠す（IndexedDBの
+ * db.transaction()が同期的に投げるInvalidStateError等が該当。
+ * 2026-12-16実機でワークスペース一覧取得・新規作成がこの形で失敗）。
+ * 読み取り系は一過性（トランザクション競合等）の可能性があるため
+ * 1回だけ再試行し、それでも駄目な場合はtoProviderErrorで
+ * 意味の分かるエラーへ変換する。書き込み系は部分成功の再実行を
+ * 避けるため再試行しない。
+ */
+export function isMaskedStorageError(e: unknown): boolean {
+  return (
+    e instanceof TypeError &&
+    /Cannot set property message .*only a getter/.test(e.message)
+  )
+}
+
+const RETRYABLE_FS_METHODS = new Set([
+  'readdir',
+  'stat',
+  'lstat',
+  'readFile',
+  'readlink',
+  'access',
+  'realpath'
+])
+
+const pfs: typeof fs.promises = new Proxy(fs.promises, {
+  get(target, prop, receiver) {
+    const value = Reflect.get(target, prop, receiver)
+    if (typeof value !== 'function' || !RETRYABLE_FS_METHODS.has(String(prop))) {
+      return value
+    }
+    return async (...args: unknown[]) => {
+      try {
+        return await value.apply(target, args)
+      } catch (e) {
+        if (!isMaskedStorageError(e)) throw e
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        return value.apply(target, args)
+      }
+    }
+  }
+})
 
 // --- 変更イベント ---
 type ChangeListener = (changes: readonly IFileChange[]) => void
@@ -255,6 +300,14 @@ function readonlyError(path: string): FileSystemProviderError {
 
 function toProviderError(e: unknown): FileSystemProviderError {
   if (e instanceof FileSystemProviderError) return e
+  if (isMaskedStorageError(e)) {
+    // 元のストレージエラーはZenFS側で覆い隠されて復元できないため、
+    // 対処可能な文言で返す（生のTypeErrorを見せない）
+    return FileSystemProviderError.create(
+      t('vfs.storageError'),
+      FileSystemProviderErrorCode.Unavailable
+    )
+  }
   const code = (e as { code?: string })?.code
   const message = e instanceof Error ? e.message : String(e)
   switch (code) {

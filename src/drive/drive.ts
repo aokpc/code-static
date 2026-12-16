@@ -6,7 +6,12 @@
 // ファイルだけが個別に読めるため、既存ファイルの取り込みはPicker経由。
 // 権限はOAuthクライアント単位なので、同一クライアントを使う
 // code-static.pages.devとaokpc.github.ioでは専用フォルダを共有できる
-// （トークンはオリジンごとに取得、メモリ保持のみ、約1時間で失効）。
+// （トークンはオリジンごとに取得、約1時間で失効）。失効前なら
+// 再読み込みで再接続を求めないよう、トークンはgit PATと同じ
+// ブラウザ内IndexedDB（browser-ide-secrets、キーdrive-access-token）
+// へ期限付きで保存し、起動時に復元する。ワークスペースのファイル・
+// settings.jsonには書かず、ログ・デバッグ出力へも出さない。
+// 切断コマンドと401応答で保存分も消す。
 //
 // 認証とPickerはIDE内では行わない。IDEはcross-origin isolationのため
 // COOP same-origin + COEP（credentialless / Safariはrequire-corp）で、
@@ -235,6 +240,94 @@ function setToken(info: TokenInfo): void {
   }
   expiryNotified = false
   updateStatus()
+  void persistToken()
+}
+
+// --- トークン永続化（再読み込みで再接続を求めないため） ---
+// git PATと同じIndexedDB（browser-ide-secrets）の別キーへ、
+// アクセストークンと失効時刻だけを保存する。refresh tokenは
+// ブラウザ向けGISでは発行されないため、失効後は再接続が必要
+// （同意済みならポップアップで最小限の操作で済む）。
+
+const TOKEN_DB = 'browser-ide-secrets'
+const TOKEN_STORE = 'kv'
+const TOKEN_KEY = 'drive-access-token'
+
+function openTokenDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(TOKEN_DB, 1)
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(TOKEN_STORE)
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function persistToken(): Promise<void> {
+  try {
+    const db = await openTokenDb()
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(TOKEN_STORE, 'readwrite')
+      const store = tx.objectStore(TOKEN_STORE)
+      if (token && tokenValid()) {
+        store.put(
+          { accessToken: token.accessToken, expiresAt: token.expiresAt },
+          TOKEN_KEY
+        )
+      } else {
+        store.delete(TOKEN_KEY)
+      }
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => reject(tx.error)
+      tx.onabort = () => reject(tx.error)
+    })
+    db.close()
+  } catch {
+    // 保存できなくてもセッション内では使える
+  }
+}
+
+async function restoreToken(): Promise<void> {
+  try {
+    const db = await openTokenDb()
+    const stored = await new Promise<unknown>((resolve, reject) => {
+      const request = db
+        .transaction(TOKEN_STORE, 'readonly')
+        .objectStore(TOKEN_STORE)
+        .get(TOKEN_KEY)
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    db.close()
+    const value = stored as
+      | { accessToken?: unknown; expiresAt?: unknown }
+      | undefined
+    if (
+      value &&
+      typeof value.accessToken === 'string' &&
+      typeof value.expiresAt === 'number' &&
+      Date.now() < value.expiresAt
+    ) {
+      token = { accessToken: value.accessToken, expiresAt: value.expiresAt }
+      expiryNotified = false
+      updateStatus()
+      log('保存済みトークンで接続を復元しました')
+      await refreshScm(true)
+      refreshTimeline()
+    } else if (value) {
+      // 失効済みの保存分は消しておく
+      void persistToken()
+    }
+  } catch {
+    // 復元できなければ未接続のまま
+  }
+}
+
+function clearToken(): void {
+  token = null
+  updateStatus()
+  void persistToken()
 }
 
 // --- Drive REST ---
@@ -258,8 +351,7 @@ async function driveFetch(
       // 本文がJSONでない場合はステータスのみ
     }
     if (response.status === 401) {
-      token = null
-      updateStatus()
+      clearToken()
     }
     throw new DriveError(detail, response.status)
   }
@@ -698,8 +790,12 @@ async function runSync(
   } finally {
     syncing = false
     updateStatus()
+    // 同期でDrive側が変わっているため、古いリモート一覧を捨てて
+    // 取り直す（アップロード後も「未同期」が残るのを防ぐ）
+    cachedRemote = null
     scheduleScmRefresh(true)
     timelineEmitter.fire(undefined)
+    refreshTimeline()
   }
 }
 
@@ -762,6 +858,7 @@ async function connectCommand(): Promise<void> {
     restartAutoTimer()
     // 既定は明示保存のため、接続直後に自動では同期・保存しない
     await refreshScm(true)
+    refreshTimeline()
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e)
     log(`接続失敗: ${detail}`)
@@ -779,12 +876,13 @@ async function disconnectCommand(): Promise<void> {
       body: `token=${encodeURIComponent(token.accessToken)}`
     }).catch(() => {})
   }
-  token = null
+  clearToken()
   folderId = null
   folderNameCache = ''
   cachedRemote = null
   conflictCount = 0
   void refreshScm(false)
+  refreshTimeline()
   restartAutoTimer()
   updateStatus()
   log('接続を解除しました')
@@ -1182,8 +1280,14 @@ function makeResource(rel: string, kind: ScmKind): DriveResourceState {
   }
 }
 
+// SCM更新の競合防止。アップロード直後に古いキャッシュで始まった
+// 更新が後から完了すると「未同期 ローカルのみ」が残るため、
+// 世代番号で最新でない更新の結果を捨てる（2026-12-16実機）。
+let scmRefreshGeneration = 0
+
 async function refreshScm(fetchRemote: boolean): Promise<void> {
   if (!driveScm || !scmGroups) return
+  const generation = ++scmRefreshGeneration
   if (!tokenValid()) {
     for (const group of Object.values(scmGroups)) group.resourceStates = []
     driveScm.count = 0
@@ -1198,11 +1302,14 @@ async function refreshScm(fetchRemote: boolean): Promise<void> {
   try {
     const rootId = await ensureFolder()
     if (fetchRemote || !cachedRemote) {
-      cachedRemote = await listRemoteTree(rootId)
+      const fetched = await listRemoteTree(rootId)
+      if (generation !== scmRefreshGeneration) return
+      cachedRemote = fetched
     }
     const remote = cachedRemote
     const baseline = loadBaseline(rootId)
     const local = await listLocalTree()
+    if (generation !== scmRefreshGeneration) return
     const groups: Record<string, DriveResourceState[]> = {
       conflicts: [],
       local: [],
@@ -1359,6 +1466,7 @@ async function restoreRevisionTarget(
     )
   }
   scheduleScmRefresh(false)
+  refreshTimeline()
 }
 
 function revisionEntryFromItem(
@@ -1366,6 +1474,92 @@ function revisionEntryFromItem(
 ): { target: HistoryTarget; revision: Revision } | null {
   const id = (item as { id?: string } | undefined)?.id
   return id ? (revisionTargets.get(id) ?? null) : null
+}
+
+// --- Timelineビュー（自前ツリー） ---
+// monaco-vscode-api 41にはTimelineのブラウザ側ビュー実装が含まれず
+// （contrib/timelineはcommonのみ）、registerTimelineProviderだけでは
+// エクスプローラーに何も表示されない（2026-12-16実機で確認）。
+// そのためエクスプローラーへ自前のツリービューを出し、アクティブ
+// ファイルのrevisionsを新しい順に表示する。項目のクリック・
+// コンテキストメニューはTimeline項目と同じコマンドを使う。
+
+class DriveTimelineItem extends vscode.TreeItem {
+  constructor(label: string) {
+    super(label, vscode.TreeItemCollapsibleState.None)
+  }
+}
+
+const timelineTreeEmitter = new vscode.EventEmitter<
+  DriveTimelineItem | undefined
+>()
+
+function refreshTimeline(): void {
+  timelineTreeEmitter.fire(undefined)
+}
+
+const timelineTreeProvider: vscode.TreeDataProvider<DriveTimelineItem> = {
+  onDidChangeTreeData: timelineTreeEmitter.event,
+  getTreeItem: (item) => item,
+  getChildren: async () => {
+    const messageItem = (label: string) => {
+      const item = new DriveTimelineItem(label)
+      item.iconPath = new vscode.ThemeIcon('cloud')
+      return [item]
+    }
+    if (!tokenValid()) return messageItem(t('drive.timelineNotConnected'))
+    const uri = vscode.window.activeTextEditor?.document.uri
+    const rel = uri ? relFromUri(uri) : null
+    if (!rel) return messageItem(t('drive.timelineNoFile'))
+    try {
+      const rootId = await ensureFolder()
+      if (!cachedRemote) cachedRemote = await listRemoteTree(rootId)
+      const file = cachedRemote.files.get(rel)
+      if (!file) return messageItem(t('drive.timelineNotSynced'))
+      const revisions = await listRevisions(file.id)
+      if (revisions.length === 0) return messageItem(t('drive.historyNone'))
+      return [...revisions].reverse().map((revision, index) => {
+        const time = revision.modifiedTime
+          ? new Date(revision.modifiedTime)
+          : new Date(0)
+        const item = new DriveTimelineItem(time.toLocaleString())
+        item.id = `${file.id}|${revision.id}`
+        item.description = [
+          index === 0 ? t('drive.historyLatest') : '',
+          revision.keepForever ? t('drive.historyKeepForever') : '',
+          revision.size ? `${revision.size} B` : '',
+          revision.lastModifyingUser?.displayName ?? ''
+        ]
+          .filter(Boolean)
+          .join(' / ')
+        item.iconPath = new vscode.ThemeIcon('cloud')
+        item.contextValue = 'driveRevision'
+        item.command = {
+          command: 'browser-ide.drive.openRevisionDiff',
+          title: t('drive.scmRevisionDiffTitle', {
+            file: rel,
+            time: time.toLocaleString()
+          }),
+          arguments: [item.id]
+        }
+        revisionTargets.set(item.id, {
+          target: {
+            id: file.id,
+            name: file.name,
+            mimeType: file.mimeType,
+            rel
+          },
+          revision
+        })
+        return item
+      })
+    } catch (e) {
+      log(
+        `Timeline取得失敗: ${e instanceof Error ? e.message : String(e)}`
+      )
+      return messageItem(t('drive.timelineFailed'))
+    }
+  }
 }
 
 export function registerDrive(api: typeof vscode): vscode.Disposable[] {
@@ -1409,6 +1603,8 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
   }
   for (const group of Object.values(scmGroups)) group.hideWhenEmpty = true
   void refreshScm(false)
+  // 保存済みトークンが失効前なら接続状態を復元する
+  void restoreToken()
 
   const disposables: vscode.Disposable[] = [
     output,
@@ -1514,6 +1710,15 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
     api.commands.registerCommand('browser-ide.drive.refreshScm', () =>
       refreshScm(true)
     ),
+    api.window.registerTreeDataProvider(
+      'browser-ide.driveTimeline',
+      timelineTreeProvider
+    ),
+    api.window.onDidChangeActiveTextEditor(() => refreshTimeline()),
+    api.commands.registerCommand('browser-ide.drive.refreshTimeline', () => {
+      cachedRemote = null
+      refreshTimeline()
+    }),
     api.commands.registerCommand(
       'browser-ide.drive.openDiff',
       (rel: string) => openDiffCommand(rel)
@@ -1571,6 +1776,7 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
         await setKeepForever(entry.target.id, entry.revision.id, keep)
         entry.revision.keepForever = keep
         timelineEmitter.fire(undefined)
+        refreshTimeline()
         void api.window.showInformationMessage(
           keep ? t('drive.historyPinned') : t('drive.historyUnpinned')
         )

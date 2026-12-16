@@ -3,7 +3,8 @@
 # GitHub Pagesでは無視される（通常ファイルとして配信されるだけ）ため、
 # 現行配信との併存に影響しない。
 #
-# 用途はCache-Control: no-cacheのみ。COOP/COEPはここに書かない:
+# 用途はCache-Control: no-cacheと、下記のdrive-auth専用COOPのみ。
+# IDE本体のCOOP/COEPはここに書かない:
 # coi-serviceworker.jsがChromium/FirefoxへCOEP: credentialless、
 # WebKitへCOEP: require-corpとブラウザ別に出し分けており、静的
 # ヘッダの単一値では再現できないため（require-corp固定はCORP無しの
@@ -21,3 +22,16 @@
   Cache-Control: no-cache
 /coi-serviceworker.js
   Cache-Control: no-cache
+# Google Drive認証・Picker専用ページ。SW素通し（COOP/COEPなし）が
+# 前提だが、SW未登録・素通し漏れの保険として、GISポップアップとの
+# opener連携を保てるCOOPを明示する。same-origin-allow-popupsは
+# 自分が開いたポップアップとの関係を保ちつつ、開かれた側としての
+# 隔離はIDE本体（COOP same-origin）側で切れるため、IDEの
+# cross-origin isolationには影響しない。PagesのクリーンURL
+# リダイレクト先（拡張子なし）と元の両方に書く。
+/drive-auth
+  Cache-Control: no-cache
+  Cross-Origin-Opener-Policy: same-origin-allow-popups
+/drive-auth.html
+  Cache-Control: no-cache
+  Cross-Origin-Opener-Policy: same-origin-allow-popups

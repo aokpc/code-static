@@ -843,15 +843,26 @@ if (typeof window === 'undefined') {
     // Google Drive認証ページも同様に素通しする: COOP/COEPを付けると
     // GISポップアップのopener連携が切れ、Picker iframeがSafariの
     // require-corpでブロックされるため、認証・PickerはCOOP/COEPなしの
-    // 専用ページで行う（public/drive-auth.html）
-    if (
-      url.origin === swSelf.location.origin &&
-      (url.pathname ===
-        new URL(swSelf.registration.scope).pathname + 'recovery.html' ||
-        url.pathname ===
-          new URL(swSelf.registration.scope).pathname + 'drive-auth.html')
-    ) {
-      return
+    // 専用ページで行う（public/drive-auth.html）。
+    // Cloudflare PagesはクリーンURLへ308リダイレクトする
+    // （/drive-auth.html → /drive-auth）ため、拡張子なしのパスも
+    // 素通し対象にする。これを欠くとリダイレクト先のナビゲーションを
+    // SWが横取りしてCOOP/COEPを付け、pages.devでのみ認証・Pickerが
+    // 「Popup window closed」で失敗する（2026-12-16実機で確認）。
+    // recovery.htmlも同じ理由で両表記を対象にする
+    if (url.origin === swSelf.location.origin) {
+      const scopePath = new URL(swSelf.registration.scope).pathname
+      const rel = url.pathname.startsWith(scopePath)
+        ? url.pathname.slice(scopePath.length)
+        : null
+      if (
+        rel === 'recovery.html' ||
+        rel === 'recovery' ||
+        rel === 'drive-auth.html' ||
+        rel === 'drive-auth'
+      ) {
+        return
+      }
     }
     // プレビュー配信（同一スコープ配下の preview/<id>/...）
     if (url.origin === swSelf.location.origin) {

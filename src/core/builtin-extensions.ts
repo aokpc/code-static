@@ -1435,6 +1435,11 @@ const driveExtension: BuiltinExtension = {
           icon: '$(refresh)'
         },
         {
+          command: 'browser-ide.drive.refreshTimeline',
+          title: t('cmd.driveRefreshTimeline'),
+          icon: '$(refresh)'
+        },
+        {
           command: 'browser-ide.drive.historyForFile',
           title: t('cmd.driveHistoryForFile')
         },
@@ -1451,7 +1456,39 @@ const driveExtension: BuiltinExtension = {
           title: t('cmd.drivePinRevision')
         }
       ],
+      // monaco-vscode-apiにはTimelineビュー実装が無いため、
+      // エクスプローラーへ自前の変更履歴ツリーを出す
+      views: {
+        explorer: [
+          {
+            id: 'browser-ide.driveTimeline',
+            name: t('view.driveTimeline')
+          }
+        ]
+      },
       menus: {
+        'view/title': [
+          {
+            command: 'browser-ide.drive.refreshTimeline',
+            when: 'view == browser-ide.driveTimeline',
+            group: 'navigation'
+          }
+        ],
+        'view/item/context': [
+          {
+            command: 'browser-ide.drive.restoreRevision',
+            when: 'view == browser-ide.driveTimeline && viewItem == driveRevision',
+            group: 'inline'
+          },
+          {
+            command: 'browser-ide.drive.copyRevision',
+            when: 'view == browser-ide.driveTimeline && viewItem == driveRevision'
+          },
+          {
+            command: 'browser-ide.drive.pinRevision',
+            when: 'view == browser-ide.driveTimeline && viewItem == driveRevision'
+          }
+        ],
         'scm/title': [
           {
             command: 'browser-ide.drive.save',
