@@ -21,7 +21,7 @@ function stubCtx() {
     textBaseline: null,
     images: [],
     fills: [],
-    fillRect(x, y, w, h) { this.fills.push([x, y, w, h]) },
+    fillRect(x, y, w, h) { this.fills.push([x, y, w, h, this.fillStyle]) },
     createImageData(w, h) {
       return { data: new Uint8ClampedArray(w * h * 4), width: w, height: h }
     },
@@ -287,4 +287,13 @@ test('display: 解像度変更が wl_output mode と X ルートへ通知され�
   compositor.attachCanvas(canvas)
   assert.deepEqual([canvas.width, canvas.height], [1024, 600])
   assert.deepEqual([compositor.width, compositor.height], [1024, 600])
+})
+
+test('display: canvas 描画領域の背景は青 #00f', () => {
+  const compositor = new Compositor({ width: 640, height: 400 })
+  const ctx = stubCtx()
+  compositor.ctx = ctx
+  compositor._renderRect(ctx, { x: 0, y: 0, width: 640, height: 400 })
+  assert.deepEqual(ctx.fills[0], [0, 0, 640, 400, '#00f'],
+    'ウィンドウが無い領域は青で塗る')
 })

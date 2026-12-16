@@ -337,14 +337,14 @@ const coreExtension: BuiltinExtension = {
           },
           'browser-ide.runtime.display.width': {
             type: 'number',
-            default: 1280,
+            default: 640,
             minimum: 320,
             maximum: 3840,
             description: t('config.runtimeDisplayWidth')
           },
           'browser-ide.runtime.display.height': {
             type: 'number',
-            default: 800,
+            default: 400,
             minimum: 240,
             maximum: 2160,
             description: t('config.runtimeDisplayHeight')
@@ -478,8 +478,8 @@ const coreExtension: BuiltinExtension = {
       )
       setDisplayEnabled(displayConfig.get<boolean>('enabled', true))
       setDisplayResolution(
-        displayConfig.get<number>('width', 1280),
-        displayConfig.get<number>('height', 800)
+        displayConfig.get<number>('width', 640),
+        displayConfig.get<number>('height', 400)
       )
       setRuntimePool('java', pool.get<number>('java', 1))
       const javaConfig = api.workspace.getConfiguration(

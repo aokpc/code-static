@@ -39,8 +39,8 @@ import type {
 } from '../avfs/display/transport.js'
 import type { XConnection, XWaylandShim } from '../avfs/display/xwayland-shim.js'
 
-export const DISPLAY_WIDTH = 1280
-export const DISPLAY_HEIGHT = 800
+export const DISPLAY_WIDTH = 640
+export const DISPLAY_HEIGHT = 400
 export const DISPLAY_MIN_WIDTH = 320
 export const DISPLAY_MAX_WIDTH = 3840
 export const DISPLAY_MIN_HEIGHT = 240

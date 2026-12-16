@@ -1071,7 +1071,10 @@ export class Compositor {
   }
 
   _renderRect(ctx, rect) {
-    ctx.fillStyle = '#202830'
+    // canvas 描画領域（仮想ディスプレイ）の背景は青 #00f。
+    // canvas 外の余白（レターボックス）は表示タブ側 CSS の暗色のままで、
+    // 描画領域の境界が分かるように区別する
+    ctx.fillStyle = '#00f'
     ctx.fillRect(rect.x, rect.y, rect.width, rect.height)
     for (const surface of this.surfaces) {
       if (surface._animation != null) {
