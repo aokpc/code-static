@@ -1450,6 +1450,18 @@ const driveExtension: BuiltinExtension = {
         },
         { command: 'browser-ide.drive.save', title: t('cmd.driveSave') },
         {
+          command: 'browser-ide.drive.openMerge',
+          title: t('cmd.driveOpenMerge')
+        },
+        {
+          command: 'browser-ide.drive.resolveConflictLocal',
+          title: t('cmd.driveResolveLocal')
+        },
+        {
+          command: 'browser-ide.drive.resolveConflictRemote',
+          title: t('cmd.driveResolveRemote')
+        },
+        {
           command: 'browser-ide.drive.refreshScm',
           title: t('cmd.driveRefreshScm'),
           icon: '$(refresh)'
@@ -1531,6 +1543,19 @@ const driveExtension: BuiltinExtension = {
             command: 'browser-ide.drive.historyForFile',
             when: 'scmProvider == google-drive',
             group: 'inline'
+          },
+          {
+            command: 'browser-ide.drive.openMerge',
+            when: 'scmProvider == google-drive && scmResourceGroup == drive-conflicts',
+            group: 'inline'
+          },
+          {
+            command: 'browser-ide.drive.resolveConflictLocal',
+            when: 'scmProvider == google-drive && scmResourceGroup == drive-conflicts'
+          },
+          {
+            command: 'browser-ide.drive.resolveConflictRemote',
+            when: 'scmProvider == google-drive && scmResourceGroup == drive-conflicts'
           }
         ],
         'timeline/item/context': [
