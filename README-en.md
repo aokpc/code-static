@@ -338,8 +338,9 @@ The dedicated folder name is the `browser-ide.drive.folderName`
 setting (default `browser-ide`).
 
 - Saving is explicit by default; connecting alone uploads nothing.
-  Use the large button in the Source Control view ("Upload (N)" when
-  uploads are pending, otherwise "Sync") or the command. Sync is
+  Use the large "Sync" button in the Source Control view (with a
+  pending count when applicable; upload-only is in its dropdown)
+  or the command. Sync is
   bidirectional, including pulling Drive-side updates. The
   `browser-ide.drive.autoSave` setting (off by default) enables
   automatic saving (interval:

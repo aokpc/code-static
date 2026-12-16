@@ -666,7 +666,7 @@ export const ja = {
   'drive.scmNativeBlocked': 'Googleネイティブ形式（読み書き対象外）',
   'drive.saveDone': 'Google Driveへ保存完了（アップロード{uploaded} / 削除{deleted}）',
   'drive.actionUpload': 'アップロード',
-  'drive.actionUploadCount': 'アップロード（{count}件）',
+  'drive.actionSyncCount': '同期（{count}件）',
   'drive.actionSync': '同期',
   'drive.actionSyncConflict': '同期（競合{count}件）',
   'drive.actionConnect': 'Google Driveに接続',

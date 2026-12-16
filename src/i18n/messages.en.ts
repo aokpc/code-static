@@ -667,7 +667,7 @@ export const en: Messages = {
   'drive.scmNativeBlocked': 'Google native format (not read/written)',
   'drive.saveDone': 'Saved to Google Drive (uploaded {uploaded} / deleted {deleted})',
   'drive.actionUpload': 'Upload',
-  'drive.actionUploadCount': 'Upload ({count})',
+  'drive.actionSyncCount': 'Sync ({count})',
   'drive.actionSync': 'Sync',
   'drive.actionSyncConflict': 'Sync ({count} conflicts)',
   'drive.actionConnect': 'Connect to Google Drive',

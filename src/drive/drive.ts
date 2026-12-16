@@ -1888,10 +1888,13 @@ let scmCounts = { conflicts: 0, local: 0, remote: 0, unsynced: 0, native: 0 }
 /**
  * 本家VSCode gitと同じ大きなアクションボタン（提案API
  * scmActionButton。manifestのenabledApiProposalsで有効化）。
- * 未接続は「接続」、アップロード待ちがあれば「アップロード」、
- * それ以外は「同期」を主ボタンにし、ドロップダウンに
- * もう一方＋状態更新を出す。競合は同期ラベルに件数を出す
- * （アップロード／同期とも競合は上書きせず残す既存仕様）。
+ * 接続中は状態によらず「同期」を主ボタンにし（2026-12-17
+ * ユーザー指示。アップロード待ち件数で主操作を切り替えない）、
+ * アップロード単独操作はドロップダウン側へ置く。件数は
+ * 同期対象（ローカル変更＋未同期＋Drive側更新）として
+ * ラベルに出し、競合がある場合は競合件数を優先表示する
+ * （同期とも競合は上書きせず残す既存仕様）。
+ * 未接続時は同期できないため「接続」を主ボタンに維持する。
  */
 function updateDriveActionButton(): void {
   if (!driveScm) return
@@ -1924,25 +1927,16 @@ function updateDriveActionButton(): void {
     }
     return
   }
-  const uploadCount = scmCounts.local + scmCounts.unsynced
-  if (uploadCount > 0) {
-    driveScm.actionButton = {
-      command: {
-        ...saveCommand,
-        title: `$(cloud-upload) ${t('drive.actionUploadCount', { count: uploadCount })}`
-      },
-      secondaryCommands: [[syncCommand], [refreshCommand]],
-      enabled: true
-    }
-    return
-  }
+  const pendingCount = scmCounts.local + scmCounts.unsynced + scmCounts.remote
   driveScm.actionButton = {
     command: {
       ...syncCommand,
       title:
         scmCounts.conflicts > 0
           ? `$(sync) ${t('drive.actionSyncConflict', { count: scmCounts.conflicts })}`
-          : `$(sync) ${t('drive.actionSync')}`
+          : pendingCount > 0
+            ? `$(sync) ${t('drive.actionSyncCount', { count: pendingCount })}`
+            : `$(sync) ${t('drive.actionSync')}`
     },
     secondaryCommands: [[saveCommand], [refreshCommand]],
     enabled: true
