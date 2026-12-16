@@ -3941,3 +3941,64 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 - 残る見た目の制約（仕様）: 固定ビットマップフォントが実Tk/Qtより
   大きいため、geometry固定の電卓では演算子列がはみ出す、
   ウィジェットデモは窓高が仮想ディスプレイを超え下部が切れる
+
+## 本物のTcl/Tk利用可否の検討（2026-12-17）
+
+- 結論: PyodideのPythonから本物のTcl/Tk（`_tkinter`）を使う経路は
+  現状成立しない。自前tkinterシムは維持する。実Tcl/Tkに最も近い
+  経路はELF（blink）でDebianの`tclsh`/`wish`を動かす方法で、
+  これはtkinterの置換にはならない。実装はしていない（検討のみ）
+- Pyodide実測（現行314.0.8）: pyodide-lockの357パッケージに
+  Tcl/Tk系は無く（`nltk`のみ）、python_stdlib.zip（2.5MB）にも
+  `tkinter`/`_tkinter`/`turtle`は含まれない。Pyodide公式の
+  wasm制約文書でもtkinterは「removed modules」に明記されている。
+  pip/micropipで後付けできる公式・第三者のwasm wheelも
+  見つからなかった
+- 自前ビルドする場合の壁:
+  - Tk（Unix版）はX11クライアントで、libX11/libXext/libXft/
+    libXrender/libXss/fontconfig/freetypeへの依存がある
+    （Debian libtk8.6のDependsでも確認）。これら全てを
+    PyodideのEmscripten ABI（emscripten_5_0_3）に合わせて
+    side module化し、`_tkinter`とCPython標準ライブラリ側
+    `tkinter`パッケージも供給する必要がある
+  - X11輸送: Pyodideのソケットはブラウザで機能しないため、
+    libX11のAF_UNIX/TCP接続をそのままXWaylandシムへは
+    つなげられない。SAB/MessagePort経由の輸送差し替えが要る
+  - フォント: Xftはクライアント側でグリフを描きRENDER拡張の
+    CompositeGlyphsで送る方式で、XWaylandシムにはグリフ集合の
+    ハンドラがある。ただしfontconfigのフォント実体・キャッシュ
+    供給と、日本語フォント（数MB級）の同梱または取得が別途要る
+  - イベントループ: Tkのmainloopはブロッキング前提で、
+    現行シムがSAB待ちで成立しているのと同じ土台は使えるが、
+    Tcl notifierとX11イベント受信をその待ちに統合する作業が要る
+  - 工数感: 上記は移植プロジェクト級（X11クライアント群の
+    Emscripten移植＋輸送差し替え＋フォント供給＋ABI追従の
+    継続保守）で、シム維持より明らかに重い。Pyodide更新の
+    たびにABI再確認も発生する
+- Tcl単体（Tkなし）: wasmビルドは存在する。Wacl
+  （Emscripten製Tcl分布、wasm約1.4MB、イベントループ・
+  Tclライブラリ同梱）があるが古いEmscripten（1.37.9）前提で、
+  Tkは含まれない。現行ツールチェーンでの再ビルドは可能と
+  見られるが、tkinter用途にはならない。なおELF経路なら
+  `apt install tcl8.6`で実tclshがそのまま使える見込み
+  （libtcl8.6の.deb約1.0MB、展開約4MB）
+- ELF経路の実Tk: `apt install tk8.6`で実wish（libtk8.6の
+  .deb約0.78MB、依存libx11-6/libxft2/libfontconfig1/libxss1等を
+  合わせても数MB級）が入り、ELFのX11ソケット
+  （/tmp/.X11-unix/X0）から既存XWaylandシムへ接続する形になる。
+  シムはRENDER/XKB/SHAPE等を持ちGLX/DRI3は名乗らない構成で、
+  TkはGLXを必須としないため、成立可能性はある。ただし
+  未検証で、fontconfig用フォントの供給、X11リクエストの
+  不足分、blink実行速度が論点になる。成立しても得られるのは
+  Tclスクリプト用のwishであり、Pyodideの`import tkinter`が
+  本物になるわけではない（python3-tkのELFは別CPythonが
+  blink上で動く形で、現行Python実行系とは分離する）
+- ライセンス: Tcl/TkはBSD形式の緩いライセンスで、同梱・
+  再配布の障壁にはならない。障壁はライセンスではなく
+  上記の移植量と保守である
+- 判断: 自前シム（約3900行、Waylandコンポジタ上に自前
+  ラスタライズ）を維持する。実Tkが欲しい場合の次の一手は
+  ELF経路で`apt install tk8.6`してwishをXWaylandシムで
+  試すこと（未実施）。SDL2経由のTk（AndroWish/undroidwish系）
+  をEmscriptenへ移植する案も理論上はあるが、既存の公開
+  wasmビルドは見つからず、同程度の移植工数になる
