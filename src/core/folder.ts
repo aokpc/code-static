@@ -5,7 +5,9 @@ import { t } from '../i18n'
 import * as vscode from 'vscode'
 import { uploadFolderFiles } from './upload'
 import {
+  ensureClangAssets,
   getAvfsManager,
+  peekClangAssets,
   pythonWorkerOptions,
   setMemoryBudgetMB,
   setPythonWarmPool,
@@ -14,6 +16,7 @@ import {
 } from '../shell/avfs-engine'
 import {
   avfsPipelineHandler,
+  clangCommandHandler,
   pipCommandHandler,
   pythonCommandHandler,
   runNotebookCell
@@ -258,6 +261,9 @@ export function installTestHook(): void {
     mountedFolders,
     // async-vfs移行の検証用（第7段階でフックごと削除判断）
     getAvfsManager,
+    ensureClangAssets,
+    peekClangAssets,
+    clangCommandHandler,
     setRuntimeEngine,
     setRuntimePool,
     setPythonWarmPool,

@@ -107,6 +107,7 @@ export class OverlayProvider {
   #handles = new Map()
   #nextHandle = 1
   #lowerIno = new Map()
+  #lowerChildren = new Map() // dir -> Map(name -> {kind, ino})
   onExternalChange = null
 
   /**
@@ -129,6 +130,20 @@ export class OverlayProvider {
     this.#session = this.#upper.createSession()
     let i = 1
     for (const rel of this.#lower.keys()) this.#lowerIno.set(rel, 0x20000000 + i++)
+    // readdir 用の子索引。下層は不変なので構築時に1回だけ作る
+    // （sysroot 下層は約2,500エントリあり、readdir ごとの全走査は
+    // clang のヘッダ探索で律速になる）
+    for (const [rel, node] of this.#lower) {
+      const dir = dirname(rel)
+      let children = this.#lowerChildren.get(dir)
+      if (children == null) {
+        children = new Map()
+        this.#lowerChildren.set(dir, children)
+      }
+      children.set(basename(rel), {
+        kind: node.kind, ino: this.#lowerIno.get(rel) ?? 0
+      })
+    }
   }
 
   async init() {
@@ -188,9 +203,12 @@ export class OverlayProvider {
       }
       return upper
     }
-    if (await this.#isWhiteout(p)) throw fsError('ENOENT', rel)
     const node = this.#lowerNode(p)
     if (node == null) throw fsError('ENOENT', rel)
+    // whiteout は下層エントリを隠すためだけにある。下層に無い
+    // パスでは上層への問い合わせ自体を省略できる（ヘッダ探索の
+    // 大量の ENOENT で効く）
+    if (await this.#isWhiteout(p)) throw fsError('ENOENT', rel)
     if (follow && node.kind === 'symlink') {
       const targetRel = node.target.startsWith('/')
         ? normalizePath(node.target)
@@ -207,25 +225,16 @@ export class OverlayProvider {
     const p = normalizePath(rel)
     const upper = await this.#upperStat(p)
     if (upper != null) return this.#upper.readlink(this.#session, p)
-    if (await this.#isWhiteout(p)) throw fsError('ENOENT', rel)
     const node = this.#lowerNode(p)
     if (node == null) throw fsError('ENOENT', rel)
+    if (await this.#isWhiteout(p)) throw fsError('ENOENT', rel)
     if (node.kind !== 'symlink') throw fsError('EINVAL', rel)
     return node.target
   }
 
   async #mergedChildren(rel) {
     const p = normalizePath(rel)
-    const names = new Map() // name -> {kind, ino}
-    const prefix = p === '/' ? '/' : p + '/'
-    for (const [childRel, node] of this.#lower) {
-      if (!childRel.startsWith(prefix)) continue
-      const rest = childRel.slice(prefix.length)
-      if (rest === '' || rest.includes('/')) continue
-      names.set(rest, {
-        kind: node.kind, ino: this.#lowerIno.get(childRel) ?? 0
-      })
-    }
+    const names = new Map(this.#lowerChildren.get(p) ?? [])
     // 上層の子（whiteout 適用）
     let cursor = 0
     for (;;) {
@@ -327,8 +336,8 @@ export class OverlayProvider {
     const wantWrite = flags.write === true || flags.append === true
     const upper = await this.#upperStat(p)
     if (upper == null) {
-      const whiteout = await this.#isWhiteout(p)
-      const node = whiteout ? null : this.#lowerNode(p)
+      let node = this.#lowerNode(p)
+      if (node != null && await this.#isWhiteout(p)) node = null
       if (node == null) {
         if (!flags.create) throw fsError('ENOENT', rel)
         await this.#ensureUpperParents(p)

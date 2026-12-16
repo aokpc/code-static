@@ -14,6 +14,20 @@ export const CLANG_CDN_BASE =
   'https://cdn.jsdelivr.net/npm/@yowasp/clang@22.0.0-git20695-13/'
 export const CLANG_BUNDLE_URL = `${CLANG_CDN_BASE}gen/bundle.js`
 export const SYSROOT_TAR_URL = `${CLANG_CDN_BASE}gen/llvm-resources.tar`
+/**
+ * avfs clang（移行第4段階）: bundle 経由ではなく素の preview1
+ * モジュール llvm.core.wasm（74,467,624 B）を直接 WASI 実行し、
+ * sysroot tar（29,634,560 B）は overlay 下層として /usr へ
+ * マウントする。どちらもコンパイル初回時に遅延取得し、SHA-256
+ * 照合してから使う（SW キャッシュ対象は CLANG_CDN_BASE 配下で
+ * legacy と共通。取得単位が変わるため初回ダウンロード量は
+ * legacy の bundle 経由と異なる。README の表参照）。
+ */
+export const CLANG_CORE_WASM_URL = `${CLANG_CDN_BASE}gen/llvm.core.wasm`
+export const CLANG_CORE_WASM_SHA256 =
+  '543493113384141ee3a5a0007ed1064b9bce7e2db9636d0286c601d7d2c6af60'
+export const SYSROOT_TAR_SHA256 =
+  '3687836b08a7412da059c8ca041610a62fd74ec7b7e04f789f95a7f7ac2a4915'
 
 /** Pyodide（python.worker）。 */
 export const PYODIDE_VERSION = '314.0.8'

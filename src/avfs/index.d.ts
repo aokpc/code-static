@@ -52,6 +52,7 @@ export type VfsDaemonWorkerMessage =
       tree?: Record<string, unknown>
       upperDbName?: string
     }
+  | { type: 'mount-sysroot'; tarBytes: ArrayBuffer | Uint8Array }
   | { type: 'unmount'; path: string }
   | { type: 'protect'; paths: string[] }
   | { type: 'unprotect'; paths: string[] }
@@ -65,7 +66,14 @@ export type VfsDaemonWorkerEvent =
       fallbackReason: string | null
     }
   | { type: 'init-error'; for: string; code: string; message: string }
-  | { type: 'mounted'; path: string; kind: 'overlay' }
+  | {
+      type: 'mounted'
+      path: string
+      kind: 'overlay' | 'sysroot-overlay'
+      already?: boolean
+      entries?: number
+      mountMs?: number
+    }
   | { type: 'unmounted'; path: string }
   | { type: 'gc-done'; removed: number }
   | { type: 'daemon-error'; for: string; code: string; message: string }

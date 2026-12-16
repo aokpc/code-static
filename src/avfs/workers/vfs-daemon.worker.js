@@ -39,6 +39,21 @@ import {
   OverlayProvider, SubtreeVfs, parseTar, staticTree
 } from '../vfs/backend-overlay.js'
 import { ROOTFS_BASICS } from '../vfs/rootfs-basics.js'
+// guest スタブ群（第4段階で移管）。sysroot overlay の下層へ
+// ヘッダ（/usr/include/）とソース（/usr/share/avfs-guest/）として
+// 混ぜ込む。termios/spawn は avfs_tty / avfs_spawn 拡張へ接続し、
+// wayland/egl は表示チャネル（第5段階）前提のスタブ。
+import termiosH from '../guest/termios.h?raw'
+import termiosC from '../guest/termios.c?raw'
+import spawnH from '../guest/spawn.h?raw'
+import spawnC from '../guest/spawn.c?raw'
+import waitH from '../guest/sys/wait.h?raw'
+import waylandClientH from '../guest/wayland-client.h?raw'
+import waylandClientC from '../guest/wayland-client.c?raw'
+import waylandEglH from '../guest/wayland-egl.h?raw'
+import eglH from '../guest/egl.h?raw'
+import eglC from '../guest/egl.c?raw'
+import glH from '../guest/gl.h?raw'
 
 const OPFS_NAME = 'code-static-home'
 const IDB_NAME = 'code-static-home-avfs'
@@ -49,6 +64,7 @@ let daemon = null
 let backend = null
 let backendName = null
 let rootSession = null
+let sysrootMounted = false
 const detachBySab = new Map()
 
 function indexedDbBackend(dbName = IDB_NAME) {
@@ -245,6 +261,71 @@ async function mountRootfsOverlays() {
   }
 }
 
+/**
+ * clang sysroot overlay（第4段階）: YoWASP llvm-resources.tar を
+ * /usr overlay の下層へマージする（従来の基本ファイル下層＋
+ * sysroot＋guest スタブ）。上層は apt/dpkg 導入先ツリーのまま
+ * なので、apt で入れたファイルが同名の sysroot ファイルより優先
+ * される。tar は展開して永続化せず、下層ツリーとして参照する
+ * だけなので初回マウントは数秒で済む（ファイルごとの投入は
+ * OPFS 経由で 284 秒かかった実測がある）。
+ * 既にマウント済みなら何もしない（冪等）。再マウント時は
+ * /usr の mount を差し替える。開いているハンドルは旧 provider
+ * への参照を保持するため、実行中プロセスの読み書きは壊れない。
+ */
+const GUEST_STUBS = {
+  '/include/termios.h': termiosH,
+  '/include/spawn.h': spawnH,
+  '/include/sys/wait.h': waitH,
+  '/include/wayland-client.h': waylandClientH,
+  '/include/wayland-egl.h': waylandEglH,
+  '/include/EGL/egl.h': eglH,
+  '/include/GLES2/gl2.h': glH,
+  '/share/avfs-guest/termios.h': termiosH,
+  '/share/avfs-guest/termios.c': termiosC,
+  '/share/avfs-guest/spawn.h': spawnH,
+  '/share/avfs-guest/spawn.c': spawnC,
+  '/share/avfs-guest/sys/wait.h': waitH,
+  '/share/avfs-guest/wayland-client.h': waylandClientH,
+  '/share/avfs-guest/wayland-client.c': waylandClientC,
+  '/share/avfs-guest/wayland-egl.h': waylandEglH,
+  '/share/avfs-guest/egl.h': eglH,
+  '/share/avfs-guest/egl.c': eglC,
+  '/share/avfs-guest/gl.h': glH
+}
+
+async function mountSysroot(tarBytes) {
+  if (sysrootMounted) return { already: true, entries: 0, mountMs: 0 }
+  const started = performance.now()
+  const lower = parseTar(new Uint8Array(tarBytes))
+  // 基本ファイル（terminfo 等）と guest スタブを下層へ混ぜる。
+  // sysroot 側に同名があれば sysroot を優先する（スタブは
+  // sysroot に無いヘッダの補完が目的）
+  for (const [path, node] of staticTree(ROOTFS_BASICS.usr ?? {})) {
+    if (!lower.has(path)) lower.set(path, node)
+  }
+  const stubEntries = {}
+  for (const [path, data] of Object.entries(GUEST_STUBS)) {
+    stubEntries[path] = { data }
+  }
+  for (const [path, node] of staticTree(stubEntries)) {
+    if (!lower.has(path)) lower.set(path, node)
+  }
+  const provider = new OverlayProvider({
+    lower,
+    upper: new SubtreeVfs(vfs, `${ROOTFS_DIR}/usr`, rootSession)
+  })
+  await provider.init()
+  vfs.unmount('/usr')
+  vfs.mount('/usr', provider)
+  sysrootMounted = true
+  return {
+    already: false,
+    entries: lower.size,
+    mountMs: Math.round(performance.now() - started)
+  }
+}
+
 async function overlayUpperBackend(upperDbName) {
   if (backendName === 'opfs') {
     const { backend: opfs } = await OpfsBackend.openWithReason({
@@ -294,6 +375,11 @@ self.addEventListener('message', async (event) => {
       await provider.init()
       vfs.mount(msg.path, provider)
       self.postMessage({ type: 'mounted', path: msg.path, kind: 'overlay' })
+    } else if (msg.type === 'mount-sysroot') {
+      const result = await mountSysroot(msg.tarBytes)
+      self.postMessage({
+        type: 'mounted', path: '/usr', kind: 'sysroot-overlay', ...result
+      })
     } else if (msg.type === 'unmount') {
       vfs.unmount(msg.path)
       self.postMessage({ type: 'unmounted', path: msg.path })

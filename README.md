@@ -167,7 +167,22 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   `clang -shared foo.c -o foo.so` でEmscripten互換サイドモジュール
   （.so形式wasm）を生成でき、Pythonから `ctypes.CDLL("./foo.so")` で
   呼べる（clang++も可、C++ STL・例外・setjmp対応）。
-  `wasm-ld` コマンドも直接使える。制約: Pythonと同一メモリ空間で
+  `wasm-ld` コマンドも直接使える。
+  設定 `browser-ide.runtime.clang.engine=avfs`（既定legacy）で
+  新実行基盤（async-vfs）へ切り替えられる: YoWASP
+  `llvm.core.wasm` を直接WASI実行し、sysrootは `/usr` への
+  overlayマウント（展開・投入なし）、共有FS直接・同時実行
+  （既定2並列）でコンパイルする。初回のみ約30MB取得
+  （展開後約104MB、SHA-256照合、以後キャッシュ）。
+  生成wasmはそのまま `./a.out` 実行・`-shared` の `.so` は
+  Python ctypes で使える。termios/spawn等のguestスタブは
+  `/usr/include/`（ヘッダ）と `/usr/share/avfs-guest/`（ソース）に
+  あり、スタブソースを一緒にリンクして使う。
+  avfs経路の制約: wasm32出力のみ（ELFは生成できない）、
+  C++例外は通常リンク不可（`-shared` では生成可）、
+  ドライバ引数は対応範囲外を明示エラーにする
+  （依存ファイル生成 `-MF` 等は未対応）。
+  制約: Pythonと同一メモリ空間で
   動くため.so側のバグでPython全体が落ちる、ヘッダはwasi流用のため
   errno（`__errno_location` 経由が正）・pthread型等にABI差異の罠がある、
   スレッド未検証、Safariのwasm例外処理未検証
@@ -405,7 +420,7 @@ Service Worker登録等を項目ごとに、または全て消去できる。
 
 初回ダウンロード量の目安（gzip換算）: アプリ本体約3.6MB
 （遅延チャンク含む全体で約13.5MB）、HTML/CSS/JS/TS言語資産約5MB、
-clang約27MB、Pyodide約6.4MB、clangd約21.6MB（clang取得済みなら
+clang約27MB（avfs経路は約30MB、展開後約104MB）、Pyodide約6.4MB、clangd約21.6MB（clang取得済みなら
 約17.3MB）、Pyright約3.2MB。すべて使うと合計約65MB前後。
 
 大型Worker（clangd / Pyright / TS・HTML言語サーバ / clang / Pyodide）は

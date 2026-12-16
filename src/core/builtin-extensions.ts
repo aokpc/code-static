@@ -324,6 +324,20 @@ const coreExtension: BuiltinExtension = {
             description:
               t('config.runtimePythonEngine')
           },
+          'browser-ide.runtime.clang.engine': {
+            type: 'string',
+            enum: ['legacy', 'avfs'],
+            default: 'legacy',
+            description:
+              t('config.runtimeClangEngine')
+          },
+          'browser-ide.runtime.pool.clang': {
+            type: 'number',
+            default: 2,
+            minimum: 1,
+            description:
+              t('config.runtimePoolClang')
+          },
           'browser-ide.runtime.python.warmPool': {
             type: 'number',
             default: 2,
@@ -490,7 +504,7 @@ const coreExtension: BuiltinExtension = {
     )
     // 新実行基盤（async-vfs）への切替フラグをtools側へ反映する
     const applyRuntimeEngines = (): void => {
-      for (const runtime of ['node', 'wasi', 'elf', 'python']) {
+      for (const runtime of ['node', 'wasi', 'elf', 'python', 'clang']) {
         const engine = api.workspace
           .getConfiguration(`browser-ide.runtime.${runtime}`)
           .get<string>('engine', 'legacy')
@@ -501,6 +515,7 @@ const coreExtension: BuiltinExtension = {
       setRuntimePool('elf', pool.get<number>('elf', 4))
       setRuntimePool('node', pool.get<number>('node', 8))
       setRuntimePool('wasi', pool.get<number>('wasi', 8))
+      setRuntimePool('clang', pool.get<number>('clang', 2))
       // python は 0 = 動的上限（コア数・メモリから 2〜6）
       setRuntimePool('python', pool.get<number>('python', 0))
       setPythonWarmPool(

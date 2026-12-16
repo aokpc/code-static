@@ -1,12 +1,13 @@
-# async-vfs-runtime 移管計画（第0段階・第1段階・第1.5段階・第2段階・第3段階）
+# async-vfs-runtime 移管計画（第0段階〜第4段階）
 
 > **状態: 第0段階＋第1段階（移管・接続）＋第1.5段階（OPFS移行）＋
 > 第2段階（ELF / rootfs overlay / apt接続 / パイプライン・jobs）＋
-> 第3段階（Python / Jupyter / warm pool / pip共有FS）完了
+> 第3段階（Python / Jupyter / warm pool / pip共有FS）＋
+> 第4段階（clang 直接 WASI 実行 / sysroot overlay / -shared→ctypes）完了
 > （2026-12-16、既定は legacy のまま）**
 > 根拠文書は async-vfs-runtime 側 `docs/staticode-integration.md`
 > （統合ステップ確定版、2026-12-16）。矛盾する場合はそちらを正とする。
-> 本書はその第0段階・第1段階・第1.5段階・第2段階・第3段階を、このリポジトリ
+> 本書はその第0段階〜第4段階を、このリポジトリ
 > （code-static-migration、ブランチ `async-vfs-migration`）で実施するための
 > 棚卸し・切替フラグ設計・資産配信方針・検証手順を定める。
 > 既存 `docs/async-vfs-adoption.md`（2026-12-15、方針のみ）は前身文書。
@@ -81,7 +82,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | `src/vfs/multi-tab.js`、`src/vfs/multi-tab-shared.js` | 第7段階（マルチタブ共有の有効化時） |
 | （移管済み）`src/runtimes/elf.js`、forks/blink 資産 subset | 第2段階で移管済み。ISC著作権表示保持（`public/blink-fork/LICENSE.md`）。資産配信は §3 の例外参照 |
 | （移管済み）`src/runtimes/python.js`、threading 系シム | 第3段階で移管済み。python Worker は staticode 機能（pip/Jupyter/REPL）を統合した適応版。表示シム（cv2/tk/PySide6）は第5段階 |
-| `src/runtimes/clang.js`、clang Worker、`src/guest/` スタブ群 | 第4段階（termios/spawn スタブは第2段階で先行する場合あり） |
+| （移管済み）`src/runtimes/clang.js`、clang Worker、`src/guest/` スタブ群 | 第4段階で移管済み。compile() に legacy 互換引数（-E/-S、emscripten target、-fwasm-exceptions 等）を追加 |
 | `src/display/`（compositor・protocol・wire・transport・client・xwayland-shim）、Python表示シム | 第5段階 |
 | `src/runtimes/java.js`、java Worker、forks/openjdk | 第6段階の判断事項。**本移管には含めない** |
 | LLVM 自前ビルド資産（x86-64ターゲット） | **移管しない**（不採用確定） |
@@ -161,9 +162,9 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | `browser-ide.runtime.wasi.engine` | `"legacy" \| "avfs"` | 同上 | WASI実行経路 |
 | `browser-ide.runtime.elf.engine` | `"legacy" \| "avfs"` | `"legacy"`（第2段階で登録済み） | blink 実行経路。avfs は blink fork＋共有FS直接（rootfs overlay・同時実行・実行中保護） |
 | `browser-ide.runtime.python.engine` | `"legacy" \| "avfs"` | `"legacy"`（第3段階で登録済み） | Python/Jupyter実行経路。avfs は共有FS直接・同時実行・warm pool |
-| `browser-ide.runtime.clang.engine` | `"legacy" \| "avfs"` | 同上 | clang実行経路（第4段階） |
+| `browser-ide.runtime.clang.engine` | `"legacy" \| "avfs"` | `"legacy"`（第4段階で登録済み） | clang/clang++/wasm-ld実行経路。avfs は llvm.core.wasm 直接 WASI 実行＋sysroot overlay・共有FS直接・同時実行 |
 | `browser-ide.runtime.display.enabled` | boolean | `false` → 検証後 `true` | 表示タブ（第5段階）。無効時は表示なしでプロセス継続 |
-| `browser-ide.runtime.pool.<runtime>` | number | elf 4 / node 8 / wasi 8（第2段階で登録済み）、python 0=自動（第3段階で登録済み。動的上限 2〜6） | ProcessManager pool 上限（同時実行数）。変更はリロード後。IDE実測での再決定は未実施で、async-vfs-runtime の既定を踏襲 |
+| `browser-ide.runtime.pool.<runtime>` | number | elf 4 / node 8 / wasi 8（第2段階で登録済み）、python 0=自動（第3段階で登録済み。動的上限 2〜6）、clang 2（第4段階で登録済み） | ProcessManager pool 上限（同時実行数）。変更はリロード後。IDE実測での再決定は未実施で、async-vfs-runtime の既定を踏襲 |
 | `browser-ide.runtime.python.warmPool` | number | `2`（`0` で無効、第3段階で登録済み） | Python warm pool 個数。常駐RSS約+130〜150MB。変更はリロード後 |
 | `browser-ide.runtime.memoryBudgetMB` | number | `512`（Python分、第3段階で登録済み） | メモリ予算 admission control。変更はリロード後 |
 
@@ -196,10 +197,18 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     差し替え点は `src/shell/avfs-engine.ts` の `elfModuleUrl()` と
     `src/core/toolchain.ts` の定義。ISC著作権表示を保持する。
     旧経路は従来どおり CDN の `@specy/x86@7.0.0` を使う。
-  - clang 資産（YoWASP `core.wasm` 74MB級＋sysroot）: コンパイル初回時に
-    遅延取得（第4段階）。現行 bundle 経由（初回約23MB圧縮）と取得単位が
-    変わるため、圧縮後サイズ・オフライン再訪を実測し README の
-    初回ダウンロード表を更新する。
+  - clang 資産（YoWASP `llvm.core.wasm` 74,467,624 B＋sysroot tar
+    29,634,560 B）: コンパイル初回時に遅延取得し SHA-256 照合する
+    （第4段階で実施。URL・照合値は `toolchain.ts` の
+    `CLANG_CORE_WASM_URL` / `CLANG_CORE_WASM_SHA256` /
+    `SYSROOT_TAR_SHA256`）。SW キャッシュ対象は legacy bundle と
+    同じ `CLANG_CDN_BASE` 配下のため、取得単位は変わるが
+    キャッシュ機構は共通。gzip 換算の初回ダウンロードは約30MB
+    （展開後約104MB。legacy bundle 経由は初回約23MB）。
+    core.wasm はメインスレッドで1回だけ `WebAssembly.compile` し、
+    Module を各 clang Worker へ渡す（Worker ごとの再取得・
+    再コンパイル回避）。sysroot tar はデーモンへ渡して overlay
+    下層へマージする（展開・永続化なし）。
   - Pyodide（約12MB）・Java JRE（58.5MB、第6段階で採用した場合）も
     各初回使用時に遅延取得。warm pool は Python のみ既定2個。
 - デーモンWorker・ProcessManager核は小さいため起動時ロード可。
@@ -208,7 +217,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 - SHA-256照合に失敗した資産は実行せず、エラー表示して再取得を促す。
   バージョン更新時はURLと照合ハッシュを同時に更新する。
 
-## 4. 第1段階・第1.5段階・第2段階・第3段階の接続点（実施済み）
+## 4. 第1段階・第1.5段階・第2段階・第3段階・第4段階の接続点（実施済み）
 
 - 第1段階（接続）: メインスレッド VfsDaemon＋ZenFS 中継型で
   Node/WASI の切替フラグ（既定 legacy）を接続した。
@@ -346,6 +355,67 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     2 回目（2 秒以内）で Worker kill になる。ctypes `.so` 読み込みは
     第4段階（clang `-shared`）と対で検証する。
 
+- 第4段階（clang）: 設定 `browser-ide.runtime.clang.engine=avfs` で
+  clang / clang++ / wasm-ld 実行を新基盤へ切り替える（既定 legacy）。
+  cwd が `/mnt`（実フォルダ）の場合は legacy へ回す。
+  - `src/avfs/runtimes/clang.js`（移管＋適応）＋
+    `src/avfs/workers/clang.worker.js`: YoWASP 資産
+    `llvm.core.wasm`（素の preview1 multicall ドライバ）を直接
+    WASI 実行し、ドライバ引数互換 `compile()` で `-cc1` →
+    `wasm-ld` の2段階へ変換する。**wasm32 出力のみ**
+    （x86-64 出力は不採用確定。`--target=x86_64-*` は明示エラー）。
+    `-shared` は triple `wasm32-unknown-emscripten` の
+    Emscripten side module 生成で、Pyodide `ctypes.CDLL` で
+    読める（第3段階で残した検証と対で実施、§6.6）。
+    `wasm-ld` と `-cc1` 直接指定は素の WASI 実行へ回す。
+    共有 FS 直接のため収集・書き戻しは無く、コンパイル中の
+    ソース編集もそのまま見える。同時実行は ProcessManager の
+    pool（設定 `browser-ide.runtime.pool.clang`、既定2）で制御し、
+    パイプライン段にも clang/clang++/wasm-ld を追加した。
+    リンク出力には実行ビットを付ける（legacy と同じ）。
+    compile() には legacy 互換として `-E` / `-S`、
+    emscripten target、`-fwasm-exceptions`、`-mllvm
+    -wasm-enable-sjlj`、`-sSIDE_MODULE=1` 等の読み捨て、
+    `.S` / `.s` 入力を追加した。未対応引数は黙って無視せず
+    明示エラーにする（移管元の意味論を維持）。
+  - sysroot overlay: 初回コンパイル時にメインスレッドが
+    `llvm.core.wasm` と `llvm-resources.tar` を CDN から遅延取得
+    ＋SHA-256 照合し、core は1回だけコンパイルして Module を
+    Worker へ渡す。sysroot tar はデーモン Worker の
+    `mount-sysroot` で `/usr` overlay の下層へマージする
+    （従来の基本ファイル下層＋sysroot＋guest スタブ。
+    上層は apt/dpkg 導入先ツリーのままなので apt 導入ファイルが
+    同名 sysroot ファイルより優先される）。tar は展開して
+    永続化せず下層ツリーとして参照するだけなので、ファイル
+    ごとの投入（OPFS 経由 284 秒の実測）は無い。マウントは
+    冪等で、再訪時は SW キャッシュから取得して再マウントする
+    （下層は永続化しない）。`/usr/include/wasm32-wasip1/stdio.h`
+    等は共有 FS を見るゲスト（clang / ELF / Node / WASI）からは
+    見えるが、エディタの ZenFS `/usr`（rootfs ツリーへの展開）
+    からは見えない（上層の apt 導入分のみ見える）。
+  - guest スタブ群（`src/avfs/guest/`: termios / spawn /
+    sys/wait / wayland-client / wayland-egl / egl / gl）を移管し、
+    sysroot 下層へヘッダ（`/usr/include/termios.h` 等、
+    `EGL/egl.h`、`GLES2/gl2.h`）とソース
+    （`/usr/share/avfs-guest/*.c`）として混ぜ込む。使い方は
+    `clang main.c /usr/share/avfs-guest/termios.c -o main.wasm`
+    のようにスタブソースを一緒にリンクする（再コンパイル＋
+    スタブリンク前提。termios は avfs_tty、spawn は avfs_spawn
+    拡張へ接続する。wayland/egl は表示チャネル前提で、
+    有効化は第5段階）。
+  - overlay 高速化（本段階で実施）: 下層子索引を構築時に作り
+    readdir の全走査を廃止、whiteout 問い合わせは下層に
+    エントリがある場合だけに限定した（sysroot 下層約2,500
+    エントリでのヘッダ探索が律速になるため）。
+  - 残制限: C++ 例外は sysroot の libc++abi が例外なし
+    ビルドのため通常リンクでは未定義シンボルになる
+    （`-shared` では `--allow-undefined` のため生成でき
+    Pyodide 側で解決される）。ドライバ引数の対応範囲は
+    compile() の実装範囲（`-MF` 等の依存ファイル生成、
+    `-emit-llvm`、Objective-C 等は未対応で明示エラー）。
+    stdin 入力（`clang -`）は未対応。avr-gcc（Arduino）は
+    現行経路のまま共存する。
+
 ## 5. SAB未対応時の案内
 
 - 既存実装 `src/core/legacy-origin.ts` が既にこの案内を持っている:
@@ -451,7 +521,36 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   legacy へ切り戻して同一 site-packages から import。
 - 未検証: Safari実機（JSPI有無含む）、実機ブラウザでの
   Pyodide取得・SWキャッシュ、REPL対話の目視、ctypes `.so`
-  （第4段階）、subprocess（未設置・残制限）。
+  （第4段階で検証済み、§6.6）、subprocess（未設置・残制限）。
+
+### 6.6 第4段階で実施した検証
+
+- `npm run typecheck` / `check-i18n`（982キー、未使用0）/ `build` /
+  `test:avfs`（79件中78 pass、実 Pyodide mmap の1件はローカル
+  資産無しで skip。clang テスト2件を移管追加し、sysroot 投入は
+  overlay 下層マウントへ置換。C/C++ コンパイル＋WASI 実行、
+  `-shared`（legacy 互換指定込み）、`-E` / `-S`、termios スタブ
+  リンク＋実行、x86-64 target・未知引数の明示エラーを含む）pass。
+  clang テストはローカル YoWASP 資産が無い環境では skip する。
+- ヘッドレスChrome QA（dist配信、COI有効、relay proxy 経由。
+  SW経由 jsDelivr fetch 504 の既知 QA 環境問題のため、同一
+  バージョンのローカル資産をツールチェーンキャッシュへ事前投入。
+  製品コードの SHA-256 照合は有効なまま）: 初回コンパイル
+  （資産取得＋照合＋Module コンパイル＋sysroot マウント込み）、
+  sysroot overlay 初回マウント（下層2,486エントリ、マウント
+  約1.1〜1.8秒。284秒の投入問題は解消）、2回目コンパイル、
+  同時2コンパイル、C コンパイル→WASI 実行（終了コード42・
+  実行ビット）、C++（iostream/vector）コンパイル→実行、
+  `-shared`→avfs Python `ctypes.CDLL`（`add(20,22)=42`。
+  第3段階で残した検証を対で実施）、`clang --version`、
+  x86-64 target の明示エラー、ゲストから `/usr` sysroot 可視、
+  `clang --version | node` パイプライン、legacy へ切り戻して
+  `--version`。C++ コンパイルは QA 環境で約26〜59秒
+  （CPU 競合で変動。Node 実測では iostream のみで約31秒）。
+- 未検証: Safari実機、実機ブラウザでの資産取得・SWキャッシュ・
+  オフライン再訪（下層は永続化しないため再訪時はキャッシュから
+  再マウントする設計だが実機未確認）、同時コンパイル中の
+  ソース編集競合、apt 導入ヘッダと sysroot の同名競合。
 
 ### 6.3 このVMでは実施できない検証
 
@@ -477,6 +576,11 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   旧 Python Worker 経路へ戻せる。site-packages・ワークスペースは
   同一実体のためデータ移行は不要（avfs で install したパッケージも
   legacy からそのまま使える）。
+- 第4段階: 設定 `browser-ide.runtime.clang.engine=legacy`（既定）で
+  旧 YoWASP bundle 経路へ戻せる。生成物・ワークスペースは同一実体
+  のためデータ移行は不要。sysroot overlay 下層は永続化しておらず、
+  legacy 経路は bundle 内蔵 sysroot を使うため影響しない
+  （`/usr` から sysroot ヘッダが見える状態は次回リロードまで残る）。
 - 第1.5段階: 設定 `browser-ide.runtime.fs.backend=indexeddb`＋
   リロードで IndexedDB 実体（`code-static-home-avfs`）へ戻せる。
   ただし **OPFS側で作った新規ワークスペースは自動では戻らない**

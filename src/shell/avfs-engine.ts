@@ -1,5 +1,5 @@
 // async-vfs 新実行基盤の接続層（移行第2段階: ELF＋ProcessManager、
-// 第3段階: Python/Jupyter）。
+// 第3段階: Python/Jupyter、第4段階: clang）。
 //
 // /home の正は VFS デーモン Worker（src/core/avfs-home.ts）が所有し、
 // エディタ・シェル等の ZenFS 経路も同じ実体へ接続している。
@@ -10,16 +10,27 @@
 // rootfs overlay（apt/dpkg 導入先ツリーが上層）経由で見える。
 // Python はカスタム Emscripten FS で /home・/tmp を共有 FS へ直接
 // マウントし、warm pool（既定2 prewarm）で再利用する。
+// clang は YoWASP llvm.core.wasm を直接 WASI 実行し、sysroot
+// （llvm-resources.tar）を /usr overlay の下層へマウントして
+// 共有 FS 上でコンパイルする（wasm32 のみ、-shared は
+// Emscripten side module）。資産は初回コンパイル時に遅延取得＋
+// SHA-256 照合し、コンパイル済み Module を Worker へ渡す。
 //
 // 切替フラグ（browser-ide.runtime.<runtime>.engine）が 'avfs' の
 // 実行系だけがここを通る。既定は 'legacy'。
 import { ensureAvfsHome } from '../core/avfs-home'
 import { createModuleWorker } from '../core/worker-blob'
 import {
+  CLANG_CORE_WASM_SHA256,
+  CLANG_CORE_WASM_URL,
   PYODIDE_CDN_BASE,
-  PYODIDE_MJS_SHA256
+  PYODIDE_MJS_SHA256,
+  SYSROOT_TAR_SHA256,
+  SYSROOT_TAR_URL
 } from '../core/toolchain'
-import { currentLocale } from '../i18n'
+import { verifySha256 } from '../core/integrity'
+import { fetchWithTimeout } from '../core/net'
+import { currentLocale, t } from '../i18n'
 // 素JSモジュール。型宣言は src/avfs/index.d.ts
 import { ProcessManager } from '../avfs/process/manager.js'
 import type { ProcessManager as ProcessManagerType } from '../avfs/index.js'
@@ -27,6 +38,7 @@ import nodeWorkerUrl from '../avfs/workers/node.worker.js?worker&url'
 import wasiWorkerUrl from '../avfs/workers/wasi.worker.js?worker&url'
 import elfWorkerUrl from '../avfs/workers/elf.worker.js?worker&url'
 import pythonWorkerUrl from '../avfs/workers/python.worker.js?worker&url'
+import clangWorkerUrl from '../avfs/workers/clang.worker.js?worker&url'
 
 export type RuntimeEngine = 'legacy' | 'avfs'
 
@@ -116,6 +128,167 @@ export function elfModuleUrl(): string {
   return new URL('blink-fork/index.mjs', document.baseURI).href
 }
 
+// --- clang 資産（llvm.core.wasm + sysroot overlay） ---
+//
+// 初回コンパイル時に CDN から遅延取得する（SW キャッシュ対象は
+// legacy bundle と同じ CLANG_CDN_BASE 配下）。取得したバイト列は
+// SHA-256 照合してから使う。core.wasm はメインスレッドで1回だけ
+// WebAssembly.compile し、Module を各 clang Worker へ渡す
+// （Worker ごとの再取得・再コンパイルを避ける。Module は
+// structured clone 可能）。sysroot tar はデーモン Worker へ渡して
+// /usr overlay の下層へマージする（展開・永続化はしない）。
+
+export interface ClangAssets {
+  module: WebAssembly.Module
+  /** sysroot overlay の初回マウント時間（ms）。既マウント時は 0 */
+  sysrootMountMs: number
+  sysrootEntries: number
+}
+
+let clangAssetsPromise: Promise<ClangAssets> | null = null
+let clangAssetsInfo: ClangAssets | null = null
+
+/** 進捗付き fetch（expectedBytes は展開後サイズ。gzip 配信でも
+ * 受信バイト列は展開後になるため割合が取れる）。 */
+async function fetchAsset(
+  url: string,
+  expectedBytes: number,
+  label: string,
+  onProgress?: (message: string) => void
+): Promise<Uint8Array> {
+  const response = await fetchWithTimeout(url, {}, 60_000)
+  if (!response.ok) {
+    throw new Error(`${label}: fetch failed (${response.status}) ${url}`)
+  }
+  if (response.body == null) {
+    return new Uint8Array(await response.arrayBuffer())
+  }
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let received = 0
+  let lastPercent = -1
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    chunks.push(value)
+    received += value.length
+    if (received > expectedBytes * 2) {
+      await reader.cancel().catch(() => {})
+      throw new Error(`${label}: asset too large`)
+    }
+    const percent = Math.min(
+      100, Math.floor((received / expectedBytes) * 100))
+    if (percent !== lastPercent) {
+      lastPercent = percent
+      onProgress?.(t('worker.clang.avfsDownloading', { percent }))
+    }
+  }
+  const out = new Uint8Array(received)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.length
+  }
+  return out
+}
+
+/** sysroot tar をデーモンへ渡して /usr overlay 下層へマージする。 */
+async function mountSysroot(
+  tarBytes: Uint8Array
+): Promise<{ mountMs: number; entries: number }> {
+  const home = await ensureAvfsHome()
+  const worker = home.daemonPort
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup()
+      reject(new Error('clang sysroot mount timed out'))
+    }, 120_000)
+    const cleanup = () => {
+      clearTimeout(timer)
+      worker.removeEventListener('message', onMessage)
+    }
+    const onMessage = (event: MessageEvent) => {
+      const msg = event.data as {
+        type?: string
+        kind?: string
+        for?: string
+        message?: string
+        mountMs?: number
+        entries?: number
+      }
+      if (msg.type === 'mounted' && msg.kind === 'sysroot-overlay') {
+        cleanup()
+        resolve({ mountMs: msg.mountMs ?? 0, entries: msg.entries ?? 0 })
+      } else if (msg.type === 'daemon-error' && msg.for === 'mount-sysroot') {
+        cleanup()
+        reject(new Error(msg.message ?? 'clang sysroot mount failed'))
+      }
+    }
+    worker.addEventListener('message', onMessage)
+    // tar はこの後使わないため転送する
+    const buffer = tarBytes.buffer as ArrayBuffer
+    worker.postMessage({ type: 'mount-sysroot', tarBytes: buffer }, [buffer])
+  })
+}
+
+/**
+ * clang 資産を用意する（遅延初期化シングルトン）。
+ * 失敗時は次回呼び出しで再試行できる。
+ */
+export function ensureClangAssets(
+  onProgress?: (message: string) => void
+): Promise<ClangAssets> {
+  clangAssetsPromise ??= (async () => {
+    const [coreBytes, tarBytes] = await Promise.all([
+      fetchAsset(
+        CLANG_CORE_WASM_URL, 74_467_624, 'clang llvm.core.wasm', onProgress),
+      // 進捗は大きい core.wasm 側だけ出す（並行取得で割合が
+      // 行き来しないように）
+      fetchAsset(SYSROOT_TAR_URL, 29_634_560, 'clang llvm-resources.tar')
+    ])
+    await verifySha256(
+      coreBytes, CLANG_CORE_WASM_SHA256, 'clang llvm.core.wasm')
+    await verifySha256(
+      tarBytes, SYSROOT_TAR_SHA256, 'clang llvm-resources.tar')
+    const [module, mounted] = await Promise.all([
+      WebAssembly.compile(coreBytes as BufferSource),
+      mountSysroot(tarBytes)
+    ])
+    const assets: ClangAssets = {
+      module,
+      sysrootMountMs: mounted.mountMs,
+      sysrootEntries: mounted.entries
+    }
+    clangAssetsInfo = assets
+    console.info(
+      `[browser-ide] clang(avfs) assets ready sysrootMount=` +
+        `${mounted.mountMs}ms entries=${mounted.entries}`)
+    return assets
+  })().catch((e) => {
+    clangAssetsPromise = null
+    throw e
+  })
+  return clangAssetsPromise
+}
+
+/** 取得済みなら clang 資産情報、未取得なら null（検証・デバッグ用）。 */
+export function peekClangAssets(): ClangAssets | null {
+  return clangAssetsInfo
+}
+
+/** avfs clang Worker へ渡すオプション。 */
+export function clangWorkerOptions(
+  assets: ClangAssets
+): Record<string, unknown> {
+  return {
+    wasmModule: assets.module,
+    // Module が渡せない経路（委譲子等）用のフォールバック取得先
+    wasmUrl: CLANG_CORE_WASM_URL,
+    wasmSha256: CLANG_CORE_WASM_SHA256,
+    locale: currentLocale()
+  }
+}
+
 // --- ProcessManager（遅延初期化シングルトン） ---
 
 let managerPromise: Promise<ProcessManagerType> | null = null
@@ -131,7 +304,8 @@ export function getAvfsManager(): Promise<ProcessManagerType> {
         node: nodeWorkerUrl,
         wasi: wasiWorkerUrl,
         elf: elfWorkerUrl,
-        python: pythonWorkerUrl
+        python: pythonWorkerUrl,
+        clang: clangWorkerUrl
       },
       workerFactory: (url: string | URL) =>
         createModuleWorker(url.toString()),

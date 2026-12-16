@@ -41,8 +41,10 @@ import wasmWorkerUrl from '../workers/wasm.worker?worker&url'
 import { createModuleWorker } from '../core/worker-blob'
 import {
   avfsSupported,
+  clangWorkerOptions,
   createAvfsPythonWorker,
   elfModuleUrl,
+  ensureClangAssets,
   getAvfsManager,
   pythonWorkerOptions,
   runtimeEngine
@@ -1485,6 +1487,7 @@ async function runAvfsSpec(
   spec.onStdout = (data) => writer.writeStdout(data)
   spec.onStderr = (data) => writer.writeStderr(data)
   spec.onTermiosChange = (state) => writer.onTermios(state)
+  spec.onProgress ??= (message) => ctx.writeErr(`\r\x1b[K${message}`)
   const handle = await manager.spawn(spec)
   let interrupted = false
   ctx.attachProcess({
@@ -1672,6 +1675,72 @@ async function runAvfsElf(
 }
 
 /**
+ * clang 実行 spec。argv はコマンド名込みで、Worker 側が
+ * ドライバ引数互換層 compile()（wasm-ld / -cc1 は素の WASI 実行）
+ * で解釈する。/workspace 表記のパス引数は実体パスへ寄せる。
+ * 資産（llvm.core.wasm + sysroot overlay）は初回に用意する。
+ */
+async function buildAvfsClangSpec(
+  input: {
+    command: string
+    args: string[]
+    cwd: string
+    env: Record<string, string>
+    stdin: ExternalContext['stdin']
+    terminalSize?: ExternalContext['terminalSize']
+  },
+  onProgress?: (message: string) => void
+): Promise<SpawnSpec> {
+  const assets = await ensureClangAssets(onProgress)
+  const normalizeArg = (arg: string): string => {
+    if (arg === '/workspace' || arg.startsWith('/workspace/')) {
+      return normalizeWorkspaceAlias(arg)
+    }
+    const joined = /^(-o|-I|-L|--sysroot=|-isysroot)(\/workspace(?:\/.*)?)$/.exec(arg)
+    return joined != null
+      ? `${joined[1]}${normalizeWorkspaceAlias(joined[2])}`
+      : arg
+  }
+  const env = { ...input.env }
+  env.HOME ??= HOME_DIR
+  env.PWD = normalizeWorkspaceAlias(input.cwd)
+  return {
+    runtime: 'clang',
+    argv: [input.command, ...input.args.map(normalizeArg)],
+    ...avfsBaseSpec(input),
+    env,
+    options: clangWorkerOptions(assets)
+  }
+}
+
+/**
+ * 新基盤（async-vfs）で clang / clang++ / wasm-ld を実行する。
+ * 共有 FS 直接のため収集・書き戻しは無く、コンパイル中の
+ * ソース編集もそのまま見える。同時実行は ProcessManager の
+ * pool（既定2）で制御される。生成 wasm はそのまま
+ * ./a.out（wasi engine）や Python ctypes（-shared の .so）で使える。
+ */
+async function runAvfsClang(ctx: ExternalContext): Promise<number> {
+  let progressShown = false
+  const clearProgress = () => {
+    if (progressShown) {
+      ctx.writeErr('\r\x1b[K')
+      progressShown = false
+    }
+  }
+  try {
+    const spec = await buildAvfsClangSpec(ctx, (message) => {
+      ctx.writeErr(`\r\x1b[K${message}`)
+      progressShown = true
+    })
+    clearProgress()
+    return await runAvfsSpec(ctx, spec)
+  } finally {
+    clearProgress()
+  }
+}
+
+/**
  * パイプライン1段分の avfs spec を解決する。
  * 全段が解決できた場合だけ ProcessManager.pipeline で同時実行し、
  * 1段でも対象外（legacy 実行系・ビルトイン・python 等）なら
@@ -1698,6 +1767,11 @@ async function buildAvfsStageSpec(
         : stage.args
     if (args.length === 0) return null
     return buildAvfsPythonSpec({ ...input, args })
+  }
+  if (command === 'clang' || command === 'clang++' ||
+      command === 'wasm-ld') {
+    if (runtimeEngine('clang') !== 'avfs') return null
+    return buildAvfsClangSpec(input)
   }
   if (command === 'elf') {
     if (runtimeEngine('elf') !== 'avfs' || args.length === 0) return null
@@ -1779,6 +1853,9 @@ export const avfsPipelineHandler: PipelineHandler = {
             command === 'pip' || command === 'pip3') &&
             runtimeEngine('python') === 'avfs') ||
           (command === 'elf' && runtimeEngine('elf') === 'avfs') ||
+          ((command === 'clang' || command === 'clang++' ||
+            command === 'wasm-ld') &&
+            runtimeEngine('clang') === 'avfs') ||
           command.includes('/') ||
           runtimeEngine('elf') === 'avfs')
     )
@@ -2107,6 +2184,15 @@ async function runPip(ctx: ExternalContext): Promise<number> {
 }
 
 function runClang(ctx: ExternalContext): Promise<number> {
+  // 新基盤（共有FS + sysroot overlay + 同時実行）へ切替可能。
+  // cwd がデーモン FS の外（/mnt 実フォルダ）の場合は legacy へ回す
+  if (
+    runtimeEngine('clang') === 'avfs' &&
+    avfsSupported() &&
+    isAvfsPath(ctx.cwd)
+  ) {
+    return runAvfsClang(ctx)
+  }
   return withToolLock(clangWorker, ctx, () => 130, runClangInner)
 }
 
