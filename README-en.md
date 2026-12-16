@@ -265,9 +265,13 @@ input becomes EOF while piped/redirected input still works).
   monitor/plotter
 - `diagram.json` editor: opening diagram.json shows a custom editor
   for adding/deleting/dragging parts, adding/deleting pin connections,
-  and editing attributes (color, resistance, label, ...). Saving is
-  the normal file save and round-trips with text editing. Unsupported
-  parts and unknown fields are preserved
+  and editing attributes (color, resistance, label, ...). Parts are
+  shown as @wokwi/elements images (fetched lazily from a CDN with
+  SHA-256 verification when the editor opens; simple rendering if the
+  fetch fails), and attributes (LED color, resistance, ...) are
+  reflected in the images. Saving is the normal file save and
+  round-trips with text editing. Unsupported parts and unknown fields
+  are preserved
 
 ### git
 
@@ -609,6 +613,7 @@ complete).
 | Arduino core / avr-libc / Wire / SPI / Servo / LiquidCrystal / examples | Arduino assets | LGPL-2.1+ / BSD-style, etc. |
 | xz-decompress 0.2.3 / fzstd 0.1.1 (jsDelivr) | .deb extraction | MIT |
 | pdfjs-dist 6.5.438 (jsDelivr) | PDF viewing (pdf.js) | Apache-2.0 |
+| @wokwi/elements 1.9.2 (jsDelivr) | Part images in the diagram.json editor | MIT |
 | Open VSX (open-vsx.org) | Extension gallery | Per-extension licenses |
 | cors.isomorphic-git.org | Public CORS proxy for git remotes | — |
 

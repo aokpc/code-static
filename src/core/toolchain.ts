@@ -49,6 +49,13 @@ export const PDFJS_CDN_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_V
 export const PDFJS_MODULE_URL = `${PDFJS_CDN_BASE}build/pdf.min.mjs`
 export const PDFJS_WORKER_URL = `${PDFJS_CDN_BASE}build/pdf.worker.min.mjs`
 
+/** diagram.jsonエディターの部品画像（@wokwi/elements。開いた時に遅延取得）。 */
+export const WOKWI_ELEMENTS_VERSION = '1.9.2'
+export const WOKWI_ELEMENTS_CDN_BASE =
+  `https://cdn.jsdelivr.net/npm/@wokwi/elements@${WOKWI_ELEMENTS_VERSION}/`
+export const WOKWI_ELEMENTS_BUNDLE_URL =
+  `${WOKWI_ELEMENTS_CDN_BASE}dist/wokwi-elements.bundle.min.js`
+
 /** Arduino example 取得元（SWキャッシュ対象外。都度取得する）。 */
 export const ARDUINO_EXAMPLES_BASE =
   'https://cdn.jsdelivr.net/gh/arduino/arduino-examples@1.10.2/examples'
@@ -79,5 +86,6 @@ export const TOOLCHAIN_CACHE_PREFIXES: readonly string[] = [
   'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/',
   'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/',
   ARDUINO_CDN_BASE,
-  PDFJS_CDN_BASE
+  PDFJS_CDN_BASE,
+  WOKWI_ELEMENTS_CDN_BASE
 ]

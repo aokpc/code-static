@@ -1,17 +1,52 @@
 // diagram.json（Wokwi形式）カスタムエディタ。
 //
-// 部品表示は自前描画（HTML+SVG）。@wokwi/elementsは約2.24MBあり、
-// 配線編集にはピン位置情報が別途必要なため、表示だけ借りても
-// ピン座標の二重管理になる。自前描画なら追加ダウンロードなしで
-// ピン座標を単一の定義から使える（エミュレーター側の実行表示は
-// 従来どおり@wokwi/elements）。
+// 部品表示は@wokwi/elements（MIT、bundle.min.js約446KB）を
+// エディターを開いた時にCDNから遅延取得し、SHA-256照合後に
+// webviewへ渡して画像表示する。使わないユーザーにはダウンロード
+// させない。取得できない場合（オフライン等）は自前描画
+// （HTML+SVGの箱＋ラベル）へフォールバックする。
+// 部品サイズとピン座標は@wokwi/elementsのpinInfo実測値に合わせた
+// 単一定義（CATALOG）から使い、画像とピンがずれないようにする。
 //
 // 編集はCustomTextEditorとしてTextDocumentへWorkspaceEditで反映する。
 // 保存・dirty・undoはVSCode標準の仕組みに乗る。JSONはパースした
 // オブジェクトを直接書き換えるため、未知フィールド・未対応部品・
 // 接続の色/経路情報は保持される。
 import * as vscode from 'vscode'
+import { fetchBytesCapped, verifySha256 } from '../core/integrity'
+import { WOKWI_ELEMENTS_BUNDLE_URL } from '../core/toolchain'
 import { t } from '../i18n'
+
+/** @wokwi/elements bundle.min.js（1.9.2）のSHA-256。 */
+const WOKWI_ELEMENTS_SHA256 =
+  'ed4d37538924828fe78aa3163ee98130ecc1d7bdc533575dbf127383317605b0'
+
+let elementsScriptPromise: Promise<string | null> | null = null
+
+/**
+ * 部品画像バンドルを取得してSHA-256照合する（プロセス内で1回だけ）。
+ * 失敗時はnullを返し、webview側は自前描画のままにする。
+ * SWツールチェーンキャッシュ対象のため、2回目以降はオフラインでも
+ * 取得できる。
+ */
+function loadElementsScript(): Promise<string | null> {
+  elementsScriptPromise ??= (async () => {
+    try {
+      const bytes = await fetchBytesCapped(
+        WOKWI_ELEMENTS_BUNDLE_URL,
+        2 * 1024 * 1024,
+        '@wokwi/elements'
+      )
+      await verifySha256(bytes, WOKWI_ELEMENTS_SHA256, '@wokwi/elements')
+      return new TextDecoder().decode(bytes)
+    } catch {
+      // 次回開いた時に再試行できるようキャッシュを捨てる
+      elementsScriptPromise = null
+      return null
+    }
+  })()
+  return elementsScriptPromise
+}
 
 function editorHtml(): string {
   const strings = {
@@ -29,7 +64,7 @@ function editorHtml(): string {
 <html>
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' blob:">
 <style>
   /* 背景はテーマによらず白色固定（ユーザー指示）。前景色も白背景前提。 */
   body { margin: 0; font-family: sans-serif; background: #ffffff; color: #1e1e1e; display: flex; flex-direction: column; height: 100vh; }
@@ -49,6 +84,11 @@ function editorHtml(): string {
   .part .title { font-size: 12px; font-weight: bold; padding: 4px 6px 0; white-space: nowrap; overflow: hidden; }
   .part .subtitle { font-size: 10px; opacity: .7; padding: 0 6px; white-space: nowrap; overflow: hidden; }
   .part .warn { font-size: 10px; color: #9a6700; padding: 0 6px; }
+  .part.image { background: transparent; border-color: transparent; }
+  .part.image.selected { border-color: #0078d4; }
+  .part .part-img { position: absolute; pointer-events: none; }
+  .part .idchip { position: absolute; left: 0; top: 0; z-index: 3; font-size: 11px; font-weight: bold; background: rgba(255,255,255,.85); border: 1px solid #bbbbbb; border-radius: 3px; padding: 0 4px; opacity: 0; pointer-events: none; white-space: nowrap; }
+  .part:hover .idchip, .part.selected .idchip { opacity: 1; }
   .pin { position: absolute; width: 11px; height: 11px; margin: -6px 0 0 -6px; border-radius: 50%; background: #c8a415; border: 1.5px solid #333; cursor: crosshair; z-index: 2; }
   .pin:hover, .pin.pending { background: #ff5722; }
   .pin-label { position: absolute; font-size: 9px; transform: translate(-50%, 0); white-space: nowrap; opacity: .85; pointer-events: none; }
@@ -73,16 +113,12 @@ function editorHtml(): string {
 <script>
 const vscode = acquireVsCodeApi();
 const S = ${JSON.stringify(strings)};
-// 部品カタログ。ピン座標は部品左上原点。エミュレーター側parts.jsの
-// 対応部品と一致させること。
-function boardPins(w, h) {
+// 部品カタログ。サイズとピン座標は@wokwi/elements 1.9.2の
+// pinInfo実測値（部品左上原点）。画像表示とピン位置はこの単一定義を
+// 共有する。エミュレーター側parts.jsの対応部品と一致させること。
+function pinMap(list) {
   const pins = {};
-  const digital = ['13','12','11','10','9','8','7','6','5','4','3','2','1','0'];
-  digital.forEach((name, i) => { pins[name] = [30 + i * ((w - 60) / 13), 0]; });
-  const bottom = ['A0','A1','A2','A3','A4','A5','5V','3.3V','GND','GND.1','GND.2','GND.3','VIN'];
-  bottom.forEach((name, i) => { pins[name] = [30 + i * ((w - 60) / 12), h]; });
-  pins['SDA'] = [w - 14, 0];
-  pins['SCL'] = [w - 14, 22];
+  for (const [name, x, y] of list) pins[name] = [x, y];
   return pins;
 }
 function rowPins(names, w, h) {
@@ -93,14 +129,37 @@ function rowPins(names, w, h) {
   return pins;
 }
 const CATALOG = {
-  'wokwi-arduino-uno': { label: 'Arduino Uno', w: 320, h: 200, prefix: 'uno', attrs: [], defaults: {}, pins: boardPins(320, 200) },
-  'wokwi-arduino-nano': { label: 'Arduino Nano', w: 300, h: 150, prefix: 'nano', attrs: [], defaults: {}, pins: boardPins(300, 150) },
-  'wokwi-led': { label: 'LED', w: 64, h: 84, prefix: 'led', attrs: ['color', 'label'], defaults: { color: 'red' }, pins: { A: [18, 84], C: [46, 84] } },
-  'wokwi-pushbutton': { label: 'Push Button', w: 76, h: 84, prefix: 'btn', attrs: ['color', 'label'], defaults: { color: 'blue', label: 'BTN' }, pins: { '1.l': [12, 84], '2.l': [64, 84], '1.r': [12, 0], '2.r': [64, 0] } },
-  'wokwi-potentiometer': { label: 'Potentiometer', w: 88, h: 92, prefix: 'pot', attrs: ['value'], defaults: { value: '50' }, pins: rowPins(['GND', 'SIG', 'VCC'], 88, 92) },
-  'wokwi-lcd1602': { label: 'LCD 1602', w: 300, h: 120, prefix: 'lcd', attrs: ['color', 'background', 'pins'], defaults: {}, pins: rowPins(['VSS','VDD','VO','RS','RW','E','D0','D1','D2','D3','D4','D5','D6','D7','A','K'], 300, 120) },
-  'wokwi-servo': { label: 'Servo', w: 96, h: 96, prefix: 'servo', attrs: ['horn'], defaults: {}, pins: rowPins(['PWM', 'V+', 'GND'], 96, 96) },
-  'wokwi-resistor': { label: 'Resistor', w: 100, h: 36, prefix: 'r', attrs: ['value'], defaults: { value: '220' }, pins: { '1': [0, 18], '2': [100, 18] } }
+  'wokwi-arduino-uno': { label: 'Arduino Uno', w: 274, h: 202, prefix: 'uno', attrs: [], defaults: {}, pins: pinMap([
+    ['A5.2',87,9],['A4.2',97,9],['AREF',106,9],['GND.1',115.5,9],['13',125,9],['12',134.5,9],
+    ['11',144,9],['10',153.5,9],['9',163,9],['8',173,9],['7',189,9],['6',198.5,9],['5',208,9],
+    ['4',217.5,9],['3',227,9],['2',236.5,9],['1',246,9],['0',255.5,9],
+    ['IOREF',131,191.5],['RESET',140.5,191.5],['3.3V',150,191.5],['5V',160,191.5],
+    ['GND.2',169.5,191.5],['GND.3',179,191.5],['VIN',188.5,191.5],['A0',208,191.5],
+    ['A1',217.5,191.5],['A2',227,191.5],['A3',236.5,191.5],['A4',246,191.5],['A5',255.5,191.5],
+    // 旧カタログ互換の別名
+    ['GND',115.5,9],['SDA',246,191.5],['SCL',255.5,191.5]
+  ]) },
+  'wokwi-arduino-nano': { label: 'Arduino Nano', w: 170, h: 67, prefix: 'nano', attrs: [], defaults: {}, pins: pinMap([
+    ['12',19.7,4.8],['11',29.3,4.8],['10',38.9,4.8],['9',48.5,4.8],['8',58.1,4.8],['7',67.7,4.8],
+    ['6',77.3,4.8],['5',86.9,4.8],['4',96.5,4.8],['3',106.1,4.8],['2',115.7,4.8],['GND.2',125.3,4.8],
+    ['RESET.2',134.9,4.8],['0',144.5,4.8],['1',154.1,4.8],
+    ['13',19.7,62.4],['3.3V',29.3,62.4],['AREF',38.9,62.4],['A0',48.5,62.4],['A1',58.1,62.4],
+    ['A2',67.7,62.4],['A3',77.3,62.4],['A4',86.9,62.4],['A5',96.5,62.4],['A6',106.1,62.4],
+    ['A7',115.7,62.4],['5V',125.3,62.4],['RESET',134.9,62.4],['GND.1',144.5,62.4],['VIN',154.1,62.4],
+    ['GND',144.5,62.4],['SDA',86.9,62.4],['SCL',96.5,62.4]
+  ]) },
+  'wokwi-led': { label: 'LED', w: 40, h: 50, prefix: 'led', attrs: ['color', 'label'], defaults: { color: 'red' }, pins: pinMap([['A',25,42],['C',15,42]]) },
+  'wokwi-pushbutton': { label: 'Push Button', w: 67, h: 48, prefix: 'btn', attrs: ['color', 'label'], defaults: { color: 'blue', label: 'BTN' }, pins: pinMap([['1.l',0,13],['2.l',0,32],['1.r',67,13],['2.r',67,32]]) },
+  'wokwi-potentiometer': { label: 'Potentiometer', w: 76, h: 76, prefix: 'pot', attrs: ['value'], defaults: { value: '50' }, pins: pinMap([['GND',29,68.5],['SIG',39,68.5],['VCC',49,68.5]]) },
+  'wokwi-lcd1602': { label: 'LCD 1602', w: 302, h: 131, prefix: 'lcd', attrs: ['color', 'background', 'pins'], defaults: {}, pins: pinMap([
+    ['VSS',32,131],['VDD',41.5,131],['V0',51.5,131],['VO',51.5,131],['RS',60.5,131],['RW',70.5,131],
+    ['E',80,131],['D0',89.5,131],['D1',99.5,131],['D2',109,131],['D3',118.5,131],['D4',128,131],
+    ['D5',137.5,131],['D6',147,131],['D7',156.5,131],['A',166.5,131],['K',176,131]
+  ]) },
+  'wokwi-servo': { label: 'Servo', w: 170, h: 120, prefix: 'servo', attrs: ['horn'], defaults: {}, pins: pinMap([['GND',0,50],['V+',0,59.5],['PWM',0,69]]) },
+  // 抵抗は実寸の高さが約11pxで掴みにくいため、箱を上下に広げて
+  // 画像を中央へ寄せる（imgOffset）。ピン座標もそれに合わせる。
+  'wokwi-resistor': { label: 'Resistor', w: 59, h: 24, prefix: 'r', attrs: ['value'], defaults: { value: '220' }, imgOffset: [0, 6], pins: pinMap([['1',0,11.65],['2',58.8,11.65]]) }
 };
 let doc = null;
 let selectedPartId = null;
@@ -113,6 +172,8 @@ let offsetY = 20;
 // カーソル追従のずれを避ける）。
 let fitScale = 1;
 let dragging = false;
+// @wokwi/elements読み込み済みか（未読み込み・失敗時は自前描画）
+let elementsReady = false;
 
 const scrollEl = document.getElementById('scroll');
 const stageWrap = document.getElementById('stageWrap');
@@ -172,6 +233,41 @@ function defaultWireColor(a, b) {
   return 'green';
 }
 
+// 属性を@wokwi/elements要素へ反映する（色・ラベル・値等）
+function applyPartAttrs(part, el) {
+  const attrs = part.attrs && typeof part.attrs === 'object' ? part.attrs : {};
+  const set = (name, value) => {
+    if (value == null || value === '') return;
+    try { el[name] = value; } catch (err) { /* 属性により型が合わない場合は無視 */ }
+    el.setAttribute(name, String(value));
+  };
+  if (part.type === 'wokwi-arduino-uno' || part.type === 'wokwi-arduino-nano') {
+    el.ledPower = true;
+  } else if (part.type === 'wokwi-led') {
+    set('color', attrs.color);
+    set('label', attrs.label);
+    el.value = false;
+    el.brightness = 0;
+  } else if (part.type === 'wokwi-pushbutton') {
+    set('color', attrs.color);
+    set('label', attrs.label);
+  } else if (part.type === 'wokwi-potentiometer') {
+    el.min = 0;
+    el.max = 100;
+    const value = Number(attrs.value);
+    el.value = isFinite(value) ? Math.max(0, Math.min(100, value)) : 50;
+  } else if (part.type === 'wokwi-resistor') {
+    set('value', attrs.value);
+  } else if (part.type === 'wokwi-servo') {
+    set('horn', attrs.horn);
+    el.angle = 90;
+  } else if (part.type === 'wokwi-lcd1602') {
+    set('color', attrs.color);
+    set('background', attrs.background);
+    el.backlight = true;
+  }
+}
+
 function render() {
   for (const el of [...stage.querySelectorAll('.part')]) el.remove();
   wires.innerHTML = '';
@@ -228,25 +324,40 @@ function render() {
   for (const part of parts()) {
     if (!part || typeof part.id !== 'string' || typeof part.type !== 'string') continue;
     const def = defOf(part);
+    const useImage = elementsReady && !!CATALOG[part.type];
     const el = document.createElement('div');
-    el.className = 'part' + (CATALOG[part.type] ? '' : ' unsupported') + (part.id === selectedPartId ? ' selected' : '');
+    el.className = 'part' + (CATALOG[part.type] ? '' : ' unsupported') +
+      (useImage ? ' image' : '') + (part.id === selectedPartId ? ' selected' : '');
     el.style.left = (offsetX + (Number(part.left) || 0)) + 'px';
     el.style.top = (offsetY + (Number(part.top) || 0)) + 'px';
     el.style.width = def.w + 'px';
     el.style.height = def.h + 'px';
     el.dataset.partId = part.id;
-    const title = document.createElement('div');
-    title.className = 'title';
-    title.textContent = part.id;
-    const subtitle = document.createElement('div');
-    subtitle.className = 'subtitle';
-    subtitle.textContent = def.label;
-    el.append(title, subtitle);
-    if (!CATALOG[part.type]) {
-      const warn = document.createElement('div');
-      warn.className = 'warn';
-      warn.textContent = S.unsupported;
-      el.appendChild(warn);
+    if (useImage) {
+      const img = document.createElement(part.type);
+      img.className = 'part-img';
+      const imgOffset = def.imgOffset || [0, 0];
+      img.style.left = imgOffset[0] + 'px';
+      img.style.top = imgOffset[1] + 'px';
+      applyPartAttrs(part, img);
+      const chip = document.createElement('div');
+      chip.className = 'idchip';
+      chip.textContent = part.id;
+      el.append(img, chip);
+    } else {
+      const title = document.createElement('div');
+      title.className = 'title';
+      title.textContent = part.id;
+      const subtitle = document.createElement('div');
+      subtitle.className = 'subtitle';
+      subtitle.textContent = def.label;
+      el.append(title, subtitle);
+      if (!CATALOG[part.type]) {
+        const warn = document.createElement('div');
+        warn.className = 'warn';
+        warn.textContent = S.unsupported;
+        el.appendChild(warn);
+      }
     }
     const pins = pinsOf(part);
     for (const name of Object.keys(pins)) {
@@ -261,12 +372,18 @@ function render() {
         event.stopPropagation();
         onPinClick(part.id + ':' + name);
       });
-      const label = document.createElement('div');
-      label.className = 'pin-label';
-      label.textContent = name;
-      label.style.left = pins[name][0] + 'px';
-      label.style.top = (pins[name][1] >= def.h ? pins[name][1] - 16 : pins[name][1] + 8) + 'px';
-      el.append(pin, label);
+      el.appendChild(pin);
+      const endpoint = part.id + ':' + name;
+      const connected = connections().some((conn) => Array.isArray(conn) &&
+        (conn[0] === endpoint || conn[1] === endpoint));
+      if (connected || pendingPin === endpoint) {
+        const label = document.createElement('div');
+        label.className = 'pin-label';
+        label.textContent = name;
+        label.style.left = pins[name][0] + 'px';
+        label.style.top = (pins[name][1] >= def.h - 4 ? pins[name][1] - 16 : pins[name][1] + 8) + 'px';
+        el.appendChild(label);
+      }
     }
     el.addEventListener('pointerdown', (event) => startDrag(event, part, el));
     stage.appendChild(el);
@@ -322,6 +439,7 @@ function renderPanel() {
       if (input.value === '') delete part.attrs[key];
       else part.attrs[key] = input.value;
       sendEdit();
+      render();
     });
     panel.append(label, input);
   }
@@ -478,6 +596,24 @@ stage.addEventListener('click', () => {
 
 window.addEventListener('message', (event) => {
   const msg = event.data;
+  if (msg.type === 'elements' && typeof msg.script === 'string') {
+    // ホストでSHA-256照合済みの@wokwi/elementsバンドルを実行し、
+    // 部品を画像表示へ切り替える。失敗時は自前描画のまま。
+    const url = URL.createObjectURL(
+      new Blob([msg.script], { type: 'text/javascript' }));
+    const script = document.createElement('script');
+    script.src = url;
+    script.onload = () => {
+      URL.revokeObjectURL(url);
+      if (customElements.get('wokwi-led')) {
+        elementsReady = true;
+        render();
+      }
+    };
+    script.onerror = () => URL.revokeObjectURL(url);
+    document.head.appendChild(script);
+    return;
+  }
   if (msg.type !== 'update') return;
   try {
     const parsed = JSON.parse(msg.text);
@@ -524,6 +660,15 @@ export function registerDiagramEditor(api: typeof vscode): vscode.Disposable[] {
           queue = queue.then(async () => {
             if (message.type === 'ready') {
               postUpdate()
+              // 部品画像バンドルを遅延取得して渡す（失敗時は自前描画）
+              void loadElementsScript().then((script) => {
+                if (script != null) {
+                  void panel.webview.postMessage({
+                    type: 'elements',
+                    script
+                  })
+                }
+              })
             } else if (
               message.type === 'edit' &&
               typeof message.text === 'string' &&

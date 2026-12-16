@@ -272,8 +272,11 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   表示する。シリアル出力はモニタ/プロッタへ中継される
 - `diagram.json`エディター: diagram.jsonを開くとカスタムエディターで
   部品の追加・削除・ドラッグ移動、ピン間接続の追加・削除、属性
-  （色・抵抗値・ラベル等）編集ができる。保存は通常のファイル保存で、
-  テキスト編集とも往復できる。未対応部品や未知フィールドは保持される
+  （色・抵抗値・ラベル等）編集ができる。部品は@wokwi/elementsの
+  画像で表示され（エディターを開いた時にCDNから遅延取得・SHA-256
+  照合。取得できない場合は簡易表示）、属性（LED色・抵抗値等）も
+  画像へ反映される。保存は通常のファイル保存で、テキスト編集とも
+  往復できる。未対応部品や未知フィールドは保持される
 
 ### git
 
@@ -612,6 +615,7 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
 | Arduino core / avr-libc / Wire / SPI / Servo / LiquidCrystal / examples | Arduino資産 | LGPL-2.1+ / BSD系等 |
 | xz-decompress 0.2.3 / fzstd 0.1.1（jsDelivr） | .deb展開 | MIT |
 | pdfjs-dist 6.5.438（jsDelivr） | PDF表示（pdf.js） | Apache-2.0 |
+| @wokwi/elements 1.9.2（jsDelivr） | diagram.jsonエディターの部品画像 | MIT |
 | Open VSX（open-vsx.org） | 拡張機能ギャラリー | 各拡張のライセンス |
 | cors.isomorphic-git.org | gitリモート用公共CORSプロキシ | — |
 
