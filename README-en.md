@@ -480,8 +480,17 @@ check versions and SHA-256 values in `src/core/toolchain.ts` together.
 ### IDE itself (Cloudflare Pages / GitHub Pages)
 
 The current deployment is Cloudflare Pages at
-`code-static.pages.dev`; the former version is on GitHub Pages at
-`aokpc.github.io/code-static/`. Both deploy on pushes to main.
+`code-static.pages.dev` (deployed on pushes to main); the former
+version is on GitHub Pages at `aokpc.github.io/code-static/`,
+served from the archive branch `legacy/github-io` (branched at
+`c081f2e`) and not updated by pushes to main. To fix the former
+version, commit and push to `legacy/github-io`, then redeploy by
+manually running the workflow on main or pushing to main.
+Environments without SharedArrayBuffer support use the former
+version; the current version (pages.dev) requires it. Bug fixes
+from the full-operation test and the Google Drive account feature
+go to both branches; after that, the new runtime work updates
+main only and the former version stays frozen.
 
 - Cloudflare Pages: Workers & Pages → Pages → Connect to Git,
   production branch `main`, build command

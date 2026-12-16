@@ -18,7 +18,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      # github.ioは旧版アーカイブブランチを配信する。mainへのpushでは
+      # 旧版を再デプロイするだけで、mainの内容はgithub.ioへ出ない。
+      # github-pages環境のデプロイブランチ制限がmainのみのため、
+      # ワークフロー自体はmainで起動し、checkout先を旧版に固定する。
       - uses: actions/checkout@v4
+        with:
+          ref: legacy/github-io
       - uses: actions/setup-node@v4
         with:
           node-version: 24

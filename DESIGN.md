@@ -2929,3 +2929,37 @@ Emscripten factory（wasm取得・インスタンス化）には無く、無応�
    導入を開始する。導入の進め方は
    [docs/async-vfs-adoption.md](docs/async-vfs-adoption.md) の
    方針（上記「async-vfs-runtime取り込み方針」節）に従う。
+
+## 旧版アーカイブブランチ（実施 2026-12-16）
+
+ユーザーの指示「旧版をgitブランチを分けてアーカイブする」に
+より、旧版をアーカイブ用ブランチへ分岐した。
+
+- ブランチ: `legacy/github-io`。分岐点は `c081f2e`
+  （初期サンプルにmain.ipynbを追加。Google Drive連携・
+  バグ修正・初期ipynb追加まで含む安定版）。
+- 配信経路: GitHub Pages（`aokpc.github.io/code-static/`）は
+  `legacy/github-io` の内容を配信する。github-pages環境の
+  デプロイブランチ制限がmainのみ（カスタムポリシー）のため、
+  旧版ブランチからの直接デプロイはdeployジョブで失敗する
+  ことを実測した。そのためワークフロー自体はmainで起動し
+  （mainへのpush／手動実行）、checkout先を
+  `legacy/github-io` に固定してビルド・デプロイする。
+  mainへのpushでは旧版が再デプロイされるだけで、mainの
+  内容はgithub.ioへ出ない。Cloudflare Pages
+  （`code-static.pages.dev`）は従来どおりmain追従。
+- 旧版への修正手順: `legacy/github-io` へcommit・pushし、
+  その後main側ワークフローを手動実行するかmainへpushして
+  再デプロイする。環境設定（Settings → Environments →
+  github-pages → Deployment branches）に `legacy/github-io`
+  を追加すれば、旧版ブランチ側ワークフローの手動実行でも
+  デプロイできる。
+- SAB未対応環境はこの旧版で対応する。新版（pages.dev）は
+  SAB対応を前提とし、SAB未対応時は旧版への案内通知を出す
+  （上記「旧版凍結」節のとおり）。
+- 凍結の境界（ユーザー決定 2026-12-16）: 全操作テストで
+  見つかるバグ修正と、Google Driveアカウント機能実装までは
+  mainと旧版ブランチの両方へ反映する（mainへ入ったcommitを
+  旧版へcherry-pick等で取り込む）。その後の新実行基盤
+  （async-vfs-runtime）導入からはmainのみ更新し、旧版は
+  凍結する。両作業の完了を確認してから凍結確定とする。
