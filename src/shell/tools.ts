@@ -2,9 +2,10 @@
 // メインスレッド側実装。実行は全て async-vfs 新基盤
 // （ProcessManager + 共有FS）を通る。legacy スナップショット方式と
 // engine 切替・collect 設定は撤去済み（docs/async-vfs-migration.md §8）。
-// 例外は Java GUI（ページ main thread 実行）のみで、共有FSへ同期
-// 接続できないため cwd ツリーのスナップショット入出力を使う
-// （内部上限は固定値。設定ではない）。
+// 例外は Java GUI の copy/overlay モード（ページ main thread 実行）
+// のみで、共有FSへ同期接続できないため cwd ツリーの
+// スナップショット入出力を使う（内部上限は固定値。設定ではない）。
+// xwayland モードは Worker 実行（Xプロトコル MessagePort 中継）。
 import { t } from '../i18n'
 import { aptCommand, dpkgCommand, findRootfsCommand } from '../deb/deb'
 import { npmCommand } from '../node/npm'
@@ -45,6 +46,9 @@ import { JAVA_SCRIPT_SHA256 } from '../core/toolchain'
 import { ensureAvfsHome } from '../core/avfs-home'
 import {
   attachDisplay,
+  attachJavaDisplay,
+  DISPLAY_HEIGHT,
+  DISPLAY_WIDTH,
   displayEnabled,
   ensureDisplayCompositor
 } from '../display/display-tab'
@@ -748,6 +752,7 @@ async function buildAvfsNodeSpec(input: {
  * （_displayDispose）が行う。発行失敗時は表示なしで続行する。
  */
 async function attachDisplayToSpec(spec: SpawnSpec): Promise<void> {
+  if (spec.display != null) return
   try {
     const attached = await attachDisplay(spec.runtime)
     if (attached == null) return
@@ -1037,8 +1042,10 @@ async function runAvfsClang(ctx: ExternalContext): Promise<number> {
 // - javac / -version / -help / -Djava.awt.headless=true /
 //   DISPLAY='' 指定は常に Worker（headless、kill 可能、共有 FS 直接）。
 // - 表示タブ有効（browser-ide.runtime.display.enabled）時の
-//   それ以外の java は GUI 経路（ページ main thread、協調 close
-//   のみで強制終了不可、cwd ツリーのスナップショット入出力）。
+//   それ以外の java は GUI 経路。xwayland（既定）は Worker 実行
+//   （共有 FS 直接、Ctrl+C で kill 可能）。copy/overlay はページ
+//   main thread、協調 close のみで強制終了不可、cwd ツリーの
+//   スナップショット入出力。
 //   GUI プログラムかどうかは事前に判定できないため、表示有効時は
 //   コンソールプログラムも GUI 経路になる（stdin/stdout は接続する）。
 // - guiMode=overlay は表示タブ不要のフォールバックのため、
@@ -1082,7 +1089,8 @@ async function buildAvfsJavaSpec(
     stdin: ExternalContext['stdin']
     terminalSize?: ExternalContext['terminalSize']
   },
-  onProgress?: (message: string) => void
+  onProgress?: (message: string) => void,
+  gui = false
 ): Promise<SpawnSpec> {
   await ensureJavaAssets(onProgress)
   const args =
@@ -1092,19 +1100,51 @@ async function buildAvfsJavaSpec(
   const env = { ...input.env }
   env.HOME ??= HOME_DIR
   env.PWD = normalizeWorkspaceAlias(input.cwd)
-  env.DISPLAY = ''
+  env.DISPLAY = gui ? ':0' : ''
   return {
     runtime: 'java',
     argv: normalizeJavaArgs(args),
     ...avfsBaseSpec(input),
     env,
     estimatedMemoryBytes: 464 * 1024 * 1024,
-    options: javaWorkerOptions()
+    options: gui
+      ? {
+          ...javaWorkerOptions(),
+          displayWidth: DISPLAY_WIDTH,
+          displayHeight: DISPLAY_HEIGHT
+        }
+      : javaWorkerOptions()
   }
 }
 
 async function runJavaGui(ctx: ExternalContext): Promise<number> {
   const mode = getJavaGuiMode()
+  if (mode === 'xwayland') {
+    // Worker化（async-vfs-runtime 5ce3c16）: Worker内バックエンドから
+    // XプロトコルをMessagePortでシムへ中継する。共有FS直接・kill可能。
+    let progressShown = false
+    try {
+      const spec = await buildAvfsJavaSpec(
+        ctx,
+        (message) => {
+          ctx.writeErr(`\r\x1b[K${message}`)
+          progressShown = true
+        },
+        true
+      )
+      if (progressShown) ctx.writeErr('\r\x1b[K')
+      const attached = await attachJavaDisplay()
+      if (attached == null) {
+        ctx.writeErr(t('tools.javaGuiNoDisplay') + '\n')
+        return 1
+      }
+      spec.display = attached.display
+      spec._displayDispose = attached.dispose
+      return await runAvfsSpec(ctx, spec)
+    } finally {
+      if (progressShown) ctx.writeErr('\r\x1b[K')
+    }
+  }
   let progressShown = false
   const clearProgress = () => {
     if (progressShown) {

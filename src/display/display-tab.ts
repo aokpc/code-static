@@ -140,6 +140,44 @@ async function ensureShim(comp: Compositor): Promise<XWaylandShim> {
 }
 
 /**
+ * Java GUI（Worker化）用に X プロトコル中継ポートを発行する。
+ * Worker 内バックエンドのバイト列を既存 XWayland シムへ接続する。
+ * dispose でシム接続を閉じ全 surface を破棄する（kill 時）。
+ */
+export async function attachJavaDisplay(): Promise<DisplayAttachment | null> {
+  if (!enabled) return null
+  if (typeof SharedArrayBuffer === 'undefined' || !crossOriginIsolated) {
+    return null
+  }
+  const comp = await ensureCompositor()
+  const xShim = await ensureShim(comp)
+  const { attachJavaDisplayPort } = await import(
+    '../avfs/display/java-xwayland-backend.js'
+  )
+  const channel = new MessageChannel()
+  const attached = attachJavaDisplayPort(channel.port1, comp, { shim: xShim })
+  let disposed = false
+  return {
+    display: {
+      channel: null as unknown as SabChannel,
+      buffers: [],
+      port: channel.port2
+    },
+    env: displayEnv(),
+    dispose: () => {
+      if (disposed) return
+      disposed = true
+      try {
+        attached.close()
+      } catch {
+        // 無視
+      }
+      channel.port1.close()
+    }
+  }
+}
+
+/**
  * プロセスへ表示チャネルを発行する。設定
  * browser-ide.runtime.display.enabled が有効で、実行系が
  * python / wasi / elf の場合のみ。無効・対象外は null

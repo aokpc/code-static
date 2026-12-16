@@ -49,15 +49,24 @@ function req(opcode, data, length, fill) {
 
 const pad4 = (n) => (n + 3) & ~3
 
-export function createXWaylandBackend({ compositor, log = () => {} }) {
-  const shim = new XWaylandShim(compositor)
+/**
+ * バックエンドを作る。2つの接続形態:
+ * - {compositor}: 同一スレッドの XWayland シムへ直接接続（ページ実行）
+ * - {width, height, send}: X プロトコルバイト列を send(bytes) で外部
+ *   （main thread のシム）へ送り、サーバ→クライアントは
+ *   backend.onServerBytes(bytes) で受ける（Worker 実行）。
+ *   OffscreenCanvas は Worker でも使えるため描画再現はそのまま動く。
+ */
+export function createXWaylandBackend({ compositor, width, height, send,
+  log = () => {} }) {
+  const shim = compositor ? new XWaylandShim(compositor) : null
   const stats = { calls: {}, events: {}, putImages: 0, errors: 0,
     titles: [] }
   const resources = new Map() // id -> {kind,parent,x,y,w,h,canvas,ctx,mapped,title,protocols,damage}
   let module = null
   let rootWindow = 0
-  let rootW = compositor.width
-  let rootH = compositor.height
+  let rootW = compositor?.width ?? width ?? 800
+  let rootH = compositor?.height ?? height ?? 450
   let drawStyle = { fontPixelSize: 12, fontFamily: 'sans-serif',
     backgroundPixel: 0xffffff, lineWidth: 1 }
   let clip = null
@@ -67,27 +76,27 @@ export function createXWaylandBackend({ compositor, log = () => {} }) {
   let atomSeq = 0
   const pendingAtoms = new Map() // seq -> name
 
-  const conn = shim.connect((bytes) => onServerBytes(bytes))
-  const send = (bytes) => conn.receive(bytes)
+  const conn = shim?.connect((bytes) => onServerBytes(bytes)) ?? null
+  const sendBytes = conn ? (bytes) => conn.receive(bytes) : send
 
   function handshake() {
     const setup = new Uint8Array(12)
     setup[0] = 0x6c
     new DataView(setup.buffer).setUint16(2, 11, true)
-    send(setup)
+    sendBytes(setup)
     // InternAtom WM_PROTOCOLS / WM_DELETE_WINDOW（seq 1,2）
     for (const name of ['WM_PROTOCOLS', 'WM_DELETE_WINDOW']) {
       atomSeq++
       pendingAtoms.set(atomSeq, name)
       const enc = new TextEncoder().encode(name)
-      send(req(16, 0, 8 + pad4(enc.length), (buf, v) => {
+      sendBytes(req(16, 0, 8 + pad4(enc.length), (buf, v) => {
         v.setUint16(4, enc.length, true)
         buf.set(enc, 8)
       }))
     }
     // CreateGC（PutImage 用）
     atomSeq++
-    send(req(55, 0, 16, (buf, v) => {
+    sendBytes(req(55, 0, 16, (buf, v) => {
       v.setUint32(4, GC_ID, true)
       v.setUint32(8, ROOT_ID, true)
       v.setUint32(12, 0, true)
@@ -217,40 +226,31 @@ export function createXWaylandBackend({ compositor, log = () => {} }) {
     if (w <= 0 || h <= 0) return
     const img = r.ctx.getImageData(x, y, w, h)
     const bytesPerLine = pad4(w * 4)
-    // X リクエスト長は u16（4バイト単位）のため、大きい damage は
-    // 水平帯に分割する（420x300 全面で長さが溢れてストリームが
-    // 壊れ、MapWindow 等が失われる問題の修正。移管元は小さい
-    // ウィンドウで実測していたため未発現だった）
-    const maxRows = Math.max(1,
-      Math.floor((60000 * 4 - 24) / bytesPerLine))
-    for (let bandY = 0; bandY < h; bandY += maxRows) {
-      const bandH = Math.min(maxRows, h - bandY)
-      const data = new Uint8Array(bytesPerLine * bandH)
-      for (let row = 0; row < bandH; row++) {
-        for (let col = 0; col < w; col++) {
-          const s = ((bandY + row) * w + col) * 4
-          const t = row * bytesPerLine + col * 4
-          data[t] = img.data[s + 2]; data[t + 1] = img.data[s + 1]
-          data[t + 2] = img.data[s]; data[t + 3] = 255
-        }
+    const data = new Uint8Array(bytesPerLine * h)
+    for (let row = 0; row < h; row++) {
+      for (let col = 0; col < w; col++) {
+        const s = (row * w + col) * 4
+        const t = row * bytesPerLine + col * 4
+        data[t] = img.data[s + 2]; data[t + 1] = img.data[s + 1]
+        data[t + 2] = img.data[s]; data[t + 3] = 255
       }
-      stats.putImages++
-      send(req(72, 2, 24 + data.length, (buf, v) => { // PutImage ZPixmap
-        v.setUint32(4, id, true)
-        v.setUint32(8, GC_ID, true)
-        v.setUint16(12, w, true)
-        v.setUint16(14, bandH, true)
-        v.setInt16(16, x, true)
-        v.setInt16(18, y + bandY, true)
-        buf[20] = 0; buf[21] = 24
-        buf.set(data, 24)
-      }))
     }
+    stats.putImages++
+    sendBytes(req(72, 2, 24 + data.length, (buf, v) => { // PutImage ZPixmap
+      v.setUint32(4, id, true)
+      v.setUint32(8, GC_ID, true)
+      v.setUint16(12, w, true)
+      v.setUint16(14, h, true)
+      v.setInt16(16, x, true)
+      v.setInt16(18, y, true)
+      buf[20] = 0; buf[21] = 24
+      buf.set(data, 24)
+    }))
   }
 
   function setProperty(id, atom, type, format, data) {
     const unit = format / 8
-    send(req(18, 0, 24 + pad4(data.length), (buf, v) => {
+    sendBytes(req(18, 0, 24 + pad4(data.length), (buf, v) => {
       v.setUint32(4, id, true)
       v.setUint32(8, atom, true)
       v.setUint32(12, type, true)
@@ -266,13 +266,17 @@ export function createXWaylandBackend({ compositor, log = () => {} }) {
     stats, resources, shim,
     get module() { return module },
     attachModule(m) { module = m },
+    // トランスポート形態: サーバ→クライアントのバイト列を受ける
+    onServerBytes,
+    close() { conn?.close() },
 
     init(width, height, rootXid) {
       count('init')
       rootWindow = rootXid
       // wasm 側は 1024x768 前提で init するが、ルート寸法は
       // コンポジタ寸法に合わせる（AWT の画面寸法・配置基準になる）
-      rootW = compositor.width; rootH = compositor.height
+      rootW = compositor?.width ?? width ?? rootW
+      rootH = compositor?.height ?? height ?? rootH
       stats.reportedRoot = { width, height }
       const { canvas, ctx } = makeCanvas(rootW, rootH)
       resources.set(rootXid, { kind: 'root', x: 0, y: 0, w: rootW, h: rootH,
@@ -292,7 +296,7 @@ export function createXWaylandBackend({ compositor, log = () => {} }) {
         canvas, ctx, mapped: false, protocols: [], title: '' })
       const shimParent = parent === rootWindow ? ROOT_ID : parent
       const mask = (1 << 1) | (1 << 11) // background-pixel, event-mask
-      send(req(1, depth || 24, 32 + 8, (buf, v) => {
+      sendBytes(req(1, depth || 24, 32 + 8, (buf, v) => {
         v.setUint32(4, id, true)
         v.setUint32(8, shimParent, true)
         v.setInt16(12, x, true); v.setInt16(14, y, true)
@@ -317,7 +321,7 @@ export function createXWaylandBackend({ compositor, log = () => {} }) {
       count('destroyResource')
       const r = resources.get(id)
       if (r?.kind === 'window') {
-        send(req(4, 0, 8, (buf, v) => v.setUint32(4, id, true)))
+        sendBytes(req(4, 0, 8, (buf, v) => v.setUint32(4, id, true)))
       }
       resources.delete(id)
       return 1
@@ -326,7 +330,7 @@ export function createXWaylandBackend({ compositor, log = () => {} }) {
       count('mapWindow')
       const r = resources.get(id)
       if (r) { r.mapped = true; markDamage(r, 0, 0, r.w, r.h) }
-      send(req(8, 0, 8, (buf, v) => v.setUint32(4, id, true)))
+      sendBytes(req(8, 0, 8, (buf, v) => v.setUint32(4, id, true)))
       if (r) flushResource(id, r)
       return 1
     },
@@ -334,7 +338,7 @@ export function createXWaylandBackend({ compositor, log = () => {} }) {
       count('unmapWindow')
       const r = resources.get(id)
       if (r) r.mapped = false
-      send(req(10, 0, 8, (buf, v) => v.setUint32(4, id, true)))
+      sendBytes(req(10, 0, 8, (buf, v) => v.setUint32(4, id, true)))
       return 1
     },
     configureWindow(id, x, y, width, height, borderWidth, valueMask) {
@@ -349,7 +353,7 @@ export function createXWaylandBackend({ compositor, log = () => {} }) {
             (valueMask & 8) ? height : r.h)
         }
       }
-      send(req(12, 0, 12 + 16, (buf, v) => {
+      sendBytes(req(12, 0, 12 + 16, (buf, v) => {
         v.setUint32(4, id, true)
         v.setUint16(8, valueMask & 0x7f, true)
         let off = 12
@@ -367,7 +371,7 @@ export function createXWaylandBackend({ compositor, log = () => {} }) {
       count('reparentWindow')
       const r = resources.get(id)
       if (r) { r.parent = parent; r.x = x; r.y = y }
-      send(req(7, 0, 16, (buf, v) => {
+      sendBytes(req(7, 0, 16, (buf, v) => {
         v.setUint32(4, id, true)
         v.setUint32(8, parent === rootWindow ? ROOT_ID : parent, true)
         v.setInt16(12, x, true); v.setInt16(14, y, true)
@@ -415,7 +419,7 @@ export function createXWaylandBackend({ compositor, log = () => {} }) {
     },
     setWindowEventMask(id, eventMask) {
       count('setWindowEventMask')
-      send(req(2, 0, 16, (buf, v) => { // ChangeWindowAttributes
+      sendBytes(req(2, 0, 16, (buf, v) => { // ChangeWindowAttributes
         v.setUint32(4, id, true)
         v.setUint32(8, 1 << 11, true)
         v.setUint32(12, eventMask | 0x1c004f, true)
@@ -646,4 +650,27 @@ export function createXWaylandBackend({ compositor, log = () => {} }) {
     if (!backend[name]) backend[name] = () => { count(name); return 1 }
   }
   return backend
+}
+
+/**
+ * Worker 内 Java バックエンドからの X プロトコル中継ポートを、
+ * main thread の XWayland シムへ接続する。
+ * port のメッセージは Uint8Array（クライアント→サーバ）で、
+ * サーバ→クライアントも Uint8Array で返す。{type:'close'} で切断。
+ * 戻り値の close() はシム接続を閉じ全 surface を破棄する
+ * （Worker kill 時に呼ぶ）。
+ */
+export function attachJavaDisplayPort(port, compositor, { shim } = {}) {
+  const xshim = shim ?? new XWaylandShim(compositor)
+  const conn = xshim.connect((bytes) => {
+    const copy = new Uint8Array(bytes)
+    port.postMessage(copy, [copy.buffer])
+  })
+  port.onmessage = (event) => {
+    const data = event.data
+    if (data?.type === 'close') { conn.close(); return }
+    conn.receive(data instanceof Uint8Array ? data : new Uint8Array(data))
+  }
+  port.start?.()
+  return { shim: xshim, conn, close: () => conn.close() }
 }

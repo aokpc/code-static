@@ -3618,3 +3618,32 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 - 変更検出: https://docs.dropboxapi.com/dropbox-api/docs/detecting-changes
 - リビジョン: https://docs.dropboxapi.com/dropbox-api/api-reference/user-endpoints/files/list-revisions
 - CORS: https://docs.dropboxapi.com/riviera/docs/technical-reference/request-response-formats
+
+## async-vfs-migration の main マージ（2026-12-17）
+
+- `async-vfs-migration` ブランチ（c081f2e 分岐、全段階＋判断事項
+  実装）を main へマージした（`8d819ff`）。競合は package.json
+  （移行側の依存削除＋main側 markdown-language-features 保持）、
+  builtin-extensions / main.ts（console チャンネルと表示登録・
+  SAB 判定の両立）、tools.ts（移行側採用。console 捕捉は
+  worker-blob 経由で avfs Worker にも効く）、
+  node-worker-threads.ts（移行側削除採用）の5件
+- main 側の分岐後変更（Drive アカウント・SCM ボタン・ガター・
+  .gdignore・マージエディタ・自動マージ・進捗通知・console
+  チャンネル・ipynb ハイライト・CDN 自動再試行・SW 素通し・
+  プライバシーページ・初期 README 等）は保持する。旧版
+  `legacy/github-io` へは移行を取り込まない（凍結確定）
+- 並行作業分 `src/workers/node.worker.ts` の未commit変更
+  （legacy Node lazy FS 修正）は、移行で同ファイル自体が
+  削除されたため対象消滅。パッチは
+  `~/workspace/.tmp-qa/node-worker-parallel.patch` と git stash
+  に退避した
+- Java GUI Worker化（async-vfs-runtime `5ce3c16`）を取り込んだ:
+  xwayland モードは Worker 内バックエンドから X プロトコル
+  バイト列を MessagePort で main thread の XWayland シムへ
+  中継し、共有 FS 直接・Ctrl+C kill 可能になった。
+  copy/overlay モードは従来のページ main thread 経路
+  （協調 close のみ、スナップショット入出力）のまま
+- SAB 未対応環境は IDE を起動せず旧版案内画面で止まる。
+  Safari 実機の IDE 側確認（SAB・JSPI・OPFS・
+  SharedWorker/Web Locks）は未検証

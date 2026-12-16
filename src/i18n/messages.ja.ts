@@ -30,7 +30,7 @@ export const ja = {
   'config.runtimeFsBackend': '/home（ワークスペース・rootfs・site-packages等）の保存実体。opfs: OPFS（既定、不可時はIndexedDBへ自動フォールバック）。indexeddb: IndexedDB（ロールバック用）。旧ワークスペース（browser-ide-home）は移行されず旧版側に残り、実体を切り替えてもファイルは自動では戻りません。変更はリロード後に反映されます',
   'config.runtimeDisplayEnabled': '表示タブ（Waylandコンポジタ＋XWaylandシム、移行第5段階）。有効にするとavfs実行（python/wasi/elf/java GUI）へ表示チャネルを付け、ウィンドウ生成を検知して表示タブを開きます（接続だけでは開きません）。タブを閉じてもプロセスは継続しレンダリングだけ止まります。新規ウィンドウで再び開きます。cv2/tkinter/PySide6・C/WASI Wayland・ELFのWayland/X11が対象。移行中のため既定は無効',
   'config.runtimeJavaEnabled': 'Java実行（移行第6段階、OpenJDK 21 Zero/Emscripten）。有効にするとシェルのjava/javacが使えます。初回のみ約66.5MB取得（同一オリジン、SHA-256照合、以後キャッシュ）。headless実行はWorker（共有FS直接・kill可能、1プロセス約464MB級）、表示タブ有効時のGUIはページ内実行（強制終了不可・協調closeのみ、cwdツリーのスナップショット入出力）。移行中のため既定は無効',
-  'config.runtimeJavaGuiMode': 'Java GUI（AWT/Swing）の表示方式。xwayland: XWaylandシム経由で表示タブへ（既定、表示タブ有効時のみ）。copy: window canvasをポーリングコピーして表示タブへ（フォールバック）。overlay: ページ上に重ねて表示（表示タブ不要、常に最前面）',
+  'config.runtimeJavaGuiMode': 'Java GUI（AWT/Swing）の表示方式。xwayland: Worker内で実行しXWaylandシム経由で表示タブへ（既定、表示タブ有効時のみ、kill可能）。copy: window canvasをポーリングコピーして表示タブへ（フォールバック）。overlay: ページ上に重ねて表示（表示タブ不要、常に最前面）',
   'config.runtimePoolJava': 'avfs基盤で同時に実行できるJava（Worker）プロセス数の上限（既定1、1プロセス約464MB級）。変更はリロード後に反映されます',
   'ext.java.description': 'シェルのjava / javac（OpenJDK 21 Zero/Emscripten、Worker headless＋ページ内GUI）',
   'help.java': '  java <args>          Javaを実行（.java source-file / -jar / -cp、javacでコンパイル）',

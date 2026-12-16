@@ -17,6 +17,7 @@
 //   資産は public/openjdk21/（同一オリジン遅延取得＋SHA-256照合、
 // src/core/toolchain.ts が単一定義）。
 import { createEmscriptenFsType } from './python.js'
+import { createXWaylandBackend } from '../display/java-xwayland-backend.js'
 
 const factoryCache = new Map()
 
@@ -88,7 +89,7 @@ export async function loadJavaRuntime(options) {
     env = {}, print, printErr, pthreadPoolSize, initialMemory,
     maxHeap = '256m', javaFS, onTiming, mmap = true, onFsTrace,
     factory: factoryOverride, fetchImpl = fetch,
-    files, moduleArg: moduleArgExtra, scriptSha256
+    files, moduleArg: moduleArgExtra, scriptSha256, display = null
   } = options
   if (scriptUrl == null && factoryOverride == null) {
     throw new TypeError('loadJavaRuntime: scriptUrl が必要です')
@@ -108,12 +109,46 @@ export async function loadJavaRuntime(options) {
   const exitPromise = new Promise((r) => (resolveExit = r))
   let exited = false
 
+  // GUI 表示: Worker 内で XWayland バックエンドを動かし、X プロトコル
+  // バイト列を MessagePort で main thread のシムへ中継する
+  // （async-vfs-runtime 5ce3c16 の取り込み）。これで GUI でも
+  // Worker 実行（kill 可能・共有 FS 直接）になる。
+  let displayBackend = null
+  if (display?.port != null) {
+    const port = display.port
+    displayBackend = createXWaylandBackend({
+      width: display.width, height: display.height,
+      send: (bytes) => {
+        const copy = new Uint8Array(bytes)
+        port.postMessage(copy, [copy.buffer])
+      }
+    })
+    port.onmessage = (event) => {
+      const data = event.data
+      if (data?.type === 'close') return
+      displayBackend.onServerBytes(
+        data instanceof Uint8Array ? data : new Uint8Array(data))
+    }
+    port.start?.()
+  } else if (display?.compositor != null) {
+    displayBackend = createXWaylandBackend({ compositor: display.compositor })
+  }
+
   const moduleArg = {
     ...moduleArgExtra,
     thisProgram: '/java/bin/java',
     mainScriptUrlOrBlob: scriptUrl,
     locateFile: (path) => (base ? new URL(path, base).href : path),
-    javaEnv: { DISPLAY: '', HOME: '/home/user', ...env },
+    ...(displayBackend && moduleArgExtra?.x11WasmCreateBackend == null ? {
+      x11WasmCreateBackend: (m) => {
+        displayBackend.attachModule(m)
+        return displayBackend
+      },
+      x11WasmDocumentTitle: false
+    } : {}),
+    javaEnv: {
+      DISPLAY: displayBackend ? ':0' : '', HOME: '/home/user', ...env
+    },
     print: (line) => print?.(String(line)),
     printErr: (line) => printErr?.(String(line)),
     onExit: (code) => {
@@ -236,6 +271,7 @@ export async function loadJavaRuntime(options) {
   onTiming?.(timings)
   return {
     module,
+    displayBackend,
     timings,
     FS: module.FS,
     heapBytes: () =>
@@ -245,6 +281,10 @@ export async function loadJavaRuntime(options) {
     async run(args = []) {
       if (exited) throw new Error('java: 既に終了したランタイムは再実行できません')
       const argv = [...args]
+      if (displayBackend &&
+          !argv.some((a) => a.startsWith('-Dswing.bufferPerWindow='))) {
+        argv.unshift('-Dswing.bufferPerWindow=false')
+      }
       if (!argv.some((a) => a.startsWith('-Duser.dir='))) {
         argv.unshift(`-Duser.dir=${cwd}`)
       }

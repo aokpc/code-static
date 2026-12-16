@@ -3,8 +3,10 @@
 // warm pool は資産の事前取得（prewarm）だけを行う。
 // options.javaScriptUrl: openjdk21.js の URL（必須、同一オリジン
 // public/openjdk21/。取得・SHA-256照合はメイン側 ensureJavaAssets）
-// headless 専用（DISPLAY=''）。GUI はページ main thread 経路
-// （src/avfs/display/java-gui.js）で、ここでは扱わない。
+// headless（DISPLAY=''）と GUI（xwayland）の両対応。GUI は
+// msg.displayPort で X プロトコルバイト列を main thread の
+// XWayland シムへ中継する（kill 可能）。copy/overlay はページ
+// main thread 経路（src/avfs/display/java-gui.js）のまま。
 import { AsyncFsClient, SyncFsClient } from '../vfs/clients.js'
 import { loadJavaRuntime, prefetchJavaAssets } from '../runtimes/java.js'
 
@@ -90,7 +92,14 @@ self.addEventListener('message', async (event) => {
       javaFS: msg.options?.javaFS,
       mounts: msg.options?.mounts ?? [{ path: '/home' }, { path: '/tmp' }],
       mmap: msg.options?.mmap,
-      scriptSha256: msg.options?.javaScriptSha256
+      scriptSha256: msg.options?.javaScriptSha256,
+      display: msg.displayPort != null
+        ? {
+            port: msg.displayPort,
+            width: msg.options?.displayWidth,
+            height: msg.options?.displayHeight
+          }
+        : null
     })
     runtime.module._jvm_enable_ring_buffer_stdin?.()
     stdinReady = true
