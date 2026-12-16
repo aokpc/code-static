@@ -1405,7 +1405,16 @@ const driveExtension: BuiltinExtension = {
     name: 'drive',
     displayName: 'Browser IDE Google Drive',
     description: t('ext.drive.description'),
+    // アカウントメニューからサインイン／サインアウトできるよう、
+    // 認証プロバイダとして宣言する（登録本体はdrive.ts）
+    activationEvents: [
+      'onStartupFinished',
+      'onAuthenticationRequest:browser-ide-google-drive'
+    ],
     contributes: {
+      authentication: [
+        { id: 'browser-ide-google-drive', label: 'Google Drive' }
+      ],
       commands: [
         {
           command: 'browser-ide.drive.connect',
@@ -1414,6 +1423,10 @@ const driveExtension: BuiltinExtension = {
         {
           command: 'browser-ide.drive.disconnect',
           title: t('cmd.driveDisconnect')
+        },
+        {
+          command: 'browser-ide.drive.signIn',
+          title: t('cmd.driveSignIn')
         },
         { command: 'browser-ide.drive.sync', title: t('cmd.driveSync') },
         {

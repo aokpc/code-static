@@ -2865,6 +2865,40 @@ code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
     同様）。lsの対象表示も引数なし時は「.」にする
   - README.md競合はローカルとDrive両方変更のため正しい競合提示で、
     修正対象ではない
+- アカウント管理のVSCodeアカウント機能統合（2026-12-16）:
+  monaco-vscode-api 41で実測した結果、認証サービスoverrideは
+  既に組み込み済みで、内蔵拡張から
+  `authentication.registerAuthenticationProvider` が使える。
+  Drive内蔵拡張が認証プロバイダ（id `browser-ide-google-drive`、
+  ラベル「Google Drive」、単一アカウント）を登録し、manifestにも
+  `contributes.authentication` と
+  `onAuthenticationRequest:browser-ide-google-drive` を宣言する。
+  セッション（アクセストークン＋アカウント表示名＋失効時刻）の
+  保持・復元・失効通知はプロバイダ経由に一元化し、同期・SCM・
+  変更履歴はそのセッションのトークンを使う。アカウント表示名は
+  Drive `about.get` のメールアドレス／表示名をベストエフォートで
+  取得し、失敗時は「Google Drive」表示へ落とす。失効時刻に
+  タイマーでセッションを消し、アカウントメニューもサインアウト
+  状態へ戻す。認証専用ページ方式（COOP/COEP回避）は維持し、
+  既存の接続／切断コマンドも互換のため残す（接続は
+  `authentication.getSession(createIfNone: true)` 経由、切断は
+  removeSessionと同じ経路）。未サインイン時のアカウントメニュー
+  項目は、menus拡張ポイントにaccounts系メニューIDが無い
+  （`accounts/signIn` 等は効かないことを実測）ため、標準の静かな
+  セッション要求 `getSession(createIfNone: false)` で出す
+  （バッジ＋「Browser IDE Google Drive (1) を使用するには
+  Google Drive でサインインします」項目）。起動時・サインアウト後・
+  失効後に要求し直すため、未接続時はアカウントアイコンに
+  バッジが付く。サインアウトはローカルセッション消去を先に行い、
+  トークン失効fetchは5秒タイムアウトのベストエフォートにした。
+  検証: typecheck / check-i18n（961キー）/ build通過。
+  ヘッドレスChromeで、アカウントアイコンのバッジとサインイン
+  項目表示、項目クリック→認証専用ページポップアップ起動、
+  保存済みセッション復元時のアカウント表示
+  （`qa@example.com (Google Drive)`）とサブメニューの
+  サインアウト→保存トークン削除→サインイン項目復帰まで確認。
+  実アカウントでの同意はクラウドブラウザ確認済みのため未実施。
+  Safari実機は未検証
 
 ## Arduinoコンパイル詳細ログとSafari停止対策【2026-12-16】
 

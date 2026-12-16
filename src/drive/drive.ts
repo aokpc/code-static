@@ -13,6 +13,14 @@
 // settings.jsonには書かず、ログ・デバッグ出力へも出さない。
 // 切断コマンドと401応答で保存分も消す。
 //
+// アカウント管理はVSCode標準のアカウント機能へ寄せる。内蔵拡張が
+// 認証プロバイダ（id: browser-ide-google-drive）を登録し、
+// アカウントメニューからサインイン／サインアウトできる。セッション
+// （アクセストークン＋アカウント表示名＋失効時刻）の保持・復元・
+// 失効通知はプロバイダ経由で一元化し、同期・SCM・変更履歴は
+// そのセッションのトークンを使う。既存の接続／切断コマンドは
+// 互換のため残し、内部では同じサインイン／サインアウトを通る。
+//
 // 認証とPickerはIDE内では行わない。IDEはcross-origin isolationのため
 // COOP same-origin + COEP（credentialless / Safariはrequire-corp）で、
 // GISポップアップのopener連携が切れ、Picker iframe（docs.google.com、
@@ -50,6 +58,8 @@ const PROJECT_NUMBER = '146441366658'
 void CLIENT_ID
 void PROJECT_NUMBER
 
+export const DRIVE_AUTH_PROVIDER_ID = 'browser-ide-google-drive'
+const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
 const DRIVE_API = 'https://www.googleapis.com/drive/v3'
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3'
 const FOLDER_MIME = 'application/vnd.google-apps.folder'
@@ -119,6 +129,67 @@ class DriveError extends Error {
 let output: vscode.OutputChannel | null = null
 let statusBar: vscode.StatusBarItem | null = null
 let token: { accessToken: string; expiresAt: number } | null = null
+/** 認証プロバイダのセッションとして公開するアカウント情報 */
+let sessionAccount: { id: string; label: string } | null = null
+let vscodeApi: typeof vscode | null = null
+
+/**
+ * アカウントメニューへサインイン項目を出すための静かなセッション
+ * 要求。monaco-vscode-api 41のmenus拡張ポイントにaccounts系メニュー
+ * IDは無く（実測）、未サインイン時の項目は
+ * authentication.getSession(createIfNone: false) のサインイン要求
+ * （バッジ＋「Sign in with ...」項目）で出すのが標準経路。
+ * 要求はサービス側で重複排除される。
+ */
+function requestQuietSignIn(): void {
+  if (!vscodeApi || tokenValid()) return
+  void Promise.resolve(
+    vscodeApi.authentication.getSession(DRIVE_AUTH_PROVIDER_ID, [DRIVE_SCOPE], {
+      createIfNone: false
+    })
+  ).catch(() => {})
+}
+let expiryTimer: ReturnType<typeof setTimeout> | null = null
+const sessionsEmitter =
+  new vscode.EventEmitter<vscode.AuthenticationProviderAuthenticationSessionsChangeEvent>()
+
+function currentAuthSession(): vscode.AuthenticationSession | null {
+  if (!tokenValid() || !token) return null
+  const account = sessionAccount ?? { id: 'google-drive', label: 'Google Drive' }
+  return {
+    id: account.id,
+    accessToken: token.accessToken,
+    account,
+    scopes: [DRIVE_SCOPE]
+  }
+}
+
+function fireSessionsChanged(
+  added: vscode.AuthenticationSession[],
+  removed: vscode.AuthenticationSession[],
+  changed: vscode.AuthenticationSession[]
+): void {
+  if (added.length === 0 && removed.length === 0 && changed.length === 0) return
+  sessionsEmitter.fire({ added, removed, changed })
+}
+
+function scheduleExpiryTimer(): void {
+  if (expiryTimer) clearTimeout(expiryTimer)
+  expiryTimer = null
+  if (!token) return
+  const delay = token.expiresAt - Date.now()
+  if (delay <= 0) return
+  expiryTimer = setTimeout(() => {
+    expiryTimer = null
+    if (tokenValid()) return
+    // 失効したらアカウントメニューからもサインアウト状態にする
+    clearToken()
+    void refreshScm(false)
+    refreshTimeline()
+    requestQuietSignIn()
+    log('トークンが失効しました（再接続が必要です）')
+  }, delay)
+}
 let folderId: string | null = null
 let folderNameCache = ''
 let syncing = false
@@ -158,6 +229,10 @@ function updateStatus(): void {
     statusBar.text = t('drive.statusDisconnected')
     statusBar.command = 'browser-ide.drive.connect'
   }
+  statusBar.tooltip =
+    tokenValid() && sessionAccount
+      ? t('drive.statusTooltipConnected', { account: sessionAccount.label })
+      : 'Google Drive'
   statusBar.show()
 }
 
@@ -230,15 +305,54 @@ function openAuthPage(mode: 'auth' | 'picker'): Promise<AuthPageResult> {
   })
 }
 
-function setToken(info: TokenInfo): void {
+async function fetchAccountInfo(
+  accessToken: string
+): Promise<{ id: string; label: string }> {
+  // アカウントメニュー表示用。drive.fileスコープでabout.getが
+  // 拒否される環境でもサインイン自体は成立させるため、失敗時は
+  // 汎用表示へ落とす（メールアドレス等の取得は必須にしない）
+  try {
+    const response = await fetch(
+      `${DRIVE_API}/about?fields=user(displayName,emailAddress,permissionId)`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    )
+    if (response.ok) {
+      const body = (await response.json()) as {
+        user?: {
+          displayName?: string
+          emailAddress?: string
+          permissionId?: string
+        }
+      }
+      const label =
+        body.user?.emailAddress ?? body.user?.displayName ?? 'Google Drive'
+      return { id: body.user?.permissionId ?? label, label }
+    }
+  } catch {
+    // 汎用表示へ落とす
+  }
+  return { id: 'google-drive', label: 'Google Drive' }
+}
+
+async function setToken(info: TokenInfo): Promise<void> {
+  const previous = currentAuthSession()
   token = {
     accessToken: info.accessToken,
     // 失効直前の競合を避けるため60秒早めに切れた扱いにする
     expiresAt: Date.now() + Math.max(0, info.expiresIn - 60) * 1000
   }
+  sessionAccount = await fetchAccountInfo(info.accessToken)
   expiryNotified = false
+  scheduleExpiryTimer()
   updateStatus()
-  void persistToken()
+  await persistToken()
+  const current = currentAuthSession()
+  if (current) {
+    if (!previous) fireSessionsChanged([current], [], [])
+    else if (previous.id === current.id)
+      fireSessionsChanged([], [], [current])
+    else fireSessionsChanged([current], [previous], [])
+  }
 }
 
 // --- トークン永続化（再読み込みで再接続を求めないため） ---
@@ -270,7 +384,12 @@ async function persistToken(): Promise<void> {
       const store = tx.objectStore(TOKEN_STORE)
       if (token && tokenValid()) {
         store.put(
-          { accessToken: token.accessToken, expiresAt: token.expiresAt },
+          {
+            accessToken: token.accessToken,
+            expiresAt: token.expiresAt,
+            accountId: sessionAccount?.id ?? 'google-drive',
+            accountLabel: sessionAccount?.label ?? 'Google Drive'
+          },
           TOKEN_KEY
         )
       } else {
@@ -299,7 +418,12 @@ async function restoreToken(): Promise<void> {
     })
     db.close()
     const value = stored as
-      | { accessToken?: unknown; expiresAt?: unknown }
+      | {
+          accessToken?: unknown
+          expiresAt?: unknown
+          accountId?: unknown
+          accountLabel?: unknown
+        }
       | undefined
     if (
       value &&
@@ -308,8 +432,19 @@ async function restoreToken(): Promise<void> {
       Date.now() < value.expiresAt
     ) {
       token = { accessToken: value.accessToken, expiresAt: value.expiresAt }
+      sessionAccount = {
+        id:
+          typeof value.accountId === 'string' ? value.accountId : 'google-drive',
+        label:
+          typeof value.accountLabel === 'string'
+            ? value.accountLabel
+            : 'Google Drive'
+      }
       expiryNotified = false
+      scheduleExpiryTimer()
       updateStatus()
+      const restored = currentAuthSession()
+      if (restored) fireSessionsChanged([restored], [], [])
       log('保存済みトークンで接続を復元しました')
       await refreshScm(true)
       refreshTimeline()
@@ -323,9 +458,14 @@ async function restoreToken(): Promise<void> {
 }
 
 function clearToken(): void {
+  const previous = currentAuthSession()
   token = null
+  sessionAccount = null
+  if (expiryTimer) clearTimeout(expiryTimer)
+  expiryTimer = null
   updateStatus()
   void persistToken()
+  if (previous) fireSessionsChanged([], [previous], [])
 }
 
 // --- Drive REST ---
@@ -894,37 +1034,73 @@ function restartAutoTimer(): void {
 
 // --- コマンド ---
 
+/**
+ * サインイン本体。アカウントメニュー（認証プロバイダの
+ * createSession）と接続コマンドの共通経路。認証は従来どおり
+ * 認証専用ページのポップアップで行う（COOP/COEP回避）。
+ */
+async function signIn(): Promise<vscode.AuthenticationSession> {
+  const result = await openAuthPage('auth')
+  await setToken(result.token)
+  await ensureFolder()
+  log(`接続しました（専用フォルダ: ${configuredFolderName()}）`)
+  restartAutoTimer()
+  // 既定は明示保存のため、接続直後に自動では同期・保存しない
+  await refreshScm(true)
+  refreshTimeline()
+  const session = currentAuthSession()
+  if (!session) throw new Error(t('drive.tokenExpired'))
+  return session
+}
+
 async function connectCommand(): Promise<void> {
   try {
-    const result = await openAuthPage('auth')
-    setToken(result.token)
-    await ensureFolder()
-    log(`接続しました（専用フォルダ: ${configuredFolderName()}）`)
+    if (tokenValid()) {
+      await ensureFolder()
+      await refreshScm(true)
+      refreshTimeline()
+    } else if (vscodeApi) {
+      // 認証プロバイダ経由でセッションを作成する（アカウント
+      // メニューのサインイン要求もこれで解消される）
+      await vscodeApi.authentication.getSession(
+        DRIVE_AUTH_PROVIDER_ID,
+        [DRIVE_SCOPE],
+        { createIfNone: true }
+      )
+    } else {
+      await signIn()
+    }
     void vscode.window.showInformationMessage(
       t('drive.connected', { folder: configuredFolderName() })
     )
-    restartAutoTimer()
-    // 既定は明示保存のため、接続直後に自動では同期・保存しない
-    await refreshScm(true)
-    refreshTimeline()
   } catch (e) {
-    const detail = e instanceof Error ? e.message : String(e)
+    const raw = e instanceof Error ? e.message : String(e)
+    const detail =
+      raw === 'User did not consent to login.' ? t('drive.authCancelled') : raw
     log(`接続失敗: ${detail}`)
     void vscode.window.showErrorMessage(detail)
     updateStatus()
   }
 }
 
-async function disconnectCommand(): Promise<void> {
-  if (token) {
-    // 失効はベストエフォート（失敗してもローカル側は切断する）
+/**
+ * サインアウト本体。アカウントメニュー（removeSession）と
+ * 切断コマンドの共通経路。トークン失効はベストエフォートで、
+ * 失敗してもローカル側のセッションは消す。
+ */
+async function signOut(): Promise<void> {
+  const accessToken = token?.accessToken
+  // ローカルセッションの消去を先に行う（失効fetchの遅延・失敗で
+  // サインアウト自体が止まらないようにする）
+  clearToken()
+  if (accessToken) {
     await fetch('https://oauth2.googleapis.com/revoke', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: `token=${encodeURIComponent(token.accessToken)}`
+      body: `token=${encodeURIComponent(accessToken)}`,
+      signal: AbortSignal.timeout(5000)
     }).catch(() => {})
   }
-  clearToken()
   folderId = null
   folderNameCache = ''
   cachedRemote = null
@@ -933,8 +1109,40 @@ async function disconnectCommand(): Promise<void> {
   refreshTimeline()
   restartAutoTimer()
   updateStatus()
+  requestQuietSignIn()
   log('接続を解除しました')
+}
+
+async function disconnectCommand(): Promise<void> {
+  await signOut()
   void vscode.window.showInformationMessage(t('drive.disconnected'))
+}
+
+/**
+ * VSCodeアカウント機能への認証プロバイダ登録用オブジェクト。
+ * セッションは単一アカウントのみ（supportsMultipleAccounts: false）。
+ * getSessionsは失効済みセッションを返さない。
+ */
+const driveAuthProvider: vscode.AuthenticationProvider = {
+  onDidChangeSessions: sessionsEmitter.event,
+  getSessions: async (scopes) => {
+    const session = currentAuthSession()
+    if (!session) return []
+    if (
+      scopes &&
+      scopes.length > 0 &&
+      !scopes.every((scope) => scope === DRIVE_SCOPE)
+    ) {
+      return []
+    }
+    return [session]
+  },
+  createSession: async () => signIn(),
+  removeSession: async (sessionId) => {
+    const session = currentAuthSession()
+    if (session && session.id !== sessionId) return
+    await signOut()
+  }
 }
 
 async function importCommand(): Promise<void> {
@@ -946,7 +1154,7 @@ async function importCommand(): Promise<void> {
     void vscode.window.showErrorMessage(detail)
     return
   }
-  setToken(result.token)
+  await setToken(result.token)
   if (result.cancelled || !result.docs || result.docs.length === 0) return
   let imported = 0
   const skippedNative: string[] = []
@@ -1130,7 +1338,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
     }
     if (!target) {
       const result = await openAuthPage('picker')
-      setToken(result.token)
+      await setToken(result.token)
       if (result.cancelled || !result.docs || result.docs.length === 0) return
       const doc = result.docs[0]
       target = { id: doc.id, name: doc.name, mimeType: doc.mimeType, rel: null }
@@ -1653,6 +1861,7 @@ const timelineTreeProvider: vscode.TreeDataProvider<DriveTimelineItem> = {
 }
 
 export function registerDrive(api: typeof vscode): vscode.Disposable[] {
+  vscodeApi = api
   output = api.window.createOutputChannel('Browser IDE Drive')
   statusBar = api.window.createStatusBarItem(
     api.StatusBarAlignment.Left,
@@ -1693,13 +1902,20 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
   }
   for (const group of Object.values(scmGroups)) group.hideWhenEmpty = true
   void refreshScm(false)
-  // 保存済みトークンが失効前なら接続状態を復元する
-  void restoreToken()
 
   const disposables: vscode.Disposable[] = [
     output,
     statusBar,
     driveScm,
+    // アカウントメニューからサインイン／サインアウトできるよう
+    // 認証プロバイダとして登録する（manifestの
+    // contributes.authenticationと対）
+    api.authentication.registerAuthenticationProvider(
+      DRIVE_AUTH_PROVIDER_ID,
+      t('drive.accountProviderLabel'),
+      driveAuthProvider,
+      { supportsMultipleAccounts: false }
+    ),
     api.workspace.registerTextDocumentContentProvider(CONTENT_SCHEME, {
       provideTextDocumentContent: async (uri) => {
         const params = new URLSearchParams(uri.query)
@@ -1781,6 +1997,10 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
     ),
     api.commands.registerCommand('browser-ide.drive.disconnect', () =>
       disconnectCommand()
+    ),
+    // アカウントメニュー用（接続コマンドと同じ経路）
+    api.commands.registerCommand('browser-ide.drive.signIn', () =>
+      connectCommand()
     ),
     api.commands.registerCommand('browser-ide.drive.sync', () =>
       runSync(true)
@@ -1899,12 +2119,20 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
         scmRefreshTimer = null
         if (scmReconcileTimer) clearTimeout(scmReconcileTimer)
         scmReconcileTimer = null
+        if (expiryTimer) clearTimeout(expiryTimer)
+        expiryTimer = null
         driveScm = null
         scmGroups = null
         cachedRemote = null
         token = null
+        sessionAccount = null
+        vscodeApi = null
       }
     }
   ]
+  // 保存済みトークンが失効前なら接続状態を復元する。
+  // プロバイダ登録後に行い、復元セッションをアカウントメニューへ
+  // onDidChangeSessionsで通知できるようにする
+  void restoreToken().then(() => requestQuietSignIn())
   return disposables
 }
