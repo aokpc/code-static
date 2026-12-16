@@ -4,7 +4,20 @@
 import { t } from '../i18n'
 import * as vscode from 'vscode'
 import { uploadFolderFiles } from './upload'
-import { getAvfsManager, setRuntimeEngine } from '../shell/avfs-engine'
+import {
+  getAvfsManager,
+  pythonWorkerOptions,
+  setMemoryBudgetMB,
+  setPythonWarmPool,
+  setRuntimeEngine,
+  setRuntimePool
+} from '../shell/avfs-engine'
+import {
+  avfsPipelineHandler,
+  pipCommandHandler,
+  pythonCommandHandler,
+  runNotebookCell
+} from '../shell/tools'
 import {
   ensureAvfsHome,
   homeBackendInfo,
@@ -246,6 +259,14 @@ export function installTestHook(): void {
     // async-vfs移行の検証用（第7段階でフックごと削除判断）
     getAvfsManager,
     setRuntimeEngine,
+    setRuntimePool,
+    setPythonWarmPool,
+    setMemoryBudgetMB,
+    pythonWorkerOptions,
+    runNotebookCell,
+    pythonCommandHandler,
+    pipCommandHandler,
+    avfsPipelineHandler,
     ensureAvfsHome,
     homeBackendInfo,
     refreshHomeBackendInfo,

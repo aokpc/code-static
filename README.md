@@ -177,6 +177,13 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   （micropip経由、`python -m pip` も可）で入れたパッケージは
   `~/.local/lib/python3.14/site-packages` に永続化される
   （pure Python wheelとPyodide公式パッケージのみ）。
+  設定 `browser-ide.runtime.python.engine=avfs`（既定legacy）で
+  新実行基盤（async-vfs）へ切り替えられる: 共有FS直接・同時実行・
+  warm pool（既定2個、常駐メモリ約+130〜150MB、
+  `browser-ide.runtime.python.warmPool` で調整・無効化可）・
+  threading協調実行シム（JSPI前提）。Jupyterセルも同じ設定で
+  カーネルセッション実行になる。site-packagesは両経路で同一実体。
+  avfs経路ではsubprocessホスト委譲は未対応（下記はlegacy経路）。
   `subprocess.run` / `Popen`（capture_output・input・text・check・
   timeout・communicate・poll・wait対応）はホスト側へ委譲され、
   シェルで実行できるもの（ELF・wasm・clang・node・git・python等）が

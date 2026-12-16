@@ -49,6 +49,8 @@ export interface SpawnSpec {
   /** 実行中ファイル保護（ETXTBSY/EBUSY）。別名は自動展開される */
   protectedPath?: string
   protectedPaths?: string[]
+  /** Worker からの進捗表示（Pyodide ロード中等） */
+  onProgress?: (message: string) => void
   onTermiosChange?: (state: {
     type: 'termios'
     canonical?: boolean

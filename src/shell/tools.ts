@@ -41,12 +41,26 @@ import wasmWorkerUrl from '../workers/wasm.worker?worker&url'
 import { createModuleWorker } from '../core/worker-blob'
 import {
   avfsSupported,
+  createAvfsPythonWorker,
   elfModuleUrl,
   getAvfsManager,
+  pythonWorkerOptions,
   runtimeEngine
 } from './avfs-engine'
+import { ensureAvfsHome } from '../core/avfs-home'
+// 素JSモジュール。型宣言は src/avfs/vfs/protocol.d.ts
+import {
+  createStdinChannel,
+  createSyncChannel,
+  StdinWriter as AvfsStdinWriter
+} from '../avfs/vfs/protocol.js'
 
-export { setRuntimeEngine, setRuntimePool } from './avfs-engine'
+export {
+  setMemoryBudgetMB,
+  setPythonWarmPool,
+  setRuntimeEngine,
+  setRuntimePool
+} from './avfs-engine'
 
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 
@@ -1357,6 +1371,20 @@ function isAvfsPath(path: string): boolean {
 }
 
 /**
+ * avfs Python のマウントは /home と /tmp のみ（Pyodide FS の他領域は
+ * MEMFS）。cwd がその外（/mnt・/usr 等）の場合は legacy 経路へ回す。
+ */
+function isAvfsPythonPath(path: string): boolean {
+  const normalized = normalizeWorkspaceAlias(path)
+  return (
+    normalized === '/home' ||
+    normalized.startsWith('/home/') ||
+    normalized === '/tmp' ||
+    normalized.startsWith('/tmp/')
+  )
+}
+
+/**
  * ELF 実行 spec を作る。guestPath はゲストから見える実パス
  * （/usr/bin/sl / /home/user/workspace/prog 等）、realPath は
  * ZenFS 上の実体パス（rootfs 配下の場合に別名保護へ使う）。
@@ -1509,6 +1537,117 @@ async function runAvfsNode(
 }
 
 /**
+ * Python 実行 spec。argv はコマンド名を除いた引数列で、Worker 側が
+ * legacy と同じ解釈（スクリプト / -c / -m / REPL / pip）をする。
+ * /workspace 表記のスクリプトパスは実体パスへ寄せる。
+ */
+function buildAvfsPythonSpec(
+  input: {
+    args: string[]
+    cwd: string
+    env: Record<string, string>
+    stdin: ExternalContext['stdin']
+    terminalSize?: ExternalContext['terminalSize']
+  },
+  interruptSab?: SharedArrayBuffer
+): SpawnSpec {
+  const args = [...input.args]
+  if (args[0] != null && !args[0].startsWith('-')) {
+    args[0] = normalizeWorkspaceAlias(args[0])
+  }
+  const env = { ...input.env }
+  env.HOME ??= HOME_DIR
+  env.PWD = normalizeWorkspaceAlias(input.cwd)
+  return {
+    runtime: 'python',
+    argv: args,
+    ...avfsBaseSpec(input),
+    env,
+    options: pythonWorkerOptions(interruptSab)
+  }
+}
+
+/**
+ * 新基盤（async-vfs）で Python を実行する。共有 FS 直接のため
+ * 収集・書き戻し・site-packages 同期は無く、同時実行は
+ * ProcessManager の pool（動的上限＋メモリ予算）で制御される。
+ * Ctrl+C は割り込みバッファで KeyboardInterrupt を起こし、
+ * 効かない場合（C 拡張内の無限ループ等）は猶予後に kill する。
+ * REPL は 2 回目の Ctrl+C（2 秒以内）で kill する（legacy と同じ）。
+ */
+async function runAvfsPython(ctx: ExternalContext): Promise<number> {
+  const manager = await getAvfsManager()
+  const interruptSab = new SharedArrayBuffer(4)
+  const interruptView = new Int32Array(interruptSab)
+  const spec = buildAvfsPythonSpec(ctx, interruptSab)
+  const writer = new AvfsTerminalWriter(ctx)
+  let progressShown = false
+  const clearProgress = () => {
+    if (progressShown) {
+      ctx.writeErr('\r\x1b[K')
+      progressShown = false
+    }
+  }
+  spec.onStdout = (data) => {
+    clearProgress()
+    writer.writeStdout(data)
+  }
+  spec.onStderr = (data) => {
+    clearProgress()
+    writer.writeStderr(data)
+  }
+  spec.onTermiosChange = (state) => writer.onTermios(state)
+  spec.onProgress = (message) => {
+    ctx.writeErr(`\r\x1b[K${message}`)
+    progressShown = true
+  }
+  const handle = await manager.spawn(spec)
+  const isRepl = ctx.args.length === 0
+  let interrupted = false
+  let interruptCount = 0
+  let lastInterruptAt = 0
+  let finished = false
+  let graceTimer: ReturnType<typeof setTimeout> | null = null
+  ctx.attachProcess({
+    pid: handle.pid,
+    writeStdin: (data) => handle.writeStdin(data),
+    closeStdin: () => handle.closeStdin(),
+    interrupt: () => {
+      interrupted = true
+      interruptCount++
+      const now = Date.now()
+      Atomics.store(interruptView, 0, 2)
+      if (isRepl) {
+        if (interruptCount >= 2 && now - lastInterruptAt < 2000) handle.kill()
+      } else {
+        if (graceTimer != null) clearTimeout(graceTimer)
+        graceTimer = setTimeout(() => {
+          graceTimer = null
+          if (!finished) handle.kill()
+        }, 1000)
+      }
+      lastInterruptAt = now
+    }
+  })
+  try {
+    const result = await handle.exit
+    finished = true
+    return interrupted && result.code === 137 ? 130 : result.code
+  } finally {
+    finished = true
+    if (graceTimer != null) clearTimeout(graceTimer)
+    clearProgress()
+    writer.dispose()
+    ctx.attachProcess(null)
+    // warm pool を目標数まで補充する（初回実行で park された分に
+    // 加えて prewarm 分を用意し、次回以降の起動を速くする）
+    void manager
+      .prewarm('python', pythonWorkerOptions())
+      .catch(() => {})
+  }
+}
+
+/**
  * 新基盤（async-vfs / blink fork）で ELF を実行する。
  * 共有 FS を mountPath '/' で直接見るため収集・書き戻しは無く、
  * rootfs はデーモンの overlay マウント（/usr 等）経由で見える。
@@ -1547,6 +1686,18 @@ async function buildAvfsStageSpec(
   if (command === 'node') {
     if (runtimeEngine('node') !== 'avfs') return null
     return buildAvfsNodeSpec(input)
+  }
+  if (command === 'python' || command === 'python3' ||
+      command === 'pip' || command === 'pip3') {
+    if (runtimeEngine('python') !== 'avfs') return null
+    if (!isAvfsPythonPath(stage.cwd)) return null
+    // REPL（引数なし python）はパイプライン段にしない
+    const args =
+      command === 'pip' || command === 'pip3'
+        ? ['-m', 'pip', ...stage.args]
+        : stage.args
+    if (args.length === 0) return null
+    return buildAvfsPythonSpec({ ...input, args })
   }
   if (command === 'elf') {
     if (runtimeEngine('elf') !== 'avfs' || args.length === 0) return null
@@ -1624,6 +1775,9 @@ export const avfsPipelineHandler: PipelineHandler = {
       (command) =>
         command !== '' &&
         ((command === 'node' && runtimeEngine('node') === 'avfs') ||
+          ((command === 'python' || command === 'python3' ||
+            command === 'pip' || command === 'pip3') &&
+            runtimeEngine('python') === 'avfs') ||
           (command === 'elf' && runtimeEngine('elf') === 'avfs') ||
           command.includes('/') ||
           runtimeEngine('elf') === 'avfs')
@@ -1960,6 +2114,15 @@ let activePythonRuns = 0
 const ephemeralPythonWorkers = new Set<ToolWorker>()
 
 function runPython(ctx: ExternalContext): Promise<number> {
+  // 新基盤（共有FS + warm pool + 同時実行）へ切替可能。
+  // cwd がマウント範囲外（/mnt 等）の場合は legacy へ回す
+  if (
+    runtimeEngine('python') === 'avfs' &&
+    avfsSupported() &&
+    isAvfsPythonPath(ctx.cwd)
+  ) {
+    return runAvfsPython(ctx)
+  }
   // subprocessの子python等、既にpython実行が走っている場合は専用
   // Workerで並行実行する（同じWorkerの直列キューへ入れると、親が
   // SABで子完了を待ち、子は親の終了を待つデッドロックになる）
@@ -1991,16 +2154,206 @@ export interface NotebookCellOptions {
 }
 
 /**
- * Jupyterノートブックのセルを既存Python Worker（Pyodide）で実行する。
- * ターミナルのpython実行と同じWorker・同じ直列化ロック・同じ
- * ファイル収集/書き戻し/site-packages同期を使うため、Pyodideは
- * 二重に常駐せず、pipで入れたパッケージもそのまま使える。
- * 変数はWorker内のノートブック用グローバルに保持される
- * （アイドル停止・Worker再生成で失われる）。
+ * avfs Jupyter カーネルセッション。ProcessManager の spawn は
+ * 1 init = 1 プロセス（warm pool 再利用で状態リセット）のため、
+ * セル間で変数を保持するカーネルは pool 外の専用 Worker として
+ * ここで管理し、デーモンへ直接 attach して共有 FS を見る。
+ * ターミナル Python（warm pool）とは別 Worker のため Pyodide が
+ * 1 個余分に常駐するが、site-packages・ワークスペースは同一実体。
+ * セル実行は直列化し、再起動は変数・モジュールリセットのみ
+ * （Worker 自体は再利用する）。kill 時は次回セルで再生成する。
+ */
+interface AvfsNotebookKernel {
+  worker: Worker
+  sab: SharedArrayBuffer
+  stdinWriter: AvfsStdinWriter
+  ready: Promise<void>
+  chain: Promise<unknown>
+  nextId: number
+}
+
+let avfsKernel: AvfsNotebookKernel | null = null
+
+function shutdownAvfsKernel(): void {
+  if (avfsKernel == null) return
+  const kernel = avfsKernel
+  avfsKernel = null
+  kernel.stdinWriter.close()
+  kernel.worker.terminate()
+  void ensureAvfsHome()
+    .then((home) =>
+      home.daemonPort.postMessage({ type: 'detach', sab: kernel.sab }))
+    .catch(() => {})
+}
+
+async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
+  if (avfsKernel != null) return avfsKernel
+  const home = await ensureAvfsHome()
+  const worker = createAvfsPythonWorker()
+  const sab = createSyncChannel()
+  const stdinSab = createStdinChannel()
+  const channel = new MessageChannel()
+  home.daemonPort.postMessage(
+    { type: 'attach', sab, port: channel.port2 },
+    [channel.port2]
+  )
+  const kernel: AvfsNotebookKernel = {
+    worker,
+    sab,
+    stdinWriter: new AvfsStdinWriter(stdinSab),
+    ready: Promise.resolve(),
+    chain: Promise.resolve(),
+    nextId: 1
+  }
+  kernel.ready = new Promise<void>((resolve, reject) => {
+    const onMessage = (event: MessageEvent) => {
+      const msg = event.data as { type?: string; message?: string }
+      if (msg.type === 'session-ready') {
+        worker.removeEventListener('message', onMessage)
+        resolve()
+      } else if (msg.type === 'session-error') {
+        worker.removeEventListener('message', onMessage)
+        reject(new Error(msg.message ?? 'notebook kernel failed to start'))
+      }
+    }
+    worker.addEventListener('message', onMessage)
+    worker.postMessage(
+      {
+        type: 'session-init',
+        sab,
+        fsPort: channel.port1,
+        stdinSab,
+        cwd: normalizeWorkspaceAlias(cwd),
+        options: pythonWorkerOptions()
+      },
+      [channel.port1]
+    )
+  })
+  avfsKernel = kernel
+  try {
+    await kernel.ready
+  } catch (e) {
+    shutdownAvfsKernel()
+    throw e
+  }
+  return kernel
+}
+
+async function runAvfsNotebookCell(
+  options: NotebookCellOptions
+): Promise<NotebookCellResult> {
+  const kernel = await ensureAvfsKernel(options.cwd)
+  const run = async (): Promise<NotebookCellResult> => {
+    const id = kernel.nextId++
+    const interruptSab = new SharedArrayBuffer(4)
+    const interruptView = new Int32Array(interruptSab)
+    const inputWriter = new NotebookInputWriter()
+    const stdoutDecoder = new TextDecoder()
+    const stderrDecoder = new TextDecoder()
+    let finished = false
+    let graceTimer: ReturnType<typeof setTimeout> | null = null
+    let forceResolve: ((result: NotebookCellResult) => void) | null = null
+    options.registerCancel?.(() => {
+      Atomics.store(interruptView, 0, 2)
+      inputWriter.respond(null)
+      if (graceTimer != null) clearTimeout(graceTimer)
+      graceTimer = setTimeout(() => {
+        graceTimer = null
+        if (!finished) {
+          // Worker ごと落とす（変数は失われ、次回セルで再生成）
+          shutdownAvfsKernel()
+          forceResolve?.({
+            displays: [],
+            error: {
+              name: 'KeyboardInterrupt',
+              message: '',
+              traceback: ['KeyboardInterrupt']
+            }
+          })
+        }
+      }, 1000)
+    })
+    try {
+      return await new Promise<NotebookCellResult>((resolve, reject) => {
+        forceResolve = resolve
+        const onMessage = (event: MessageEvent) => {
+          const msg = event.data as {
+            type?: string
+            id?: number
+            data?: Uint8Array
+            prompt?: string
+            message?: string
+            result?: NotebookCellResult
+          }
+          if (msg.id !== id) return
+          if (msg.type === 'stdout' && msg.data != null) {
+            options.onStdout(
+              stdoutDecoder.decode(msg.data, { stream: true }))
+          } else if (msg.type === 'stderr' && msg.data != null) {
+            options.onStderr(
+              stderrDecoder.decode(msg.data, { stream: true }))
+          } else if (msg.type === 'progress') {
+            // セル出力には混ぜない（legacy と同じ）
+          } else if (msg.type === 'notebook-input') {
+            void options
+              .onInputRequest(msg.prompt ?? '')
+              .then((text) => inputWriter.respond(text))
+              .catch(() => inputWriter.respond(null))
+          } else if (msg.type === 'session-result') {
+            kernel.worker.removeEventListener('message', onMessage)
+            const restOut = stdoutDecoder.decode()
+            if (restOut !== '') options.onStdout(restOut)
+            const restErr = stderrDecoder.decode()
+            if (restErr !== '') options.onStderr(restErr)
+            resolve(msg.result ?? { displays: [] })
+          }
+        }
+        const onError = (event: ErrorEvent) => {
+          kernel.worker.removeEventListener('message', onMessage)
+          kernel.worker.removeEventListener('error', onError)
+          shutdownAvfsKernel()
+          reject(new Error(event.message || 'notebook kernel error'))
+        }
+        kernel.worker.addEventListener('message', onMessage)
+        kernel.worker.addEventListener('error', onError)
+        kernel.worker.postMessage({
+          type: 'session-exec',
+          id,
+          code: options.code,
+          cwd: normalizeWorkspaceAlias(options.cwd),
+          restart: options.restart === true,
+          inputSab: inputWriter.sab,
+          options: pythonWorkerOptions(interruptSab)
+        })
+      })
+    } finally {
+      finished = true
+      if (graceTimer != null) clearTimeout(graceTimer)
+    }
+  }
+  // セルは直列実行（カーネルは 1 セッション）
+  const result = kernel.chain.then(run, run)
+  kernel.chain = result.catch(() => {})
+  return result
+}
+
+/**
+ * Jupyterノートブックのセルを実行する。
+ * engine=avfs（既定 legacy）では専用カーネルセッション Worker が
+ * 共有 FS を直接見て実行し、変数はセル間で保持される。
+ * legacy では既存Python Worker（Pyodide）と同じWorker・同じ
+ * 直列化ロック・同じファイル収集/書き戻し/site-packages同期を使う。
  */
 export async function runNotebookCell(
   options: NotebookCellOptions
 ): Promise<NotebookCellResult> {
+  if (
+    runtimeEngine('python') === 'avfs' &&
+    avfsSupported() &&
+    isAvfsPythonPath(options.cwd)
+  ) {
+    return runAvfsNotebookCell(options)
+  }
   let attached: { interrupt(): void } | null = null
   let cancelled = false
   const ctx: ExternalContext = {
@@ -2353,6 +2706,7 @@ export function terminateClangWorkers(): void {
 
 export function terminatePythonWorker(): void {
   pythonWorker.terminate()
+  shutdownAvfsKernel()
 }
 
 export function terminateElfWorker(): void {

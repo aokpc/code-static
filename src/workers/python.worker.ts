@@ -22,7 +22,10 @@ import { importVerifiedModule } from '../core/integrity'
 import { WriteSyncReporter } from './fs-sync'
 import { SUBPROCESS_PY, makeSubprocessHost } from './python-subprocess'
 import type { NodeHostMessage } from '../node/host-protocol'
-import { PYODIDE_CDN_BASE as PYODIDE_CDN } from '../core/toolchain'
+import {
+  PYODIDE_CDN_BASE as PYODIDE_CDN,
+  PYODIDE_MJS_SHA256
+} from '../core/toolchain'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Pyodide = any
@@ -63,7 +66,7 @@ async function loadPyodideOnce(id: number): Promise<Pyodide> {
         loadPyodide: (options: Record<string, unknown>) => Promise<Pyodide>
       }>(
         `${PYODIDE_CDN}pyodide.mjs`,
-        '1bb8cc14f9405aaa7cd4e00c12edd0a8539de9cc026618d6ee5a9663f367dc70',
+        PYODIDE_MJS_SHA256,
         { label: 'pyodide.mjs' }
       )
       const py = await mod.loadPyodide({

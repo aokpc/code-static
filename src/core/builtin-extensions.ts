@@ -126,6 +126,8 @@ import {
   rootfsPathHandler,
   setCollectLimits,
   setIdleShutdownMinutes,
+  setMemoryBudgetMB,
+  setPythonWarmPool,
   setRuntimeEngine,
   setRuntimePool,
   terminateClangWorkers,
@@ -315,6 +317,34 @@ const coreExtension: BuiltinExtension = {
             description:
               t('config.runtimeElfEngine')
           },
+          'browser-ide.runtime.python.engine': {
+            type: 'string',
+            enum: ['legacy', 'avfs'],
+            default: 'legacy',
+            description:
+              t('config.runtimePythonEngine')
+          },
+          'browser-ide.runtime.python.warmPool': {
+            type: 'number',
+            default: 2,
+            minimum: 0,
+            description:
+              t('config.runtimePythonWarmPool')
+          },
+          'browser-ide.runtime.pool.python': {
+            type: 'number',
+            default: 0,
+            minimum: 0,
+            description:
+              t('config.runtimePoolPython')
+          },
+          'browser-ide.runtime.memoryBudgetMB': {
+            type: 'number',
+            default: 512,
+            minimum: 64,
+            description:
+              t('config.runtimeMemoryBudget')
+          },
           'browser-ide.runtime.pool.elf': {
             type: 'number',
             default: 4,
@@ -460,7 +490,7 @@ const coreExtension: BuiltinExtension = {
     )
     // 新実行基盤（async-vfs）への切替フラグをtools側へ反映する
     const applyRuntimeEngines = (): void => {
-      for (const runtime of ['node', 'wasi', 'elf']) {
+      for (const runtime of ['node', 'wasi', 'elf', 'python']) {
         const engine = api.workspace
           .getConfiguration(`browser-ide.runtime.${runtime}`)
           .get<string>('engine', 'legacy')
@@ -471,6 +501,18 @@ const coreExtension: BuiltinExtension = {
       setRuntimePool('elf', pool.get<number>('elf', 4))
       setRuntimePool('node', pool.get<number>('node', 8))
       setRuntimePool('wasi', pool.get<number>('wasi', 8))
+      // python は 0 = 動的上限（コア数・メモリから 2〜6）
+      setRuntimePool('python', pool.get<number>('python', 0))
+      setPythonWarmPool(
+        api.workspace
+          .getConfiguration('browser-ide.runtime.python')
+          .get<number>('warmPool', 2)
+      )
+      setMemoryBudgetMB(
+        api.workspace
+          .getConfiguration('browser-ide.runtime')
+          .get<number>('memoryBudgetMB', 512)
+      )
     }
     applyRuntimeEngines()
     // /home保存実体の切替はデーモン起動時に決まるためリロード後に効く。

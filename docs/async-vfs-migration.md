@@ -1,11 +1,12 @@
-# async-vfs-runtime 移管計画（第0段階・第1段階・第1.5段階・第2段階）
+# async-vfs-runtime 移管計画（第0段階・第1段階・第1.5段階・第2段階・第3段階）
 
 > **状態: 第0段階＋第1段階（移管・接続）＋第1.5段階（OPFS移行）＋
-> 第2段階（ELF / rootfs overlay / apt接続 / パイプライン・jobs）完了
+> 第2段階（ELF / rootfs overlay / apt接続 / パイプライン・jobs）＋
+> 第3段階（Python / Jupyter / warm pool / pip共有FS）完了
 > （2026-12-16、既定は legacy のまま）**
 > 根拠文書は async-vfs-runtime 側 `docs/staticode-integration.md`
 > （統合ステップ確定版、2026-12-16）。矛盾する場合はそちらを正とする。
-> 本書はその第0段階・第1段階・第1.5段階・第2段階を、このリポジトリ
+> 本書はその第0段階・第1段階・第1.5段階・第2段階・第3段階を、このリポジトリ
 > （code-static-migration、ブランチ `async-vfs-migration`）で実施するための
 > 棚卸し・切替フラグ設計・資産配信方針・検証手順を定める。
 > 既存 `docs/async-vfs-adoption.md`（2026-12-15、方針のみ）は前身文書。
@@ -79,7 +80,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | `src/vfs/backend-webaccess.js` | 第7段階（`/mnt` のデーモン内化） |
 | `src/vfs/multi-tab.js`、`src/vfs/multi-tab-shared.js` | 第7段階（マルチタブ共有の有効化時） |
 | （移管済み）`src/runtimes/elf.js`、forks/blink 資産 subset | 第2段階で移管済み。ISC著作権表示保持（`public/blink-fork/LICENSE.md`）。資産配信は §3 の例外参照 |
-| `src/runtimes/python.js`、python Worker、threading/queue シム | 第3段階 |
+| （移管済み）`src/runtimes/python.js`、threading 系シム | 第3段階で移管済み。python Worker は staticode 機能（pip/Jupyter/REPL）を統合した適応版。表示シム（cv2/tk/PySide6）は第5段階 |
 | `src/runtimes/clang.js`、clang Worker、`src/guest/` スタブ群 | 第4段階（termios/spawn スタブは第2段階で先行する場合あり） |
 | `src/display/`（compositor・protocol・wire・transport・client・xwayland-shim）、Python表示シム | 第5段階 |
 | `src/runtimes/java.js`、java Worker、forks/openjdk | 第6段階の判断事項。**本移管には含めない** |
@@ -159,12 +160,12 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | `browser-ide.runtime.node.engine` | `"legacy" \| "avfs"` | 接続直後 `"legacy"`、検証後 `"avfs"` | Node実行経路（現行 memfs スナップショット / 共有FS直接） |
 | `browser-ide.runtime.wasi.engine` | `"legacy" \| "avfs"` | 同上 | WASI実行経路 |
 | `browser-ide.runtime.elf.engine` | `"legacy" \| "avfs"` | `"legacy"`（第2段階で登録済み） | blink 実行経路。avfs は blink fork＋共有FS直接（rootfs overlay・同時実行・実行中保護） |
-| `browser-ide.runtime.python.engine` | `"legacy" \| "avfs"` | 同上 | Python実行経路（第3段階） |
+| `browser-ide.runtime.python.engine` | `"legacy" \| "avfs"` | `"legacy"`（第3段階で登録済み） | Python/Jupyter実行経路。avfs は共有FS直接・同時実行・warm pool |
 | `browser-ide.runtime.clang.engine` | `"legacy" \| "avfs"` | 同上 | clang実行経路（第4段階） |
 | `browser-ide.runtime.display.enabled` | boolean | `false` → 検証後 `true` | 表示タブ（第5段階）。無効時は表示なしでプロセス継続 |
-| `browser-ide.runtime.pool.<runtime>` | number | elf 4 / node 8 / wasi 8（第2段階で登録済み） | ProcessManager pool 上限（同時実行数）。変更はリロード後。IDE実測での再決定は未実施で、async-vfs-runtime の既定を踏襲 |
-| `browser-ide.runtime.python.warmPool` | number | `2`（`0` で無効） | Python warm pool 個数。常駐RSS約+130〜150MB |
-| `browser-ide.runtime.memoryBudgetMB` | number | `512`（Python分） | メモリ予算 admission control |
+| `browser-ide.runtime.pool.<runtime>` | number | elf 4 / node 8 / wasi 8（第2段階で登録済み）、python 0=自動（第3段階で登録済み。動的上限 2〜6） | ProcessManager pool 上限（同時実行数）。変更はリロード後。IDE実測での再決定は未実施で、async-vfs-runtime の既定を踏襲 |
+| `browser-ide.runtime.python.warmPool` | number | `2`（`0` で無効、第3段階で登録済み） | Python warm pool 個数。常駐RSS約+130〜150MB。変更はリロード後 |
+| `browser-ide.runtime.memoryBudgetMB` | number | `512`（Python分、第3段階で登録済み） | メモリ予算 admission control。変更はリロード後 |
 
 補足:
 
@@ -207,7 +208,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 - SHA-256照合に失敗した資産は実行せず、エラー表示して再取得を促す。
   バージョン更新時はURLと照合ハッシュを同時に更新する。
 
-## 4. 第1段階・第1.5段階・第2段階の接続点（実施済み）
+## 4. 第1段階・第1.5段階・第2段階・第3段階の接続点（実施済み）
 
 - 第1段階（接続）: メインスレッド VfsDaemon＋ZenFS 中継型で
   Node/WASI の切替フラグ（既定 legacy）を接続した。
@@ -283,6 +284,67 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   - 付随修正: `stdinData` が空の場合に EOF が届かない
     ProcessManager のキュー詰まりを修正した（空データは
     キューに残さない）。
+
+- 第3段階（Python / Jupyter）: 設定
+  `browser-ide.runtime.python.engine=avfs` で Python 実行と
+  Jupyter セル実行を新基盤へ切り替える（既定 legacy）。
+  - `src/avfs/runtimes/python.js`（無改変移管）＋
+    `src/avfs/workers/python.worker.js`: async-vfs 側 Worker を土台に、
+    staticode 既存機能（スクリプト / `-c` / `-m` / `--version` /
+    REPL / pip(micropip) / Jupyter セル、JS ブリッジ無効化、
+    Pyodide 資産の SHA-256 照合、割り込みバッファ）を統合した適応版。
+    カスタム Emscripten FS で `/home`・`/tmp` を共有 FS（OPFS 実体）へ
+    直接マウントし、収集・書き戻し・site-packages 全体同期は無い。
+    cwd がマウント範囲外（`/mnt`・`/usr` 等）の場合は legacy へ回す。
+    Ctrl+C は割り込みバッファ＋猶予後 kill（REPL は 2 回目で kill）。
+    パイプライン段にも python/pip を追加した。
+  - warm pool: 既定 2 個を事前起動（engine=avfs のときだけ。
+    Pyodide 約12MB取得＋常駐 RSS 約+130〜150MB）し、実行ごとに
+    グローバル・追加 import モジュール・environ・sys.path・
+    import キャッシュをリセットして再利用する（session 分離）。
+    ヒープ 256MB 超・再利用 20 回で破棄。アイドル 10 分で停止。
+    設定 `browser-ide.runtime.python.warmPool`（0 で無効）で調整可能。
+    同時実行上限は動的（コア数・deviceMemory から 2〜6、
+    `computePythonLimit`）。設定 `browser-ide.runtime.pool.python`
+    （0=自動、1 以上で固定）とメモリ予算
+    `browser-ide.runtime.memoryBudgetMB`（既定 512MB、
+    admission control）で調整可能。いずれも変更はリロード後。
+    並行 prewarm で目標数を超えて作る競合と、パイプライン下流段の
+    `stdinData` 残存による即 EOF を本段階で修正した。
+  - Jupyter: ProcessManager の spawn は 1 init = 1 プロセス
+    （warm 再利用で状態リセット）のため、カーネル相当のセッションは
+    pool 外の専用 Worker として `tools.ts` が管理し、デーモンへ
+    直接 attach して共有 FS を見る。変数・モジュールはセル間で保持し、
+    再起動は変数・モジュール・threading 世代のリセットのみ
+    （Worker 再利用）。`input()` は従来の SAB 応答チャネル、
+    matplotlib 図回収・`loadPackagesFromImports` も legacy と同じ。
+    ターミナル Python（warm pool）とは別 Worker のため Pyodide が
+    1 個余分に常駐する。セル実行は直列化する。
+  - pip / site-packages: 配置先は共有 FS 上の同一パス
+    `/home/user/.local/lib/python3.14/site-packages` で、
+    **legacy 経路と同一実体を共有する**（移行・変換は不要。
+    どちらで install しても他方からそのまま import できる。
+    legacy 側は従来どおり全体同期で読み込む）。avfs 側は
+    micropip が既定 site-packages（MEMFS）へ入れた差分を共有側へ
+    コピーする（write-through のため完了時点で他プロセス・
+    エディタから見える）。uninstall/list/freeze/show は共有側を
+    直接操作する。実行開始時に `importlib.invalidate_caches()` し、
+    他プロセスの install 直後でも import できるようにした。
+  - threading シムの統合範囲: `src/avfs/display/python-shim/` へ
+    threading 系（`_avfs_threading.py` / `threading.py` /
+    `_thread.py` / `queue.py`）のみ無改変移管し、**表示チャネルの
+    有無によらず常時設置**する（表示シムとは独立に使えることを
+    QA で確認）。JSPI 前提で、JSPI 無し環境ではブロッキング操作・
+    `Thread.start` が RuntimeError になる（非ブロッキング操作は可）。
+    プリエンプションは無い。cv2 / tkinter / PySide6（QThread 含む）・
+    opencv_imshow 等の表示シムは移管せず、第5段階で表示チャネル
+    付き実行時のみ有効化する（設置先 `/avfs-shims` と sys.path
+    先頭固定は本段階で用意済み）。
+  - 残制限: subprocess のホスト委譲シムは未設置（legacy のみ。
+    avfs では標準 subprocess は実プロセスを作れず失敗する）。
+    REPL の Ctrl+C は入力待ち中は割り込みバッファが効かず、
+    2 回目（2 秒以内）で Worker kill になる。ctypes `.so` 読み込みは
+    第4段階（clang `-shared`）と対で検証する。
 
 ## 5. SAB未対応時の案内
 
@@ -370,6 +432,27 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   xz-decompress モジュールだけツールチェーンキャッシュへ
   事前投入して実施した（製品コードは無変更）。
 
+### 6.5 第3段階で実施した検証
+
+- `npm run typecheck` / `check-i18n`（978キー）/ `build` /
+  `test:avfs`（77件。python アダプタのテスト15件を移管追加、
+  実 Pyodide mmap の1件はローカル資産無しで skip）pass。
+- ヘッドレスChrome QA（dist配信、COI有効、relay proxy経由で
+  実CDN資産を取得しツールチェーンキャッシュへ事前投入。
+  SW経由 jsDelivr fetch 504 の既知 QA 環境問題への対処で
+  製品コードは無変更）24/24: 共有FS読み書き、同時2プロセス
+  append 100行欠落なし、warm再利用の状態分離（変数・モジュール
+  属性が漏れない）と idleWarm=2、動的上限（QA環境で4）、
+  `input()`、終了コード7・例外時1、threading/ThreadPoolExecutor、
+  `pip install six` 直後に別プロセスから import と
+  site-packages の共有FS配置、Jupyterセル（変数保持・結果42・
+  `input()`・共有FS書き込み・再起動で NameError・matplotlib図）、
+  シェル経由 python/pip list、`python | python` パイプライン、
+  legacy へ切り戻して同一 site-packages から import。
+- 未検証: Safari実機（JSPI有無含む）、実機ブラウザでの
+  Pyodide取得・SWキャッシュ、REPL対話の目視、ctypes `.so`
+  （第4段階）、subprocess（未設置・残制限）。
+
 ### 6.3 このVMでは実施できない検証
 
 - **Safari実機確認はこのVMでは不可**。SAB同期RPC・デーモンWorker常駐・
@@ -390,6 +473,10 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   旧 ELF 経路へ戻せる。rootfs ツリー・ワークスペースは同一実体のため
   データ移行は不要。ゲストが `/usr` 等へ書いた変更と whiteout は
   導入先ツリーに残る（旧経路の収集では whiteout を除外済み）。
+- 第3段階: 設定 `browser-ide.runtime.python.engine=legacy`（既定）で
+  旧 Python Worker 経路へ戻せる。site-packages・ワークスペースは
+  同一実体のためデータ移行は不要（avfs で install したパッケージも
+  legacy からそのまま使える）。
 - 第1.5段階: 設定 `browser-ide.runtime.fs.backend=indexeddb`＋
   リロードで IndexedDB 実体（`code-static-home-avfs`）へ戻せる。
   ただし **OPFS側で作った新規ワークスペースは自動では戻らない**

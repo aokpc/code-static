@@ -330,6 +330,9 @@ export class ProcessManager {
   #processes = new Map()
   #jobs = new Map() // pid -> {pid, runtime, state, exit, handle}
   #idleWarm = new Map() // runtime -> [{worker, reuseCount, idleTimer}]
+  // 第3段階: prewarm の並行呼び出しで目標数を超えて作らないための
+  // 作成中カウント（idle + creating で目標判定する）
+  #warmCreating = new Map() // runtime -> number
 
   /**
    * fsAsync / readFile: exec・posix_spawn 委譲で子実行ファイルを読むため。
@@ -404,33 +407,48 @@ export class ProcessManager {
   /** warm Worker を事前起動する（Python の起動コスト償却）。 */
   async prewarm(runtime, options = {}) {
     const target = this.#warmPool[runtime] ?? 0
-    const idle = this.#idleWarm.get(runtime) ?? []
     const jobs = []
-    while (idle.length + jobs.length < target) {
+    while ((this.#idleWarm.get(runtime) ?? []).length +
+        (this.#warmCreating.get(runtime) ?? 0) < target) {
       jobs.push(this.#createWarm(runtime, options))
     }
     await Promise.all(jobs)
   }
 
   async #createWarm(runtime, options = {}) {
-    const worker = this.#workerFactory(this.#workerUrls[runtime])
-    const entry = { worker, reuseCount: 0, idleTimer: null }
-    await new Promise((resolve) => {
-      const onMessage = (event) => {
-        if (event.data?.type === 'warm-ready') {
-          worker.removeEventListener?.('message', onMessage)
-          resolve()
+    // 作成中カウントは同期的に進める（並行 prewarm の二重作成防止）
+    this.#warmCreating.set(
+      runtime, (this.#warmCreating.get(runtime) ?? 0) + 1)
+    try {
+      const worker = this.#workerFactory(this.#workerUrls[runtime])
+      const entry = { worker, reuseCount: 0, idleTimer: null }
+      await new Promise((resolve) => {
+        const onMessage = (event) => {
+          if (event.data?.type === 'warm-ready') {
+            worker.removeEventListener?.('message', onMessage)
+            resolve()
+          }
         }
-      }
-      worker.addEventListener('message', onMessage)
-      worker.postMessage({ type: 'prewarm', options })
-    })
-    this.#parkWarm(runtime, entry)
-    return entry
+        worker.addEventListener('message', onMessage)
+        worker.postMessage({ type: 'prewarm', options })
+      })
+      this.#parkWarm(runtime, entry)
+      return entry
+    } finally {
+      this.#warmCreating.set(
+        runtime, Math.max(0, (this.#warmCreating.get(runtime) ?? 1) - 1))
+    }
   }
 
   #parkWarm(runtime, entry) {
     const idle = this.#idleWarm.get(runtime) ?? []
+    // 目標数を超えた分は常駐させず破棄する（実行中プロセスの
+    // park と prewarm 補充が重なった場合の上限超過防止）
+    const target = this.#warmPool[runtime] ?? 0
+    if (target > 0 && idle.length >= target) {
+      entry.worker.terminate?.()
+      return
+    }
     idle.push(entry)
     this.#idleWarm.set(runtime, idle)
     if (this.#warmIdleTimeoutMs > 0) {
@@ -456,7 +474,8 @@ export class ProcessManager {
   #replenishWarm(runtime, options) {
     const target = this.#warmPool[runtime] ?? 0
     if (target === 0) return
-    const idle = (this.#idleWarm.get(runtime) ?? []).length
+    const idle = (this.#idleWarm.get(runtime) ?? []).length +
+      (this.#warmCreating.get(runtime) ?? 0)
     if (idle < target) {
       // 補充は非同期でよい。失敗しても次回 spawn が新規起動する。
       this.#createWarm(runtime, options).catch(() => {})
@@ -711,6 +730,8 @@ export class ProcessManager {
       if (msg.type === 'stdout') deliverOutput('stdout', msg.data)
       else if (msg.type === 'stderr') deliverOutput('stderr', msg.data)
       else if (msg.type === 'termios') spec.onTermiosChange?.(msg)
+      // 第3段階: Python の Pyodide ロード中などの進捗表示
+      else if (msg.type === 'progress') spec.onProgress?.(msg.message)
       else if (msg.type === 'exit') finish(msg.code ?? 0, msg)
     }
     const onError = (event) => {
@@ -1208,6 +1229,9 @@ export class ProcessManager {
       ...spec,
       _preAcquired: true,
       stdinPipe: i > 0 ? true : spec.stdinPipe,
+      // 下流段の stdin はリンクが所有する。spec.stdinData が残ると
+      // spawn 時に即 EOF になりパイプデータが届かない（第3段階で発見）
+      stdinData: i > 0 ? undefined : spec.stdinData,
       stdinQueueLimitBytes: i > 0
         ? linkLimits[i - 1] : spec.stdinQueueLimitBytes,
       // onStdoutBytes 指定時もリンクへ流すため両経路を横取りする。

@@ -18,6 +18,9 @@ export const SYSROOT_TAR_URL = `${CLANG_CDN_BASE}gen/llvm-resources.tar`
 /** Pyodide（python.worker）。 */
 export const PYODIDE_VERSION = '314.0.8'
 export const PYODIDE_CDN_BASE = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VERSION}/full/`
+/** pyodide.mjs の SHA-256（legacy / avfs 両 Python Worker で共用）。 */
+export const PYODIDE_MJS_SHA256 =
+  '1bb8cc14f9405aaa7cd4e00c12edd0a8539de9cc026618d6ee5a9663f367dc70'
 
 /** basedpyright（LSP Worker と typeshed スタブ供給で同一バージョン）。 */
 export const PYRIGHT_VERSION = '1.40.2'
