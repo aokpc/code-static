@@ -2173,7 +2173,8 @@ iframeへcredentialless属性は付けない: credentialless iframeは
 起動待ち…」で止まる（2026-12-16実測で原因特定・修正）。
 readyが30秒届かなければiframeを1回再読み込みし、それでも
 駄目ならエラー表示する。エミュレーター本番configは
-localhostを許可しない。Safari実機は未検証。
+localhostを許可しない。Safari実機は、後段のIDE内蔵化後に
+エミュレーター等の表示確認済み（2026-12-16、ユーザー報告）。
 - 検証: エミュレーター単体（require-corp親ページから
 iframe+postMessage往復: ready、Blinkシリアル中継、pin13
 high/low点滅、回路差し替え、stop/reset/run、exportCircuit）と、
@@ -2189,8 +2190,9 @@ ADC変化・サーボ角度・LCD表示のブラウザ統合（部品要素は
 同一APIのスタブ、実バンドルはCIのnpm installで同梱）を
 ヘッドレスChromeで確認。
 未検証: 実ワークベンチ上でのコマンド実行（コンパイル→投入の
-通し）、Safari実機、本番ドメイン配信（アカウント側操作待ち）、
-@wokwi/elements実バンドルでの表示・操作。
+通し）、本番ドメイン配信（アカウント側操作待ち）、
+@wokwi/elements実バンドルでの表示・操作。Safari実機は後段の
+IDE内蔵化後に表示確認済み（2026-12-16、ユーザー報告）。
 
 ### 方針転換: CircuitJS1廃止・エミュレーターIDE内蔵【2026-12-16】
 
@@ -2235,6 +2237,10 @@ ADC変化・サーボ角度・LCD表示のブラウザ統合（部品要素は
 - avr-circuit-emu.pages.dev等の旧配信は凍結リポジトリ側の
   残置物で、IDEからは参照しない。allowedParents等の整理は
   staticode.f5.siゾーン廃止と合わせて別途判断する
+- Safari実機確認（2026-12-16、ユーザー報告）: Safariで
+  Arduinoエミュレーター等も正しく表示された。diagram.json
+  エディター／エミュレーターがSafariで読み込まれない問題は
+  解消として扱う
 
 ## 復旧ページ recovery.html【2026-12-15】
 
