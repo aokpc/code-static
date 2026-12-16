@@ -1679,6 +1679,26 @@ staticode.f5.siゾーン廃止（DNS・前段Workerルート・
 allowedParentsからのstaticode.f5.si除去）はまだ行わず、
 廃止タイミングは未決として残す。
 
+2026-12-16にユーザーがGitHub Pages設定のカスタムドメイン
+（staticode.f5.si）を解除し、github.io移行が完了した。
+実測確認: `https://aokpc.github.io/code-static/` は
+リダイレクトなしで200配信。ヘッドレスChrome＋実CDNで
+github.ioオリジンからIDE起動・crossOriginIsolated成立・
+既定値3件（preview.hostUrl / emulatorUrl / apt.mirrorUrlの
+新URL）を確認し、プレビュー配信
+（code-static-prev-host.pages.devで「Hello, preview!」表示）、
+エミュレーター実行＋シリアル中継（avr-circuit-emu.pages.dev、
+LED ON受信）、apt install hello（workers.dev実応答を
+Node経由で中継。VMブラウザからworkers.devへ直接到達できない
+既知事情による）がgithub.ioオリジンで動くことを確認した。
+pageerrorなし。なおVMのヘッドレスChromeではSWスクリプト
+取得にignoreHTTPSErrorsが効かずSSLエラーになるため、QAでは
+`--ignore-certificate-errors` 起動引数も併用する。
+
+移行後タスクとして残るもの: staticode.f5.si前段Worker削除、
+allowedParentsからのstaticode.f5.si除去、staticode.f5.si
+ゾーン廃止、domains.md作成、Google Drive連携。
+
 ### プロジェクト名と実施順序（決定 2026-12-16）
 
 プロジェクト名はcode-static系で確定する。当初候補（プレビュー `code-static-prev`、エミュレーター `code-static-emu`）とは異なり、実際に作成されたプロジェクト名はプレビュー `code-static-prev-host`、エミュレーター `avr-circuit-emu` である（2026-12-16実測確認）。旧Workerは移行完了まで必要なため削除しない。
