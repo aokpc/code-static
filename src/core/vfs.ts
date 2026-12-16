@@ -168,13 +168,25 @@ export async function refreshRootfsLinks(): Promise<void> {
  * ZenFSの例外コンテキスト付与（kerium setUVMessage）は、元の例外が
  * DOMException等でmessageがgetterのみの場合に代入で失敗し、本来の
  * エラーを「Cannot set property message of #<DOMException> which has
- * only a getter」というTypeErrorで覆い隠す（IndexedDBの
- * db.transaction()が同期的に投げるInvalidStateError等が該当。
- * 2026-12-16実機でワークスペース一覧取得・新規作成がこの形で失敗）。
- * 読み取り系は一過性（トランザクション競合等）の可能性があるため
- * 1回だけ再試行し、それでも駄目な場合はtoProviderErrorで
- * 意味の分かるエラーへ変換する。書き込み系は部分成功の再実行を
- * 避けるため再試行しない。
+ * only a getter」というTypeErrorで覆い隠す。
+ * 発生経路は@zenfs/domのIndexedDB実装で、request.onerror経由の
+ * エラーはconvertExceptionで変換される一方、db.transaction()・
+ * tx.commit()/abort()・objectStore操作が同期的に投げる
+ * InvalidStateError / TransactionInactiveError等は未変換のまま
+ * ZenFS coreのrethrowへ届く（2026-12-16実機で断続的に発生。
+ * 同期中の並行FS操作でトランザクションが競合する場面でも出た）。
+ *
+ * 対策はこのpfsプロキシに集約する（zenfsPromises / zenfsFs経由の
+ * 全利用者が対象）:
+ * - 覆い隠されたエラーは一過性の可能性があるため、読み取り系と
+ *   冪等な書き込み系（writeFile / mkdir / chmod / utimes /
+ *   truncate）は間隔を空けて数回再試行する。再実行しても結果が
+ *   変わらないものだけに限る（appendFileの二重追記、rename/rmの
+ *   二重実行は避ける）
+ * - 再試行しても駄目な場合と、再試行対象外の場合は、生のTypeError
+ *   ではなくcode='EIO'の意味の分かるエラーへ変換して投げる
+ * - 未変換のまま届いたDOMExceptionも同様にEIOへ変換する
+ *   （nameとmessageは残す）
  */
 export function isMaskedStorageError(e: unknown): boolean {
   return (
@@ -184,28 +196,66 @@ export function isMaskedStorageError(e: unknown): boolean {
 }
 
 const RETRYABLE_FS_METHODS = new Set([
+  // 読み取り系
   'readdir',
   'stat',
   'lstat',
   'readFile',
   'readlink',
   'access',
-  'realpath'
+  'realpath',
+  // 冪等な書き込み系（同じ引数で再実行しても結果が変わらない）
+  'writeFile',
+  'mkdir',
+  'chmod',
+  'lchmod',
+  'utimes',
+  'lutimes',
+  'truncate'
 ])
+
+/** 再試行間隔（ms）。合計で約0.75秒まで粘る */
+const FS_RETRY_DELAYS_MS = [50, 100, 200, 400]
+
+function toStorageError(e: unknown): Error & { code: string } {
+  const detail =
+    e instanceof DOMException
+      ? `${e.name}: ${e.message}`
+      : t('vfs.storageError')
+  const error = new Error(detail) as Error & { code: string }
+  error.code = 'EIO'
+  error.cause = e
+  return error
+}
 
 const pfs: typeof fs.promises = new Proxy(fs.promises, {
   get(target, prop, receiver) {
     const value = Reflect.get(target, prop, receiver)
-    if (typeof value !== 'function' || !RETRYABLE_FS_METHODS.has(String(prop))) {
+    // watch（AsyncIterableを返す）とFileHandle（クラス）はPromiseを
+    // 返す関数ではないため素通しする
+    if (
+      typeof value !== 'function' ||
+      prop === 'watch' ||
+      prop === 'FileHandle'
+    ) {
       return value
     }
+    const retryable = RETRYABLE_FS_METHODS.has(String(prop))
     return async (...args: unknown[]) => {
-      try {
-        return await value.apply(target, args)
-      } catch (e) {
-        if (!isMaskedStorageError(e)) throw e
-        await new Promise((resolve) => setTimeout(resolve, 100))
-        return value.apply(target, args)
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await value.apply(target, args)
+        } catch (e) {
+          if (!isMaskedStorageError(e) && !(e instanceof DOMException)) {
+            throw e
+          }
+          if (!retryable || attempt >= FS_RETRY_DELAYS_MS.length) {
+            throw toStorageError(e)
+          }
+          await new Promise((resolve) =>
+            setTimeout(resolve, FS_RETRY_DELAYS_MS[attempt])
+          )
+        }
       }
     }
   }
@@ -542,8 +592,12 @@ async function pathExists(path: string): Promise<boolean> {
   try {
     await pfs.stat(path)
     return true
-  } catch {
-    return false
+  } catch (e) {
+    // 「無い」と断定できるのはENOENT/ENOTDIRだけ。ストレージ障害等を
+    // 「無い」と誤認すると、seedの上書きや存在確認の誤判定になる
+    const code = (e as { code?: string })?.code
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false
+    throw e
   }
 }
 
@@ -821,21 +875,14 @@ export const shellFileSystem: ShellFileSystem = {
     notifyChange(to, FileChangeType.ADDED)
   },
   async stat(path) {
+    let st
     try {
-      const st = await pfs.stat(path)
-      const lst = await pfs.lstat(path).catch(() => null)
-      const symlink = lst?.isSymbolicLink() ?? false
-      return {
-        directory: st.isDirectory(),
-        size: st.size,
-        mtime: st.mtimeMs,
-        symlink,
-        linkTarget: symlink
-          ? await pfs.readlink(path).catch(() => undefined)
-          : undefined,
-        mode: st.mode & 0o7777
-      }
-    } catch {
+      st = await pfs.stat(path)
+    } catch (e) {
+      // 「無い」と断定できるのはENOENT/ENOTDIRだけ。ストレージ障害を
+      // null（存在しない）に潰すと、lsが「存在しません」と誤報する
+      const code = (e as { code?: string })?.code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw e
       // リンク切れでも lstat が取れればリンクとして返す（ls / rm 用）
       const lst = await pfs.lstat(path).catch(() => null)
       if (lst?.isSymbolicLink()) {
@@ -849,6 +896,18 @@ export const shellFileSystem: ShellFileSystem = {
         }
       }
       return null
+    }
+    const lst = await pfs.lstat(path).catch(() => null)
+    const symlink = lst?.isSymbolicLink() ?? false
+    return {
+      directory: st.isDirectory(),
+      size: st.size,
+      mtime: st.mtimeMs,
+      symlink,
+      linkTarget: symlink
+        ? await pfs.readlink(path).catch(() => undefined)
+        : undefined,
+      mode: st.mode & 0o7777
     }
   },
   async chmod(path, mode) {
@@ -1137,5 +1196,14 @@ export async function deletePath(path: string): Promise<void> {
 /** テスト・デバッグ用にZenFSのpromises APIを公開する。 */
 export const zenfsPromises = pfs
 
-/** isomorphic-git等、fsオブジェクト（.promises付き）を要求するライブラリ向け。 */
-export const zenfsFs = fs
+/**
+ * isomorphic-git等、fsオブジェクト（.promises付き）を要求する
+ * ライブラリ向け。.promisesは再試行・エラー変換付きのpfsへ差し替える
+ * （生のfs.promisesだと覆い隠されたストレージエラーがそのまま出る）。
+ */
+export const zenfsFs: typeof fs = new Proxy(fs, {
+  get(target, prop, receiver) {
+    if (prop === 'promises') return pfs
+    return Reflect.get(target, prop, receiver)
+  }
+})

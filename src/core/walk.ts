@@ -13,20 +13,33 @@ export interface WalkEntry {
   file: boolean
 }
 
+export interface WalkOptions {
+  /**
+   * trueの場合、読めないディレクトリを飛ばさずエラーを投げる。
+   * 同期のように「一覧が欠けると削除と誤判定する」用途では必須
+   * （2026-12-16実機: ルートのreaddir失敗を空一覧と誤認し、
+   * SCMが全ファイル「ローカルで削除」表示になった）。
+   */
+  strict?: boolean
+}
+
 /**
  * root配下を深さ優先で走査する。excludeDirs名のディレクトリは辿らない
- * （エントリ自体も返さない）。読めないディレクトリは飛ばす。
- * 呼び出し側がbreakすれば走査を打ち切れる。
+ * （エントリ自体も返さない）。読めないディレクトリは既定では飛ばし、
+ * strict指定時はエラーを投げる。呼び出し側がbreakすれば走査を
+ * 打ち切れる。
  */
 export async function* walkZenfs(
   root: string,
-  excludeDirs: ReadonlySet<string>
+  excludeDirs: ReadonlySet<string>,
+  options: WalkOptions = {}
 ): AsyncGenerator<WalkEntry> {
   async function* walk(dir: string, prefix: string): AsyncGenerator<WalkEntry> {
     let entries
     try {
       entries = await zenfsPromises.readdir(dir, { withFileTypes: true })
-    } catch {
+    } catch (e) {
+      if (options.strict) throw e
       return
     }
     for (const entry of entries) {

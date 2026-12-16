@@ -582,7 +582,12 @@ interface LocalFile {
 
 async function listLocalTree(): Promise<Map<string, LocalFile>> {
   const files = new Map<string, LocalFile>()
-  for await (const entry of walkZenfs(REAL_WORKSPACE_DIR, EXCLUDE_DIRS)) {
+  // strict: 一覧取得の失敗を「空」と誤認すると、同期がDrive側を
+  // ゴミ箱へ送り、SCMが全件「ローカルで削除」表示になる。
+  // 失敗時は例外で同期・SCM更新自体を中止する
+  for await (const entry of walkZenfs(REAL_WORKSPACE_DIR, EXCLUDE_DIRS, {
+    strict: true
+  })) {
     if (!entry.file) continue
     const bytes = new Uint8Array(
       await zenfsPromises.readFile(entry.path)
@@ -633,6 +638,12 @@ interface SyncResult {
   conflicts: string[]
   /** Googleネイティブ形式のためスキップした相対パス */
   skippedNative: string[]
+  /**
+   * 同期後のDrive側一覧（アップロード・削除を反映済み）。
+   * SCM表示はこれを正とし、再取得の遅延・古い一覧で
+   * 「ローカル変更」等が残るのを防ぐ
+   */
+  remoteTree: RemoteTree
 }
 
 async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
@@ -647,7 +658,8 @@ async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
     downloaded: 0,
     deleted: 0,
     conflicts: [],
-    skippedNative: [...remote.native].sort()
+    skippedNative: [...remote.native].sort(),
+    remoteTree: remote
   }
   for (const rel of result.skippedNative) {
     log(`Googleネイティブ形式のため同期対象外: ${rel}`)
@@ -676,6 +688,7 @@ async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
   const downloadToLocal = async (rel: string, remoteFile: RemoteFile) => {
     const bytes = await downloadFile(remoteFile)
     await writeBytes(`${REAL_WORKSPACE_DIR}/${rel}`, bytes)
+    remote.files.set(rel, remoteFile)
     result.downloaded++
     log(`ダウンロード: ${rel}`)
     await adopt(rel, remoteFile, bytes)
@@ -686,6 +699,7 @@ async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
   ) => {
     const bytes = await readLocal(rel)
     const uploaded = await uploadFile(rel, bytes, remote, existingId)
+    remote.files.set(rel, uploaded)
     result.uploaded++
     log(`アップロード: ${rel}`)
     await adopt(rel, uploaded, bytes)
@@ -743,6 +757,7 @@ async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
         if (mode === 'sync') await downloadToLocal(rel, r)
       } else if ((r.md5Checksum ?? '') === b.remoteMd5) {
         await trashRemote(r.id)
+        remote.files.delete(rel)
         result.deleted++
         log(`Drive側をゴミ箱へ（ローカルで削除済み）: ${rel}`)
       } else {
@@ -777,8 +792,10 @@ async function runSync(
   }
   syncing = true
   updateStatus()
+  let syncedTree: RemoteTree | null = null
   try {
     const result = await syncNow(mode)
+    syncedTree = result.remoteTree
     conflictCount = result.conflicts.length
     if (result.skippedNative.length > 0) {
       void vscode.window.showWarningMessage(
@@ -811,10 +828,20 @@ async function runSync(
   } finally {
     syncing = false
     updateStatus()
-    // 同期でDrive側が変わっているため、古いリモート一覧を捨てて
-    // 取り直す（アップロード後も「未同期」が残るのを防ぐ）
-    cachedRemote = null
-    scheduleScmRefresh(true)
+    // SCM表示は同期後一覧（アップロード結果を反映済み）を正とする。
+    // 直後にDrive側一覧を取り直すと、反映遅延で古いmd5が返り
+    // 「ローカル変更／Drive側更新」が残る場合があるため、再取得は
+    // 数秒置いて外部変更の取り込み用に行う。同期失敗時は従来どおり
+    // キャッシュを捨てて取り直す
+    cachedRemote = syncedTree
+    scheduleScmRefresh(syncedTree == null)
+    if (syncedTree != null) {
+      if (scmReconcileTimer) clearTimeout(scmReconcileTimer)
+      scmReconcileTimer = setTimeout(() => {
+        scmReconcileTimer = null
+        scheduleScmRefresh(true)
+      }, 3000)
+    }
     timelineEmitter.fire(undefined)
     refreshTimeline()
   }
@@ -1236,6 +1263,7 @@ let scmGroups: Record<
 > | null = null
 let cachedRemote: RemoteTree | null = null
 let scmRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let scmReconcileTimer: ReturnType<typeof setTimeout> | null = null
 const timelineEmitter = new vscode.EventEmitter<
   vscode.Uri | vscode.Uri[] | undefined
 >()
@@ -1306,12 +1334,39 @@ function makeResource(rel: string, kind: ScmKind): DriveResourceState {
   }
 }
 
-// SCM更新の競合防止。アップロード直後に古いキャッシュで始まった
-// 更新が後から完了すると「未同期 ローカルのみ」が残るため、
-// 世代番号で最新でない更新の結果を捨てる（2026-12-16実機）。
+// SCM更新の競合防止（2026-12-16実機で複数回発生）。
+// - 更新は直列化し、実行中に来た要求は完了後にもう1回走らせる。
+//   並行に走らせると、古い基準状態・古い一覧で始まった更新が
+//   後から完了して「ローカル変更」等を上書き表示する
+// - 同期中は更新しない。同期途中のローカル／基準状態／Drive側
+//   一覧は互いに不整合で、全件「ローカルで削除」等の誤表示になる。
+//   要求は保留し、同期完了時の更新でまとめて反映する
+// - 世代番号でも最新でない更新の結果を捨てる（直列化の保険）
 let scmRefreshGeneration = 0
+let scmRefreshRunning = false
+let scmRefreshPending: boolean | null = null
 
 async function refreshScm(fetchRemote: boolean): Promise<void> {
+  if (syncing || scmRefreshRunning) {
+    scmRefreshPending = (scmRefreshPending ?? false) || fetchRemote
+    return
+  }
+  const pending = scmRefreshPending
+  scmRefreshPending = null
+  scmRefreshRunning = true
+  try {
+    await refreshScmInner(fetchRemote || pending === true)
+  } finally {
+    scmRefreshRunning = false
+    if (scmRefreshPending != null && !syncing) {
+      const next = scmRefreshPending
+      scmRefreshPending = null
+      void refreshScm(next)
+    }
+  }
+}
+
+async function refreshScmInner(fetchRemote: boolean): Promise<void> {
   if (!driveScm || !scmGroups) return
   const generation = ++scmRefreshGeneration
   if (!tokenValid()) {
@@ -1842,6 +1897,8 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
         autoSaveTimer = null
         if (scmRefreshTimer) clearTimeout(scmRefreshTimer)
         scmRefreshTimer = null
+        if (scmReconcileTimer) clearTimeout(scmReconcileTimer)
+        scmReconcileTimer = null
         driveScm = null
         scmGroups = null
         cachedRemote = null

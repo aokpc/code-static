@@ -1667,7 +1667,7 @@ export class Shell {
           const dir = this.resolve(operands[0] ?? '.')
           const st = await this.fs.stat(dir)
           if (st == null) {
-            writeErr(t('shell.lsNotExist', { path: operands[0] }))
+            writeErr(t('shell.lsNotExist', { path: operands[0] ?? '.' }))
             return 1
           }
           if (!st.directory) {
