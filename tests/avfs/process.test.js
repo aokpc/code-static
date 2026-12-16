@@ -139,3 +139,28 @@ test('session 指定は warm pool へ戻らない', async () => {
   assert.equal(created.length, 3) // warm を使わず新規
   assert.ok(created[2].terminated)
 })
+
+test('stdinData が空でも EOF が届く（空キューで close が止まらない）', async () => {
+  const { StdinReader } = await import('../../src/avfs/vfs/protocol.js')
+  let initMsg = null
+  const manager = new ProcessManager({
+    daemonPort: { postMessage() {} },
+    workerUrls: { elf: 'elf.worker.js' },
+    workerFactory: () => ({
+      addEventListener() {},
+      removeEventListener() {},
+      postMessage(msg) { if (msg.type === 'init') initMsg = msg },
+      terminate() {}
+    }),
+    limits: { elf: 1 }
+  })
+  const proc = await manager.spawn({
+    runtime: 'elf', stdinData: new Uint8Array(0)
+  })
+  assert.ok(initMsg?.stdinSab != null)
+  const reader = new StdinReader(initMsg.stdinSab)
+  assert.equal(reader.eof, true)
+  assert.equal(reader.read(16).length, 0)
+  proc.kill()
+  await proc.exit
+})

@@ -229,7 +229,11 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   ncurses等の対話型TUIにも対応（代替画面検出でraw入力へ切替、
   画面サイズは起動時のターミナル寸法をCOLUMNS/LINESで渡す）。
   IDE内clangはwasmターゲット専用のためELFは生成できず、
-  持ち込みELFの実行が前提
+  持ち込みELFの実行が前提。
+  設定 `browser-ide.runtime.elf.engine=avfs` で新実行基盤
+  （blink fork、共有FS直接・rootfs overlay・同時実行・
+  パイプライン同時実行・ジョブ制御）へ切り替えられる
+  （既定は従来方式。初回のみ同一オリジンから約8MB取得）
 - **dpkg / apt**: `dpkg -i <file.deb>` でDebian/Ubuntuの.deb
   （amd64/all、xz/zst/gz対応）を永続rootfs（`~/.local/rootfs`）へ展開し、
   nano・jq等がPATHから実行できる（TUIも動作。`/usr/games` の `sl` 等も

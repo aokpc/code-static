@@ -529,3 +529,174 @@ export class OverlayProvider {
     await this.#upper.utimes(this.#session, p, atimeMs, mtimeMs)
   }
 }
+
+/**
+ * 既存 AsyncVFS のサブツリーを、OverlayProvider の上層として
+ * 使える形へ写すアダプタ（第2段階 rootfs overlay 用）。
+ *
+ * デーモンは /usr /etc 等へ「下層=基本ファイル（rootfs-basics.js）、
+ * 上層=このアダプタ経由の /home/user/.local/rootfs/<top>」を
+ * overlay マウントする。apt/dpkg の書き込み先（rootfs ツリー）は
+ * 従来どおりで、ゲストの /usr/... と同一実体を指す。ゲストが
+ * /usr へ書いた変更も rootfs ツリーへ copy-on-write されるため、
+ * legacy 経路・エディタからも同じ内容が見える（FS の正は1つ）。
+ *
+ * 上層ルート（rootfs/<top>）がまだ無い場合は空ディレクトリとして
+ * 見せ、書き込み時に親ごと作成する。
+ */
+export class SubtreeVfs {
+  #vfs
+  #prefix
+  #session
+
+  constructor(vfs, prefix, session) {
+    this.#vfs = vfs
+    this.#prefix = normalizePath(prefix)
+    this.#session = session ?? vfs.createSession()
+  }
+
+  async init() {}
+
+  createSession() {
+    return this.#session
+  }
+
+  #map(rel) {
+    const p = normalizePath(rel)
+    return p === '/' ? this.#prefix : this.#prefix + p
+  }
+
+  #rootStat() {
+    return {
+      ino: 0, kind: 'directory', size: 0, mode: 0o40755,
+      mtimeMs: 0, ctimeMs: 0, nlink: 2, version: 1
+    }
+  }
+
+  async #ensureDir(absPath) {
+    const parts = absPath.split('/').filter(Boolean)
+    let cur = ''
+    for (const part of parts) {
+      cur += '/' + part
+      try {
+        await this.#vfs.mkdir(this.#session, cur)
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e
+      }
+    }
+  }
+
+  async #ensureParents(rel) {
+    await this.#ensureDir(dirname(this.#map(rel)))
+  }
+
+  async stat(_session, rel) {
+    try {
+      return await this.#vfs.stat(this.#session, this.#map(rel))
+    } catch (e) {
+      if (e.code === 'ENOENT' && normalizePath(rel) === '/') {
+        return this.#rootStat()
+      }
+      throw e
+    }
+  }
+
+  async lstat(_session, rel) {
+    try {
+      return await this.#vfs.lstat(this.#session, this.#map(rel))
+    } catch (e) {
+      if (e.code === 'ENOENT' && normalizePath(rel) === '/') {
+        return this.#rootStat()
+      }
+      throw e
+    }
+  }
+
+  async readlink(_session, rel) {
+    return this.#vfs.readlink(this.#session, this.#map(rel))
+  }
+
+  async readdir(_session, rel, cursor = 0, limit = 1000) {
+    try {
+      return await this.#vfs.readdir(
+        this.#session, this.#map(rel), cursor, limit)
+    } catch (e) {
+      if (e.code === 'ENOENT' && normalizePath(rel) === '/') {
+        return { entries: [], nextCursor: null }
+      }
+      throw e
+    }
+  }
+
+  async open(_session, rel, flags = {}) {
+    if (normalizePath(rel) === '/') await this.#ensureDir(this.#prefix)
+    else if (flags.create) await this.#ensureParents(rel)
+    return this.#vfs.open(this.#session, this.#map(rel), flags)
+  }
+
+  async close(_session, handle) {
+    return this.#vfs.close(this.#session, handle)
+  }
+
+  async pread(_session, handle, offset, length) {
+    return this.#vfs.pread(this.#session, handle, offset, length)
+  }
+
+  async pwrite(_session, handle, offset, bytes) {
+    return this.#vfs.pwrite(this.#session, handle, offset, bytes)
+  }
+
+  async write(_session, handle, bytes) {
+    return this.#vfs.write(this.#session, handle, bytes)
+  }
+
+  async truncateHandle(_session, handle, length) {
+    return this.#vfs.truncateHandle(this.#session, handle, length)
+  }
+
+  async fsync(_session, handle) {
+    return this.#vfs.fsync(this.#session, handle)
+  }
+
+  async fstat(_session, handle) {
+    return this.#vfs.fstat(this.#session, handle)
+  }
+
+  async mkdir(_session, rel, mode = 0o755) {
+    await this.#ensureParents(rel)
+    return this.#vfs.mkdir(this.#session, this.#map(rel), mode)
+  }
+
+  async unlink(_session, rel) {
+    return this.#vfs.unlink(this.#session, this.#map(rel))
+  }
+
+  async rmdir(_session, rel) {
+    return this.#vfs.rmdir(this.#session, this.#map(rel))
+  }
+
+  async rename(_session, fromRel, toRel) {
+    await this.#ensureParents(toRel)
+    return this.#vfs.rename(
+      this.#session, this.#map(fromRel), this.#map(toRel))
+  }
+
+  async link(_session, targetRel, rel) {
+    await this.#ensureParents(rel)
+    return this.#vfs.link(
+      this.#session, this.#map(targetRel), this.#map(rel))
+  }
+
+  async symlink(_session, target, rel) {
+    await this.#ensureParents(rel)
+    return this.#vfs.symlink(this.#session, target, this.#map(rel))
+  }
+
+  async chmod(_session, rel, mode) {
+    return this.#vfs.chmod(this.#session, this.#map(rel), mode)
+  }
+
+  async utimes(_session, rel, atimeMs, mtimeMs) {
+    return this.#vfs.utimes(this.#session, this.#map(rel), atimeMs, mtimeMs)
+  }
+}

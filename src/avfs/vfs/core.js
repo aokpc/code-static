@@ -50,6 +50,12 @@ export class AsyncVFS {
   #backend
   #readonlyPrefixes
   #mounts = [] // [{prefix, provider}] 長い prefix 優先
+  // 実行中ファイルの保護（第2段階）: path -> 参照数。
+  // ProcessManager が ELF 実行中だけ登録し、書き込み open / truncate は
+  // ETXTBSY、unlink / rmdir / rename（祖先含む）は EBUSY で拒否する。
+  // blink fork の protectedPath（ゲスト自身の操作）に対する、
+  // 他プロセス・エディタ・apt からの上書き防止にあたる。
+  #protectedPaths = new Map()
 
   /**
    * @param {{backend?: object, readonlyPrefixes?: string[]}} options
@@ -141,6 +147,39 @@ export class AsyncVFS {
 
   listMounts() {
     return this.#mounts.map((m) => m.prefix)
+  }
+
+  /** 実行中ファイルを保護する（参照数。同じパスの並行実行可）。 */
+  protectPath(path) {
+    const p = normalizePath(path)
+    this.#protectedPaths.set(p, (this.#protectedPaths.get(p) ?? 0) + 1)
+  }
+
+  unprotectPath(path) {
+    const p = normalizePath(path)
+    const count = (this.#protectedPaths.get(p) ?? 0) - 1
+    if (count <= 0) this.#protectedPaths.delete(p)
+    else this.#protectedPaths.set(p, count)
+  }
+
+  protectedPaths() {
+    return [...this.#protectedPaths.keys()]
+  }
+
+  /**
+   * 保護対象への操作を拒否する。ancestor=true では保護対象の祖先
+   * ディレクトリへの操作（unlink/rename 等）も含める。
+   */
+  #checkProtected(path, code, ancestor = false) {
+    const p = normalizePath(path)
+    for (const protectedPath of this.#protectedPaths.keys()) {
+      if (
+        protectedPath === p ||
+        (ancestor && protectedPath.startsWith(p + '/'))
+      ) {
+        throw fsError(code, p)
+      }
+    }
   }
 
   /** path を担当するマウントと相対パスを返す。無ければ null。 */
@@ -405,6 +444,9 @@ export class AsyncVFS {
   async open(session, path, flags = {}) {
     const wantWrite = flags.write === true || flags.append === true
     this.#checkAcl(session, path, wantWrite || flags.create === true)
+    if (wantWrite || flags.truncate === true) {
+      this.#checkProtected(path, 'ETXTBSY')
+    }
     const mount = this.#mountFor(path)
     if (mount != null) {
       const opened = await mount.provider.open(mount.rel, flags)
@@ -441,6 +483,10 @@ export class AsyncVFS {
         this.#emit(resolvedPath, 'create', inode.ino)
       }
       if (inode.kind === 'directory' && wantWrite) throw fsError('EISDIR', path)
+      // symlink 経由で実行中ファイルへ書く場合も止める
+      if (wantWrite || flags.truncate === true) {
+        this.#checkProtected(resolvedPath, 'ETXTBSY')
+      }
       if (flags.truncate && inode.kind === 'file') {
         inode.data = new Uint8Array(0)
         this.#touch(inode)
@@ -510,6 +556,8 @@ export class AsyncVFS {
   async pwrite(session, handle, offset, data) {
     const desc = this.#desc(session, handle)
     if (!desc.write) throw fsError('EBADF')
+    // 保護開始前に開いた handle からの書き込みも止める
+    this.#checkProtected(desc.path, 'ETXTBSY')
     const bytes = data instanceof Uint8Array ? data : new Uint8Array(data)
     if (desc.mount != null) {
       return this.#mutex.run([`path:${desc.path}`], async () => {
@@ -568,6 +616,7 @@ export class AsyncVFS {
   async truncateHandle(session, handle, length) {
     const desc = this.#desc(session, handle)
     if (!desc.write) throw fsError('EBADF')
+    this.#checkProtected(desc.path, 'ETXTBSY')
     if (desc.mount != null) {
       await desc.mount.provider.truncateHandle(desc.providerHandle, length)
       this.#emit(desc.path, 'change', desc.ino)
@@ -646,6 +695,7 @@ export class AsyncVFS {
 
   async #unlinkCommon(session, path, wantDir) {
     this.#checkAcl(session, path, true)
+    this.#checkProtected(path, 'EBUSY', true)
     const m = this.#mountFor(path)
     if (m != null) {
       if (m.rel === '/') throw fsError('EBUSY', path)
@@ -682,6 +732,8 @@ export class AsyncVFS {
   async rename(session, from, to) {
     this.#checkAcl(session, from, true)
     this.#checkAcl(session, to, true)
+    this.#checkProtected(from, 'EBUSY', true)
+    this.#checkProtected(to, 'EBUSY', true)
     const mFrom = this.#mountFor(from)
     const mTo = this.#mountFor(to)
     if (mFrom != null || mTo != null) {

@@ -29,7 +29,13 @@ export const TYPESHD_LISTING_URL = `https://data.jsdelivr.com/v1/packages/npm/ba
 export const CLANGD_BASE_URL =
   'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/dist'
 
-/** ELF実行（blink wasm化 @specy/x86。glibc資産含む）。 */
+/**
+ * ELF実行（blink wasm化 @specy/x86。glibc資産含む）。
+ * 旧経路はこのCDN版を使う。新基盤（avfs）用のblink forkは
+ * CDN未公開のため public/blink-fork/ に同一オリジンで置き、
+ * 初回ELF実行時に遅延importする（URLは avfs-engine.ts の
+ * elfModuleUrl()。CDN公開後はそこを差し替える）。
+ */
 export const ELF_CDN_BASE = 'https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/'
 export const ELF_BUNDLE_URL = `${ELF_CDN_BASE}dist/index.mjs`
 export const ELF_DIST_BASE = `${ELF_CDN_BASE}dist/`

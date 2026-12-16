@@ -21,6 +21,7 @@ export type {
   ProcessManagerOptions,
   SpawnSpec,
   ProcessHandle,
+  PipelineHandle,
   AvfsRuntime
 } from './process/manager.js'
 
@@ -52,6 +53,8 @@ export type VfsDaemonWorkerMessage =
       upperDbName?: string
     }
   | { type: 'unmount'; path: string }
+  | { type: 'protect'; paths: string[] }
+  | { type: 'unprotect'; paths: string[] }
   | { type: 'gc' }
 
 export type VfsDaemonWorkerEvent =

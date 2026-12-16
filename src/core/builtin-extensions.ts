@@ -47,6 +47,7 @@ import { registerPreviewUi } from '../preview/preview-ui'
 import { registerGitScm } from '../git/scm'
 import {
   registerExternalCommand,
+  registerPipelineHandler,
   setRootfsCommandFinder,
   setRootfsCommandLister,
   setRootfsCommandPathFinder
@@ -111,6 +112,7 @@ import { findRootfsCommand, listRootfsCommands, setAptMirrorUrl } from '../deb/d
 import { manCommand } from '../deb/man'
 import {
   aptCommandHandler,
+  avfsPipelineHandler,
   clangCommandHandler,
   dpkgCommandHandler,
   elfCommandHandler,
@@ -125,6 +127,7 @@ import {
   setCollectLimits,
   setIdleShutdownMinutes,
   setRuntimeEngine,
+  setRuntimePool,
   terminateClangWorkers,
   terminateElfWorker,
   terminateNodeWorker,
@@ -305,6 +308,34 @@ const coreExtension: BuiltinExtension = {
             description:
               t('config.runtimeWasiEngine')
           },
+          'browser-ide.runtime.elf.engine': {
+            type: 'string',
+            enum: ['legacy', 'avfs'],
+            default: 'legacy',
+            description:
+              t('config.runtimeElfEngine')
+          },
+          'browser-ide.runtime.pool.elf': {
+            type: 'number',
+            default: 4,
+            minimum: 1,
+            description:
+              t('config.runtimePoolElf')
+          },
+          'browser-ide.runtime.pool.node': {
+            type: 'number',
+            default: 8,
+            minimum: 1,
+            description:
+              t('config.runtimePoolNode')
+          },
+          'browser-ide.runtime.pool.wasi': {
+            type: 'number',
+            default: 8,
+            minimum: 1,
+            description:
+              t('config.runtimePoolWasi')
+          },
           'browser-ide.runtime.fs.backend': {
             type: 'string',
             enum: ['opfs', 'indexeddb'],
@@ -429,12 +460,17 @@ const coreExtension: BuiltinExtension = {
     )
     // 新実行基盤（async-vfs）への切替フラグをtools側へ反映する
     const applyRuntimeEngines = (): void => {
-      for (const runtime of ['node', 'wasi']) {
+      for (const runtime of ['node', 'wasi', 'elf']) {
         const engine = api.workspace
           .getConfiguration(`browser-ide.runtime.${runtime}`)
           .get<string>('engine', 'legacy')
         setRuntimeEngine(runtime, engine === 'avfs' ? 'avfs' : 'legacy')
       }
+      // 同時実行上限はProcessManager生成時に固定される（変更はリロード後）
+      const pool = api.workspace.getConfiguration('browser-ide.runtime.pool')
+      setRuntimePool('elf', pool.get<number>('elf', 4))
+      setRuntimePool('node', pool.get<number>('node', 8))
+      setRuntimePool('wasi', pool.get<number>('wasi', 8))
     }
     applyRuntimeEngines()
     // /home保存実体の切替はデーモン起動時に決まるためリロード後に効く。
@@ -584,6 +620,8 @@ const shellExtension: BuiltinExtension = {
         })
         terminal.show()
       }),
+      // 全段avfs対象のパイプラインを同時実行へ接続する
+      registerPipelineHandler(avfsPipelineHandler),
       {
         dispose: () => {
           setShellEnabled(false)

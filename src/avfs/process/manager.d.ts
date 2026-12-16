@@ -25,6 +25,8 @@ export interface SpawnSpec {
   runtime: AvfsRuntime
   code?: string
   wasmBytes?: Uint8Array | ArrayBuffer
+  elfBytes?: Uint8Array | ArrayBuffer
+  filename?: string
   argv?: string[]
   cwd?: string
   env?: Record<string, string>
@@ -42,7 +44,31 @@ export interface SpawnSpec {
   estimatedMemoryBytes?: number
   session?: boolean
   spawn?: boolean
+  stdinIsTty?: boolean
+  terminalSize?: { cols: number; rows: number } | null
+  /** 実行中ファイル保護（ETXTBSY/EBUSY）。別名は自動展開される */
+  protectedPath?: string
+  protectedPaths?: string[]
+  onTermiosChange?: (state: {
+    type: 'termios'
+    canonical?: boolean
+    echo?: boolean
+    [key: string]: unknown
+  }) => void
+  options?: Record<string, unknown>
   [key: string]: unknown
+}
+
+export interface PipelineHandle {
+  pids: number[]
+  stages: ProcessHandle[]
+  links: Array<{
+    readonly pendingBytes: number
+    readonly blocked: boolean
+    readonly overflowed: boolean
+  }>
+  exit: Promise<{ code: number; codes: number[] }>
+  kill(): void
 }
 
 export interface ProcessHandle {
@@ -56,6 +82,7 @@ export interface ProcessHandle {
   waitStdinDrain(): Promise<boolean>
   readonly stdinQueuedBytes: number
   readonly stdinBufferedBytes: number
+  resizeTerminal(cols: number, rows: number): void
 }
 
 export declare const DEFAULT_STDIN_QUEUE_LIMIT_BYTES: number
@@ -68,6 +95,15 @@ export declare function computePythonLimit(options?: {
 export declare class ProcessManager {
   constructor(options: ProcessManagerOptions)
   spawn(spec: SpawnSpec): Promise<ProcessHandle>
+  pipeline(
+    specs: SpawnSpec[],
+    options?: {
+      pipefail?: boolean
+      sigpipe?: boolean
+      stdinQueueLimitBytes?: number
+      stdinOverflow?: 'kill' | 'drop' | 'buffer'
+    }
+  ): Promise<PipelineHandle>
   list(): Array<{ pid: number; runtime: AvfsRuntime; state: string }>
   wait(pid: number): Promise<{ code: number; heapBytes?: number } | null>
   kill(pid: number): boolean

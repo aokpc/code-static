@@ -47,6 +47,8 @@ export interface RunningProcess {
   writeStdin(data: string): void
   interrupt(): void
   closeStdin(): void
+  /** ProcessManager の pid（ジョブ表示用、任意） */
+  pid?: number
 }
 
 /** シェル実行時の入出力。ターミナル側が実装する。 */
@@ -143,7 +145,8 @@ const BUILTIN_COMMANDS = new Set([
   'clear', 'env', 'export', 'ls', 'cat', 'grep', 'wc', 'head', 'tail',
   'cd', 'mkdir', 'touch', 'rm', 'cp', 'mv', 'ln', 'tree', 'alias', 'unalias',
   'source', '.', 'bash', 'sh', 'exit', 'which', 'chmod', 'test', '[', 'exec',
-  'dirname', 'basename', 'shift', 'break', 'continue'
+  'dirname', 'basename', 'shift', 'break', 'continue',
+  'jobs', 'fg', 'bg', 'wait', 'kill'
 ])
 
 /** 入力行のシンタックスハイライト（ターミナル表示用。元の行は変えない）。 */
@@ -159,7 +162,7 @@ export function highlightShellLine(line: string, knownExternal: (name: string) =
       continue
     }
     // 演算子
-    const op = ['2>&1', '1>&2', '&>>', '&&', '||', '>>', '2>>', '2>', '&>', '|', '>', '<', ';'].find((o) =>
+    const op = ['2>&1', '1>&2', '&>>', '&&', '||', '>>', '2>>', '2>', '&>', '|', '>', '<', ';', '&'].find((o) =>
       line.startsWith(o, i)
     )
     if (op != null) {
@@ -250,6 +253,52 @@ export function registerExternalCommand(spec: ExternalCommandSpec): {
   return { dispose: () => externalCommands.delete(spec) }
 }
 
+/**
+ * パイプライン全段を同時実行するハンドラ（第2段階）。
+ * ProcessManager.pipeline へ接続する側（tools.ts）が登録する。
+ * canHandle は展開前のコマンド名だけで可否を判定し（false なら
+ * 従来の逐次キャプチャ実行へ）、run が null を返した場合も
+ * 逐次実行へフォールバックする（展開済みステージを再利用する）。
+ * リダイレクト付きパイプラインはシェル側で対象外にする。
+ */
+export interface PipelineStageContext {
+  command: string
+  args: string[]
+  cwd: string
+  env: Record<string, string>
+  /** 先頭段のみ意味を持つ（terminal=対話、bytes=確定入力） */
+  stdin: { kind: 'terminal' } | { kind: 'bytes'; data: Uint8Array }
+  color: boolean
+  /** 最終段の stdout 先。中間段は使わない（パイプへ流れる） */
+  write(text: string): void
+  writeErr(text: string): void
+  terminalSize?(): { cols: number; rows: number } | null
+}
+
+export interface PipelineContext {
+  stages: PipelineStageContext[]
+  /** 実行中プロセス登録（stdin 配送・Ctrl+C 用） */
+  attachProcess(proc: RunningProcess | null): void
+}
+
+export interface PipelineHandler {
+  canHandle(commands: string[]): boolean
+  run(ctx: PipelineContext): Promise<number | null>
+}
+
+let pipelineHandler: PipelineHandler | null = null
+
+export function registerPipelineHandler(handler: PipelineHandler): {
+  dispose(): void
+} {
+  pipelineHandler = handler
+  return {
+    dispose: () => {
+      if (pipelineHandler === handler) pipelineHandler = null
+    }
+  }
+}
+
 /** 登録済み外部コマンドへディスパッチする。担当が無ければnull。 */
 export async function dispatchExternalCommand(
   ctx: ExternalContext
@@ -337,6 +386,16 @@ interface Token {
   quoted?: boolean
 }
 
+interface ShellJob {
+  id: number
+  text: string
+  state: 'running' | 'done'
+  code: number | null
+  proc: RunningProcess | null
+  killRequested: boolean
+  promise: Promise<number>
+}
+
 interface Stage {
   args: string[]
   stdinFile: string | null
@@ -372,7 +431,15 @@ class ShellContinue extends Error {
 
 /** 複合コマンド（if/while/for/case）の構文木。 */
 type ShellNode =
-  | { kind: 'list'; items: { op: string | null; node: ShellNode }[] }
+  | {
+      kind: 'list'
+      items: {
+        op: string | null
+        node: ShellNode
+        background?: boolean
+        text?: string
+      }[]
+    }
   | { kind: 'pipeline'; tokens: Token[] }
   | { kind: 'not'; node: ShellNode }
   | {
@@ -424,6 +491,12 @@ export class Shell {
   private oldPwd: string | null = null
   /** 設定 browser-ide.shell.color の反映先（ターミナル側が更新する） */
   colorMode: ShellColorMode = 'auto'
+  /** バックグラウンドジョブ（& / jobs / fg / wait / kill %n） */
+  private jobsState: {
+    nextId: number
+    lastPid: number
+    jobs: Map<number, ShellJob>
+  } = { nextId: 1, lastPid: 0, jobs: new Map() }
 
   constructor(
     private fs: ShellFileSystem,
@@ -617,6 +690,7 @@ export class Shell {
     sub.stdinOverride = this.stdinOverride
     sub.oldPwd = this.oldPwd
     sub.errexit = this.errexit
+    sub.jobsState = this.jobsState
     return sub
   }
 
@@ -633,6 +707,12 @@ export class Shell {
           const item = node.items[i]
           if (item.op === '&&' && this.lastExit !== 0) continue
           if (item.op === '||' && this.lastExit === 0) continue
+          if (item.background === true) {
+            this.startBackground(item.node, item.text ?? '', io)
+            code = 0
+            this.lastExit = 0
+            continue
+          }
           code = await this.execNode(item.node, io, inCondition)
           this.lastExit = code
           // set -e: && / || 連結の途中（最後でない要素）の失敗では止めない
@@ -871,12 +951,133 @@ export class Shell {
     }
   }
 
+  /**
+   * バックグラウンド実行（cmd &）。サブシェルで走らせ、stdin は
+   * EOF（パイプ入力がある場合のみそれを渡す）、stdout/stderr は
+   * ターミナルへそのまま流す。attachProcess はジョブ側で捕捉し、
+   * fg / kill %n から届くようにする（ターミナル入力は奪わない）。
+   * avfs プロセスの場合は ProcessManager のジョブとしても登録され、
+   * pid が jobs 表示に出る。
+   */
+  private startBackground(node: ShellNode, text: string, io: ShellIO): void {
+    const sub = this.cloneShell()
+    sub.stdinOverride = this.stdinOverride ?? new Uint8Array(0)
+    if (this.stdinOverride != null) this.stdinOverride = null
+    const id = this.jobsState.nextId++
+    const job: ShellJob = {
+      id,
+      text,
+      state: 'running',
+      code: null,
+      proc: null,
+      killRequested: false,
+      promise: Promise.resolve(0)
+    }
+    const bgIo: ShellIO = {
+      write: (t) => io.write(t),
+      writeErr: (t) => io.writeErr(t),
+      clear: () => {},
+      attachProcess: (proc) => {
+        job.proc = proc
+        if (proc?.pid != null) this.jobsState.lastPid = proc.pid
+        if (proc != null && job.killRequested) proc.interrupt()
+      },
+      readLine: async () => null,
+      terminalSize: io.terminalSize?.bind(io)
+    }
+    job.promise = (async () => {
+      let code: number
+      try {
+        code = await sub.execNode(node, bgIo)
+      } catch (e) {
+        code = e instanceof ShellExit ? e.code : 1
+      }
+      job.state = 'done'
+      job.code = code
+      return code
+    })()
+    this.jobsState.jobs.set(id, job)
+    io.writeErr(`[${id}] ${text}\n`)
+  }
+
+  /** %n / n / 省略（最新）からジョブを引く。 */
+  private findJob(spec: string | undefined): ShellJob | null {
+    const jobs = [...this.jobsState.jobs.values()]
+    if (jobs.length === 0) return null
+    if (spec == null) return jobs[jobs.length - 1]
+    const id = Number.parseInt(spec.replace(/^%/, ''), 10)
+    if (!Number.isNaN(id) && this.jobsState.jobs.has(id)) {
+      return this.jobsState.jobs.get(id) ?? null
+    }
+    // pid 指定（wait <pid> / kill <pid>）も受ける
+    return jobs.find((job) => job.proc?.pid === id) ?? null
+  }
+
   private async execPipeline(tokens: Token[], io: ShellIO): Promise<number> {
     // | でステージ分割
     const stageTokens: Token[][] = [[]]
     for (const token of tokens) {
       if (token.op === '|') stageTokens.push([])
       else stageTokens[stageTokens.length - 1].push(token)
+    }
+
+    // 全段同時実行（ProcessManager.pipeline）へ回せる場合はそちらを
+    // 優先する。対象はリダイレクト無しの複数段パイプラインのみで、
+    // 可否は登録ハンドラがコマンド名と実行系設定で判定する。
+    // ハンドラが null を返したら展開済みステージで逐次実行へ戻る
+    // （コマンド置換等の展開を二重に走らせないため）。
+    let parsedStages: (Stage | null)[] | null = null
+    if (stageTokens.length > 1 && pipelineHandler != null) {
+      const commands = stageTokens.map((stage) => {
+        const first = this.expandAlias(stage).find((t) => t.op == null)
+        return first != null && !first.quoted ? first.text : ''
+      })
+      if (pipelineHandler.canHandle(commands)) {
+        parsedStages = []
+        for (const stage of stageTokens) {
+          parsedStages.push(
+            await this.parseStage(this.expandAlias(stage), io))
+        }
+        const hasRedirect = parsedStages.some(
+          (stage) =>
+            stage == null ||
+            stage.stdinFile != null ||
+            stage.stdoutFile != null ||
+            stage.stderrFile != null ||
+            stage.stderrToStdout ||
+            stage.stdoutToStderr ||
+            stage.args.length === 0
+        )
+        if (!hasRedirect) {
+          const stdinOverride = this.stdinOverride
+          const code = await pipelineHandler.run({
+            stages: parsedStages.map((stage, i) => ({
+              command: stage!.args[0],
+              args: stage!.args.slice(1),
+              cwd: this.cwd,
+              env: { ...this.env },
+              stdin:
+                i === 0 && stdinOverride != null
+                  ? { kind: 'bytes' as const, data: stdinOverride }
+                  : { kind: 'terminal' as const },
+              color: false,
+              write:
+                i === parsedStages!.length - 1
+                  ? (text: string) => io.write(text)
+                  : () => {},
+              writeErr: (text: string) => io.writeErr(text),
+              terminalSize: io.terminalSize?.bind(io)
+            })),
+            attachProcess: (proc) => io.attachProcess(proc)
+          })
+          if (code != null) {
+            if (stdinOverride != null && this.stdinOverride === stdinOverride) {
+              this.stdinOverride = null
+            }
+            return code
+          }
+        }
+      }
     }
 
     let stdinBytes: Uint8Array | null = null
@@ -887,7 +1088,10 @@ export class Shell {
         // 実際にstdinを読むコマンドが消費するまで保持する（echo等では消えない）
         stdinBytes = this.stdinOverride
       }
-      const stage = await this.parseStage(this.expandAlias(stageTokens[i]), io)
+      const stage =
+        parsedStages != null
+          ? parsedStages[i]
+          : await this.parseStage(this.expandAlias(stageTokens[i]), io)
       if (stage == null) {
         io.writeErr(
           paint(this.colorEnabled(), ANSI.red, t('shell.syntaxRedirect')) +
@@ -1063,6 +1267,7 @@ export class Shell {
     if (name === '#') return String(Math.max(0, this.positional.length - 1))
     if (name === '@' || name === '*') return this.positional.slice(1).join(' ')
     if (name === '$') return '1'
+    if (name === '!') return String(this.jobsState.lastPid || '')
     if (/^[0-9]+$/.test(name)) return this.positional[Number(name)] ?? ''
     return this.env[name] ?? ''
   }
@@ -2008,6 +2213,103 @@ export class Shell {
         case 'umask':
           line('0022')
           return 0
+        case 'jobs': {
+          const jobs = [...this.jobsState.jobs.values()]
+          for (const job of jobs) {
+            const mark = job === jobs[jobs.length - 1] ? '+' : '-'
+            const pid = job.proc?.pid != null ? ` pid=${job.proc.pid}` : ''
+            const state =
+              job.state === 'running'
+                ? t('shell.jobRunning')
+                : t('shell.jobDone', { code: job.code ?? 0 })
+            line(`[${job.id}]${mark} ${state}${pid} ${job.text}`)
+            // 終了済みは一覧表示で回収する（bash互換）
+            if (job.state === 'done') this.jobsState.jobs.delete(job.id)
+          }
+          return 0
+        }
+        case 'fg': {
+          const job = this.findJob(rest[0])
+          if (job == null) {
+            writeErr(t('shell.noSuchJob', { spec: rest[0] ?? '' }))
+            return 1
+          }
+          line(job.text)
+          io.attachProcess(job.proc)
+          try {
+            const code = await job.promise
+            this.jobsState.jobs.delete(job.id)
+            return code
+          } finally {
+            io.attachProcess(null)
+          }
+        }
+        case 'bg': {
+          // 停止中（Ctrl+Z）ジョブは未対応のため、再開対象が無い
+          writeErr(t('shell.noStoppedJobs'))
+          return 1
+        }
+        case 'wait': {
+          if (rest.length === 0) {
+            const jobs = [...this.jobsState.jobs.values()]
+            await Promise.all(jobs.map((job) => job.promise))
+            for (const job of jobs) this.jobsState.jobs.delete(job.id)
+            return 0
+          }
+          let code = 0
+          for (const spec of rest) {
+            const job = this.findJob(spec)
+            if (job == null) {
+              writeErr(t('shell.noSuchJob', { spec }))
+              code = 127
+              continue
+            }
+            code = await job.promise
+            this.jobsState.jobs.delete(job.id)
+          }
+          return code
+        }
+        case 'kill': {
+          const targets = rest.filter((arg) => !arg.startsWith('-'))
+          const isJobSpec = (arg: string) =>
+            arg.startsWith('%') ||
+            [...this.jobsState.jobs.values()].some(
+              (job) => job.proc?.pid === Number.parseInt(arg, 10))
+          if (targets.length === 0 || !targets.every(isJobSpec)) {
+            // ジョブ指定でなければ外部コマンド（rootfsのkill等）へ回す
+            if (this.external != null) {
+              const code = await this.external({
+                command: cmd,
+                args: rest,
+                cwd: this.cwd,
+                env: { ...this.env },
+                stdin:
+                  stdinBytes != null
+                    ? { kind: 'bytes', data: stdinBytes }
+                    : { kind: 'terminal' },
+                color,
+                write,
+                writeErr: writeErrRaw,
+                attachProcess: (proc) => io.attachProcess(proc)
+              })
+              if (code != null) return code
+            }
+            writeErr(t('shell.commandNotFound', { cmd }))
+            return 127
+          }
+          let code = 0
+          for (const spec of targets) {
+            const job = this.findJob(spec)
+            if (job == null || job.state !== 'running') {
+              writeErr(t('shell.noSuchJob', { spec }))
+              code = 1
+              continue
+            }
+            job.killRequested = true
+            job.proc?.interrupt()
+          }
+          return code
+        }
         case 'exec': {
           // スクリプト内では「以降を実行して終了」として扱う。
           // 対話シェルでは単にコマンドを実行する（シェルは終わらない）
@@ -2905,6 +3207,12 @@ function parseTokens(line: string, strict = false): Token[] {
     } else if (c === '&' && line[i + 1] === '&') {
       pushOp('&&')
       i++
+    } else if (
+      c === '&' &&
+      !(line[i + 1] === '>' && current === '' && !started)
+    ) {
+      // 単独 &（バックグラウンド実行）。&& は上の分岐で処理済み
+      pushOp('&')
     } else if (c === '&' && line[i + 1] === '>' && current === '' && !started) {
       // &> / &>>（stdout+stderr両方をファイルへ）
       if (line[i + 2] === '>') {
@@ -2992,11 +3300,27 @@ class ShellParser {
       if (token.op != null && stopOps.has(token.op)) break
       if (token.op == null && stopWords.has(token.text) && !token.quoted) break
       if (token.op === ';;' || token.op === ')') break
+      const startPos = this.pos
       const node = this.parseAndOr(stopWords, stopOps)
-      items.push({ op: pendingOp, node })
+      const text = this.tokens
+        .slice(startPos, this.pos)
+        .map((t) => t.text)
+        .join(' ')
+      const item: {
+        op: string | null
+        node: ShellNode
+        background?: boolean
+        text?: string
+      } = { op: pendingOp, node, text }
+      items.push(item)
       pendingOp = null
-      // && / || の連結はparseAndOr内で処理済み。ここでは ; 区切りだけ見る
+      // && / || の連結はparseAndOr内で処理済み。ここでは ; と & を見る
       const sep = this.peek()
+      if (sep?.op === '&') {
+        item.background = true
+        this.pos++
+        continue
+      }
       if (sep?.op === ';') {
         this.pos++
         continue
@@ -3066,6 +3390,7 @@ class ShellParser {
         t.op === ';;' ||
         t.op === '&&' ||
         t.op === '||' ||
+        t.op === '&' ||
         t.op === ')'
       ) {
         break

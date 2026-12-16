@@ -35,7 +35,10 @@ import {
   ChunkedBackend, IndexedDbChunkStore, MemoryChunkStore
 } from '../vfs/backend-chunked.js'
 import { OpfsBackend } from '../vfs/backend-opfs.js'
-import { OverlayProvider, parseTar, staticTree } from '../vfs/backend-overlay.js'
+import {
+  OverlayProvider, SubtreeVfs, parseTar, staticTree
+} from '../vfs/backend-overlay.js'
+import { ROOTFS_BASICS } from '../vfs/rootfs-basics.js'
 
 const OPFS_NAME = 'code-static-home'
 const IDB_NAME = 'code-static-home-avfs'
@@ -209,6 +212,7 @@ async function init(requested) {
     await ensureDir(dir)
   }
   await clearTmp()
+  await mountRootfsOverlays()
   daemon = new VfsDaemon(vfs)
   self.postMessage({
     type: 'ready',
@@ -216,6 +220,29 @@ async function init(requested) {
     requested: requested === 'indexeddb' ? 'indexeddb' : 'opfs',
     fallbackReason: selected.fallbackReason
   })
+}
+
+// rootfs overlay（第2段階）: /usr /etc 等へ、下層=基本ファイル
+// （rootfs-basics.js）、上層=apt/dpkg の導入先ツリー
+// （/home/user/.local/rootfs/<top>）を overlay マウントする。
+// apt の書き込み先は従来どおりで、ELF ゲストの /usr/... と
+// 同一実体を指す。dev/proc/sys/run は blink 側 MEMFS が持つため
+// マウントしない。home/tmp/mnt は実体側が正。
+const ROOTFS_TOPS = [
+  'usr', 'etc', 'lib', 'lib64', 'bin', 'sbin', 'var', 'opt', 'root', 'srv'
+]
+const ROOTFS_DIR = '/home/user/.local/rootfs'
+
+async function mountRootfsOverlays() {
+  for (const top of ROOTFS_TOPS) {
+    await ensureMountPoint(`/${top}`)
+    const provider = new OverlayProvider({
+      lower: staticTree(ROOTFS_BASICS[top] ?? {}),
+      upper: new SubtreeVfs(vfs, `${ROOTFS_DIR}/${top}`, rootSession)
+    })
+    await provider.init()
+    vfs.mount(`/${top}`, provider)
+  }
 }
 
 async function overlayUpperBackend(upperDbName) {
@@ -270,6 +297,13 @@ self.addEventListener('message', async (event) => {
     } else if (msg.type === 'unmount') {
       vfs.unmount(msg.path)
       self.postMessage({ type: 'unmounted', path: msg.path })
+    } else if (msg.type === 'protect') {
+      // 実行中ファイル保護（ETXTBSY/EBUSY）。ProcessManager が
+      // ELF 実行の開始/終了で送る。paths は別名（/usr/bin/sl と
+      // rootfs 実体パス等）を含み得る
+      for (const path of msg.paths ?? []) vfs.protectPath(path)
+    } else if (msg.type === 'unprotect') {
+      for (const path of msg.paths ?? []) vfs.unprotectPath(path)
     } else if (msg.type === 'gc') {
       const removed = await backend.gc?.() ?? 0
       self.postMessage({ type: 'gc-done', removed })

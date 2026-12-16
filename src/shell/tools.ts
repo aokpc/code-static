@@ -8,7 +8,13 @@ import type {
   NodeHostMessage,
   NodeHostReply
 } from '../node/host-protocol'
-import type { ExternalContext } from './shell'
+import type {
+  ExternalContext,
+  PipelineContext,
+  PipelineHandler,
+  PipelineStageContext
+} from './shell'
+import type { SpawnSpec } from '../avfs/index.js'
 import {
   NotebookInputWriter,
   StdinWriter,
@@ -35,11 +41,12 @@ import wasmWorkerUrl from '../workers/wasm.worker?worker&url'
 import { createModuleWorker } from '../core/worker-blob'
 import {
   avfsSupported,
+  elfModuleUrl,
   getAvfsManager,
   runtimeEngine
 } from './avfs-engine'
 
-export { setRuntimeEngine } from './avfs-engine'
+export { setRuntimeEngine, setRuntimePool } from './avfs-engine'
 
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 
@@ -951,7 +958,10 @@ async function collectRootfs(): Promise<
   const { files, links } = await collectFiles(ROOTFS_DIR, {
     maxFiles: MAX_ROOTFS_FILES,
     maxBytes: MAX_ROOTFS_BYTES,
-    exclude: (name, prefix) => prefix === '' && name === '.browser-ide',
+    // .wh.* は avfs overlay の whiteout（削除マーカー）で、旧経路の
+    // ゲストへ実ファイルとして渡してはいけない
+    exclude: (name, prefix) =>
+      (prefix === '' && name === '.browser-ide') || name.startsWith('.wh.'),
     recordLinks: true
   })
   if (Object.keys(files).length === 0 && Object.keys(links).length === 0) {
@@ -1237,37 +1247,248 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
   )
 }
 
+/**
+ * avfs プロセスの stdout/stderr をターミナルへ流す書き手。
+ * ELF の TUI（代替画面）と termios raw 切替の両方で raw 入力へ
+ * 切り替える。legacy 経路（runTool の tui）は代替画面検出のみ
+ * だったが、blink fork は TCSETS を通知するため raw 判定が正確。
+ */
+class AvfsTerminalWriter {
+  private stdoutDecoder = new TextDecoder()
+  private stderrDecoder = new TextDecoder()
+  private tuiActive = false
+  private termiosRaw = false
+  private rawApplied = false
+  private tail = ''
+
+  constructor(private ctx: ExternalContext) {}
+
+  private get tuiEnabled(): boolean {
+    return (
+      this.ctx.stdin.kind === 'terminal' &&
+      this.ctx.setRawInput != null &&
+      this.ctx.writeRaw != null
+    )
+  }
+
+  private applyRaw(): void {
+    if (!this.tuiEnabled) return
+    const raw = this.tuiActive || this.termiosRaw
+    if (raw !== this.rawApplied) {
+      this.rawApplied = raw
+      this.ctx.setRawInput!(raw)
+    }
+  }
+
+  onTermios(state: { canonical?: boolean }): void {
+    this.termiosRaw = state.canonical === false
+    this.applyRaw()
+  }
+
+  writeStdout(data: string | Uint8Array): void {
+    const text =
+      typeof data === 'string'
+        ? data
+        : this.stdoutDecoder.decode(data, { stream: true })
+    if (!this.tuiEnabled) {
+      this.ctx.write(text)
+      return
+    }
+    const probe = this.tail + text
+    this.tail = probe.slice(-16)
+    if (!this.tuiActive && /\x1b\[\?(?:1049|1047|47)h/.test(probe)) {
+      this.tuiActive = true
+    }
+    this.applyRaw()
+    if (this.rawApplied) this.ctx.writeRaw!(text)
+    else this.ctx.write(text)
+    if (this.tuiActive && /\x1b\[\?(?:1049|1047|47)l/.test(probe)) {
+      this.tuiActive = false
+      this.applyRaw()
+    }
+  }
+
+  writeStderr(data: string | Uint8Array): void {
+    const text =
+      typeof data === 'string'
+        ? data
+        : this.stderrDecoder.decode(data, { stream: true })
+    if (this.rawApplied && this.ctx.writeRaw != null) {
+      this.ctx.writeRaw(text)
+    } else {
+      this.ctx.writeErr(text)
+    }
+  }
+
+  dispose(): void {
+    const restOut = this.stdoutDecoder.decode()
+    if (restOut !== '') this.writeStdout(restOut)
+    const restErr = this.stderrDecoder.decode()
+    if (restErr !== '') this.ctx.writeErr(restErr)
+    this.tuiActive = false
+    this.termiosRaw = false
+    this.applyRaw()
+  }
+}
+
+/** avfs spec の共通部分（stdin / cwd / 端末寸法）。 */
+function avfsBaseSpec(input: {
+  cwd: string
+  env: Record<string, string>
+  stdin: ExternalContext['stdin']
+  terminalSize?: ExternalContext['terminalSize']
+}): Pick<
+  SpawnSpec,
+  'cwd' | 'env' | 'stdinPipe' | 'stdinData' | 'stdinIsTty' | 'terminalSize'
+> {
+  return {
+    cwd: normalizeWorkspaceAlias(input.cwd),
+    env: input.env,
+    stdinPipe: input.stdin.kind === 'terminal',
+    stdinData: input.stdin.kind === 'bytes' ? input.stdin.data : undefined,
+    stdinIsTty: input.stdin.kind === 'terminal',
+    terminalSize: input.terminalSize?.() ?? undefined
+  }
+}
+
+/** /mnt（実フォルダ）はデーモン FS に無いため avfs 対象外。 */
+function isAvfsPath(path: string): boolean {
+  return path !== '/mnt' && !path.startsWith('/mnt/')
+}
+
+/**
+ * ELF 実行 spec を作る。guestPath はゲストから見える実パス
+ * （/usr/bin/sl / /home/user/workspace/prog 等）、realPath は
+ * ZenFS 上の実体パス（rootfs 配下の場合に別名保護へ使う）。
+ */
+function buildAvfsElfSpec(
+  input: {
+    command: string
+    args: string[]
+    cwd: string
+    env: Record<string, string>
+    stdin: ExternalContext['stdin']
+    terminalSize?: ExternalContext['terminalSize']
+  },
+  elf: Uint8Array,
+  guestPath: string,
+  realPath: string
+): SpawnSpec {
+  const env = { ...input.env }
+  // rootfs の bin と multiarch ライブラリを検索対象にする
+  env.PATH =
+    `/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin:` +
+    `/usr/games:/usr/local/games${env.PATH ? `:${env.PATH}` : ''}`
+  // /lib は同梱 glibc 専用（elf.worker が MEMFS へ shadow する）。
+  // apt の libc6 が /usr/lib に入っていても同梱 ld-linux と
+  // 組み合わせが壊れないよう、/lib を先に検索させる
+  // （旧経路で rootfs 側の競合 soname を除外していたのと等価）。
+  env.LD_LIBRARY_PATH =
+    `/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:/usr/local/lib` +
+    `${env.LD_LIBRARY_PATH ? `:${env.LD_LIBRARY_PATH}` : ''}`
+  env.TERM ??= 'xterm-256color'
+  const size = input.terminalSize?.() ?? null
+  if (size != null) {
+    env.COLUMNS ??= String(size.cols)
+    env.LINES ??= String(size.rows)
+  }
+  env.PWD = normalizeWorkspaceAlias(input.cwd)
+  // HOME は実在する /home/user のまま（legacy はゲスト FS に
+  // 無かったため /root へ寄せていた）
+  return {
+    runtime: 'elf',
+    elfBytes: elf,
+    argv: [input.command, ...input.args],
+    ...avfsBaseSpec(input),
+    env,
+    protectedPaths: [guestPath, realPath],
+    options: { elfModuleUrl: elfModuleUrl(), protectedPath: guestPath }
+  }
+}
+
+/** Node 実行 spec。対応形式以外は null（旧経路へ）。 */
+async function buildAvfsNodeSpec(input: {
+  args: string[]
+  cwd: string
+  env: Record<string, string>
+  stdin: ExternalContext['stdin']
+  terminalSize?: ExternalContext['terminalSize']
+}): Promise<SpawnSpec | null> {
+  const args = input.args
+  let code: string
+  let filename: string
+  let scriptArgs: string[]
+  if (args[0] === '-e' || args[0] === '--eval') {
+    if (args[1] == null) return null
+    code = args[1]
+    filename = `${normalizeWorkspaceAlias(input.cwd)}/[eval]`
+    scriptArgs = args.slice(2)
+  } else if (args[0] != null && !args[0].startsWith('-')) {
+    const path = args[0].startsWith('/')
+      ? args[0]
+      : `${input.cwd}/${args[0].replace(/^\.\//, '')}`
+    if (!isAvfsPath(path)) return null
+    try {
+      code = await zenfsPromises.readFile(path, 'utf8')
+    } catch {
+      return null
+    }
+    filename = normalizeWorkspaceAlias(path)
+    scriptArgs = args.slice(1)
+  } else {
+    return null
+  }
+  return {
+    runtime: 'node',
+    code,
+    filename,
+    argv: [filename, ...scriptArgs],
+    ...avfsBaseSpec(input)
+  }
+}
+
+/** spec を1プロセス実行し、ターミナルへ接続する共通部。 */
+async function runAvfsSpec(
+  ctx: ExternalContext,
+  spec: SpawnSpec
+): Promise<number> {
+  const manager = await getAvfsManager()
+  const writer = new AvfsTerminalWriter(ctx)
+  spec.onStdout = (data) => writer.writeStdout(data)
+  spec.onStderr = (data) => writer.writeStderr(data)
+  spec.onTermiosChange = (state) => writer.onTermios(state)
+  const handle = await manager.spawn(spec)
+  let interrupted = false
+  ctx.attachProcess({
+    pid: handle.pid,
+    writeStdin: (data) => handle.writeStdin(data),
+    closeStdin: () => handle.closeStdin(),
+    interrupt: () => {
+      interrupted = true
+      handle.kill()
+    }
+  })
+  try {
+    const result = await handle.exit
+    return interrupted ? 130 : result.code
+  } finally {
+    writer.dispose()
+    ctx.attachProcess(null)
+  }
+}
+
 /** 新基盤（async-vfs）でWASIを実行する。FSはデーモン所有でZenFSと同一実体。 */
 async function runAvfsWasi(
   ctx: ExternalContext,
   path: string,
   wasm: Uint8Array
 ): Promise<number> {
-  const manager = await getAvfsManager()
-  const handle = await manager.spawn({
+  return runAvfsSpec(ctx, {
     runtime: 'wasi',
     wasmBytes: wasm,
     argv: [ctx.command, ...ctx.args],
-    cwd: normalizeWorkspaceAlias(ctx.cwd),
-    env: ctx.env,
-    stdinPipe: ctx.stdin.kind === 'terminal',
-    stdinData: ctx.stdin.kind === 'bytes' ? ctx.stdin.data : undefined,
-    stdinIsTty: ctx.stdin.kind === 'terminal',
-    terminalSize: ctx.terminalSize?.() ?? undefined,
-    onStdout: (text) => ctx.write(String(text)),
-    onStderr: (text) => ctx.writeErr(String(text))
+    ...avfsBaseSpec(ctx)
   })
-  ctx.attachProcess({
-    writeStdin: (data) => handle.writeStdin(data),
-    closeStdin: () => handle.closeStdin(),
-    interrupt: () => handle.kill()
-  })
-  try {
-    const result = await handle.exit
-    return result.code
-  } finally {
-    ctx.attachProcess(null)
-  }
 }
 
 /**
@@ -1279,54 +1500,183 @@ async function runAvfsNode(
   ctx: ExternalContext,
   args: string[]
 ): Promise<number | null> {
-  let code: string
-  let filename: string
-  let scriptArgs: string[]
-  if (args[0] === '-e' || args[0] === '--eval') {
-    if (args[1] == null) return null
-    code = args[1]
-    filename = `${normalizeWorkspaceAlias(ctx.cwd)}/[eval]`
-    scriptArgs = args.slice(2)
-  } else if (args[0] != null && !args[0].startsWith('-')) {
-    const path = args[0].startsWith('/')
-      ? args[0]
-      : `${ctx.cwd}/${args[0].replace(/^\.\//, '')}`
-    try {
-      code = await zenfsPromises.readFile(path, 'utf8')
-    } catch {
-      ctx.writeErr(t('tools.fileNotExist', { command: args[0] }))
-      return 127
-    }
-    filename = normalizeWorkspaceAlias(path)
-    scriptArgs = args.slice(1)
-  } else {
+  const spec = await buildAvfsNodeSpec({ ...ctx, args })
+  if (spec == null) {
+    // ファイルが無い場合は旧経路のエラー表示に任せる
     return null
   }
-  const manager = await getAvfsManager()
-  const handle = await manager.spawn({
-    runtime: 'node',
-    code,
-    filename,
-    argv: [filename, ...scriptArgs],
-    cwd: normalizeWorkspaceAlias(ctx.cwd),
-    env: ctx.env,
-    stdinPipe: ctx.stdin.kind === 'terminal',
-    stdinData: ctx.stdin.kind === 'bytes' ? ctx.stdin.data : undefined,
-    stdinIsTty: ctx.stdin.kind === 'terminal',
-    terminalSize: ctx.terminalSize?.() ?? undefined,
-    onStdout: (text) => ctx.write(String(text)),
-    onStderr: (text) => ctx.writeErr(String(text))
-  })
-  ctx.attachProcess({
-    writeStdin: (data) => handle.writeStdin(data),
-    closeStdin: () => handle.closeStdin(),
-    interrupt: () => handle.kill()
-  })
-  try {
-    const result = await handle.exit
-    return result.code
-  } finally {
-    ctx.attachProcess(null)
+  return runAvfsSpec(ctx, spec)
+}
+
+/**
+ * 新基盤（async-vfs / blink fork）で ELF を実行する。
+ * 共有 FS を mountPath '/' で直接見るため収集・書き戻しは無く、
+ * rootfs はデーモンの overlay マウント（/usr 等）経由で見える。
+ */
+async function runAvfsElf(
+  ctx: ExternalContext,
+  command: string,
+  args: string[],
+  path: string,
+  elf: Uint8Array
+): Promise<number> {
+  const guestPath = path.startsWith(`${ROOTFS_DIR}/`)
+    ? path.slice(ROOTFS_DIR.length)
+    : normalizeWorkspaceAlias(path)
+  const spec = buildAvfsElfSpec(
+    { ...ctx, command, args },
+    elf,
+    guestPath,
+    normalizeWorkspaceAlias(path)
+  )
+  return runAvfsSpec(ctx, spec)
+}
+
+/**
+ * パイプライン1段分の avfs spec を解決する。
+ * 全段が解決できた場合だけ ProcessManager.pipeline で同時実行し、
+ * 1段でも対象外（legacy 実行系・ビルトイン・python 等）なら
+ * null を返してシェルの逐次実行へ戻す。
+ */
+async function buildAvfsStageSpec(
+  stage: PipelineStageContext
+): Promise<SpawnSpec | null> {
+  if (!avfsSupported() || !isAvfsPath(stage.cwd)) return null
+  const { command, args } = stage
+  const input = { ...stage }
+  if (command === 'node') {
+    if (runtimeEngine('node') !== 'avfs') return null
+    return buildAvfsNodeSpec(input)
+  }
+  if (command === 'elf') {
+    if (runtimeEngine('elf') !== 'avfs' || args.length === 0) return null
+    const path = args[0].startsWith('/')
+      ? args[0]
+      : `${stage.cwd}/${args[0].replace(/^\.\//, '')}`
+    if (!isAvfsPath(path)) return null
+    const elf = await zenfsPromises
+      .readFile(path)
+      .then((data) => new Uint8Array(data))
+      .catch(() => null)
+    if (elf == null || !isElf(elf)) return null
+    const guestPath = path.startsWith(`${ROOTFS_DIR}/`)
+      ? path.slice(ROOTFS_DIR.length)
+      : normalizeWorkspaceAlias(path)
+    return buildAvfsElfSpec(
+      { ...input, command: args[0], args: args.slice(1) },
+      elf,
+      guestPath,
+      normalizeWorkspaceAlias(path)
+    )
+  }
+  // パス指定（./prog / /usr/bin/sl）: ELF / wasm を判定する
+  let path: string | null = null
+  if (command.includes('/')) {
+    path = command.startsWith('/')
+      ? command
+      : `${stage.cwd}/${command.replace(/^\.\//, '')}`
+  } else {
+    // rootfs の bin（/usr/bin 等）にあるコマンド
+    path = await findRootfsCommand(command).catch(() => null)
+  }
+  if (path == null || !isAvfsPath(path)) return null
+  const data = await zenfsPromises
+    .readFile(path)
+    .then((bytes) => new Uint8Array(bytes))
+    .catch(() => null)
+  if (data == null) return null
+  if (isElf(data)) {
+    if (runtimeEngine('elf') !== 'avfs') return null
+    if (data[4] !== 2 || data[18] !== 62 || data[19] !== 0) return null
+    const guestPath = path.startsWith(`${ROOTFS_DIR}/`)
+      ? path.slice(ROOTFS_DIR.length)
+      : normalizeWorkspaceAlias(path)
+    return buildAvfsElfSpec(input, data, guestPath, normalizeWorkspaceAlias(path))
+  }
+  if (
+    data.length >= 4 &&
+    data[0] === 0x00 &&
+    data[1] === 0x61 &&
+    data[2] === 0x73 &&
+    data[3] === 0x6d
+  ) {
+    if (runtimeEngine('wasi') !== 'avfs') return null
+    return {
+      runtime: 'wasi',
+      wasmBytes: data,
+      argv: [command, ...args],
+      ...avfsBaseSpec(input)
+    }
+  }
+  return null
+}
+
+/**
+ * シェルのパイプラインを ProcessManager.pipeline へ接続する
+ * ハンドラ（shell 拡張が登録する）。全段同時起動・バイナリ
+ * パイプ・下流早期終了時の上流 kill（SIGPIPE 相当）は
+ * ProcessManager 側の意味論を使う。
+ */
+export const avfsPipelineHandler: PipelineHandler = {
+  canHandle(commands: string[]): boolean {
+    if (!avfsSupported()) return false
+    return commands.every(
+      (command) =>
+        command !== '' &&
+        ((command === 'node' && runtimeEngine('node') === 'avfs') ||
+          (command === 'elf' && runtimeEngine('elf') === 'avfs') ||
+          command.includes('/') ||
+          runtimeEngine('elf') === 'avfs')
+    )
+  },
+  async run(ctx: PipelineContext): Promise<number | null> {
+    const specs: SpawnSpec[] = []
+    for (const stage of ctx.stages) {
+      const spec = await buildAvfsStageSpec(stage)
+      if (spec == null) return null
+      specs.push(spec)
+    }
+    const manager = await getAvfsManager()
+    const decoders = ctx.stages.map(() => new TextDecoder())
+    specs.forEach((spec, i) => {
+      const stage = ctx.stages[i]
+      const isLast = i === specs.length - 1
+      // 中間段の stdout はパイプへ流れるためターミナルへ出さない。
+      // manager は onStdout への配送とリンク転送を両方行う
+      spec.onStdout = isLast
+        ? (data) =>
+            stage.write(
+              typeof data === 'string'
+                ? data
+                : decoders[i].decode(data, { stream: true })
+            )
+        : () => {}
+      spec.onStderr = (data) =>
+        stage.writeErr(
+          typeof data === 'string'
+            ? data
+            : new TextDecoder().decode(data)
+        )
+    })
+    const pipeline = await manager.pipeline(specs)
+    let interrupted = false
+    ctx.attachProcess({
+      pid: pipeline.pids[0],
+      writeStdin: (data) => pipeline.stages[0].writeStdin(data),
+      closeStdin: () => pipeline.stages[0].closeStdin(),
+      interrupt: () => {
+        interrupted = true
+        pipeline.kill()
+      }
+    })
+    try {
+      const result = await pipeline.exit
+      const rest = decoders[decoders.length - 1].decode()
+      if (rest !== '') ctx.stages[ctx.stages.length - 1].write(rest)
+      return interrupted ? 130 : result.code
+    } finally {
+      ctx.attachProcess(null)
+    }
   }
 }
 
@@ -1409,6 +1759,16 @@ async function runElf(
       t('tools.elfOnlyX64', { command })
     )
     return 126
+  }
+  // 新基盤（blink fork + 共有FS）へ切替可能。/mnt（実フォルダ）は
+  // デーモンFSに無いため旧経路（スナップショット）へ回す
+  if (
+    runtimeEngine('elf') === 'avfs' &&
+    avfsSupported() &&
+    isAvfsPath(path) &&
+    isAvfsPath(ctx.cwd)
+  ) {
+    return runAvfsElf(ctx, command, args, path, elf)
   }
   return withToolLock(elfWorker, ctx, () => 130, (lockedCtx) =>
     runElfExec(lockedCtx, command, args, path, elf)

@@ -288,6 +288,28 @@ const DEFAULT_ESTIMATED_MEMORY = {
  * maxReuse: 再利用回数上限
  * warmIdleTimeoutMs: warm Worker のアイドル停止時間
  */
+// rootfs overlay の別名: ゲスト /usr/bin/sl と実体
+// /home/user/.local/rootfs/usr/bin/sl は同一ファイルのため、
+// 実行中保護は両表記へ登録する（デーモン側 mountRootfsOverlays 参照）。
+const ROOTFS_TOPS = new Set([
+  'usr', 'etc', 'lib', 'lib64', 'bin', 'sbin', 'var', 'opt', 'root', 'srv'
+])
+const ROOTFS_DIR = '/home/user/.local/rootfs'
+export function protectedPathAliases(paths) {
+  const out = new Set()
+  for (const path of paths ?? []) {
+    if (typeof path !== 'string' || !path.startsWith('/')) continue
+    out.add(path)
+    const top = path.split('/')[1]
+    if (ROOTFS_TOPS.has(top)) out.add(ROOTFS_DIR + path)
+    if (path.startsWith(ROOTFS_DIR + '/')) {
+      const rel = path.slice(ROOTFS_DIR.length)
+      if (ROOTFS_TOPS.has(rel.split('/')[1])) out.add(rel)
+    }
+  }
+  return [...out]
+}
+
 export class ProcessManager {
   #daemonPort
   #workerUrls
@@ -503,6 +525,14 @@ export class ProcessManager {
     this.#daemonPort.postMessage(
       { type: 'attach', sab, port: channel.port2, grants: spec.grants },
       [channel.port2])
+    // 実行中ファイル保護（ETXTBSY/EBUSY）。終了時に必ず外す
+    const protectedPaths = protectedPathAliases(
+      spec.protectedPaths ??
+        (spec.protectedPath != null ? [spec.protectedPath] : []))
+    if (protectedPaths.length > 0) {
+      this.#daemonPort.postMessage(
+        { type: 'protect', paths: protectedPaths })
+    }
     const proc = { pid, runtime: spec.runtime, state: 'running', worker }
     this.#processes.set(pid, proc)
     let resolveExit
@@ -565,6 +595,12 @@ export class ProcessManager {
           break
         }
         const head = stdinQueue[0]
+        // 空データ（stdinData: 空Uint8Array等）は書くものが無い。
+        // キューに残すと closeStdin が永遠に届かず EOF にならない
+        if (head.length === 0) {
+          stdinQueue.shift()
+          continue
+        }
         const written = stdinWriter.write(head)
         if (written === 0) break
         stdinQueuedBytes -= written
@@ -631,6 +667,10 @@ export class ProcessManager {
       }
       worker.removeEventListener?.('message', onMessage)
       worker.removeEventListener?.('error', onError)
+      if (protectedPaths.length > 0) {
+        this.#daemonPort.postMessage(
+          { type: 'unprotect', paths: protectedPaths })
+      }
       this.#daemonPort.postMessage({ type: 'detach', sab })
       if (spec._limiterCounted !== false) {
         this.#limiter.release(spec.runtime, estimatedMemoryBytes)
@@ -871,9 +911,15 @@ export class ProcessManager {
       _limiterCounted: false,
       _spawnDepth: depth + 1,
       // elfModuleUrl 等、親の実行時オプションを引き継ぐ
-      options: parentSpec.options?.elfModuleUrl != null
-        ? { elfModuleUrl: parentSpec.options.elfModuleUrl }
-        : {}
+      options: {
+        ...(parentSpec.options?.elfModuleUrl != null
+          ? { elfModuleUrl: parentSpec.options.elfModuleUrl }
+          : {}),
+        ...(exe.runtime === 'elf' ? { protectedPath: exe.path } : {})
+      },
+      protectedPaths: exe.runtime === 'elf' ? [exe.path] : undefined,
+      terminalSize: parentSpec.terminalSize,
+      stdinIsTty: parentSpec.stdinIsTty
     }
     if (exe.runtime === 'elf') {
       childSpec.elfBytes = exe.bytes

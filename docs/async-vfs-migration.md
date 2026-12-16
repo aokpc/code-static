@@ -1,10 +1,11 @@
-# async-vfs-runtime 移管計画（第0段階・第1段階・第1.5段階）
+# async-vfs-runtime 移管計画（第0段階・第1段階・第1.5段階・第2段階）
 
-> **状態: 第0段階＋第1段階（移管・接続）＋第1.5段階（OPFS移行）完了
-> （2026-12-16）**
+> **状態: 第0段階＋第1段階（移管・接続）＋第1.5段階（OPFS移行）＋
+> 第2段階（ELF / rootfs overlay / apt接続 / パイプライン・jobs）完了
+> （2026-12-16、既定は legacy のまま）**
 > 根拠文書は async-vfs-runtime 側 `docs/staticode-integration.md`
 > （統合ステップ確定版、2026-12-16）。矛盾する場合はそちらを正とする。
-> 本書はその第0段階・第1段階・第1.5段階を、このリポジトリ
+> 本書はその第0段階・第1段階・第1.5段階・第2段階を、このリポジトリ
 > （code-static-migration、ブランチ `async-vfs-migration`）で実施するための
 > 棚卸し・切替フラグ設計・資産配信方針・検証手順を定める。
 > 既存 `docs/async-vfs-adoption.md`（2026-12-15、方針のみ）は前身文書。
@@ -77,7 +78,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | （移管済み）`src/vfs/backend-opfs.js`、`src/vfs/backend-chunked.js` | 第1.5段階で移管済み。初回 IndexedDB 移行機構は無効化 |
 | `src/vfs/backend-webaccess.js` | 第7段階（`/mnt` のデーモン内化） |
 | `src/vfs/multi-tab.js`、`src/vfs/multi-tab-shared.js` | 第7段階（マルチタブ共有の有効化時） |
-| `src/runtimes/elf.js`、forks/blink 差分・再ビルド済み wasm | 第2段階。ISC著作権表示保持と再ビルド手順を併せて残す |
+| （移管済み）`src/runtimes/elf.js`、forks/blink 資産 subset | 第2段階で移管済み。ISC著作権表示保持（`public/blink-fork/LICENSE.md`）。資産配信は §3 の例外参照 |
 | `src/runtimes/python.js`、python Worker、threading/queue シム | 第3段階 |
 | `src/runtimes/clang.js`、clang Worker、`src/guest/` スタブ群 | 第4段階（termios/spawn スタブは第2段階で先行する場合あり） |
 | `src/display/`（compositor・protocol・wire・transport・client・xwayland-shim）、Python表示シム | 第5段階 |
@@ -157,11 +158,11 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | `browser-ide.runtime.fs.backend` | `"opfs" \| "indexeddb"` | `"opfs"`（第1.5段階で登録済み） | `/home` の永続化実体。OPFS不可時は IndexedDB へ自動フォールバック（設定値は変えない）。変更はリロード後、実体間のファイルは自動では戻らない |
 | `browser-ide.runtime.node.engine` | `"legacy" \| "avfs"` | 接続直後 `"legacy"`、検証後 `"avfs"` | Node実行経路（現行 memfs スナップショット / 共有FS直接） |
 | `browser-ide.runtime.wasi.engine` | `"legacy" \| "avfs"` | 同上 | WASI実行経路 |
-| `browser-ide.runtime.elf.engine` | `"legacy" \| "avfs"` | 同上 | blink 実行経路（第2段階） |
+| `browser-ide.runtime.elf.engine` | `"legacy" \| "avfs"` | `"legacy"`（第2段階で登録済み） | blink 実行経路。avfs は blink fork＋共有FS直接（rootfs overlay・同時実行・実行中保護） |
 | `browser-ide.runtime.python.engine` | `"legacy" \| "avfs"` | 同上 | Python実行経路（第3段階） |
 | `browser-ide.runtime.clang.engine` | `"legacy" \| "avfs"` | 同上 | clang実行経路（第4段階） |
 | `browser-ide.runtime.display.enabled` | boolean | `false` → 検証後 `true` | 表示タブ（第5段階）。無効時は表示なしでプロセス継続 |
-| `browser-ide.runtime.pool.<runtime>` | number | 実行系ごと（第2段階の実測で決定） | ProcessManager pool 上限。`<runtime>` は node/wasi/elf/python/clang |
+| `browser-ide.runtime.pool.<runtime>` | number | elf 4 / node 8 / wasi 8（第2段階で登録済み） | ProcessManager pool 上限（同時実行数）。変更はリロード後。IDE実測での再決定は未実施で、async-vfs-runtime の既定を踏襲 |
 | `browser-ide.runtime.python.warmPool` | number | `2`（`0` で無効） | Python warm pool 個数。常駐RSS約+130〜150MB |
 | `browser-ide.runtime.memoryBudgetMB` | number | `512`（Python分） | メモリ予算 admission control |
 
@@ -181,9 +182,19 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   に統一する。資産URLと照合ハッシュは `toolchain.ts` に集約し、
   移管モジュール側にURLを埋め込まない。
 - 対象資産と取得タイミング:
-  - blink fork wasm（約351KB）: ELF初回実行時に遅延取得（第2段階）。
-    現行 `@specy/x86` のCDN取得を fork 資産の取得へ差し替える。
-    ISC著作権表示を保持する。
+  - blink fork 資産: **例外として同一オリジン同梱**（第2段階で実施）。
+    fork は CDN 未公開で、公開手段（アカウント操作・push）も移管作業の
+    範囲外のため、`public/blink-fork/` へ実行に必要な最小 subset
+    （`index.mjs`・`elf.mjs`・disassembler・`wasm/blinkenlib.js`・
+    `wasm/nasm.mjs`・同梱 glibc 5点＋manifest＋ライセンス類、計約8.0MB）
+    を置き、ELF初回実行時に Worker が遅延 import する。SW の
+    stale-while-revalidate で2回目以降はキャッシュから読む。
+    アセンブル機能の資産（nasm.wasm・gnu-as/gnu-ld/fasm ELF、計約6MB）は
+    省略し、Worker 側で資産を持たないモードを注入するため
+    アセンブル機能はこの経路では使えない。CDN 配信へ移す場合の
+    差し替え点は `src/shell/avfs-engine.ts` の `elfModuleUrl()` と
+    `src/core/toolchain.ts` の定義。ISC著作権表示を保持する。
+    旧経路は従来どおり CDN の `@specy/x86@7.0.0` を使う。
   - clang 資産（YoWASP `core.wasm` 74MB級＋sysroot）: コンパイル初回時に
     遅延取得（第4段階）。現行 bundle 経由（初回約23MB圧縮）と取得単位が
     変わるため、圧縮後サイズ・オフライン再訪を実測し README の
@@ -196,7 +207,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 - SHA-256照合に失敗した資産は実行せず、エラー表示して再取得を促す。
   バージョン更新時はURLと照合ハッシュを同時に更新する。
 
-## 4. 第1段階・第1.5段階の接続点（実施済み）
+## 4. 第1段階・第1.5段階・第2段階の接続点（実施済み）
 
 - 第1段階（接続）: メインスレッド VfsDaemon＋ZenFS 中継型で
   Node/WASI の切替フラグ（既定 legacy）を接続した。
@@ -221,6 +232,57 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     ZenFS 経由で同じ `/home` 実体を見る（所有権の最終移行は第7段階）。
     `/mnt` 実フォルダは現行マウントのまま（第7段階でデーモン内化）。
     旧 Node/WASI スナップショット経路も ZenFS 経由で OPFS 実体を見る。
+- 第2段階（ELF）: 設定 `browser-ide.runtime.elf.engine=avfs` で
+  ELF 実行を ProcessManager 経由へ切り替える（既定 legacy）。
+  - `src/avfs/runtimes/elf.js`（無改変移管）＋
+    `src/avfs/workers/elf.worker.js`: ゲスト FS を `mountPath '/'` で
+    共有 VFS 全体へ直接マウントする（収集・書き戻しなし）。
+    stdout/stderr はバイト列のまま送り、termios 通知と代替画面検出の
+    両方で TUI raw 入力へ切り替える。Ctrl+C は kill で 130。
+    `/mnt` 配下（実フォルダ）はデーモン FS に無いため旧経路へ回す。
+    HOME は実在する `/home/user` のまま（旧経路の `/root` 寄せはしない）。
+  - rootfs overlay: デーモン起動時にトップレベル
+    `usr, etc, lib, lib64, bin, sbin, var, opt, root, srv` へ
+    overlay マウントする。下層は基本ファイル
+    （`src/avfs/vfs/rootfs-basics.js`: `/etc/passwd`・`/etc/group`・
+    `/etc/papersize`・terminfo 2件・nano/一時ディレクトリの `.keep`）、
+    上層は apt/dpkg の導入先ツリー `/home/user/.local/rootfs/<top>`
+    （`backend-overlay.js` の `SubtreeVfs` アダプタ）。
+    **apt/dpkg の書き込み先は従来どおりで無変更**であり、ゲストの
+    `/usr/...` と同一実体を指す。ゲストが `/usr` へ書いた変更は
+    導入先ツリーへ copy-on-write され、旧経路・エディタからも見える。
+    下層ファイルの削除は whiteout（`.wh.*`）として上層に残るため、
+    旧経路の rootfs 収集では `.wh.*` を除外する。
+    `dev`/`proc`/`sys`/`run` は blink 側 MEMFS が持つためマウントしない。
+  - 動的リンクの注意（実測で判明）: blink ローダは PT_INTERP を
+    最初のゲスト命令の前に開いて mmap するため、`/lib`・`/lib64` が
+    capability 側に解決されると load-fail になる。ELF Worker は
+    `lib`/`lib64` を MEMFS 側へ shadow し、同梱 glibc が MEMFS に
+    入るようにする。ゲストから見える `/lib`・`/lib64` は同梱 glibc
+    専用で、apt 導入ライブラリは `/usr/lib` 経由で解決される
+    （`LD_LIBRARY_PATH` は `/lib` を先頭にし、apt の libc6 が
+    同梱 ld-linux と組み合わさらないようにする。旧経路で競合
+    soname を除外していたのと等価）。
+  - 実行中ファイル保護: fork の `protectedPath`（ゲスト自身の操作）に
+    加え、デーモン core に参照数付き保護登録を持ち、他プロセス・
+    エディタ・apt からの write/truncate を ETXTBSY、unlink/rmdir/
+    rename（祖先含む）を EBUSY で止める。ProcessManager が spawn 時に
+    登録し終了時に必ず解除する。ゲスト表記（`/usr/bin/sl`）と実体表記
+    （`/home/user/.local/rootfs/usr/bin/sl`）の両方へ登録する。
+    委譲子（exec/posix_spawn）でも ELF 子へ保護・端末寸法・
+    stdinIsTty を継承する。
+  - パイプライン: 全段が avfs 対象（elf/node/wasi の各 engine=avfs、
+    リダイレクトなし）の場合だけ `ProcessManager.pipeline()` で
+    同時起動する（バイナリパイプ、下流早期終了時の上流 kill）。
+    1段でも対象外なら従来の逐次キャプチャ実行へ戻る。
+  - ジョブ制御: シェルに `cmd &`・`jobs`・`fg`・`bg`・`wait`・
+    `kill %n`・`$!` を追加した。背景ジョブの stdin は EOF で、
+    `fg` しても入力は再開できない。停止ジョブ（Ctrl+Z）は無い。
+    avfs プロセスは ProcessManager のジョブとしても登録され、
+    `jobs` 表示に pid が出る。
+  - 付随修正: `stdinData` が空の場合に EOF が届かない
+    ProcessManager のキュー詰まりを修正した（空データは
+    キューに残さない）。
 
 ## 5. SAB未対応時の案内
 
@@ -276,7 +338,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 - 2タブ目はデーモン所有ロックで起動エラー（案内文表示）になること、
   recovery.html に OPFS／フォールバック／旧実体が表示されることを確認。
 
-後続段階で実施する検証:
+第2段階で実施した検証（§6.4）と、後続段階で実施する検証:
 
 - FS適合テスト、2プロセス同時append、範囲外アクセス、
   append/rename/flock/watch、大きいファイルのストリーミング。
@@ -285,6 +347,28 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   `launchQaBrowser()`、localhost は proxy なし）。
 - フラグで旧 Node/WASI 経路へ切り戻せること。データ形式を変えていない
   ためワークスペースはそのまま使えること。
+
+### 6.4 第2段階で実施した検証
+
+- `npm run typecheck` / `check-i18n`（974キー）/ `build` /
+  `test:avfs`（62件。rootfs overlay・実行中保護・空 stdinData の
+  テストを追加）pass。
+- ヘッドレスChrome QA（dist配信、COI有効、localhost proxyなし）20/20:
+  静的ELFの argv/env/cwd・stdin・終了コード7・共有FS書き込み・
+  `/etc/passwd` 読み取り・`/usr` 書き込みが rootfs ツリーへ見えること、
+  rootfs overlay 経由の動的リンクELF（`/usr/bin/qaprog`）、
+  実行中保護（ETXTBSY、解除後は書ける）、manager の jobs 一覧、
+  `yes | head3` 同時実行パイプライン、シェル経由の ELF 実行・
+  パイプライン・rootfs コマンド・`&`/`jobs`/`kill %1`/`wait`
+  （waitcode=130）、legacy への切替。
+- apt QA（relay proxy 経由、実 apt proxy）7/7: `apt update`
+  （68824件）、`apt install sl hello`（libc6・libncurses6・
+  libtinfo6 含む）、導入先ツリーへの配置、avfs 経路での
+  `hello` 実行（`Hello, world!`、終了コード0）と `sl` 起動
+  （stdout リダイレクト時は即終了。対話 TUI の目視確認は未実施）。
+  なお QA 環境では SW 経由の jsDelivr fetch が 504 になるため、
+  xz-decompress モジュールだけツールチェーンキャッシュへ
+  事前投入して実施した（製品コードは無変更）。
 
 ### 6.3 このVMでは実施できない検証
 
@@ -302,6 +386,10 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 - 第1段階の移管部分: 既存経路に接続していないため、移管コミットを
   revert すれば元に戻る。ワークスペースデータには影響しない。
 - 第1段階の接続後: フラグ（§2.2）で旧 Node/WASI 経路へ戻せる。
+- 第2段階: 設定 `browser-ide.runtime.elf.engine=legacy`（既定）で
+  旧 ELF 経路へ戻せる。rootfs ツリー・ワークスペースは同一実体のため
+  データ移行は不要。ゲストが `/usr` 等へ書いた変更と whiteout は
+  導入先ツリーに残る（旧経路の収集では whiteout を除外済み）。
 - 第1.5段階: 設定 `browser-ide.runtime.fs.backend=indexeddb`＋
   リロードで IndexedDB 実体（`code-static-home-avfs`）へ戻せる。
   ただし **OPFS側で作った新規ワークスペースは自動では戻らない**
