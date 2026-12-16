@@ -26,8 +26,10 @@
 // 両側で変更されたファイルは上書きせず競合として提示する。
 // 削除は、反対側が基準から変わっていない場合のみ伝播する。
 // 空フォルダは同期しない。.git / node_modules / __pycache__は除外。
-// Googleネイティブ形式（ドキュメント等）はエクスポート変換して
-// 取り込む（下記EXPORT_MAP）。逆方向の変換はしない。
+// Googleネイティブ形式（ドキュメント／スプレッドシート／スライド／
+// 図形等のapplication/vnd.google-apps.*）は全経路で読み書きを
+// ブロックする（ユーザー決定2026-12-16）。エクスポート変換もしない。
+// 対象に当たった場合は理由を明示してスキップ／エラー提示する。
 import * as vscode from 'vscode'
 import { currentLocale, t } from '../i18n'
 import {
@@ -56,24 +58,20 @@ const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 /** multipartアップロードの上限（Drive API仕様は5MB）。超えたらresumable */
 const MULTIPART_LIMIT = 4 * 1024 * 1024
 
-/** Googleネイティブ形式のエクスポート先（mimeTypeと付与する拡張子） */
-const EXPORT_MAP: Record<string, { mimeType: string; extension: string }> = {
-  'application/vnd.google-apps.document': {
-    mimeType: 'text/plain',
-    extension: '.txt'
-  },
-  'application/vnd.google-apps.spreadsheet': {
-    mimeType: 'text/csv',
-    extension: '.csv'
-  },
-  'application/vnd.google-apps.presentation': {
-    mimeType: 'application/pdf',
-    extension: '.pdf'
-  },
-  'application/vnd.google-apps.drawing': {
-    mimeType: 'image/png',
-    extension: '.png'
-  }
+/**
+ * Googleネイティブ形式か（フォルダ除く）。ドキュメント／シート／
+ * スライド／図形／フォーム／ショートカット等、application/vnd.
+ * google-apps.* は全て読み書きブロック対象。
+ */
+function isNativeMime(mimeType: string): boolean {
+  return (
+    mimeType.startsWith('application/vnd.google-apps.') &&
+    mimeType !== FOLDER_MIME
+  )
+}
+
+function nativeBlockedError(name: string): DriveError {
+  return new DriveError(t('drive.nativeBlocked', { name }), 0)
 }
 
 interface TokenInfo {
@@ -422,10 +420,13 @@ async function listChildren(parentId: string): Promise<RemoteFile[]> {
 interface RemoteTree {
   files: Map<string, RemoteFile>
   folders: Map<string, string>
+  /** Googleネイティブ形式（読み書きブロック対象）の相対パス集合 */
+  native: Set<string>
 }
 
 async function listRemoteTree(rootId: string): Promise<RemoteTree> {
   const files = new Map<string, RemoteFile>()
+  const native = new Set<string>()
   const folders = new Map<string, string>([['', rootId]])
   const queue: Array<{ id: string; prefix: string }> = [
     { id: rootId, prefix: '' }
@@ -439,6 +440,9 @@ async function listRemoteTree(rootId: string): Promise<RemoteTree> {
           folders.set(rel, child.id)
           queue.push({ id: child.id, prefix: rel })
         }
+      } else if (isNativeMime(child.mimeType)) {
+        // Googleネイティブ形式は同期・読み書き対象にしない
+        native.add(rel)
       } else if (!files.has(rel)) {
         files.set(rel, child)
       } else {
@@ -446,7 +450,7 @@ async function listRemoteTree(rootId: string): Promise<RemoteTree> {
       }
     }
   }
-  return { files, folders }
+  return { files, folders, native }
 }
 
 async function ensureRemoteFolder(
@@ -486,6 +490,7 @@ async function uploadFile(
   tree: RemoteTree,
   existingId: string | null
 ): Promise<RemoteFile> {
+  if (tree.native.has(rel)) throw nativeBlockedError(rel)
   const slash = rel.lastIndexOf('/')
   const name = slash === -1 ? rel : rel.slice(slash + 1)
   const parentId = await ensureRemoteFolder(
@@ -544,12 +549,12 @@ async function uploadFile(
 async function downloadFile(file: {
   id: string
   mimeType: string
+  name?: string
 }): Promise<Uint8Array> {
-  const exportAs = EXPORT_MAP[file.mimeType]
-  const url = exportAs
-    ? `${DRIVE_API}/files/${file.id}/export?mimeType=${encodeURIComponent(exportAs.mimeType)}`
-    : `${DRIVE_API}/files/${file.id}?alt=media`
-  const response = await driveFetch(url)
+  if (isNativeMime(file.mimeType)) {
+    throw nativeBlockedError(file.name ?? file.id)
+  }
+  const response = await driveFetch(`${DRIVE_API}/files/${file.id}?alt=media`)
   return new Uint8Array(await response.arrayBuffer())
 }
 
@@ -626,6 +631,8 @@ interface SyncResult {
   downloaded: number
   deleted: number
   conflicts: string[]
+  /** Googleネイティブ形式のためスキップした相対パス */
+  skippedNative: string[]
 }
 
 async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
@@ -639,7 +646,12 @@ async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
     uploaded: 0,
     downloaded: 0,
     deleted: 0,
-    conflicts: []
+    conflicts: [],
+    skippedNative: [...remote.native].sort()
+  }
+  for (const rel of result.skippedNative) {
+    log(`Googleネイティブ形式のため同期対象外: ${rel}`)
+    // 基準状態に残っていたら落とす（次回以降も対象外）
   }
   const nextEntries: Record<string, BaselineEntry> = {}
   const rels = new Set<string>([
@@ -647,6 +659,7 @@ async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
     ...remote.files.keys(),
     ...Object.keys(baseline.entries)
   ])
+  for (const rel of remote.native) rels.delete(rel)
 
   const adopt = async (
     rel: string,
@@ -767,6 +780,14 @@ async function runSync(
   try {
     const result = await syncNow(mode)
     conflictCount = result.conflicts.length
+    if (result.skippedNative.length > 0) {
+      void vscode.window.showWarningMessage(
+        t('drive.nativeSkipped', {
+          count: result.skippedNative.length,
+          paths: result.skippedNative.slice(0, 5).join(', ')
+        })
+      )
+    }
     if (result.conflicts.length > 0) {
       void vscode.window.showWarningMessage(
         t('drive.syncConflicts', {
@@ -901,13 +922,15 @@ async function importCommand(): Promise<void> {
   setToken(result.token)
   if (result.cancelled || !result.docs || result.docs.length === 0) return
   let imported = 0
+  const skippedNative: string[] = []
   try {
     for (const doc of result.docs) {
-      const exportAs = EXPORT_MAP[doc.mimeType]
-      let name = doc.name.split('/').pop() ?? doc.name
-      if (exportAs && !name.toLowerCase().endsWith(exportAs.extension)) {
-        name += exportAs.extension
+      if (isNativeMime(doc.mimeType)) {
+        skippedNative.push(doc.name)
+        log(`Googleネイティブ形式のため取り込み対象外: ${doc.name}`)
+        continue
       }
+      const name = doc.name.split('/').pop() ?? doc.name
       const dest = `${REAL_WORKSPACE_DIR}/${name}`
       const exists = await zenfsPromises
         .stat(dest)
@@ -925,6 +948,14 @@ async function importCommand(): Promise<void> {
       await writeBytes(dest, bytes)
       imported++
       log(`取り込み: ${name}`)
+    }
+    if (skippedNative.length > 0) {
+      void vscode.window.showWarningMessage(
+        t('drive.nativeSkipped', {
+          count: skippedNative.length,
+          paths: skippedNative.slice(0, 5).join(', ')
+        })
+      )
     }
     if (imported > 0) {
       void vscode.window.showInformationMessage(
@@ -967,9 +998,8 @@ async function openFolderCommand(): Promise<void> {
 // 可能で、未固定の版は取得前にkeepForeverを立てる（＝保持固定される）。
 // 未固定の旧版は通常30日で自動削除され、未固定が100件あると
 // それより早く消えることもある。keepForeverは1ファイル最大200件で
-// ストレージ容量を消費する。Googleネイティブ形式はkeepForever対象外で、
-// 版ごとのexportLinksからエクスポート取得する。頻繁に編集された
-// ドキュメント等では一覧が不完全な場合がある（公式注記）。
+// ストレージ容量を消費する。Googleネイティブ形式は履歴も含め
+// 読み書きブロック対象（エクスポート取得もしない）。
 
 interface Revision {
   id: string
@@ -977,7 +1007,6 @@ interface Revision {
   size?: string
   mimeType?: string
   keepForever?: boolean
-  exportLinks?: Record<string, string>
   lastModifyingUser?: { displayName?: string }
 }
 
@@ -987,7 +1016,7 @@ async function listRevisions(fileId: string): Promise<Revision[]> {
   do {
     const url =
       `${DRIVE_API}/files/${fileId}/revisions?pageSize=100` +
-      '&fields=nextPageToken,revisions(id,modifiedTime,size,mimeType,keepForever,exportLinks,lastModifyingUser)' +
+      '&fields=nextPageToken,revisions(id,modifiedTime,size,mimeType,keepForever,lastModifyingUser)' +
       (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '')
     const page = await driveJson<{
       revisions: Revision[]
@@ -1012,21 +1041,11 @@ async function setKeepForever(
 }
 
 async function downloadRevision(
-  file: { id: string; mimeType: string },
+  file: { id: string; mimeType: string; name?: string },
   revision: Revision
 ): Promise<Uint8Array> {
-  const exportAs = EXPORT_MAP[file.mimeType]
-  if (exportAs) {
-    let link = revision.exportLinks?.[exportAs.mimeType]
-    if (!link) {
-      const meta = await driveJson<Revision>(
-        `${DRIVE_API}/files/${file.id}/revisions/${revision.id}?fields=exportLinks`
-      )
-      link = meta.exportLinks?.[exportAs.mimeType]
-    }
-    if (!link) throw new DriveError('export link missing for revision', 0)
-    const response = await driveFetch(link)
-    return new Uint8Array(await response.arrayBuffer())
+  if (isNativeMime(file.mimeType)) {
+    throw nativeBlockedError(file.name ?? file.id)
   }
   if (!revision.keepForever) {
     // blob旧版はkeepForeverでないとダウンロードできない仕様のため、
@@ -1090,6 +1109,12 @@ async function historyCommand(presetRel?: string): Promise<void> {
       target = { id: doc.id, name: doc.name, mimeType: doc.mimeType, rel: null }
     }
 
+    if (isNativeMime(target.mimeType)) {
+      void vscode.window.showWarningMessage(
+        t('drive.nativeBlocked', { name: target.name })
+      )
+      return
+    }
     const revisions = await listRevisions(target.id)
     if (revisions.length === 0) {
       void vscode.window.showInformationMessage(t('drive.historyNone'))
@@ -1115,19 +1140,14 @@ async function historyCommand(presetRel?: string): Promise<void> {
     })
     if (!pickedRevision) return
     const { revision, time } = pickedRevision
-    const isNative = EXPORT_MAP[target.mimeType] != null
 
     const actions: Array<vscode.QuickPickItem & { action: string }> = [
       { label: t('drive.historyActionRestore'), action: 'restore' },
-      { label: t('drive.historyActionCopy'), action: 'copy' }
+      { label: t('drive.historyActionCopy'), action: 'copy' },
+      revision.keepForever
+        ? { label: t('drive.historyActionUnpin'), action: 'unpin' }
+        : { label: t('drive.historyActionPin'), action: 'pin' }
     ]
-    if (!isNative) {
-      actions.push(
-        revision.keepForever
-          ? { label: t('drive.historyActionUnpin'), action: 'unpin' }
-          : { label: t('drive.historyActionPin'), action: 'pin' }
-      )
-    }
     const pickedAction = await vscode.window.showQuickPick(actions, {
       placeHolder: `${target.name} @ ${time}`
     })
@@ -1143,11 +1163,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
     }
 
     const bytes = await downloadRevision(target, revision)
-    const exportAs = EXPORT_MAP[target.mimeType]
-    let baseName = target.rel ?? target.name.split('/').pop() ?? target.name
-    if (exportAs && !baseName.toLowerCase().endsWith(exportAs.extension)) {
-      baseName += exportAs.extension
-    }
+    const baseName = target.rel ?? target.name.split('/').pop() ?? target.name
     if (pickedAction.action === 'restore') {
       const choice = await vscode.window.showWarningMessage(
         t('drive.historyConfirmRestore', { name: baseName, time }),
@@ -1206,6 +1222,7 @@ type ScmKind =
   | 'remoteDeleted'
   | 'newLocal'
   | 'newRemote'
+  | 'nativeBlocked'
 
 interface DriveResourceState extends vscode.SourceControlResourceState {
   rel: string
@@ -1260,6 +1277,8 @@ function kindLabel(kind: ScmKind): string {
       return t('drive.scmNewLocal')
     case 'newRemote':
       return t('drive.scmNewRemote')
+    case 'nativeBlocked':
+      return t('drive.scmNativeBlocked')
   }
 }
 
@@ -1272,11 +1291,18 @@ function makeResource(rel: string, kind: ScmKind): DriveResourceState {
       tooltip: kindLabel(kind),
       strikeThrough: kind === 'localDeleted' || kind === 'remoteDeleted'
     },
-    command: {
-      command: 'browser-ide.drive.openDiff',
-      title: t('drive.scmDiffTitle', { file: rel }),
-      arguments: [rel]
-    }
+    command:
+      kind === 'nativeBlocked'
+        ? {
+            command: 'browser-ide.drive.nativeBlockedNotice',
+            title: t('drive.scmNativeBlocked'),
+            arguments: [rel]
+          }
+        : {
+            command: 'browser-ide.drive.openDiff',
+            title: t('drive.scmDiffTitle', { file: rel }),
+            arguments: [rel]
+          }
   }
 }
 
@@ -1321,6 +1347,10 @@ async function refreshScm(fetchRemote: boolean): Promise<void> {
       ...remote.files.keys(),
       ...Object.keys(baseline.entries)
     ])
+    for (const rel of remote.native) {
+      rels.delete(rel)
+      groups.unsynced.push(makeResource(rel, 'nativeBlocked'))
+    }
     for (const rel of [...rels].sort()) {
       const l = local.get(rel)
       const r = remote.files.get(rel)
@@ -1436,12 +1466,14 @@ async function restoreRevisionTarget(
   const time = revision.modifiedTime
     ? new Date(revision.modifiedTime).toLocaleString()
     : revision.id
-  const bytes = await downloadRevision(target, revision)
-  const exportAs = EXPORT_MAP[target.mimeType]
-  let baseName = target.rel ?? target.name.split('/').pop() ?? target.name
-  if (exportAs && !baseName.toLowerCase().endsWith(exportAs.extension)) {
-    baseName += exportAs.extension
+  if (isNativeMime(target.mimeType)) {
+    void vscode.window.showWarningMessage(
+      t('drive.nativeBlocked', { name: target.name })
+    )
+    return
   }
+  const bytes = await downloadRevision(target, revision)
+  const baseName = target.rel ?? target.name.split('/').pop() ?? target.name
   if (!asCopy) {
     const choice = await vscode.window.showWarningMessage(
       t('drive.historyConfirmRestore', { name: baseName, time }),
@@ -1514,6 +1546,9 @@ const timelineTreeProvider: vscode.TreeDataProvider<DriveTimelineItem> = {
     try {
       const rootId = await ensureFolder()
       if (!cachedRemote) cachedRemote = await listRemoteTree(rootId)
+      if (cachedRemote.native.has(rel)) {
+        return messageItem(t('drive.scmNativeBlocked'))
+      }
       const file = cachedRemote.files.get(rel)
       if (!file) return messageItem(t('drive.timelineNotSynced'))
       const revisions = await listRevisions(file.id)
@@ -1719,6 +1754,14 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
       cachedRemote = null
       refreshTimeline()
     }),
+    api.commands.registerCommand(
+      'browser-ide.drive.nativeBlockedNotice',
+      (rel: string) => {
+        void api.window.showWarningMessage(
+          t('drive.nativeBlocked', { name: rel })
+        )
+      }
+    ),
     api.commands.registerCommand(
       'browser-ide.drive.openDiff',
       (rel: string) => openDiffCommand(rel)
