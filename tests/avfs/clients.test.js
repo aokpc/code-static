@@ -93,6 +93,35 @@ test('Node fs 層: sync と promises が同じ実体を見る', async () => {
   const st = await fs.promises.stat('node.txt')
   assert.ok(st.isFile())
   assert.deepEqual(await fs.promises.readdir('.'), ['node.txt'])
+
+  // createReadStream / createWriteStream（pipeline 相当の pipe）
+  let active = 0
+  const trackedFs = createNodeFs({
+    fsSync: null, fsAsync, getCwd: () => '/home/user',
+    trackActive: () => { active++; return () => { active-- } }
+  })
+  await trackedFs.promises.writeFile('stream-in.txt', 'x'.repeat(100000))
+  assert.equal(active, 0)
+  const source = trackedFs.createReadStream('stream-in.txt',
+    { highWaterMark: 4096 })
+  const dest = trackedFs.createWriteStream('stream-out.txt')
+  assert.ok(active > 0)
+  await new Promise((resolve, reject) => {
+    source.on('error', reject)
+    dest.on('error', reject)
+    dest.on('finish', resolve)
+    source.pipe(dest)
+  })
+  assert.equal(source.bytesRead, 100000)
+  assert.equal(dest.bytesWritten, 100000)
+  assert.equal(
+    (await trackedFs.promises.readFile('stream-out.txt', 'utf8')).length,
+    100000)
+  // start/end 指定と encoding
+  let text = ''
+  for await (const chunk of trackedFs.createReadStream('stream-in.txt',
+    { encoding: 'utf8', start: 10, end: 19 })) text += chunk
+  assert.equal(text, 'x'.repeat(10))
   await detach()
   channel.port1.close()
   channel.port2.close()

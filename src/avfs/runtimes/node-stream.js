@@ -162,6 +162,12 @@ export class Readable extends Stream {
       // data ハンドラ内で pause されたら止める
       if (!this._flowing) return
     }
+    if (this._flowing && this._buffer.length === 0 && !this._ended) {
+      // バッファが空になったら次の chunk を要求する
+      // （fs.createReadStream 等の遅延生成型 Readable 用）
+      this._readCalled = false
+      this._ensureRead()
+    }
     if (this._flowing && this._buffer.length === 0 && this._ended &&
         !this._endEmitted) {
       this._endEmitted = true

@@ -131,9 +131,21 @@ export function createNodeStdin(stdin) {
 
 /**
  * @param {{fsSync: object, fsAsync: object, getCwd: () => string,
- *          stdin?: object}} deps stdin は guest.stdin（fd 0 用）
+ *          stdin?: object, trackActive?: () => () => void}} deps
+ *          stdin は guest.stdin（fd 0 用）。trackActive は非同期 fs
+ *          操作・ストリームが完了するまでプロセスを延命する。
  */
-export function createNodeFs({ fsSync, fsAsync, getCwd, stdin }) {
+export function createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive }) {
+  const tracked = (promise) => {
+    const done = trackActive?.()
+    return Promise.resolve(promise).finally(() => done?.())
+  }
+  const trackedCallback = (promise, cb) => {
+    const done = trackActive?.()
+    Promise.resolve(promise).then(
+      (value) => { try { cb(null, value) } finally { done?.() } },
+      (e) => { try { cb(e) } finally { done?.() } })
+  }
   const nodeStdin = stdin != null ? createNodeStdin(stdin) : null
   const abs = (p) => resolvePath(getCwd(), String(p))
   // realpath 用: .. を字句的に潰さず絶対化する（symlink 展開後の .. と
@@ -234,47 +246,203 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin }) {
     // --- callback API（非同期クライアント経由） ---
     readFile(path, options, cb) {
       if (typeof options === 'function') { cb = options; options = undefined }
-      fs.promises.readFile(path, options).then(
-        (data) => cb(null, data), (e) => cb(e))
+      trackedCallback(fs.promises.readFile(path, options),
+        (e, data) => cb(e, data))
     },
     writeFile(path, data, options, cb) {
       if (typeof options === 'function') { cb = options; options = undefined }
-      fs.promises.writeFile(path, data).then(() => cb(null), (e) => cb(e))
+      trackedCallback(fs.promises.writeFile(path, data), (e) => cb(e))
     },
     stat(path, cb) {
-      fs.promises.stat(path).then((st) => cb(null, st), (e) => cb(e))
+      trackedCallback(fs.promises.stat(path), (e, st) => cb(e, st))
     },
     readdir(path, options, cb) {
       if (typeof options === 'function') { cb = options; options = undefined }
-      fs.promises.readdir(path, options).then(
-        (entries) => cb(null, entries), (e) => cb(e))
+      trackedCallback(fs.promises.readdir(path, options),
+        (e, entries) => cb(e, entries))
     },
     mkdir(path, options, cb) {
       if (typeof options === 'function') { cb = options; options = undefined }
-      fs.promises.mkdir(path, options).then(() => cb(null), (e) => cb(e))
+      trackedCallback(fs.promises.mkdir(path, options), (e) => cb(e))
     },
     unlink(path, cb) {
-      fs.promises.unlink(path).then(() => cb(null), (e) => cb(e))
+      trackedCallback(fs.promises.unlink(path), (e) => cb(e))
     },
     rename(from, to, cb) {
-      fs.promises.rename(from, to).then(() => cb(null), (e) => cb(e))
+      trackedCallback(fs.promises.rename(from, to), (e) => cb(e))
     },
     access(path, mode, cb) {
       if (typeof mode === 'function') { cb = mode; mode = 0 }
-      fs.promises.access(path).then(() => cb(null), (e) => cb(e))
+      trackedCallback(fs.promises.access(path), (e) => cb(e))
     },
     realpath(path, options, cb) {
       if (typeof options === 'function') { cb = options; options = undefined }
-      fs.promises.realpath(path, options).then(
-        (result) => cb(null, result), (e) => cb(e))
+      trackedCallback(fs.promises.realpath(path, options),
+        (e, result) => cb(e, result))
     },
     lstat(path, cb) {
-      fs.promises.lstat(path).then((st) => cb(null, st), (e) => cb(e))
+      trackedCallback(fs.promises.lstat(path), (e, st) => cb(e, st))
     },
     readlink(path, options, cb) {
       if (typeof options === 'function') { cb = options; options = undefined }
-      fs.promises.readlink(path).then(
-        (target) => cb(null, decodeRealpath(target, options)), (e) => cb(e))
+      trackedCallback(
+        fs.promises.readlink(path).then(
+          (target) => decodeRealpath(target, options)),
+        (e, target) => cb(e, target))
+    },
+
+    // --- ストリーム API ---
+    createReadStream(path, options) {
+      const opts = typeof options === 'string'
+        ? { encoding: options } : (options ?? {})
+      const done = trackActive?.()
+      let handle = opts.fd ?? null
+      let position = opts.start ?? null
+      let remaining = opts.start != null && opts.end != null
+        ? opts.end - opts.start + 1 : Infinity
+      let opened = false
+      let reading = false
+      const stream = new streamModule.Readable({
+        encoding: opts.encoding ?? null,
+        highWaterMark: opts.highWaterMark,
+        read: async (size) => {
+          if (reading || stream.destroyed) return
+          reading = true
+          try {
+            if (handle == null) {
+              handle = await fsAsync.open(abs(path),
+                parseFlags(opts.flags ?? 'r'))
+              stream.fd = handle
+              opened = true
+              stream.emit('open', handle)
+              stream.emit('ready')
+            }
+            if (remaining <= 0) { stream.push(null); return }
+            const length = Math.min(size || 65536, remaining)
+            const data = position == null
+              ? await fsAsync.read(handle, length)
+              : await fsAsync.pread(handle, position, length)
+            if (stream.destroyed) return
+            if (data.length === 0) { stream.push(null); return }
+            if (position != null) position += data.length
+            remaining -= data.length
+            stream.bytesRead += data.length
+            stream.push(data)
+            if (remaining <= 0) stream.push(null)
+          } catch (e) {
+            stream.destroy(e instanceof Error ? e : new Error(String(e)))
+          } finally {
+            reading = false
+          }
+        },
+        destroy: async (err, cb) => {
+          try {
+            if (handle != null && opts.autoClose !== false) {
+              await fsAsync.close(handle)
+            }
+          } catch { /* close 失敗は元のエラーへ集約しない */ }
+          handle = null
+          cb(err)
+        }
+      })
+      stream.path = path
+      stream.fd = handle
+      stream.bytesRead = 0
+      stream.pending = true
+      stream.close = (cb) => {
+        stream.destroy()
+        if (cb != null) stream.once('close', () => cb())
+      }
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        stream.pending = false
+        done?.()
+      }
+      stream.once('end', async () => {
+        if (handle != null && opts.autoClose !== false) {
+          const h = handle
+          handle = null
+          await fsAsync.close(h).catch(() => {})
+        }
+        release()
+      })
+      stream.once('close', release)
+      stream.once('error', release)
+      void opened
+      return stream
+    },
+    createWriteStream(path, options) {
+      const opts = typeof options === 'string'
+        ? { encoding: options } : (options ?? {})
+      const done = trackActive?.()
+      let handle = opts.fd ?? null
+      let position = opts.start ?? null
+      const ensureOpen = async () => {
+        if (handle != null) return handle
+        handle = await fsAsync.open(abs(path),
+          parseFlags(opts.flags ?? 'w'))
+        stream.fd = handle
+        stream.emit('open', handle)
+        stream.emit('ready')
+        return handle
+      }
+      const stream = new streamModule.Writable({
+        highWaterMark: opts.highWaterMark,
+        write: async (chunk, _encoding, cb) => {
+          try {
+            const h = await ensureOpen()
+            const written = position == null
+              ? await fsAsync.write(h, chunk)
+              : await fsAsync.pwrite(h, position, chunk)
+            if (position != null) position += written
+            stream.bytesWritten += written
+            cb()
+          } catch (e) {
+            cb(e instanceof Error ? e : new Error(String(e)))
+          }
+        },
+        final: async (cb) => {
+          try {
+            await ensureOpen()
+            if (handle != null && opts.autoClose !== false) {
+              await fsAsync.close(handle)
+              handle = null
+            }
+            cb()
+          } catch (e) {
+            cb(e instanceof Error ? e : new Error(String(e)))
+          }
+        },
+        destroy: async (err, cb) => {
+          try {
+            if (handle != null && opts.autoClose !== false) {
+              await fsAsync.close(handle)
+            }
+          } catch { /* close 失敗は元のエラーへ集約しない */ }
+          handle = null
+          cb(err)
+        }
+      })
+      stream.path = path
+      stream.fd = handle
+      stream.bytesWritten = 0
+      stream.pending = true
+      stream.close = (cb) => {
+        stream.end(cb)
+      }
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        stream.pending = false
+        done?.()
+      }
+      stream.once('finish', release)
+      stream.once('close', release)
+      stream.once('error', release)
+      return stream
     },
 
     // --- promises API ---
@@ -354,6 +522,12 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin }) {
           close: async () => fsAsync.close(handle)
         }
       }
+    }
+  }
+  // promises API は完了までプロセスを延命する
+  for (const [name, fn] of Object.entries(fs.promises)) {
+    if (typeof fn === 'function') {
+      fs.promises[name] = (...args) => tracked(fn(...args))
     }
   }
   // Node の .native は OS 実装版。ここでは同じ成分走査が正規形なので同一。
@@ -1303,7 +1477,6 @@ export function createNodeRuntime({
   let currentCwd = cwd
   const getCwd = () => currentCwd
   const path = createPath(getCwd)
-  const fs = createNodeFs({ fsSync, fsAsync, getCwd, stdin })
 
   // アクティブハンドル追跡（子プロセス・worker・タイマー）。
   // エントリ完了後も残っていればプロセスを終了させない。
@@ -1322,6 +1495,7 @@ export function createNodeRuntime({
   const waitIdle = () => active === 0
     ? Promise.resolve()
     : new Promise((r) => idleWaiters.push(r))
+  const fs = createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive })
 
   const timerDone = new Map()
   const armTimer = (fn, ms, args) => {

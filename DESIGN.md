@@ -3887,3 +3887,24 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   /home/user/workspace、相対パス書き込み・読み戻し、/tmp絶対パス
   書き込み・読み戻しを確認。test:avfs 114 pass / 1 skip
   （clang統合テストへ相対パスファイルI/Oを追加）
+
+## Node.js example検証とfsストリーム実装（2026-12-17）
+
+- Web検索で探したNode.js example 5件（http.createServerの
+  ルーティング/JSON/POST echo、fs.readFileコールバック、
+  EventEmitter、async/await+fs/promises、
+  stream/promises pipeline+gzip+crypto）をcode-staticで実行した
+- 問題2件を環境側の不足と判断し修正した:
+  - `fs.createReadStream` / `fs.createWriteStream` が未実装で
+    pipeline exampleがTypeErrorになった。AsyncFsClient経由の
+    ストリーム（encoding、highWaterMark、start/end、flags、
+    autoClose、bytesRead/bytesWritten、open/ready/close）を実装し、
+    Readableのバッファ排出後に次のchunkを要求するよう直した
+  - 非同期fs（callback/promises）の完了前にプロセスが終了し、
+    コールバック内のconsole.logが出力されなかった。非同期fs操作と
+    ストリームをtrackActiveで延命するよう直した
+- 検証: ローカルdistのヘッドレスChromeで5件とも終了コード0と
+  期待出力を確認。httpサーバーはlisten後のプレビューURLへ
+  GET（200 JSON）、POST echo（201）、未定義パス（404）をfetchし、
+  別ページでプレビューURLを開いてJSON表示も確認した。
+  clientsテストへストリームpipe・start/end・延命確認を追加
