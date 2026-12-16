@@ -1188,6 +1188,9 @@ class Widget:
         drag = getattr(root, "_drag_scrollbar", None)
         if drag is not None and drag[0] is self:
             root._drag_scrollbar = None
+        drag = getattr(root, "_drag_scale", None)
+        if drag is not None and drag[0] is self:
+            root._drag_scale = None
         if root is not self:
             root._relayout()
 
@@ -1952,6 +1955,7 @@ class Tk(Widget):
         self._menu_path = []
         self._menu_open = None  # _menu_path[0] の互換ミラー
         self._drag_scrollbar = None  # (Scrollbar, grab_fraction)
+        self._drag_scale = None  # (Scale, grab_offset_px)
         self._pressed_button = None
         self._pointer = (0, 0)
         self._withdrawn = False
@@ -2251,6 +2255,8 @@ class Tk(Widget):
                     self._dirty = True
                 if num == 1 and isinstance(target, Scrollbar):
                     target._press(self, x, y)
+                if num == 1 and isinstance(target, Scale):
+                    target._press(self, x, y)
                 if num == 1 and isinstance(target, Listbox):
                     target._click_select(x, y)
                 target._fire(f"<Button-{num}>", event)
@@ -2259,6 +2265,11 @@ class Tk(Widget):
                     self._fire(f"<Button-{num}>", event)
             else:
                 self._drag_scrollbar = None
+                drag_scale = getattr(self, "_drag_scale", None)
+                if drag_scale is not None:
+                    drag_scale[0]._dragging = False
+                    self._drag_scale = None
+                    self._dirty = True
                 pressed = self._pressed_button
                 self._pressed_button = None
                 if pressed is not None:
@@ -2278,6 +2289,11 @@ class Tk(Widget):
                 if not scrollbar._destroyed:
                     scrollbar._drag_to(grab, x, y)
                 target = scrollbar
+            elif getattr(self, "_drag_scale", None) is not None:
+                scale, grab = self._drag_scale
+                if not scale._destroyed:
+                    scale._drag_to(grab, x, y)
+                target = scale
             else:
                 target = self._hit(x, y) or self
             event = Event(target, x - target.x, y - target.y,
@@ -2310,6 +2326,10 @@ class Tk(Widget):
                     target.insert(END, char)
                     handled = True
                 if handled:
+                    self._dirty = True
+            if not handled and isinstance(target, Scale):
+                if target._key_adjust(keysym):
+                    handled = True
                     self._dirty = True
             if not handled and hasattr(target, "_key_scroll"):
                 if target._key_scroll(keysym):
@@ -2345,6 +2365,12 @@ class Tk(Widget):
         # 対象から親へ辿って最初のスクロール可能なウィジェットへ
         widget = target
         while widget is not None and not widget._is_window:
+            if isinstance(widget, Scale):
+                step = widget._resolution() or 1
+                direction = 1 if widget._to() >= widget._from() else -1
+                widget._set_value(
+                    widget._value - steps * step * direction, notify=True)
+                return
             if isinstance(widget, Scrollbar):
                 widget._invoke(("scroll", steps, "units"),
                                widget._first + steps *
@@ -2419,6 +2445,7 @@ class Tk(Widget):
         self._running = False
         self._set_menu_path([])
         self._drag_scrollbar = None
+        self._drag_scale = None
         self._pressed_button = None
         self._focus = None
         if self in _ROOTS:
@@ -2509,20 +2536,306 @@ class Radiobutton(Checkbutton):
 
 
 class Scale(Widget):
+    """スライダー。溝・つまみ・現在値を描画し、ドラッグで値を変える。
+
+    Tk の既定値に合わせる: orient=vertical, length=100, width（溝の
+    太さ）=15, sliderlength=30, showvalue=1, resolution=1。
+    command は Tk と同じく新しい値を文字列で受け取る。
+    """
+
     def __init__(self, master=None, **kw):
         super().__init__(master, **kw)
-        self._value = float(kw.get("from_", kw.get("from", 0)))
+        var = kw.get("variable")
+        if var is not None:
+            try:
+                self._value = float(var.get())
+            except (TypeError, ValueError):
+                self._value = self._from()
+        else:
+            self._value = self._from()
+        self._value = self._snap(self._value)
+        self._dragging = False
 
+    # --- オプション ---
+    def _orient(self):
+        return HORIZONTAL if str(self.kw.get("orient", VERTICAL)) \
+            .startswith("h") else VERTICAL
+
+    def _from(self):
+        return float(self.kw.get("from_", self.kw.get("from", 0)))
+
+    def _to(self):
+        return float(self.kw.get("to", 100))
+
+    def _resolution(self):
+        try:
+            return float(self.kw.get("resolution", 1))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _length(self):
+        return max(int(self.kw.get("length", 0) or 0) or 100, 20)
+
+    def _thickness(self):
+        # Tk の width は溝の太さ（主軸と直交する寸法）
+        return max(int(self.kw.get("width", 0) or 0) or 15, 5)
+
+    def _slider_length(self):
+        return max(int(self.kw.get("sliderlength", 0) or 0) or 30, 8)
+
+    def _show_value(self):
+        return str(self.kw.get("showvalue", 1)) not in ("0", "False", "")
+
+    def _tick_interval(self):
+        try:
+            return float(self.kw.get("tickinterval", 0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _snap(self, value):
+        lo, hi = self._from(), self._to()
+        value = _clamp(float(value), min(lo, hi), max(lo, hi))
+        resolution = self._resolution()
+        if resolution > 0:
+            value = lo + round((value - lo) / resolution) * resolution
+            value = _clamp(value, min(lo, hi), max(lo, hi))
+        return value
+
+    def _format(self, value):
+        resolution = self._resolution()
+        if resolution >= 1 or float(value).is_integer():
+            return str(int(round(value)))
+        text = f"{value:.10f}".rstrip("0").rstrip(".")
+        return text or "0"
+
+    def req_size(self):
+        length = self._length()
+        thickness = self._thickness()
+        label_h = _CHAR_H + 2 if self.kw.get("label") else 0
+        if self._orient() == HORIZONTAL:
+            height = thickness + 6 + label_h
+            if self._show_value():
+                height += _CHAR_H + 2
+            if self._tick_interval():
+                height += _CHAR_H + 4
+            return (length, height)
+        width = thickness + 6
+        if self._show_value():
+            width += _text_size(self._format(self._to()))[0] + 4
+        if self._tick_interval():
+            width += _text_size(self._format(self._to()))[0] + 6
+        return (width, length + label_h)
+
+    # --- 値 ---
     def get(self):
         return self._value
 
     def set(self, value):
-        self._value = float(value)
-        self._root()._dirty = True
+        self._set_value(value, notify=True)
 
-    def req_size(self):
-        return (int(self.kw.get("width", 0)) or 160,
-                int(self.kw.get("height", 0)) or 28)
+    def _set_value(self, value, notify):
+        value = self._snap(value)
+        if value == self._value:
+            self._root()._dirty = True
+            return
+        self._value = value
+        var = self.kw.get("variable")
+        if var is not None:
+            var.set(int(value) if float(value).is_integer() else value)
+        self._root()._dirty = True
+        if notify:
+            command = self.kw.get("command")
+            if command is not None:
+                command(self._format(value))
+
+    def coords(self, value=None):
+        """値（省略時は現在値）に対応するつまみ中心の相対座標。"""
+        value = self._value if value is None else float(value)
+        start, span = self._trough()
+        pos = start + self._fraction(value) * span
+        if self._orient() == HORIZONTAL:
+            return (int(round(pos - self.x)), self.height // 2)
+        return (self.width // 2, int(round(pos - self.y)))
+
+    def identify(self, x, y):
+        pos = (x + self.x) if self._orient() == HORIZONTAL else (y + self.y)
+        start, span = self._trough()
+        thumb_pos, thumb_len = self._thumb()
+        if thumb_pos <= pos < thumb_pos + thumb_len:
+            return "slider"
+        if pos < start:
+            return "trough1"
+        if pos >= start + span:
+            return "trough2"
+        return "trough1" if pos < thumb_pos else "trough2"
+
+    # --- 形状 ---
+    def _fraction(self, value):
+        lo, hi = self._from(), self._to()
+        if hi == lo:
+            return 0.0
+        return _clamp((float(value) - lo) / (hi - lo), 0.0, 1.0)
+
+    def _value_at_fraction(self, fraction):
+        lo, hi = self._from(), self._to()
+        return lo + _clamp(fraction, 0.0, 1.0) * (hi - lo)
+
+    def _trough(self):
+        """溝の (主軸開始位置, 長さ)（絶対座標）。つまみ中心の可動域。"""
+        slider = self._slider_length()
+        if self._orient() == HORIZONTAL:
+            start = self.x + slider // 2 + 2
+            return (start, max(self.width - slider - 4, 1))
+        label_h = _CHAR_H + 2 if self.kw.get("label") else 0
+        start = self.y + label_h + slider // 2 + 2
+        return (start, max(self.height - label_h - slider - 4, 1))
+
+    def _thumb(self):
+        """つまみの (主軸開始位置, 長さ)（絶対座標）。"""
+        start, span = self._trough()
+        slider = self._slider_length()
+        center = start + self._fraction(self._value) * span
+        return (int(round(center - slider / 2)), slider)
+
+    def _trough_rect(self):
+        """溝の矩形 (x, y, w, h)。"""
+        thickness = self._thickness()
+        start, span = self._trough()
+        slider = self._slider_length()
+        if self._orient() == HORIZONTAL:
+            top = self.y + (self.height - thickness) // 2
+            if self._show_value():
+                top = max(top, self.y + _CHAR_H + 4)
+            if self._tick_interval():
+                top = min(top, self.y + self.height - thickness
+                          - _CHAR_H - 6)
+            return (start - slider // 2, top, span + slider, thickness)
+        left = self.x + 3
+        return (left, start - slider // 2, thickness, span + slider)
+
+    def _draw(self, raster):
+        bg = _parse_color(self.kw.get("bg", self.kw.get("background")),
+                          (240, 240, 240))
+        if bg is not None:
+            raster.fill_rect(self.x, self.y, self.width, self.height, bg)
+        fg = _parse_color(self.kw.get("fg", self.kw.get("foreground")),
+                          (0, 0, 0))
+        disabled = self.kw.get("state") == DISABLED
+        if disabled:
+            fg = (140, 140, 140)
+        label = self.kw.get("label")
+        if label:
+            raster.text(self.x + 2, self.y + 1, str(label), fg)
+        tx, ty, tw, th = self._trough_rect()
+        trough = _parse_color(self.kw.get("troughcolor"), (200, 200, 200))
+        raster.fill_rect(tx, ty, tw, th, trough)
+        raster.rect_outline(tx, ty, tw, th, (120, 120, 120))
+        # 目盛り
+        interval = self._tick_interval()
+        if interval:
+            lo, hi = self._from(), self._to()
+            step = interval if hi >= lo else -interval
+            value = lo
+            guard = 0
+            while guard < 200:
+                guard += 1
+                start, span = self._trough()
+                pos = int(round(start + self._fraction(value) * span))
+                text = self._format(value)
+                text_w, _ = _text_size(text)
+                if self._orient() == HORIZONTAL:
+                    raster.fill_rect(pos, ty + th + 1, 1, 3, fg)
+                    raster.text(_clamp(pos - text_w // 2, self.x,
+                                       self.x + self.width - text_w),
+                                ty + th + 5, text, fg)
+                else:
+                    raster.fill_rect(tx + tw + 1, pos, 3, 1, fg)
+                    raster.text(tx + tw + 5, pos - _CHAR_H // 2, text, fg)
+                if (step > 0 and value >= hi) or \
+                        (step < 0 and value <= hi):
+                    break
+                value += step
+        # つまみ
+        thumb_pos, thumb_len = self._thumb()
+        thumb_bg = _parse_color(
+            self.kw.get("activebackground") if self._dragging else None,
+            (205, 205, 205) if self._dragging else (225, 225, 225))
+        if disabled:
+            thumb_bg = (215, 215, 215)
+        if self._orient() == HORIZONTAL:
+            raster.fill_rect(thumb_pos, ty - 2, thumb_len, th + 4, thumb_bg)
+            raster.rect_outline(thumb_pos, ty - 2, thumb_len, th + 4,
+                                (100, 100, 100))
+            grip_x = thumb_pos + thumb_len // 2
+            raster.fill_rect(grip_x - 1, ty + 2, 2, th - 4, (130, 130, 130))
+        else:
+            raster.fill_rect(tx - 2, thumb_pos, tw + 4, thumb_len, thumb_bg)
+            raster.rect_outline(tx - 2, thumb_pos, tw + 4, thumb_len,
+                                (100, 100, 100))
+            grip_y = thumb_pos + thumb_len // 2
+            raster.fill_rect(tx + 2, grip_y - 1, tw - 4, 2, (130, 130, 130))
+        # 現在値（つまみに追従）
+        if self._show_value():
+            text = self._format(self._value)
+            text_w, _ = _text_size(text)
+            center = thumb_pos + thumb_len // 2
+            if self._orient() == HORIZONTAL:
+                raster.text(_clamp(center - text_w // 2, self.x,
+                                   self.x + self.width - text_w),
+                            max(self.y + 1, ty - _CHAR_H - 4), text, fg)
+            else:
+                raster.text(tx + tw + 5, center - _CHAR_H // 2, text, fg)
+        for child in self.children:
+            if child._layout is not None and not child._destroyed:
+                child._draw(raster)
+
+    # --- 入力 ---
+    def _press(self, root, x, y):
+        if self.kw.get("state") == DISABLED:
+            return False
+        pos = x if self._orient() == HORIZONTAL else y
+        thumb_pos, thumb_len = self._thumb()
+        if thumb_pos <= pos < thumb_pos + thumb_len:
+            grab = pos - (thumb_pos + thumb_len / 2)
+        else:
+            # 溝クリック: その位置へ移動してそのままドラッグ開始
+            grab = 0
+            self._drag_to(grab, x, y)
+        self._dragging = True
+        root._drag_scale = (self, grab)
+        self._root()._dirty = True
+        return True
+
+    def _drag_to(self, grab, x, y):
+        if self.kw.get("state") == DISABLED:
+            return
+        pos = (x if self._orient() == HORIZONTAL else y) - grab
+        start, span = self._trough()
+        fraction = (pos - start) / span if span else 0.0
+        self._set_value(self._value_at_fraction(fraction), notify=True)
+
+    def _key_adjust(self, keysym):
+        if self.kw.get("state") == DISABLED:
+            return False
+        step = self._resolution() or 1
+        direction = 1 if self._to() >= self._from() else -1
+        if keysym in ("Right", "Down"):
+            self._set_value(self._value + step * direction, notify=True)
+        elif keysym in ("Left", "Up"):
+            self._set_value(self._value - step * direction, notify=True)
+        elif keysym == "Home":
+            self._set_value(self._from(), notify=True)
+        elif keysym == "End":
+            self._set_value(self._to(), notify=True)
+        elif keysym == "Prior":
+            self._set_value(self._value + step * 10 * direction,
+                            notify=True)
+        elif keysym == "Next":
+            self._set_value(self._value - step * 10 * direction,
+                            notify=True)
+        else:
+            return False
+        return True
 
 
 class Text(_Scrollable, Entry):

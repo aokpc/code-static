@@ -3813,3 +3813,22 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   test:avfs（114 pass / 1 skip）通過
 - QA 補助: qa-browser.mjs のプロキシ設定に localhost バイパスを
   追加した（ローカル配信 QA がプロキシ経由で空応答になっていた）
+
+## tkinter Scale（スライダー）表示・操作の実装（2026-12-17）
+
+- ユーザー報告: Scale（from_=0, to=100, orient=HORIZONTAL,
+  length=200）が表示されない
+- 原因: tkinter シムの Scale が最小スタブで、_draw を持たず
+  背景色で塗るだけだった。req_size も length / orient を無視し
+  固定 160×28 を返し、マウス操作も未接続だった
+- 修正: 溝・つまみ・現在値（showvalue）の描画、length / width
+  （溝の太さ）/ sliderlength / orient 両方向の寸法、ドラッグと
+  溝クリックでの移動、command への文字列値通知（Tk 仕様）、
+  resolution への丸め、variable 同期、tickinterval 目盛り、
+  label、state=disabled、キーボード（矢印/Home/End/Prior/Next）
+  とホイールでの値変更を実装した。coords / identify も追加
+- 検証: 単体（表示ピクセル、横・縦ドラッグ、resolution、
+  variable、disabled、tickinterval、逆向き範囲、キーボード、
+  他ウィジェット回帰）とヘッドレス Chrome（ローカル dist で
+  報告コードを実行し、表示タブでスライダー表示とドラッグで
+  ラベルが 0→76 へ更新、pageerror なし）を確認した
