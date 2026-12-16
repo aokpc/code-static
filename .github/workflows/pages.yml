@@ -1,8 +1,9 @@
 name: Deploy to GitHub Pages
 
+# 旧版の配信はmain側ワークフローがこのブランチをcheckoutして行う
+# （github-pages環境のデプロイブランチ制限がmainのみのため）。
+# 環境設定でこのブランチが許可された場合は、ここから手動実行もできる。
 on:
-  push:
-    branches: [legacy/github-io]
   workflow_dispatch:
 
 permissions:
