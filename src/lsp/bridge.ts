@@ -58,6 +58,12 @@ export interface LspServerDefinition {
    * import解決のファイル存在判定に載らないため）。
    */
   restartOnFileCreateDelete?: boolean
+  /**
+   * Notebookセル（vscode-notebook-cellスキーム）も対象にする。
+   * セルはサーバへ同一フォルダ内の合成.pyとして渡す（Pyright用。
+   * TextMate文法だけでは変数・関数名等のセマンティック色分けが付かない）。
+   */
+  supportNotebookCells?: boolean
   /** サーバへ送るテキストの変換（.inoの前処理等。行数は変えない前提） */
   transformText?: (path: string, text: string) => string
   /**
@@ -93,6 +99,13 @@ function toVscodeRange(range: LspRange): vscode.Range {
     range.end.line,
     range.end.character
   )
+}
+
+function shiftRange(range: LspRange, lineDelta: number): LspRange {
+  return {
+    start: { line: range.start.line + lineDelta, character: range.start.character },
+    end: { line: range.end.line + lineDelta, character: range.end.character }
+  }
 }
 
 function toVscodeDiagnostic(d: LspDiagnostic): vscode.Diagnostic {
@@ -190,7 +203,10 @@ interface LspCompletionItem {
   tags?: number[]
 }
 
-function toVscodeCompletionItem(item: LspCompletionItem): vscode.CompletionItem {
+function toVscodeCompletionItem(
+  item: LspCompletionItem,
+  lineOffset = 0
+): vscode.CompletionItem {
   const label = typeof item.label === 'string' ? item.label : item.label.label
   const completion = new vscode.CompletionItem(
     label,
@@ -211,18 +227,25 @@ function toVscodeCompletionItem(item: LspCompletionItem): vscode.CompletionItem 
   }
   if (item.textEdit != null) {
     if ('range' in item.textEdit) {
-      completion.range = toVscodeRange(item.textEdit.range)
+      completion.range = toVscodeRange(shiftRange(item.textEdit.range, -lineOffset))
     } else {
       completion.range = {
-        inserting: toVscodeRange(item.textEdit.insert),
-        replacing: toVscodeRange(item.textEdit.replace)
+        inserting: toVscodeRange(shiftRange(item.textEdit.insert, -lineOffset)),
+        replacing: toVscodeRange(shiftRange(item.textEdit.replace, -lineOffset))
       }
     }
   }
   if (item.additionalTextEdits != null) {
-    completion.additionalTextEdits = item.additionalTextEdits.map(
-      (edit) => new vscode.TextEdit(toVscodeRange(edit.range), edit.newText)
-    )
+    // 前段セルへの編集（自動import等）は現セルへ適用できないため落とす
+    completion.additionalTextEdits = item.additionalTextEdits
+      .filter((edit) => edit.range.start.line >= lineOffset)
+      .map(
+        (edit) =>
+          new vscode.TextEdit(
+            toVscodeRange(shiftRange(edit.range, -lineOffset)),
+            edit.newText
+          )
+      )
   }
   return completion
 }
@@ -248,9 +271,16 @@ export function isSupportedDocument(
   definition: LspServerDefinition,
   document: vscode.TextDocument
 ): boolean {
-  if (document.uri.scheme !== 'file') return false
   if (!definition.languageIds.includes(document.languageId)) return false
   const path = document.uri.path
+  if (document.uri.scheme === 'vscode-notebook-cell') {
+    return (
+      definition.supportNotebookCells === true &&
+      /\.(ipynb)$/i.test(path) &&
+      /^\/(workspace|home|mnt)(\/|$)/.test(path)
+    )
+  }
+  if (document.uri.scheme !== 'file') return false
   if (/^\/(workspace|home|mnt)(\/|$)/.test(path)) return true
   // builtinファイル内でも言語機能を使えるようにする
   // （stdio.h内からのさらなる定義ジャンプ等）。担当サーバのみ。
@@ -271,7 +301,34 @@ export function isSupportedDocument(
  * /workspace 配下に寄せる（サーバ側FS・compile_commands・プロジェクトルートは
  * /workspace 前提で構築しているため、実体パスで開くとimport解決等が崩れる）。
  */
-export function toServerUri(uri: vscode.Uri): string {
+function notebookCellServerPath(uri: vscode.Uri): string {
+  const notebookPath =
+    uri.path === REAL_WORKSPACE_DIR ||
+    uri.path.startsWith(`${REAL_WORKSPACE_DIR}/`)
+      ? WORKSPACE_DIR + uri.path.slice(REAL_WORKSPACE_DIR.length)
+      : uri.path
+  // fragment（セルハンドル）はそのままファイル名に使えない文字を含み得るため、
+  // 可読部＋ハッシュで一意な合成.py名にする。同一フォルダに置くことで
+  // ノートブック隣のモジュールimport解決も通常の.pyと同じになる。
+  const fragment = uri.fragment || 'cell'
+  let hash = 5381
+  for (let i = 0; i < fragment.length; i++) {
+    hash = ((hash << 5) + hash + fragment.charCodeAt(i)) >>> 0
+  }
+  const readable = fragment.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 24)
+  return `${notebookPath}.__browser_ide_cell_${readable}_${hash.toString(36)}.py`
+}
+
+export function toServerUri(
+  uri: vscode.Uri,
+  definition?: LspServerDefinition
+): string {
+  if (
+    uri.scheme === 'vscode-notebook-cell' &&
+    definition?.supportNotebookCells === true
+  ) {
+    return vscode.Uri.file(notebookCellServerPath(uri)).toString()
+  }
   const path = uri.path
   if (path === REAL_WORKSPACE_DIR || path.startsWith(`${REAL_WORKSPACE_DIR}/`)) {
     return vscode.Uri.file(WORKSPACE_DIR + path.slice(REAL_WORKSPACE_DIR.length))
@@ -279,6 +336,21 @@ export function toServerUri(uri: vscode.Uri): string {
   }
   return uri.toString()
 }
+
+function toServerDocumentPath(
+  uri: vscode.Uri,
+  definition: LspServerDefinition
+): string {
+  if (
+    uri.scheme === 'vscode-notebook-cell' &&
+    definition.supportNotebookCells === true
+  ) {
+    return notebookCellServerPath(uri)
+  }
+  return toServerPath(uri.path)
+}
+
+const NOTEBOOK_CELL_SERVER_SUFFIX = /\.__browser_ide_cell_[^/]+\.py$/
 
 function toServerPath(path: string): string {
   if (path === REAL_WORKSPACE_DIR || path.startsWith(`${REAL_WORKSPACE_DIR}/`)) {
@@ -313,6 +385,16 @@ export class LspSession {
   private pendingOpens = new Map<string, Promise<void>>()
   /** syncUnopenedFilesで疑似didOpenしたURI（エディタでは開いていない） */
   private syntheticDocs = new Set<string>()
+  /** Notebookセルの合成サーバURI→実セルURI（診断・定義ジャンプの戻し用） */
+  private notebookCellUris = new Map<string, vscode.Uri>()
+  /**
+   * 合成文書内のセル区間。セル間変数を解決するため、合成.pyには
+   * 前段のコードセルを前置し、現セルは lineOffset 行目から始まる。
+   */
+  private notebookCellSegments = new Map<
+    string,
+    { uri: vscode.Uri; startLine: number; lineCount: number }[]
+  >()
   private restartTimer: ReturnType<typeof setTimeout> | null = null
   private restartPendingAgain = false
   private changeTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -395,18 +477,44 @@ export class LspSession {
       client.onNotification<{ uri: string; diagnostics: LspDiagnostic[] }>(
         'textDocument/publishDiagnostics',
         (params) => {
-          const uri = vscode.Uri.parse(params.uri)
+          const serverUri = vscode.Uri.parse(params.uri)
+          const uri = this.notebookCellUris.get(params.uri) ?? serverUri
+          // 閉じたセルの合成ファイル等、戻し先の無い合成URIの診断は出さない
+          if (
+            uri === serverUri &&
+            NOTEBOOK_CELL_SERVER_SUFFIX.test(serverUri.path)
+          ) {
+            return
+          }
           // builtinファイルと、疑似didOpenした未オープンファイルの診断は出さない
           if (isBuiltinPath(uri.path)) return
           if (this.syntheticDocs.has(params.uri)) {
             const reallyOpen = vscode.workspace.textDocuments.some(
-              (document) => toServerUri(document.uri) === params.uri
+              (document) => toServerUri(document.uri, this.definition) === params.uri
             )
             if (!reallyOpen) return
           }
+          const offset = this.notebookLineOffset(params.uri)
           this.diagnostics.set(
             uri,
-            params.diagnostics.map(toVscodeDiagnostic)
+            params.diagnostics
+              .filter((d) => d.range.end.line >= offset)
+              .map((d) =>
+                toVscodeDiagnostic({
+                  ...d,
+                  range: shiftRange(
+                    {
+                      start: {
+                        line: Math.max(d.range.start.line, offset),
+                        character:
+                          d.range.start.line < offset ? 0 : d.range.start.character
+                      },
+                      end: d.range.end
+                    },
+                    -offset
+                  )
+                })
+              )
           )
         }
       )
@@ -551,6 +659,8 @@ export class LspSession {
     this.syncKind = 1
     this.pendingOpens.clear()
     this.syntheticDocs.clear()
+    this.notebookCellUris.clear()
+    this.notebookCellSegments.clear()
     this.restartPendingAgain = false
     if (this.restartTimer != null) {
       clearTimeout(this.restartTimer)
@@ -651,18 +761,94 @@ export class LspSession {
     ]
   }
 
-  /** サーバへ送るテキスト（定義側の変換があれば適用）。 */
+  /** 合成文書内で現セルが始まる行（Notebookセル以外は0）。 */
+  private notebookLineOffset(serverUri: string): number {
+    const segments = this.notebookCellSegments.get(serverUri)
+    return segments?.[segments.length - 1]?.startLine ?? 0
+  }
+
+  private documentLineOffset(document: vscode.TextDocument): number {
+    if (document.uri.scheme !== 'vscode-notebook-cell') return 0
+    return this.notebookLineOffset(toServerUri(document.uri, this.definition))
+  }
+
+  /**
+   * サーバへ送るテキスト（定義側の変換があれば適用）。
+   * Notebookセルは前段コードセルを前置した合成文書にする
+   * （実行時と同じく前段で定義した変数・関数を解決できるように）。
+   */
   private serverText(document: vscode.TextDocument): string {
-    const text = document.getText()
+    let text = document.getText()
+    if (
+      document.uri.scheme === 'vscode-notebook-cell' &&
+      this.definition.supportNotebookCells === true
+    ) {
+      const notebook = vscode.workspace.notebookDocuments.find(
+        (doc) => doc.uri.path === document.uri.path
+      )
+      const cells = notebook?.getCells() ?? []
+      const index = cells.findIndex(
+        (cell) => cell.document.uri.toString() === document.uri.toString()
+      )
+      const segments: { uri: vscode.Uri; startLine: number; lineCount: number }[] = []
+      let prefix = ''
+      let startLine = 0
+      const appendCell = (cell: vscode.NotebookCell): void => {
+        const cellText = cell.document.getText()
+        const lineCount = cellText.split('\n').length
+        segments.push({ uri: cell.document.uri, startLine, lineCount })
+        prefix += cellText + '\n\n'
+        startLine += lineCount + 1
+      }
+      if (index >= 0) {
+        for (const cell of cells.slice(0, index)) {
+          if (
+            cell.kind === vscode.NotebookCellKind.Code &&
+            cell.document.languageId === document.languageId
+          ) {
+            appendCell(cell)
+          }
+        }
+      }
+      segments.push({
+        uri: document.uri,
+        startLine,
+        lineCount: text.split('\n').length
+      })
+      this.notebookCellSegments.set(
+        toServerUri(document.uri, this.definition),
+        segments
+      )
+      text = prefix + text
+    }
     return (
-      this.definition.transformText?.(toServerPath(document.uri.path), text) ??
+      this.definition.transformText?.(
+        toServerDocumentPath(document.uri, this.definition),
+        text
+      ) ??
       text
     )
   }
 
+  /** Notebookのセル追加/削除/並べ替え後に開いている全セルを再同期する。 */
+  refreshNotebook(notebook: vscode.NotebookDocument): void {
+    if (this.client == null || this.definition.supportNotebookCells !== true) return
+    for (const cell of notebook.getCells()) {
+      if (!isSupportedDocument(this.definition, cell.document)) continue
+      const uri = toServerUri(cell.document.uri, this.definition)
+      if (!this.openDocs.has(uri)) continue
+      const existing = this.changeTimers.get(uri)
+      if (existing != null) clearTimeout(existing)
+      this.changeTimers.set(
+        uri,
+        setTimeout(() => this.flushChange(cell.document, true), 250)
+      )
+    }
+  }
+
   didOpen(document: vscode.TextDocument): void {
     if (this.client == null) return
-    const uri = toServerUri(document.uri)
+    const uri = toServerUri(document.uri, this.definition)
     if (this.openDocs.has(uri)) {
       // 疑似didOpen済みのファイルを実際に開いた場合は内容を同期し直す
       if (this.syntheticDocs.delete(uri)) {
@@ -682,6 +868,9 @@ export class LspSession {
       return
     }
     this.openDocs.set(uri, document.version)
+    if (document.uri.scheme === 'vscode-notebook-cell') {
+      this.notebookCellUris.set(uri, document.uri)
+    }
     const client = this.client
     const sendOpen = (): void => {
       if (this.client !== client || !this.openDocs.has(uri)) return
@@ -697,7 +886,7 @@ export class LspSession {
       })
     }
     const preparing = this.started?.onDocumentOpen?.(
-      toServerPath(document.uri.path),
+      toServerDocumentPath(document.uri, this.definition),
       document.getText()
     )
     const notifyExtraWatched = (extra: string[] | void): void => {
@@ -728,7 +917,7 @@ export class LspSession {
 
   didChange(document: vscode.TextDocument): void {
     if (this.client == null) return
-    const uri = toServerUri(document.uri)
+    const uri = toServerUri(document.uri, this.definition)
     if (!this.openDocs.has(uri)) {
       this.didOpen(document)
       return
@@ -739,24 +928,35 @@ export class LspSession {
       uri,
       setTimeout(() => this.flushChange(document), 250)
     )
+    // 前段セルの変更は後段セルの合成文書（前置部）にも効く
+    if (document.uri.scheme === 'vscode-notebook-cell') {
+      const notebook = vscode.workspace.notebookDocuments.find(
+        (doc) => doc.uri.path === document.uri.path
+      )
+      if (notebook != null) this.refreshNotebook(notebook)
+    }
   }
 
   /** 補完等のリクエスト前に未送信の変更を送る。 */
-  flushChange(document: vscode.TextDocument): void {
-    const uri = toServerUri(document.uri)
+  flushChange(document: vscode.TextDocument, force = false): void {
+    const uri = toServerUri(document.uri, this.definition)
     const timer = this.changeTimers.get(uri)
     if (timer != null) {
       clearTimeout(timer)
       this.changeTimers.delete(uri)
     }
     if (this.client == null || !this.openDocs.has(uri)) return
-    if (this.openDocs.get(uri) === document.version) return
-    this.openDocs.set(uri, document.version)
+    const sentVersion = this.openDocs.get(uri) ?? document.version
+    if (!force && sentVersion >= document.version) return
+    // 前置部だけ変わった後段セルはdocument.versionが進まないため、
+    // サーバ向けversionは単調増加させる
+    const version = Math.max(document.version, sentVersion + (force ? 1 : 0))
+    this.openDocs.set(uri, version)
     const client = this.client
     const sendChange = (): void => {
       if (this.client !== client) return
       client.notify('textDocument/didChange', {
-        textDocument: { uri, version: document.version },
+        textDocument: { uri, version },
         contentChanges: this.contentChanges(uri, this.serverText(document))
       })
     }
@@ -766,14 +966,18 @@ export class LspSession {
   }
 
   didClose(document: vscode.TextDocument): void {
-    const uri = toServerUri(document.uri)
+    const uri = toServerUri(document.uri, this.definition)
     const timer = this.changeTimers.get(uri)
     if (timer != null) {
       clearTimeout(timer)
       this.changeTimers.delete(uri)
     }
     if (this.client == null || !this.openDocs.has(uri)) return
-    if (this.definition.syncUnopenedFiles && !isBuiltinPath(document.uri.path)) {
+    if (
+      this.definition.syncUnopenedFiles &&
+      document.uri.scheme !== 'vscode-notebook-cell' &&
+      !isBuiltinPath(document.uri.path)
+    ) {
       // サーバ側FSに残すためdidCloseせず疑似オープン扱いに戻す
       // （閉じた後もimport解決の対象であり続ける必要がある）
       this.syntheticDocs.add(uri)
@@ -783,6 +987,8 @@ export class LspSession {
     this.openDocs.delete(uri)
     this.sentTexts.delete(uri)
     this.syntheticDocs.delete(uri)
+    this.notebookCellUris.delete(uri)
+    this.notebookCellSegments.delete(uri)
     this.client.notify('textDocument/didClose', { textDocument: { uri } })
     this.diagnostics.delete(document.uri)
   }
@@ -791,8 +997,8 @@ export class LspSession {
     if (this.client == null) return
     this.flushChange(document)
     this.client.notify('textDocument/didSave', {
-      textDocument: { uri: toServerUri(document.uri) },
-      text: document.getText()
+      textDocument: { uri: toServerUri(document.uri, this.definition) },
+      text: this.serverText(document)
     })
   }
 
@@ -828,7 +1034,7 @@ export class LspSession {
     const path = toServerPath(rawPath)
     const uri = vscode.Uri.file(path).toString()
     const reallyOpen = vscode.workspace.textDocuments.some(
-      (document) => toServerUri(document.uri) === uri
+      (document) => toServerUri(document.uri, this.definition) === uri
     )
     if (reallyOpen) return
     const client = this.client
@@ -930,14 +1136,14 @@ export class LspSession {
       return null
     }
     if (this.client == null) return null
-    if (!this.openDocs.has(toServerUri(document.uri))) this.didOpen(document)
-    await this.pendingOpens.get(toServerUri(document.uri))?.catch(() => {})
+    if (!this.openDocs.has(toServerUri(document.uri, this.definition))) this.didOpen(document)
+    await this.pendingOpens.get(toServerUri(document.uri, this.definition))?.catch(() => {})
     this.flushChange(document)
     try {
       return await this.client.request<T>(
         method,
         {
-          textDocument: { uri: toServerUri(document.uri) },
+          textDocument: { uri: toServerUri(document.uri, this.definition) },
           ...params
         },
         120000
@@ -961,7 +1167,10 @@ export class LspSession {
     const result = await this.request<
       { items: LspCompletionItem[]; isIncomplete?: boolean } | LspCompletionItem[] | null
     >(document, 'textDocument/completion', {
-      position: { line: position.line, character: position.character },
+      position: {
+        line: position.line + this.documentLineOffset(document),
+        character: position.character
+      },
       context: {
         triggerKind:
           context.triggerKind === vscode.CompletionTriggerKind.TriggerCharacter
@@ -976,7 +1185,7 @@ export class LspSession {
     if (result == null) return null
     const items = Array.isArray(result) ? result : result.items
     return new vscode.CompletionList(
-      items.map(toVscodeCompletionItem),
+      items.map((item) => toVscodeCompletionItem(item, this.documentLineOffset(document))),
       Array.isArray(result) ? false : (result.isIncomplete ?? false)
     )
   }
@@ -989,14 +1198,19 @@ export class LspSession {
       contents: unknown
       range?: LspRange
     } | null>(document, 'textDocument/hover', {
-      position: { line: position.line, character: position.character }
+      position: {
+        line: position.line + this.documentLineOffset(document),
+        character: position.character
+      }
     })
     if (result == null) return null
     const markdown = toMarkdown(result.contents)
     if (markdown == null) return null
     return new vscode.Hover(
       markdown,
-      result.range != null ? toVscodeRange(result.range) : undefined
+      result.range != null
+        ? toVscodeRange(shiftRange(result.range, -this.documentLineOffset(document)))
+        : undefined
     )
   }
 
@@ -1010,23 +1224,52 @@ export class LspSession {
       | { uri: string; range: LspRange }[]
       | null
     >(document, 'textDocument/definition', {
-      position: { line: position.line, character: position.character }
+      position: {
+        line: position.line + this.documentLineOffset(document),
+        character: position.character
+      }
     })
     if (result == null) return null
     const list = Array.isArray(result) ? result : [result]
+    // 合成文書内の位置は、属するセル区間へ戻す（前段セルへのジャンプ含む）
+    const mapLocation = (
+      serverUri: string,
+      range: LspRange
+    ): { uri: vscode.Uri; range: LspRange } => {
+      const segments = this.notebookCellSegments.get(serverUri)
+      if (segments != null) {
+        const segment =
+          [...segments]
+            .reverse()
+            .find((seg) => range.start.line >= seg.startLine) ?? segments[0]
+        return { uri: segment.uri, range: shiftRange(range, -segment.startLine) }
+      }
+      return {
+        uri: this.notebookCellUris.get(serverUri) ?? vscode.Uri.parse(serverUri),
+        range
+      }
+    }
     return list.map((entry) => {
       if ('targetUri' in entry) {
+        const target = mapLocation(entry.targetUri, entry.targetRange)
+        const selection = mapLocation(entry.targetUri, entry.targetSelectionRange)
         return {
-          targetUri: vscode.Uri.parse(entry.targetUri),
-          targetRange: toVscodeRange(entry.targetRange),
-          targetSelectionRange: toVscodeRange(entry.targetSelectionRange),
+          targetUri: target.uri,
+          targetRange: toVscodeRange(target.range),
+          targetSelectionRange: toVscodeRange(selection.range),
           originSelectionRange:
             entry.originSelectionRange != null
-              ? toVscodeRange(entry.originSelectionRange)
+              ? toVscodeRange(
+                  shiftRange(
+                    entry.originSelectionRange,
+                    -this.documentLineOffset(document)
+                  )
+                )
               : undefined
         } satisfies vscode.LocationLink
       }
-      return new vscode.Location(vscode.Uri.parse(entry.uri), toVscodeRange(entry.range))
+      const target = mapLocation(entry.uri, entry.range)
+      return new vscode.Location(target.uri, toVscodeRange(target.range))
     }) as vscode.Definition | vscode.LocationLink[]
   }
 
@@ -1045,7 +1288,10 @@ export class LspSession {
       activeSignature?: number
       activeParameter?: number
     } | null>(document, 'textDocument/signatureHelp', {
-      position: { line: position.line, character: position.character },
+      position: {
+        line: position.line + this.documentLineOffset(document),
+        character: position.character
+      },
       context: {
         triggerKind:
           context.triggerKind === vscode.SignatureHelpTriggerKind.TriggerCharacter
@@ -1097,6 +1343,7 @@ export class LspSession {
     const serverTypes = this.semanticLegend.tokenTypes
     const serverModifiers = this.semanticLegend.tokenModifiers
     // サーバlegend → 登録legendへ変換しつつ、未知タイプを落として再符号化する
+    const lineOffset = this.documentLineOffset(document)
     const out: number[] = []
     let line = 0
     let char = 0
@@ -1113,7 +1360,9 @@ export class LspSession {
       char = deltaLine === 0 ? char + deltaChar : deltaChar
       const typeName = serverTypes[typeIndex]
       const mappedType = SEMANTIC_TOKEN_TYPES.indexOf(typeName)
-      if (mappedType === -1 || length === 0) continue
+      // 前置した前段セルのトークンは現セルへ出さない
+      if (mappedType === -1 || length === 0 || line < lineOffset) continue
+      const cellLine = line - lineOffset
       let mappedModifiers = 0
       for (let bit = 0; bit < serverModifiers.length; bit++) {
         if ((modifierBits & (1 << bit)) === 0) continue
@@ -1121,13 +1370,13 @@ export class LspSession {
         if (mapped !== -1) mappedModifiers |= 1 << mapped
       }
       out.push(
-        line - prevLine,
-        line === prevLine ? char - prevChar : char,
+        cellLine - prevLine,
+        cellLine === prevLine ? char - prevChar : char,
         length,
         mappedType,
         mappedModifiers
       )
-      prevLine = line
+      prevLine = cellLine
       prevChar = char
     }
     return new vscode.SemanticTokens(new Uint32Array(out))

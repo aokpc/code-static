@@ -101,6 +101,12 @@ export function registerLspServer(
         const uri = (tab.input as { uri?: vscode.Uri } | undefined)?.uri
         if (uri == null || uri.scheme !== 'file') return false
         const lower = uri.path.toLowerCase()
+        if (
+          definition.supportNotebookCells === true &&
+          lower.endsWith('.ipynb')
+        ) {
+          return true
+        }
         return definition.fileExtensions.some((ext) => lower.endsWith(ext))
       })
     )
@@ -145,8 +151,14 @@ export function registerLspServer(
     session.ensureStarted().catch(() => {})
   }
 
-  const selector: vscode.DocumentSelector = definition.languageIds.map(
-    (language) => ({ scheme: 'file', language })
+  const selector: vscode.DocumentSelector = definition.languageIds.flatMap(
+    (language) =>
+      definition.supportNotebookCells === true
+        ? [
+            { scheme: 'file', language },
+            { scheme: 'vscode-notebook-cell', language }
+          ]
+        : [{ scheme: 'file', language }]
   )
   disposables.push(
     api.languages.registerCompletionItemProvider(
@@ -261,6 +273,9 @@ export function registerLspServer(
       if (session.running && isSupportedDocument(definition, event.document)) {
         session.didChange(event.document)
       }
+    }),
+    api.workspace.onDidChangeNotebookDocument((event) => {
+      if (session.running) session.refreshNotebook(event.notebook)
     }),
     api.workspace.onDidCloseTextDocument((document) => {
       if (isSupportedDocument(definition, document)) {
