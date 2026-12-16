@@ -1675,9 +1675,11 @@ workers.dev有効化）＋フィルタ通過確認後に一括commitで行う。
 なるため実応答をNode経由で中継して確認）を確認した上で、
 `public/CNAME` を削除してIDE本体を
 `aokpc.github.io/code-static/` 配信へ戻した。
-staticode.f5.siゾーン廃止（DNS・前段Workerルート・
-allowedParentsからのstaticode.f5.si除去）はまだ行わず、
-廃止タイミングは未決として残す。
+staticode.f5.siゾーンは廃止せず保持し、新環境への
+リダイレクト用に使う（下記「staticode.f5.siドメイン
+保持・リダイレクト」決定）。前段Workerルート削除と
+allowedParentsからのstaticode.f5.si除去は実施済み
+（後述）。
 
 2026-12-16にユーザーがGitHub Pages設定のカスタムドメイン
 （staticode.f5.si）を解除し、github.io移行が完了した。
@@ -1695,8 +1697,9 @@ pageerrorなし。なおVMのヘッドレスChromeではSWスクリプト
 取得にignoreHTTPSErrorsが効かずSSLエラーになるため、QAでは
 `--ignore-certificate-errors` 起動引数も併用する。
 
-移行後タスクとして残るもの: staticode.f5.si
-ゾーン廃止、domains.md作成、Google Drive連携。
+移行後タスクとして残るもの: staticode.f5.siから
+新環境へのリダイレクト設定、domains.md作成、
+Google Drive連携。
 
 2026-12-16にユーザーが前段Worker（preview-host-headers、
 avr-circuit-emu、apt-proxy）を削除した。これに伴い
@@ -1708,8 +1711,10 @@ localhost:5173 / 127.0.0.1:5173 のみで、staticode.f5.siは無い。
 エミュレーター（avr-circuit-emu）はリポジトリ凍結指示のため
 config.jsを変更していない。IDE本体側のstaticode.f5.si参照は
 DESIGN.mdの経緯記録を除き、既定値・案内文には残っていない。
-ゾーン廃止（DNSレコード削除、DDNS NowのNS委任解除、
-preview-hostのCNAME・wrangler.tomlルート定義の撤去）は未実施。
+ドメインは保持し、ゾーン廃止（DNSレコード削除、
+DDNS NowのNS委任解除）は行わない決定となった
+（下記決定）。preview-hostのCNAME・wrangler.toml
+ルート定義は実害のない残置物として残る。
 
 ### プロジェクト名と実施順序（決定 2026-12-16）
 
@@ -1836,12 +1841,12 @@ sw.js自体の応答にCORP/COEPが付くことが必須条件で、
 `_headers` はそれを満たす。
 3. `preview-host/config.js` の `allowedParents` に
 `https://<ide-project>.pages.dev` を追加する
-（併存期間はstaticode.f5.siも残し、ゾーン廃止時に外す。
-旧版用に `https://aokpc.github.io` も残す）。
+（staticode.f5.siは除去済み。旧版用に
+`https://aokpc.github.io` は残す）。
 4. preview-hostの `CNAME`（swprev.staticode.f5.si）は
-GitHub Pages併存中は残置し、完全移行後に削除する。
-前段Worker（preview-host-headers）と橙雲DNSは、
-旧URLを止める段階で撤去する。
+残置物であり実害はない。前段Worker
+（preview-host-headers）は削除済みで、swprevは
+リダイレクト対象とする（下記決定）。
 5. IDE既定値 `browser-ide.preview.hostUrl` の既定を
 `https://<preview-project>.pages.dev/` に変更する
 （変更箇所: src/preview/preview-server.ts の
@@ -1865,8 +1870,8 @@ workers.devを有効化する。
 `https://<worker>.<account-subdomain>.workers.dev/deb.debian.org/debian`
 に変更する（変更箇所: src/core/builtin-extensions.ts の
 設定定義defaultと取得時フォールバック）。
-4. カスタムドメイン apt-proxy.staticode.f5.si は併存期間は
-残し、旧URLを止める段階で外す。
+4. カスタムドメイン apt-proxy.staticode.f5.si は
+リダイレクト対象とする（下記決定）。
 
 ### 手順4: エミュレーター（avr-circuit-emu）のPages化
 
@@ -1884,9 +1889,10 @@ Connect to Gitする。Build commandは
 （Safari require-corp前提）。`_headers` で付ける。
 3. エミュレーター側の許可オリジン（postMessage受け付け）に
 `https://<ide-project>.pages.dev` を追加し、
-本番設定からlocalhostを外す。併存期間は
-`https://staticode.f5.si` も残し、ゾーン廃止時に外す。
-旧版用に `https://aokpc.github.io` も残す。
+本番設定からlocalhostを外す。
+`https://staticode.f5.si` はリダイレクト元であり
+許可オリジンには入れない。旧版用に
+`https://aokpc.github.io` は残す。
 4. IDE側のエミュレーターURL設定既定を
 `https://<emu-project>.pages.dev/` にする
 （統合実装時の設定キーに合わせる）。
@@ -1914,8 +1920,9 @@ node_modules、rootfs。旧オリジンのデータは消えずに残るが、
 
 - 併存は移行期間限定: GitHub Pages（staticode / swprev）とPages
 （pages.dev）は同一リポジトリから並行デプロイできる。
-移行完了・動作確認後はstaticode.f5.siゾーン自体を
-凍結・廃止する（下記決定）。恒常的な二重運用はしない。
+移行完了後はstaticode.f5.siゾーンを保持したまま
+新環境へのリダイレクト専用とし（下記決定）、
+恒常的な二重運用はしない。
 既定値（preview.hostUrl、apt.mirrorUrl、allowedParents）は
 両オリジンを許可する形にしておけば、どちらのURLから
 開いても動く。ただしデータはオリジンごとに別々であり、
@@ -1927,12 +1934,10 @@ GitHub Pages側にも同時に反映される点に注意
 （旧URLで開いてもプレビュー/aptは新URLを指す。
 新URLがフィルタで通らない環境では旧URL利用者も
 影響を受けるため、既定値変更は実機確認後に行う）。
-- 切り戻し: ゾーン廃止前であれば、IDE既定値を旧URLに
-戻してpushすれば戻る。PagesプロジェクトとWorkerは
-残しておいてよい。CNAME・橙雲DNS・前段Workerを
-撤去するまでは旧構成がそのまま生きている。
-ゾーン廃止後の切り戻しはできない前提で、廃止は
-移行完了・動作確認後に行う。
+- 切り戻し: ドメインとゾーンを保持するため、
+リダイレクトを外してDNS・配信を戻せば旧構成へ
+戻す余地は残る。ただし前段Workerは削除済みであり、
+旧構成の復元にはその再作成が必要になる。
 
 ### 旧版凍結（決定 2026-12-16）
 
@@ -1960,43 +1965,34 @@ allowedParents）に `aokpc.github.io` を残す必要がある。
 - 旧版への新版案内表示の有無は、移行着手時に確認する
 未決事項。
 
-### staticode.f5.si の凍結・廃止（決定 2026-12-16）
+### staticode.f5.siドメイン保持・リダイレクト（決定 2026-12-16）
 
-- `staticode.f5.si` は移行に伴い凍結・廃止する。
-旧版は `aokpc.github.io/code-static/` のみとし、
-staticode.f5.siには旧版も残さない（上記「旧版凍結」）。
-- サブドメインもpages.dev / workers.dev構成へ移す:
-`swprev` → プレビュー用Pagesプロジェクト、
-`apt-proxy` → 既存Workerのworkers.dev URL、
-`circuit` → エミュレーター用Pagesプロジェクト。
-移行後はstaticode.f5.siゾーン自体を最終的に廃止する
-前提で手順を整理する。
-- 廃止に伴う後始末（移行完了・動作確認後に実施）:
-- IDE・preview-host・エミュレーター各リポジトリの
-`CNAME` ファイル削除と、GitHub Pages側カスタム
-ドメイン設定の解除（旧版はaokpc.github.io配信に
-戻す。旧版凍結配信と順序を合わせる）。
-- 前段Worker（preview-host-headers、
-avr-circuit-emu-headers）のルート削除と、
-apt-proxy Workerのカスタムドメイン解除。
-- 周辺サービス側の許可オリジンから
-`https://staticode.f5.si` を外す
-（preview-host allowedParents、エミュレーター
-allowedParents。pages.devと旧版用aokpc.github.ioは残す）。
-- Cloudflareゾーンstaticode.f5.siのDNSレコード削除と
-ゾーン自体の削除、DDNS Now側のNS委任解除。
-ゾーン削除後は同名の再取得可否が保証されないため、
-廃止は不可逆な操作として扱う。
-- staticode.f5.siオリジンのIndexedDBデータは、
-廃止後はアクセス手段自体が無くなる。必要なデータは
-廃止前にgit push等のバックアップを済ませること
+当初の「凍結・廃止」決定を置き換える。ユーザーの指示
+「ドメインは保持し、リダイレクトさせる」による。
+
+- `staticode.f5.si` ドメインは保持し、Cloudflareゾーンの
+廃止はしない。DDNS Now側のNS委任も維持する。
+- staticode.f5.siへのアクセスは新環境へリダイレクトさせる。
+対応は本体 `staticode.f5.si` →
+`https://code-static.pages.dev/`、サブドメインは
+対応する移行先へ: `swprev` →
+`code-static-prev-host.pages.dev`、`apt-proxy` →
+`code-static-apt-cors.aokpcgithub.workers.dev`、
+`circuit` → `avr-circuit-emu.pages.dev`。
+- 前段Worker（preview-host-headers、avr-circuit-emu、
+apt-proxy）は削除済みで、allowedParentsからも
+staticode.f5.siは除去済みのため、リダイレクトは
+Cloudflareのリダイレクトルール等で行う想定である
+（アカウント側設定。パス・クエリの保持範囲と
+ステータスコードは設定時に決める）。
+- 旧版は `aokpc.github.io/code-static/` のみとし、
+staticode.f5.siには旧版を置かない（上記「旧版凍結」）。
+staticode.f5.siオリジンのIndexedDBデータは
+リダイレクト後はアクセスできなくなるため、必要な
+データはgit push等のバックアップを済ませること
 （上記「データ移行の注意」）。
-- 未決事項:
-- 廃止のタイミング（移行完了・動作確認後、という
-前提の中で具体的にいつ行うか）。
-- 旧URL（staticode.f5.si）から新URLへの案内を
-出すか（廃止前の一時的な案内ページ／リダイレクトを
-置く期間の有無を含む）。
+- preview-hostの `CNAME`・wrangler.tomlルート定義等の
+残置物は実害がなく、撤去は任意とする。
 
 ### 未検証要素
 
