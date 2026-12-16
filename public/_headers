@@ -35,3 +35,9 @@
 /drive-auth.html
   Cache-Control: no-cache
   Cross-Origin-Opener-Policy: same-origin-allow-popups
+# プライバシーポリシー（OAuthアプリ公開用）。SW素通しが前提で、
+# 改定がすぐ反映されるようno-cacheにする。クリーンURLと元の両方
+/privacy
+  Cache-Control: no-cache
+/privacy.html
+  Cache-Control: no-cache

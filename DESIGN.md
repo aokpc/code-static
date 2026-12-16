@@ -3067,3 +3067,22 @@ Emscripten factory（wasm取得・インスタンス化）には無く、無応�
   （pyodide.mjs、avr-gcc manifest、xz-decompress等）。
   curl直接では200のため製品側ではなく検証環境側の問題。
   リトライで全て成功した。
+
+## プライバシーポリシーページ（2026-12-16）
+
+Google Auth PlatformのブランディングでホームページURLと
+プライバシーポリシーURLが未入力のため「アプリを公開」が押せない
+問題への対応。静的ページ `public/privacy.html` を追加し、
+https://code-static.pages.dev/privacy （クリーンURL）で開ける。
+ホームページURLは https://code-static.pages.dev/ を使う。
+
+- 内容: データは原則ブラウザ内保存、Google Drive連携は
+  drive.fileスコープで専用フォルダとPicker選択ファイルのみ、
+  トークンはブラウザ内保存、外部送信先はdomains.mdと整合。
+  日英併記。連絡先はGitHubリポジトリIssueと、Google Auth
+  Platform登録のサポートメール
+- SW素通し条件に privacy.html / privacy を追加し、COOP/COEPの
+  影響を受けない単体ページとした。`public/_headers` にも
+  両表記へCache-Control: no-cacheを明示
+- 旧版ブランチ（legacy/github-io）は凍結済みのため触れていない。
+  プライバシーURLはpages.dev側を使う

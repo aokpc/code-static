@@ -869,6 +869,9 @@ if (typeof window === 'undefined') {
     // SWが横取りしてCOOP/COEPを付け、pages.devでのみ認証・Pickerが
     // 「Popup window closed」で失敗する（2026-12-16実機で確認）。
     // recovery.htmlも同じ理由で両表記を対象にする
+    // privacy.html（プライバシーポリシー）も素通しする: OAuthアプリ
+    // 公開審査等で直接開かれる単体ページであり、COOP/COEPを付ける
+    // 必要がなく、navigate()のindex.htmlキャッシュ汚染も防ぐ
     if (url.origin === swSelf.location.origin) {
       const scopePath = new URL(swSelf.registration.scope).pathname
       const rel = url.pathname.startsWith(scopePath)
@@ -878,7 +881,9 @@ if (typeof window === 'undefined') {
         rel === 'recovery.html' ||
         rel === 'recovery' ||
         rel === 'drive-auth.html' ||
-        rel === 'drive-auth'
+        rel === 'drive-auth' ||
+        rel === 'privacy.html' ||
+        rel === 'privacy'
       ) {
         return
       }

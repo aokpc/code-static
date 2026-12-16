@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>code-static プライバシーポリシー / Privacy Policy</title>
+    <!--
+      OAuthアプリ公開（Google Auth Platform ブランディング）に必要な
+      プライバシーポリシーページ。IDE本体のJSバンドルに依存せず、
+      このファイル単体で表示できる。Service Workerのfetchハンドラは
+      このページを素通しする（public/coi-serviceworker.js の
+      privacy.html / privacy 除外）ため、COOP/COEPの影響を受けない。
+      Cloudflare PagesのクリーンURL（/privacy）でも開ける。
+    -->
+    <style>
+      :root { color-scheme: light dark; }
+      body {
+        margin: 0; padding: 24px 16px 64px;
+        font-family: -apple-system, "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif;
+        line-height: 1.7;
+      }
+      main { max-width: 820px; margin: 0 auto; }
+      h1 { font-size: 22px; margin: 0 0 4px; }
+      h2 { font-size: 17px; margin: 28px 0 6px; }
+      p, li { font-size: 14px; }
+      .updated { opacity: 0.7; font-size: 13px; margin: 0 0 16px; }
+      .en { margin-top: 48px; border-top: 1px solid #8884; padding-top: 24px; }
+      code { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+      a { color: #4daafc; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>code-static プライバシーポリシー</h1>
+      <p class="updated">最終更新: 2026-12-16</p>
+      <p>
+        code-static（以下「本アプリ」）は、ブラウザ上のみで動作する
+        静的ページの統合開発環境（IDE）です。本アプリ自体はサーバーを
+        持たず、利用者のデータを収集・送信する仕組みを持ちません。
+      </p>
+
+      <h2>データの保存場所</h2>
+      <p>
+        ワークスペースのファイル、設定、拡張機能、履歴などは、原則として
+        利用者のブラウザ内（IndexedDB / localStorage / Cache Storage）に
+        のみ保存されます。本アプリの運営者がこれらのデータへアクセスする
+        ことはありません。ブラウザのサイトデータ削除や、本アプリの
+        復旧ページ（<code>/recovery</code>）からいつでも消去できます。
+      </p>
+
+      <h2>Google Drive連携</h2>
+      <ul>
+        <li>
+          本アプリは、利用者が明示的に接続した場合にのみ、Google Drive
+          APIへアクセスします。使用するスコープは
+          <code>https://www.googleapis.com/auth/drive.file</code> のみです。
+        </li>
+        <li>
+          アクセス対象は、本アプリが作成した専用フォルダ内のファイルと、
+          Google Pickerで利用者が個別に選択したファイルに限られます。
+          Drive内のその他のファイルへアクセスすることはありません。
+        </li>
+        <li>
+          同期は既定では明示操作（保存ボタン）でのみ行われ、自動保存は
+          設定で有効化した場合にのみ動作します。Googleドキュメント等の
+          Googleネイティブ形式ファイルは読み書きしません。
+        </li>
+        <li>
+          アクセストークンはブラウザ内（IndexedDB）にのみ保存され、
+          有効期限（約1時間）で失効します。切断操作で保存分は削除され、
+          Google側への失効要求も行われます。トークンを第三者へ送信する
+          ことはありません。
+        </li>
+        <li>
+          Driveへアップロードされたファイルは、利用者自身のGoogle
+          アカウント内に保存されます。その取り扱いはGoogleの
+          プライバシーポリシーに従います。
+        </li>
+      </ul>
+
+      <h2>外部への通信</h2>
+      <p>
+        本アプリは、機能の利用に応じて次の外部サービスへ通信します。
+        いずれも利用者がその機能を使った場合にのみ発生し、ワークスペース
+        の内容が送信されるのは、利用者が明示的に操作した場合
+        （git push、Google Drive同期、共同編集、プレビュー表示等）に
+        限られます。通信先の詳細は
+        <a href="https://github.com/aokpc/code-static/blob/main/domains.md">通信先ドメイン一覧</a>
+        を参照してください。
+      </p>
+      <ul>
+        <li>ツールチェーン取得: cdn.jsdelivr.net、unpkg.com、data.jsdelivr.com（コンパイラ・Python等の遅延ダウンロード）</li>
+        <li>パッケージ取得: registry.npmjs.org（npm）、pypi.org / files.pythonhosted.org（pip）、downloads.arduino.cc（Arduinoライブラリ）</li>
+        <li>拡張機能: open-vsx.org、openvsx.eclipsecontent.org</li>
+        <li>git: cors.isomorphic-git.org 経由で利用者が指定したリポジトリへ接続します。認証トークンはブラウザ内にのみ保存されます</li>
+        <li>プレビュー: code-static-prev-host.pages.dev へプレビュー対象フォルダの内容を送信して表示します。秘密情報を含むフォルダはプレビューしないでください</li>
+        <li>apt: code-static-apt-cors.aokpcgithub.workers.dev 経由でDebianパッケージを取得します</li>
+        <li>共同編集: y-webrtc-eu.fly.dev（公開シグナリング）と参加者間のWebRTC接続で、ファイルとチャットを共有します。招待リンクを持つ人は読み書きできるため、秘密情報を含めないでください</li>
+        <li>Google Drive連携: accounts.google.com、apis.google.com、docs.google.com、www.googleapis.com、oauth2.googleapis.com</li>
+      </ul>
+      <p>
+        本アプリはアクセス解析や広告のためのトラッキングを行いません。
+        ただし、配信基盤（Cloudflare Pages、GitHub Pages）や上記外部
+        サービスが、通常のアクセスログ（IPアドレス等）を保持する場合が
+        あります。
+      </p>
+
+      <h2>連絡先</h2>
+      <p>
+        本ポリシーに関する問い合わせは、
+        <a href="https://github.com/aokpc/code-static">GitHubリポジトリ</a>
+        のIssue、またはGoogle Auth Platformに登録されたサポートメール
+        アドレスへお願いします。
+      </p>
+
+      <h2>改定</h2>
+      <p>
+        本ポリシーは、機能追加等に応じて改定される場合があります。
+        改定後の内容はこのページに掲載した時点で効力を持ちます。
+      </p>
+
+      <div class="en" lang="en">
+        <h1>code-static Privacy Policy</h1>
+        <p class="updated">Last updated: 2026-12-16</p>
+        <p>
+          code-static is a browser-only integrated development environment
+          (IDE) delivered as a static page. It has no server of its own and
+          does not collect or transmit user data.
+        </p>
+
+        <h2>Where data is stored</h2>
+        <p>
+          Workspace files, settings, extensions, and history are stored
+          only in your browser (IndexedDB / localStorage / Cache Storage).
+          The operator of this app cannot access them. You can delete them
+          at any time via your browser's site-data settings or the app's
+          recovery page (<code>/recovery</code>).
+        </p>
+
+        <h2>Google Drive integration</h2>
+        <ul>
+          <li>
+            The app accesses the Google Drive API only when you explicitly
+            connect it. The only scope used is
+            <code>https://www.googleapis.com/auth/drive.file</code>.
+          </li>
+          <li>
+            Access is limited to files in the dedicated folder created by
+            the app and files you individually select with Google Picker.
+            The app never accesses other files in your Drive.
+          </li>
+          <li>
+            Sync happens only on explicit action (the save button) by
+            default; automatic saving runs only if you enable it in
+            settings. Google-native format files (Docs, Sheets, etc.) are
+            never read or written.
+          </li>
+          <li>
+            The access token is stored only in your browser (IndexedDB)
+            and expires after about one hour. Disconnecting deletes the
+            stored token and requests revocation from Google. The token
+            is never sent to third parties.
+          </li>
+          <li>
+            Files uploaded to Drive are stored in your own Google account
+            and are subject to Google's privacy policy.
+          </li>
+        </ul>
+
+        <h2>External communications</h2>
+        <p>
+          Depending on the features you use, the app communicates with
+          external services: toolchain CDNs (cdn.jsdelivr.net, unpkg.com,
+          data.jsdelivr.com), package registries (registry.npmjs.org,
+          pypi.org, files.pythonhosted.org, downloads.arduino.cc), the
+          Open VSX extension gallery, a git CORS proxy
+          (cors.isomorphic-git.org), the preview host
+          (code-static-prev-host.pages.dev), an apt proxy
+          (code-static-apt-cors.aokpcgithub.workers.dev), a public
+          WebRTC signaling server for collaboration
+          (y-webrtc-eu.fly.dev), and Google APIs for the Drive
+          integration. Workspace content is sent only when you explicitly
+          act (git push, Drive sync, collaboration, preview, etc.). See
+          the
+          <a href="https://github.com/aokpc/code-static/blob/main/domains.md">list of contacted domains</a>
+          for details. Do not preview or share folders containing secrets.
+        </p>
+        <p>
+          The app performs no analytics or advertising tracking. Hosting
+          platforms (Cloudflare Pages, GitHub Pages) and the external
+          services above may keep standard access logs.
+        </p>
+
+        <h2>Contact</h2>
+        <p>
+          For questions about this policy, please use the
+          <a href="https://github.com/aokpc/code-static">GitHub repository</a>
+          issues or the support email address registered on Google Auth
+          Platform.
+        </p>
+
+        <h2>Changes</h2>
+        <p>
+          This policy may be revised as features are added. Revisions take
+          effect when posted on this page.
+        </p>
+      </div>
+    </main>
+  </body>
+</html>
