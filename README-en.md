@@ -255,10 +255,14 @@ Guests receive `DISPLAY=:0`,
 GL rendering and GLX/DRI3 are not supported; Safari on a real device
 is unverified for the IDE side.
 
-- **Python GUI**: runs on built-in shims, not real OpenCV / Tk / Qt
-  (no pip install needed; type stubs are supplied to Pyright, so
-  completion and diagnostics work). `cv2.imshow` / `cv2.waitKey`
-  cover image display only, not image processing. `tkinter` and
+- **Python GUI**: Tk / Qt run on built-in shims, not the real
+  libraries (no pip install needed; type stubs are supplied to
+  Pyright, so completion and diagnostics work). `cv2.imshow` /
+  `cv2.waitKey` are the built-in display shim; after
+  `pip install opencv-python` (the official Pyodide package,
+  ~11 MB) image processing comes from real OpenCV with only the
+  display functions replaced by the shim. Without it, display
+  only. `tkinter` and
   PySide6 (QtCore / QtGui / QtWidgets / QtQml / QtQuick) implement a
   subset of the APIs; anything outside the shim is unavailable.
   A plain `python gui.py` shows up in the display tab

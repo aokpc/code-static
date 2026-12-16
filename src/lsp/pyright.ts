@@ -23,8 +23,10 @@ import {
   workerConsolePrelude
 } from '../core/console-channel'
 // 組み込みシム（PySide6 / cv2）の型スタブ。シム本体の公開APIから
-// scripts/gen-shim-stubs.py で生成する。wasm版が無くpipで入らない
-// ため、エディタ側のimport解決・補完・hoverはここで供給する
+// scripts/gen-shim-stubs.py で生成する。PySide6はwasm版が無くpipで
+// 入らないため、エディタ側のimport解決・補完・hoverはここで供給する。
+// cv2はpip install opencv-python済みならsite-packages側の実スタブ
+// （extraPathsで先）が優先され、未導入時はこちらのシムスタブになる
 import pysideInitStub from './shim-stubs/PySide6/__init__.pyi?raw'
 import pysideQtCoreStub from './shim-stubs/PySide6/QtCore.pyi?raw'
 import pysideQtGuiStub from './shim-stubs/PySide6/QtGui.pyi?raw'

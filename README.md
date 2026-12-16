@@ -272,11 +272,14 @@ VSCodeキーバインドは効かないため、タブ操作はタブバーク�
 `XDG_RUNTIME_DIR=/run/user/1000` が渡される。
 GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
 
-- **Python GUI**: 実物のOpenCV / Tk / Qtではなく組み込みシムで動く
+- **Python GUI**: Tk / Qtは実物ではなく組み込みシムで動く
   （pipで入れる必要はない。型スタブもPyrightへ供給されるため
   補完・診断が効く）。
-  `cv2.imshow` / `cv2.waitKey` は画像表示系のみで、画像処理関数は
-  未対応。`tkinter` とPySide6（QtCore / QtGui / QtWidgets /
+  `cv2.imshow` / `cv2.waitKey` は組み込みシムの画像表示系で、
+  `pip install opencv-python`（Pyodide公式パッケージ、約11MB）を
+  入れると画像処理関数は実OpenCV・表示系だけシムへ差し替えた
+  合成モジュールになる。入れていない場合は表示系のみ。
+  `tkinter` とPySide6（QtCore / QtGui / QtWidgets /
   QtQml / QtQuick）は対応APIのサブセットで、シム未対応のAPIは
   使えない。いずれも `python gui.py` の通常実行で表示タブへ出る
 - **Java GUI**: `java` コマンドが自動判定する（専用の

@@ -3832,3 +3832,35 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   他ウィジェット回帰）とヘッドレス Chrome（ローカル dist で
   報告コードを実行し、表示タブでスライダー表示とドラッグで
   ラベルが 0→76 へ更新、pageerror なし）を確認した
+
+## cv2: pip実OpenCV＋GUIシム上書き（2026-12-17）
+
+- ユーザー提案「cv2自体はpipで取得し、cv2を上書きするライブラリを
+  提供する」を検討・実装した。前提訂正: PySide6と違いOpenCVは
+  Pyodide公式パッケージ `opencv-python 4.11.0.86` が存在し
+  （pyodide-lock実測、wheel 10.7MB・cv2.so 27MB・Apache-2.0、
+  依存numpy）、micropip経路の `pip install opencv-python` で
+  取得できる。従来は /avfs-shims がsys.path先頭で実cv2を隠し、
+  install後も `cvtColor` 等が使えなかった（実測）
+- 実装: シム `cv2.py` 末尾で、sys.path上（シム自身を除く）に実cv2が
+  ある場合だけ読み込み（存在確認してからimportし、Pyodideの
+  importフックによるCDN自動取得は起こさない）、公開属性を取り込んで
+  highgui系15関数だけシム実装へ差し替えた合成モジュールにする。
+  `__path__` も実パッケージへ向け `cv2.data` 等サブモジュールが
+  解決する。実cv2が壊れている場合は警告してシム単体へ落ちる。
+  未導入時は従来どおり表示系のみで、追加ダウンロードは無い
+- `opencv_imshow` は互換用に簡素化（import cv2自体が合成済みのため
+  再輸出のみ。実cv2未導入時は従来どおりImportError）
+- 型スタブ: pip導入後はsite-packages側の実 `__init__.pyi` が
+  extraPaths順で優先され、未導入時はシムスタブになるため変更なし
+  （gen-shim-stubs --check通過）
+- 検証: ヘッドレスChrome（ローカルdist、実CDN）で、未導入時
+  シム単体（0.0.0-avfs-shim）→ pip install（約26秒）→
+  `cv2.__version__` 4.11.0・cvtColor・GaussianBlur・cv2.data・
+  imshow表示（surface 80×60 mapped）・waitKey(500)=-1・
+  opencv_imshow互換まで全PASS、pageerrorなし。
+  実cv2のimportは数十秒級かかる場合がある（27MB .soのdlopen）。
+  QA 3回中1回、pip完了直後の実行でパッケージが未可視
+  （numpy/cv2が名前空間扱い）になる事象があり、次回実行では
+  正常だった。大型パッケージの共有FSコピー可視性レースと見られ、
+  本変更とは独立の既存経路の問題として残る

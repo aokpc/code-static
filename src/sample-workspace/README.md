@@ -95,8 +95,9 @@ canvasをクリックしている間はキー・マウスがプログラム側�
 
 - Python: `cv2.imshow` / `tkinter` / PySide6 は組み込みシムで
   動きます（pip不要）。`python gui.py` の通常実行で表示されます。
-  実物のOpenCV / Tk / Qtではなく、対応APIはサブセットです
-  （cv2は画像表示のみで画像処理は未対応）
+  Tk / Qtは実物ではなく、対応APIはサブセットです。
+  cv2は `pip install opencv-python` を入れると画像処理が実OpenCVに
+  なります（表示系はシムのまま）。入れていない場合は画像表示のみです
 - Java: `java Main` の通常実行で、AWT/Swingウィンドウが
   表示タブへ出ます（専用コマンドはありません）。
   Ctrl+Cで強制終了できます。コンソールだけのプログラムを

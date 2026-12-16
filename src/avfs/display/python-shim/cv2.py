@@ -1,7 +1,11 @@
-"""cv2.imshow / waitKey 互換シム（本物の OpenCV ではない）。
+"""cv2.imshow / waitKey 互換シム＋実 OpenCV への GUI 上書き。
 
-Wayland コンポジタ核の上に imshow 系だけを実装する。画像処理関数は
-含まれない。入力は numpy 配列（shape/dtype/tobytes を持つもの）でも、
+Wayland コンポジタ核の上に imshow 系だけを実装する。実 OpenCV が
+pip で入っている場合（`pip install opencv-python`、Pyodide 公式
+パッケージ）は末尾のマージ処理で実 cv2 を読み込み、画像処理関数
+は実物・highgui 系だけシム実装という合成モジュールになる。入って
+いない場合はシム単体（imshow 系のみ、画像処理関数は含まれない）。
+入力は numpy 配列（shape/dtype/tobytes を持つもの）でも、
 bytes / bytearray / array('B') + shape 指定でもよい:
 
     cv2.imshow("win", img)                       # numpy (h,w,3) BGR 等
@@ -401,3 +405,92 @@ def getWindowProperty(winname, prop_id):
     if prop_id == WND_PROP_VISIBLE:
         return 1.0 if win is not None and win["win_id"] is not None else 0.0
     return -1.0
+
+
+# --- 実 OpenCV（pip install opencv-python）との合成 ---
+# シムは sys.path 先頭（/avfs-shims）に居るため、そのままだと実 cv2 を
+# 隠してしまう。site-packages 等に実 cv2 があれば読み込み、公開属性を
+# このモジュールへ取り込んだうえで highgui 系だけシム実装へ差し替える。
+# 実 cv2 の highgui は未実装ビルドのため、差し替えで初めて表示できる。
+# 実 cv2 が無い場合は何もしない（Pyodide の import フックが CDN から
+# 自動取得を始めないよう、存在確認をしてから import する）。
+
+_GUI_OVERRIDES = (
+    "imshow", "waitKey", "waitKeyEx", "namedWindow", "destroyWindow",
+    "destroyAllWindows", "setMouseCallback", "resizeWindow",
+    "moveWindow", "setWindowTitle", "getWindowProperty",
+    "createTrackbar", "getTrackbarPos", "setTrackbarPos",
+    "setTrackbarMax",
+)
+
+_avfs_real_cv2 = None
+
+
+def _find_real_cv2():
+    """sys.path 上（シム自身のディレクトリを除く）に実 cv2 があるか。"""
+    import os
+    import sys
+    here = os.path.dirname(os.path.abspath(__file__))
+    for entry in sys.path:
+        base = os.path.abspath(entry or os.getcwd())
+        if base == here:
+            continue
+        if os.path.isfile(os.path.join(base, "cv2", "__init__.py")) or \
+                os.path.isfile(os.path.join(base, "cv2.py")):
+            return base
+    return None
+
+
+def _merge_real_cv2():
+    global _avfs_real_cv2, __version__
+    import os
+    import sys
+    # 既に実 cv2（または合成済みモジュール）が読み込まれていれば再利用
+    existing = sys.modules.get("cv2")
+    if existing is not None and existing is not sys.modules.get(__name__) \
+            and hasattr(existing, "cvtColor"):
+        real = existing
+    else:
+        if _find_real_cv2() is None:
+            return
+        here = os.path.dirname(os.path.abspath(__file__))
+        saved_path = list(sys.path)
+        saved_module = sys.modules.pop("cv2", None)
+        sys.path = [
+            p for p in sys.path
+            if os.path.abspath(p or os.getcwd()) != here
+        ]
+        try:
+            import cv2 as real
+        except Exception as exc:  # 実 cv2 が壊れている場合はシム単体へ
+            if saved_module is not None:
+                sys.modules["cv2"] = saved_module
+            print(
+                f"warning: real OpenCV found but failed to load ({exc}); "
+                "falling back to imshow shim only. "
+                "Try: pip install -U opencv-python",
+                file=sys.stderr)
+            return
+        finally:
+            sys.path = saved_path
+    _avfs_real_cv2 = real
+    gui = {name: globals()[name] for name in _GUI_OVERRIDES}
+    for name, value in vars(real).items():
+        if name not in ("__name__", "__loader__", "__spec__"):
+            globals()[name] = value
+    # __path__ を実パッケージへ向け、cv2.data 等のサブモジュールも
+    # 実物から解決できるようにする
+    if hasattr(real, "__path__"):
+        globals()["__path__"] = real.__path__
+    globals().update(gui)
+    # 実モジュール側も差し替え、cv2.cv2 経由等の参照と一致させる
+    for name, value in gui.items():
+        try:
+            setattr(real, name, value)
+        except Exception:
+            pass
+    if __name__ == "cv2":
+        sys.modules["cv2"] = sys.modules[__name__]
+
+
+_merge_real_cv2()

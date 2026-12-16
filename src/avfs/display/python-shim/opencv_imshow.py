@@ -1,4 +1,4 @@
-"""実 OpenCV に imshow 系を後付けするモジュール。
+"""実 OpenCV に imshow 系を後付けするモジュール（互換用）。
 
 使い方:
 
@@ -9,78 +9,30 @@
     cv2.imshow("win", img)             # こちらもパッチ済みで表示できる
     cv2.waitKey(0)
 
-import 時に内部で実 cv2 を読み込み、highgui 系関数
-（imshow / waitKey / waitKeyEx / namedWindow / destroyWindow /
-destroyAllWindows / setMouseCallback / resizeWindow / moveWindow /
-setWindowTitle / getWindowProperty）をシム実装へ差し替える。
-実 cv2 の highgui は未実装ビルドのため、差し替えで初めて表示できる。
-
-シム cv2.py が sys.path 先頭にある環境でも、実 cv2 を正しく
-読み込めるよう一時的にシムのパスを外して import する。
-実 cv2 が無い環境では ImportError になる（シム単体で表示したい
-場合は従来どおり `import cv2` でシムを使う）。
+現在は `import cv2` 自体が、実 OpenCV が pip で入っていれば
+highgui 系をシム実装へ差し替えた合成モジュールになるため、この
+モジュールは互換用に残している。実 cv2 が無い環境では
+ImportError になる（シム単体で表示したい場合は従来どおり
+`import cv2` でシムを使う）。
 """
 
-import importlib.util
-import os
-import sys
+import cv2 as _cv2
 
-_PATCHED = [
-    "imshow", "waitKey", "waitKeyEx", "namedWindow", "destroyWindow",
-    "destroyAllWindows", "setMouseCallback", "resizeWindow",
-    "moveWindow", "setWindowTitle", "getWindowProperty",
-    "createTrackbar", "getTrackbarPos", "setTrackbarPos",
-    "setTrackbarMax",
-]
+if not hasattr(_cv2, "cvtColor"):
+    raise ImportError(
+        "opencv_imshow: real OpenCV is not installed. "
+        "Run: pip install opencv-python")
 
-
-def _load_shim():
-    """同ディレクトリの cv2.py（シム）を別名で読み込む。"""
-    here = os.path.dirname(os.path.abspath(__file__))
-    path = os.path.join(here, "cv2.py")
-    spec = importlib.util.spec_from_file_location("_avfs_cv2_shim", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules["_avfs_cv2_shim"] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def _load_real_cv2():
-    """シムのパスを一時的に外して実 cv2 を読み込む。"""
-    here = os.path.dirname(os.path.abspath(__file__))
-    saved_path = list(sys.path)
-    saved_module = sys.modules.pop("cv2", None)
-    sys.path = [
-        p for p in sys.path
-        if os.path.abspath(p or os.getcwd()) != here
-    ]
-    try:
-        import cv2 as real
-    except BaseException:
-        if saved_module is not None:
-            sys.modules["cv2"] = saved_module
-        raise
-    finally:
-        sys.path = saved_path
-    return real
-
-
-_shim = _load_shim()
-cv2 = _load_real_cv2()
-
-for _name in _PATCHED:
-    if hasattr(_shim, _name):
-        setattr(cv2, _name, getattr(_shim, _name))
-
-imshow = _shim.imshow
-waitKey = _shim.waitKey
-waitKeyEx = _shim.waitKeyEx
-namedWindow = _shim.namedWindow
-destroyWindow = _shim.destroyWindow
-destroyAllWindows = _shim.destroyAllWindows
-setMouseCallback = _shim.setMouseCallback
-createTrackbar = _shim.createTrackbar
-getTrackbarPos = _shim.getTrackbarPos
+cv2 = _cv2
+imshow = _cv2.imshow
+waitKey = _cv2.waitKey
+waitKeyEx = _cv2.waitKeyEx
+namedWindow = _cv2.namedWindow
+destroyWindow = _cv2.destroyWindow
+destroyAllWindows = _cv2.destroyAllWindows
+setMouseCallback = _cv2.setMouseCallback
+createTrackbar = _cv2.createTrackbar
+getTrackbarPos = _cv2.getTrackbarPos
 
 __all__ = [
     "cv2", "imshow", "waitKey", "waitKeyEx", "namedWindow",
