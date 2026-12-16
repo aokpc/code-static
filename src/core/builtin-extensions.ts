@@ -1285,13 +1285,9 @@ const arduinoExtension: BuiltinExtension = {
             default: 'uno',
             description:
               t('config.arduinoBoard')
-          },
-          'browser-ide.arduino.emulatorUrl': {
-            type: 'string',
-            default: 'https://avr-circuit-emu.pages.dev/',
-            description:
-              t('config.arduinoEmulatorUrl')
           }
+          // browser-ide.arduino.emulatorUrl はエミュレーターの
+          // IDE内蔵化（2026-12-16）で廃止した。既存設定は無視される
         }
       }
     }

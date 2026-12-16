@@ -2182,6 +2182,43 @@ ADC変化・サーボ角度・LCD表示のブラウザ統合（部品要素は
 通し）、Safari実機、本番ドメイン配信（アカウント側操作待ち）、
 @wokwi/elements実バンドルでの表示・操作。
 
+### 方針転換: CircuitJS1廃止・エミュレーターIDE内蔵【2026-12-16】
+
+ユーザー指示によりCircuitJS1の利用をやめ、avr-circuit-emu
+リポジトリ（GitHub）は凍結した（今後変更を入れない。未commit
+変更が残っていても触らない）。エミュレーターはIDE本体へ組み込み、
+表示は部品ビュー＋配線表示のみ、配線は接続先ピンのH/L
+（PWMは平均レベル）に応じて光る。
+
+- 構成: 実行核 `src/arduino/emulator-core.ts`（Intel HEX、
+  avr8js実行、部品モデルDiagramModel/HD44780）と表示
+  `src/arduino/emulator-view.ts`（部品ビュー＋配線発光、
+  ボタン／ポテンショメータ入力）。部品モデルは凍結側の自前実装
+  （parts.js/hex.js/avr.js）をTypeScriptへ移したもので、
+  CircuitJS1由来コードは含まない。対応部品・入力駆動・
+  サーボ/LCD/LEDデューティのモデルは従来通り
+- avr8js 0.21.1（MIT）は「エミュレーターで実行」時に
+  jsDelivr +esmバンドルを遅延取得し、SHA-256照合済みバイト列を
+  blob importする（xz-decompressと同じ方式。生成物のため
+  jsDelivr再生成でハッシュが変わったら更新が必要）。
+  SWツールチェーンキャッシュ対象にも追加した
+- 実行は専用Worker（src/workers/emulator.worker.ts）で回す
+  （メインスレッドではIDE側処理と競合して実時間比が大きく
+  落ちたため）。16ms間隔で進め、壁時計予算を超えた分は捨てる。
+  avr8jsの実効速度は実時間の約半分程度（Node実測16Mサイクル
+  約2.0秒）のため、delay等は実時間より遅く進む
+- 投入物: diagram.json優先、無ければ既定図
+  （pin13→抵抗→LED）。circuit.txtは廃止し、あればログへ
+  その旨を出して既定図で続行する。設定
+  `browser-ide.arduino.emulatorUrl` は廃止（既存設定は無視）。
+  コマンドIDは維持。シリアル中継は従来通り共有リスナ経由
+- 旧パネル実装 `src/arduino/arduino-emulator-ui.ts` は並行作業分
+  （hello再送）を含むため削除せず残置した。未使用であり、
+  並行作業のcommit後に削除すること
+- avr-circuit-emu.pages.dev等の旧配信は凍結リポジトリ側の
+  残置物で、IDEからは参照しない。allowedParents等の整理は
+  staticode.f5.siゾーン廃止と合わせて別途判断する
+
 ## 復旧ページ recovery.html【2026-12-15】
 
 - `public/recovery.html` 単体（インラインCSS/JS、IDEバンドル非依存）で、

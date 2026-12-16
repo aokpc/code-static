@@ -259,17 +259,15 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   architecturesがavr/allでないものは拒否）。ワークスペース内.zipの
   インポートも可。#includeから検出したライブラリはコンパイルと
   clangd補完・定義ジャンプの対象になる
-- 「エミュレーターで実行」: コンパイル済み.hexと回路データを、
-  別オリジン配信の回路エミュレーター avr-circuit-emu
-  （CircuitJS1 + avr8js。GPL-2.0はそちらに閉じる）のiframeへ
-  postMessageで送って実行する。回路データはスケッチ同フォルダの
-  `diagram.json`（Wokwi形式の部品図。LED／ボタン／ポテンショメータ／
-  LCD1602／サーボ等の部品UIが実行に連動）優先、次に `circuit.txt`、
-  無ければ既定回路pin13→LED。URLは設定
-  `browser-ide.arduino.emulatorUrl`（既定
-  `https://avr-circuit-emu.pages.dev/`）。実行ボタンとシリアル表示は
-  IDE側が持ち、エミュレーター側は `?ui=circuit` で回路編集UIのみ
-  表示する。シリアル出力はモニタ/プロッタへ中継される
+- 「エミュレーターで実行」: IDE内蔵エミュレーター（avr8js、
+  実行時にCDN遅延取得）でコンパイル済み.hexを実行する。
+  表示は部品ビュー＋配線表示のみで、配線は接続先ピンのH/L
+  （PWMは平均レベル）に応じて光る。回路データはスケッチ
+  同フォルダの `diagram.json`（Wokwi形式の部品図。LED／ボタン／
+  ポテンショメータ／LCD1602／サーボ等の部品が実行に連動）優先、
+  無ければ既定図pin13→抵抗→LED。`circuit.txt`
+  （CircuitJS1回路テキスト）は廃止。シリアル出力は
+  モニタ/プロッタへ中継される
 - `diagram.json`エディター: diagram.jsonを開くとカスタムエディターで
   部品の追加・削除・ドラッグ移動、ピン間接続の追加・削除、属性
   （色・抵抗値・ラベル等）編集ができる。部品は@wokwi/elementsの
@@ -616,9 +614,10 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
 | xz-decompress 0.2.3 / fzstd 0.1.1（jsDelivr） | .deb展開 | MIT |
 | pdfjs-dist 6.5.438（jsDelivr） | PDF表示（pdf.js） | Apache-2.0 |
 | @wokwi/elements 1.9.2（jsDelivr） | diagram.jsonエディターの部品画像 | MIT |
+| avr8js 0.21.1（jsDelivr） | Arduinoエミュレーター（ATmega328P実行） | MIT |
 | Open VSX（open-vsx.org） | 拡張機能ギャラリー | 各拡張のライセンス |
 | cors.isomorphic-git.org | gitリモート用公共CORSプロキシ | — |
 
-回路エミュレーター avr-circuit-emu は別プロジェクト・別オリジン配信
-（CircuitJS1 GPL-2.0 + avr8js MIT + @wokwi/elements MIT）で、
-本リポジトリには含まれない。
+旧回路エミュレーター avr-circuit-emu（CircuitJS1使用）は廃止・
+凍結し、エミュレーターはIDE内蔵（avr8js MIT、部品ビュー＋
+配線表示）になった。CircuitJS1由来コードは本リポジトリに無い。

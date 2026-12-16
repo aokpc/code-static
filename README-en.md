@@ -251,18 +251,15 @@ input becomes EOF while piped/redirected input still works).
   are not avr/all are rejected). Importing a .zip from the workspace
   also works. Libraries detected from #include participate in
   compilation and in clangd completion / go-to-definition
-- "Run in emulator": sends the compiled .hex and circuit data via
-  postMessage to the separately hosted circuit emulator avr-circuit-emu
-  (CircuitJS1 + avr8js; the GPL-2.0 parts stay on that side) in an
-  iframe. Circuit data prefers `diagram.json` in the sketch folder
-  (Wokwi-format part diagram; LED / button / potentiometer / LCD1602 /
-  servo part UIs react to the running sketch), then `circuit.txt`,
-  otherwise a default pin13→LED circuit. URL setting:
-  `browser-ide.arduino.emulatorUrl` (default
-  `https://avr-circuit-emu.pages.dev/`). Run controls and serial
-  display live on the IDE side; the emulator shows only the circuit
-  editor UI via `?ui=circuit`. Serial output is relayed to the
-  monitor/plotter
+- "Run in emulator": runs the compiled .hex in the built-in emulator
+  (avr8js, fetched lazily from a CDN when first used). The display is
+  a parts view plus wiring only; wires glow according to the connected
+  pin's H/L level (average level for PWM). Circuit data prefers
+  `diagram.json` in the sketch folder (Wokwi-format part diagram;
+  LED / button / potentiometer / LCD1602 / servo parts react to the
+  running sketch), otherwise a default pin13→resistor→LED diagram.
+  `circuit.txt` (CircuitJS1 circuit text) is no longer used. Serial
+  output is relayed to the monitor/plotter
 - `diagram.json` editor: opening diagram.json shows a custom editor
   for adding/deleting/dragging parts, adding/deleting pin connections,
   and editing attributes (color, resistance, label, ...). Parts are
@@ -425,9 +422,9 @@ Notes for adoption:
   devices and the school network before adopting it** (category
   decisions vary by product and configuration; nothing here is
   guaranteed). Current domains are the IDE at `aokpc.github.io`,
-  preview at `code-static-prev-host.pages.dev`, apt proxy at
-  `code-static-apt-cors.aokpcgithub.workers.dev`, and emulator at
-  `avr-circuit-emu.pages.dev`.
+  preview at `code-static-prev-host.pages.dev`, and apt proxy at
+  `code-static-apt-cors.aokpcgithub.workers.dev` (the emulator is
+  built in and has no dedicated domain).
   A migration procedure to a
   pages.dev / workers.dev-only setup is documented in the
   "教育機関フィルタリング対策" (educational filtering) section of
@@ -614,9 +611,11 @@ complete).
 | xz-decompress 0.2.3 / fzstd 0.1.1 (jsDelivr) | .deb extraction | MIT |
 | pdfjs-dist 6.5.438 (jsDelivr) | PDF viewing (pdf.js) | Apache-2.0 |
 | @wokwi/elements 1.9.2 (jsDelivr) | Part images in the diagram.json editor | MIT |
+| avr8js 0.21.1 (jsDelivr) | Arduino emulator (ATmega328P execution) | MIT |
 | Open VSX (open-vsx.org) | Extension gallery | Per-extension licenses |
 | cors.isomorphic-git.org | Public CORS proxy for git remotes | — |
 
-The circuit emulator avr-circuit-emu is a separate project served from
-a separate origin (CircuitJS1 GPL-2.0 + avr8js MIT + @wokwi/elements
-MIT) and is not part of this repository.
+The former circuit emulator avr-circuit-emu (which used CircuitJS1)
+is retired and frozen; the emulator is now built into the IDE
+(avr8js MIT, parts view + wiring display). No CircuitJS1-derived code
+is in this repository.

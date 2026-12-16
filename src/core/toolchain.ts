@@ -43,6 +43,12 @@ export const FZSTD_URL = 'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/esm/index.mjs
 export const ARDUINO_CDN_BASE =
   'https://cdn.jsdelivr.net/npm/@horang-corp/avr-gcc-wasm@0.2.0/'
 
+/** Arduinoエミュレーター（avr8js、MIT。実行時に遅延取得）。 */
+export const AVR8JS_VERSION = '0.21.1'
+export const AVR8JS_CDN_BASE =
+  `https://cdn.jsdelivr.net/npm/avr8js@${AVR8JS_VERSION}/`
+export const AVR8JS_BUNDLE_URL = `${AVR8JS_CDN_BASE}+esm`
+
 /** PDF表示（pdf.js。内蔵PDFビューアが遅延取得する）。 */
 export const PDFJS_VERSION = '6.5.438'
 export const PDFJS_CDN_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/`
@@ -86,6 +92,7 @@ export const TOOLCHAIN_CACHE_PREFIXES: readonly string[] = [
   'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/',
   'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/',
   ARDUINO_CDN_BASE,
+  AVR8JS_CDN_BASE,
   PDFJS_CDN_BASE,
   WOKWI_ELEMENTS_CDN_BASE
 ]
