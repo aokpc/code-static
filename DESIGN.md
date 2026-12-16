@@ -1695,9 +1695,21 @@ pageerrorなし。なおVMのヘッドレスChromeではSWスクリプト
 取得にignoreHTTPSErrorsが効かずSSLエラーになるため、QAでは
 `--ignore-certificate-errors` 起動引数も併用する。
 
-移行後タスクとして残るもの: staticode.f5.si前段Worker削除、
-allowedParentsからのstaticode.f5.si除去、staticode.f5.si
+移行後タスクとして残るもの: staticode.f5.si
 ゾーン廃止、domains.md作成、Google Drive連携。
+
+2026-12-16にユーザーが前段Worker（preview-host-headers、
+avr-circuit-emu、apt-proxy）を削除した。これに伴い
+プレビューホストのconfig.js allowedParentsから
+https://staticode.f5.si を除去した（preview-host 9555320）。
+デプロイ後の実測確認: code-static-prev-host.pages.dev/config.js
+のallowedParentsは aokpc.github.io / code-static.pages.dev /
+localhost:5173 / 127.0.0.1:5173 のみで、staticode.f5.siは無い。
+エミュレーター（avr-circuit-emu）はリポジトリ凍結指示のため
+config.jsを変更していない。IDE本体側のstaticode.f5.si参照は
+DESIGN.mdの経緯記録を除き、既定値・案内文には残っていない。
+ゾーン廃止（DNSレコード削除、DDNS NowのNS委任解除、
+preview-hostのCNAME・wrangler.tomlルート定義の撤去）は未実施。
 
 ### プロジェクト名と実施順序（決定 2026-12-16）
 
