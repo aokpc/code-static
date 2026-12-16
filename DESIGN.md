@@ -3010,3 +3010,53 @@ Emscripten factory（wasm取得・インスタンス化）には無く、無応�
   機能（main `66b702b`）と全操作テストのバグ修正
   （main `237e8bc`）を旧版ブランチへcherry-pick済み
   （旧版 `615e9f4`、`aff1734`）。
+
+## 全操作テスト（実施 2026-12-16、本番code-static.pages.dev）
+
+ヘッドレスChrome＋実CDN（中継プロキシ＋証明書無視）で全操作を
+1通り実施した。結果（複数回実行の合算。CDN間欠504は下記）:
+
+| 項目 | 結果 |
+|---|---|
+| 起動・初期サンプル表示 | PASS（crossOriginIsolated=true） |
+| ファイル作成・編集・保存／フォルダ作成・リネーム・削除 | PASS |
+| ターミナル基本・パイプ・リダイレクト／履歴・連続重複防止 | PASS |
+| bashスクリプト実行（直接実行・bash実行） | PASS |
+| Cコンパイル・実行（clang）／C++ | PASS |
+| clangd診断・補完 | PASS |
+| Python実行・REPL・pip install／Pyright診断 | PASS |
+| Node.js実行・npm install／TypeScript実行 | PASS |
+| Jupyter main.ipynbセル実行 | PASS（修正後。下記） |
+| Arduinoコンパイル2回連続 | PASS |
+| Arduinoエミュレーター実行・部品表示・シリアル | PASS（修正後。部品画像・LED点灯・実行中表示を確認） |
+| diagram.jsonエディター表示・編集 | PASS（修正後。部品表示・追加ボタン確認） |
+| git init/add/commit/log/status／SCMビュー | PASS |
+| プレビュー（HTML表示） | PASS |
+| PDF表示 | PASS（canvas描画） |
+| apt install・dpkg・ELF実行 | PASS（hello install→dpkg -l→Hello, world!） |
+| 拡張機能一覧表示 | PASS |
+| 設定変更・テーマ切替／言語切替（en→ja） | PASS |
+| Google Drive接続状態表示 | PASS（Drive未接続表示。実アカウント操作はクラウドブラウザ確認済み） |
+| 共同編集開始画面 | PASS（開始画面表示。シグナリング503は既知状態のため接続自体は未判定） |
+
+見つかったバグと修正:
+
+- **pages.devでWebview全般が空白**（diagram.jsonエディター、
+  Arduinoエミュレーター、Jupyterセル描画。github.ioでは再現せず）。
+  原因: VSCode Webview用SWパッチ（vite.config.ts）が
+  fake.htmlナビゲーションを `fetch(request)` で取得しており、
+  navigateリクエストはredirect:manualのためCloudflare Pagesの
+  クリーンURL 308が返り、合成レスポンスがERR_FAILEDになっていた。
+  修正: `.html` を除いたクリーンURLを直接fetchする（`c809a86`）。
+  あわせてcoi-serviceworkerのnavigate()もiframe時はクリーンURLを
+  直接取得し、index.htmlキャッシュを汚染しないようにした
+  （`888bca7`〜`ad02efd`）。修正後、本番でdiagram表示・
+  Jupyterセル描画と実行出力・エミュレーター部品表示を確認。
+- pageerror: 既知TextMate系（`Cannot set null/undefined state`）と
+  `Canceled`（Notebook実行キャンセル系）、間欠的に
+  `Cannot read properties of null (reading 'parent')` が1件。
+  機能への影響は確認されず、既知扱いとする。
+- VM egress経由のjsDelivrが間欠的にHTTP 504を返す
+  （pyodide.mjs、avr-gcc manifest、xz-decompress等）。
+  curl直接では200のため製品側ではなく検証環境側の問題。
+  リトライで全て成功した。
