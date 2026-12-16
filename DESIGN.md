@@ -3162,5 +3162,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   .gdignore作成、*.log追記後のsecret.log除外、.gdignore自体の
   未同期表示、競合差分エディタ＋採用ボタン表示を確認
 - ここまでの変更（大きなボタン・ガター・.gdignore・マージ代替）は
-  旧版ブランチ（legacy/github-io）へも取り込む。凍結確定は
-  この取り込み後に更新する
+  旧版ブランチ（legacy/github-io）へ取り込み済み
+  （main 8e01de6 / 5184bf3 → 旧版 8d5c7e3 / 78f1494）。
+  これをもって旧版凍結を確定し、以後の新実行基盤導入は
+  mainのみ更新する
