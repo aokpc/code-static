@@ -3086,3 +3086,14 @@ https://code-static.pages.dev/privacy （クリーンURL）で開ける。
   両表記へCache-Control: no-cacheを明示
 - 旧版ブランチ（legacy/github-io）は凍結済みのため触れていない。
   プライバシーURLはpages.dev側を使う
+
+## OAuthアプリ公開（2026-12-16）
+
+Google Auth Platformでアプリを公開し、公開ステータスは
+「本番環境」、ユーザーの種類は「外部」になった。
+審査・追加情報は求められなかった。
+
+- ブランディング: ホームページ
+  https://code-static.pages.dev/ 、プライバシーポリシー
+  https://code-static.pages.dev/privacy 、利用規約は未入力
+- テストユーザー登録なしで同意可能になった
