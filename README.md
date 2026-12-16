@@ -486,9 +486,14 @@ SHA-256照合値を合わせて確認する。
 
 ### IDE本体（Cloudflare Pages / GitHub Pages）
 
-現行配信はCloudflare Pages `code-static.pages.dev`、旧版は
-GitHub Pages `aokpc.github.io/code-static/` である。どちらも
-mainへのpushでデプロイされる。
+現行配信はCloudflare Pages `code-static.pages.dev`（mainへの
+pushでデプロイ）、旧版はGitHub Pages
+`aokpc.github.io/code-static/` である。旧版はアーカイブ用
+ブランチ `legacy/github-io`（分岐点 `c081f2e`）から配信され、
+mainへのpushでは更新されない。旧版へ修正を入れる場合は
+`legacy/github-io` へ直接commit・pushする（そのpushで
+GitHub Pagesへデプロイされる）。SAB未対応環境はこの旧版で
+対応し、新版（pages.dev）はSAB対応を前提とする。
 
 - Cloudflare Pages: Workers & Pages → Pages → Connect to Gitで
   リポジトリを接続し、本番ブランチ `main`、ビルドコマンド
