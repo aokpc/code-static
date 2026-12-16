@@ -31,26 +31,28 @@ function editorHtml(): string {
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>
-  body { margin: 0; font-family: sans-serif; background: var(--vscode-editor-background); color: var(--vscode-editor-foreground); display: flex; flex-direction: column; height: 100vh; }
-  #toolbar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--vscode-editorWidget-border, #555); flex-wrap: wrap; }
-  #toolbar select, #toolbar button, #panel input { background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, #555); padding: 3px 6px; }
+  /* 背景はテーマによらず白色固定（ユーザー指示）。前景色も白背景前提。 */
+  body { margin: 0; font-family: sans-serif; background: #ffffff; color: #1e1e1e; display: flex; flex-direction: column; height: 100vh; }
+  #toolbar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-bottom: 1px solid #cccccc; flex-wrap: wrap; }
+  #toolbar select, #toolbar button, #panel input { background: #ffffff; color: #1e1e1e; border: 1px solid #bbbbbb; padding: 3px 6px; }
   #hint { opacity: .75; font-size: 12px; }
-  #error { display: none; padding: 8px 10px; background: var(--vscode-inputValidation-errorBackground, #5a1d1d); }
+  #error { display: none; padding: 8px 10px; background: #fde7e9; color: #a1260d; }
   #main { display: flex; flex: 1; min-height: 0; }
   #scroll { flex: 1; overflow: auto; position: relative; }
-  #stage { position: relative; min-width: 1200px; min-height: 800px; background-image: radial-gradient(circle, rgba(128,128,128,.25) 1px, transparent 1px); background-size: 20px 20px; }
+  #stageWrap { position: relative; }
+  #stage { position: absolute; left: 0; top: 0; transform-origin: 0 0; background-color: #ffffff; background-image: radial-gradient(circle, rgba(0,0,0,.18) 1px, transparent 1px); background-size: 20px 20px; }
   #wires { position: absolute; left: 0; top: 0; pointer-events: none; }
   #wires line { pointer-events: stroke; cursor: pointer; }
-  .part { position: absolute; border: 1.5px solid var(--vscode-editorWidget-border, #888); border-radius: 6px; background: var(--vscode-editorWidget-background, #333); box-sizing: border-box; cursor: grab; user-select: none; }
-  .part.selected { border-color: var(--vscode-focusBorder, #4da3ff); box-shadow: 0 0 0 2px var(--vscode-focusBorder, #4da3ff); }
+  .part { position: absolute; border: 1.5px solid #888888; border-radius: 6px; background: #f5f5f5; box-sizing: border-box; cursor: grab; user-select: none; }
+  .part.selected { border-color: #0078d4; box-shadow: 0 0 0 2px #0078d4; }
   .part.unsupported { border-style: dashed; opacity: .8; }
   .part .title { font-size: 12px; font-weight: bold; padding: 4px 6px 0; white-space: nowrap; overflow: hidden; }
   .part .subtitle { font-size: 10px; opacity: .7; padding: 0 6px; white-space: nowrap; overflow: hidden; }
-  .part .warn { font-size: 10px; color: var(--vscode-editorWarning-foreground, #e0a800); padding: 0 6px; }
+  .part .warn { font-size: 10px; color: #9a6700; padding: 0 6px; }
   .pin { position: absolute; width: 11px; height: 11px; margin: -6px 0 0 -6px; border-radius: 50%; background: #c8a415; border: 1.5px solid #333; cursor: crosshair; z-index: 2; }
   .pin:hover, .pin.pending { background: #ff5722; }
   .pin-label { position: absolute; font-size: 9px; transform: translate(-50%, 0); white-space: nowrap; opacity: .85; pointer-events: none; }
-  #panel { width: 220px; border-left: 1px solid var(--vscode-editorWidget-border, #555); padding: 10px; overflow: auto; font-size: 12px; }
+  #panel { width: 220px; border-left: 1px solid #cccccc; padding: 10px; overflow: auto; font-size: 12px; }
   #panel h3 { margin: 0 0 8px; font-size: 13px; }
   #panel label { display: block; margin: 8px 0 2px; opacity: .85; }
   #panel input { width: 100%; box-sizing: border-box; }
@@ -65,7 +67,7 @@ function editorHtml(): string {
 </div>
 <div id="error"></div>
 <div id="main">
-  <div id="scroll"><div id="stage"><svg id="wires"></svg></div></div>
+  <div id="scroll"><div id="stageWrap"><div id="stage"><svg id="wires"></svg></div></div></div>
   <div id="panel"></div>
 </div>
 <script>
@@ -106,7 +108,14 @@ let selectedConn = -1;
 let pendingPin = null;
 let offsetX = 20;
 let offsetY = 20;
+// 全体フィット表示の縮小率（1=等倍）。ドラッグ中は固定し、
+// 終了後のrenderで再フィットする（ドラッグ中の縮小率変化による
+// カーソル追従のずれを避ける）。
+let fitScale = 1;
+let dragging = false;
 
+const scrollEl = document.getElementById('scroll');
+const stageWrap = document.getElementById('stageWrap');
 const stage = document.getElementById('stage');
 const wires = document.getElementById('wires');
 const panel = document.getElementById('panel');
@@ -167,21 +176,37 @@ function render() {
   for (const el of [...stage.querySelectorAll('.part')]) el.remove();
   wires.innerHTML = '';
   if (!doc) { panel.textContent = ''; return; }
-  let minX = 0, minY = 0, maxX = 1200, maxY = 800;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const part of parts()) {
     if (!part || typeof part.id !== 'string') continue;
     const def = defOf(part);
     minX = Math.min(minX, Number(part.left) || 0);
     minY = Math.min(minY, Number(part.top) || 0);
-    maxX = Math.max(maxX, (Number(part.left) || 0) + def.w + 60);
-    maxY = Math.max(maxY, (Number(part.top) || 0) + def.h + 60);
+    maxX = Math.max(maxX, (Number(part.left) || 0) + def.w);
+    maxY = Math.max(maxY, (Number(part.top) || 0) + def.h);
   }
+  if (!isFinite(minX)) { minX = 0; minY = 0; maxX = 1160; maxY = 760; }
   offsetX = 20 - minX;
   offsetY = 20 - minY;
-  stage.style.width = (maxX + offsetX) + 'px';
-  stage.style.height = (maxY + offsetY) + 'px';
-  wires.setAttribute('width', String(maxX + offsetX));
-  wires.setAttribute('height', String(maxY + offsetY));
+  const contentW = maxX + offsetX + 20;
+  const contentH = maxY + offsetY + 20;
+  stage.style.width = contentW + 'px';
+  stage.style.height = contentH + 'px';
+  wires.setAttribute('width', String(contentW));
+  wires.setAttribute('height', String(contentH));
+  // 部品配置が表示範囲を超える場合は全体が収まるよう縮小する。
+  // 収まる場合は等倍。ドラッグ中は縮小率を固定する。
+  if (!dragging) {
+    const availW = scrollEl.clientWidth;
+    const availH = scrollEl.clientHeight;
+    fitScale = availW > 0 && availH > 0
+      ? Math.min(1, availW / contentW, availH / contentH)
+      : 1;
+  }
+  stage.style.transform = 'scale(' + fitScale + ')';
+  stage.dataset.scale = String(fitScale);
+  stageWrap.style.width = (contentW * fitScale) + 'px';
+  stageWrap.style.height = (contentH * fitScale) + 'px';
   connections().forEach((conn, i) => {
     if (!Array.isArray(conn)) return;
     const a = pinPoint(conn[0]);
@@ -332,9 +357,11 @@ function startDrag(event, part, el) {
   const origLeft = Number(part.left) || 0;
   const origTop = Number(part.top) || 0;
   let moved = false;
+  dragging = true;
   const onMove = (moveEvent) => {
-    const dx = moveEvent.clientX - startX;
-    const dy = moveEvent.clientY - startY;
+    // 画面上の移動量を縮小率で割り、図面座標へ換算する
+    const dx = (moveEvent.clientX - startX) / fitScale;
+    const dy = (moveEvent.clientY - startY) / fitScale;
     if (dx !== 0 || dy !== 0) moved = true;
     part.left = Math.round(origLeft + dx);
     part.top = Math.round(origTop + dy);
@@ -343,6 +370,7 @@ function startDrag(event, part, el) {
   const onUp = () => {
     window.removeEventListener('pointermove', onMove);
     window.removeEventListener('pointerup', onUp);
+    dragging = false;
     if (moved) sendEdit();
     render();
   };
@@ -358,11 +386,39 @@ document.getElementById('addButton').addEventListener('click', () => {
   let n = 1;
   while (partById(def.prefix + n)) n++;
   const id = def.prefix + n;
+  // 初期座標は現在の表示範囲内（縮小表示中はその範囲内）に置く。
+  // 表示範囲を図面座標へ換算し、既存部品と重ならない空きを探す。
+  const viewX = scrollEl.scrollLeft / fitScale - offsetX;
+  const viewY = scrollEl.scrollTop / fitScale - offsetY;
+  const viewW = scrollEl.clientWidth / fitScale;
+  const viewH = scrollEl.clientHeight / fitScale;
+  const overlaps = (x, y) => parts().some((p) => {
+    if (!p || typeof p.id !== 'string') return false;
+    const d = defOf(p);
+    const px = Number(p.left) || 0;
+    const py = Number(p.top) || 0;
+    return x < px + d.w + 10 && x + def.w + 10 > px &&
+      y < py + d.h + 10 && y + def.h + 10 > py;
+  });
+  let placed = null;
+  for (let y = viewY + 20; y + def.h <= viewY + viewH - 10 && !placed; y += 20) {
+    for (let x = viewX + 20; x + def.w <= viewX + viewW - 10; x += 20) {
+      if (!overlaps(x, y)) { placed = [x, y]; break; }
+    }
+  }
+  if (!placed) {
+    // 空きが無ければ表示範囲内にずらして重ねる
+    const cascade = (parts().length % 5) * 30;
+    placed = [
+      Math.max(viewX + 10, Math.min(viewX + 20 + cascade, viewX + viewW - def.w - 10)),
+      Math.max(viewY + 10, Math.min(viewY + 20 + cascade, viewY + viewH - def.h - 10))
+    ];
+  }
   parts().push({
     type,
     id,
-    top: 320 + (parts().length % 5) * 30,
-    left: 720 + (parts().length % 5) * 30,
+    top: Math.round(placed[1]),
+    left: Math.round(placed[0]),
     attrs: { ...def.defaults }
   });
   selectedPartId = id;
@@ -392,6 +448,18 @@ function deleteSelected() {
 }
 document.getElementById('deleteButton').addEventListener('click', deleteSelected);
 window.addEventListener('keydown', (event) => {
+  // Webviewフォーカス時はVSCodeの保存キーバインドが届かないため、
+  // Cmd+S / Ctrl+Sを拾ってホストへ保存を依頼する
+  if ((event.metaKey || event.ctrlKey) && !event.altKey &&
+      event.key.toLowerCase() === 's') {
+    event.preventDefault();
+    // 属性入力中ならblurでchangeを確定させてから保存する
+    if (document.activeElement instanceof HTMLInputElement) {
+      document.activeElement.blur();
+    }
+    vscode.postMessage({ type: 'save' });
+    return;
+  }
   if ((event.key === 'Delete' || event.key === 'Backspace') &&
       !(event.target instanceof HTMLInputElement) &&
       !(event.target instanceof HTMLSelectElement)) {
@@ -425,6 +493,8 @@ window.addEventListener('message', (event) => {
   }
   render();
 });
+// 表示範囲の変化（ウィンドウリサイズ・パネル開閉）に合わせて再フィット
+new ResizeObserver(() => { if (doc && !dragging) render(); }).observe(scrollEl);
 vscode.postMessage({ type: 'ready' });
 </script>
 </body>
@@ -446,27 +516,34 @@ export function registerDiagramEditor(api: typeof vscode): vscode.Disposable[] {
           text: lastSentText
         })
       }
+      // edit適用とsaveの順序を保証する（編集直後のCmd+Sで
+      // 適用前の内容が保存される競合を避ける）
+      let queue: Promise<void> = Promise.resolve()
       const messageSub = panel.webview.onDidReceiveMessage(
-        async (message: { type?: string; text?: string }) => {
-          if (message.type === 'ready') {
-            postUpdate()
-          } else if (
-            message.type === 'edit' &&
-            typeof message.text === 'string' &&
-            message.text !== document.getText()
-          ) {
-            lastSentText = message.text
-            const edit = new api.WorkspaceEdit()
-            edit.replace(
-              document.uri,
-              new api.Range(
-                document.positionAt(0),
-                document.positionAt(document.getText().length)
-              ),
-              message.text
-            )
-            await api.workspace.applyEdit(edit)
-          }
+        (message: { type?: string; text?: string }) => {
+          queue = queue.then(async () => {
+            if (message.type === 'ready') {
+              postUpdate()
+            } else if (
+              message.type === 'edit' &&
+              typeof message.text === 'string' &&
+              message.text !== document.getText()
+            ) {
+              lastSentText = message.text
+              const edit = new api.WorkspaceEdit()
+              edit.replace(
+                document.uri,
+                new api.Range(
+                  document.positionAt(0),
+                  document.positionAt(document.getText().length)
+                ),
+                message.text
+              )
+              await api.workspace.applyEdit(edit)
+            } else if (message.type === 'save') {
+              await document.save()
+            }
+          })
         }
       )
       const changeSub = api.workspace.onDidChangeTextDocument((event) => {
