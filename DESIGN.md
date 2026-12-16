@@ -291,6 +291,34 @@ workbench内蔵APIとの二重登録やバージョン整合のリスクを避�
   直接接続で検証済み。公共CORSプロキシへのPOSTは開発VM環境から
   タイムアウトし、ブラウザ実機のclone/pushは未検証。
 
+### vscode.git拡張への置き換え検討【不可 2026-12-16】
+
+- Open VSXのvscode.git（最新1.95.3、vsix約1.5MB）を実測: manifestに
+  browserエントリが無くmain（./dist/main）のみのnode-main拡張で、本IDEの
+  Web拡張のみ許可（src/core/vsix.ts）で弾かれる。dist/main.jsは
+  child_process.spawnでgit CLIを子プロセス実行し、fs/os/pathと
+  askpassスクリプト（.sh）・GIT_ASKPASSに依存する。git実行基盤の
+  差し込み口は無く、isomorphic-gitをバックエンドにするには拡張本体の
+  フォークが必要。
+- monaco-vscode-api側にもgit本体のdefault-extensionは無い。
+  @codingame/monaco-vscode-git-base-default-extension 41.0.0は
+  git-commit/git-rebase/ignoreの文法＋git-base.api.getRemoteSources
+  のみで、SCM機能は含まない（vscode.devもローカルgitは持たず
+  Remote Repositories経由）。
+- 置き換えで得られるはずの標準SCM UI（140コマンド、履歴・ブランチ・
+  stash・タグ・マージエディタ連携等）は、git CLI実行前提のため
+  ブラウザ単体では成立しない。成立させるには (a) 拡張フォークで
+  実行層をisomorphic-gitへ差し替え（Repositoryモデル全体がCLI出力
+  パース前提のため大規模）、または (b) 拡張ホストにNode互換shim
+  （child_process/fs/os/path）を実装しspawn先をblink ELFのgitや
+  自前gitコマンドへ向ける（askpass/ssh/対話処理まで含め大規模・脆弱）
+  のいずれかが必要で、現行自前実装（git.ts約1850行＋scm.ts約670行）
+  の置き換えとして割に合わない。
+- 部分採用としてgit-base（文法のみ）の同梱は可能だが、得られるのは
+  コミットメッセージ等のハイライトのみ。必要になれば別途追加する。
+- 結論: 置き換え不可・現行維持。標準UIに寄せる場合は自前SCMへ
+  機能追加（履歴表示、ブランチ操作等）で対応する。
+
 ## フェーズ計画
 
 1. 基盤: Vite + VSCode workbench（monaco-vscode-api）、オーバーレイFSで
