@@ -3222,3 +3222,17 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   開き、ローカル／Google Drive／結果の3ペインと適用操作、
   「マージ完了」通知が表示されることを確認。pageerrorなし
 - mainと旧版ブランチ（legacy/github-io）の両方へ反映する
+
+## 初期READMEへGoogle Drive操作説明（2026-12-16）
+
+- seedサンプルREADME（src/sample-workspace/README.md）へ
+  「Google Drive連携」節を追加。接続方法（アカウントメニュー／
+  コマンド）、専用フォルダとアクセス範囲、明示保存が既定・
+  自動保存設定、アップロード／同期ボタン、SCMグループ表示と
+  変更行マーカー、競合時のマージエディタ、.gdignore、
+  Picker取込、変更履歴、Googleネイティブ形式対象外を記載
+- seedは不在時のみ投入する既存仕様のまま。既存ユーザーの
+  READMEは上書きされない
+- リポジトリREADME.md / README-en.mdにも「Google Drive連携」
+  節を新設し整合させた（従来はDrive操作の記載が無かった）
+- mainと旧版ブランチ（legacy/github-io）の両方へ反映する

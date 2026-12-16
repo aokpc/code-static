@@ -314,6 +314,38 @@ integration.
   reason is shown and the IDE starts normally. The parameter is removed
   from the URL after processing
 
+### Google Drive integration
+
+Syncs the workspace with a dedicated Google Drive folder. Connect
+from the account menu at the bottom left ("Sign in to Google Drive")
+or the command "Browser IDE: Connect to Google Drive". Sign-in runs
+in a dedicated auth page popup, and the scope is `drive.file` only
+(access is limited to the dedicated folder and files you pick; the
+rest of your Drive is never read). The token is stored in the
+browser, expires after about an hour, and is deleted on disconnect.
+The dedicated folder name is the `browser-ide.drive.folderName`
+setting (default `browser-ide`).
+
+- Saving is explicit by default; connecting alone uploads nothing.
+  Use the large button in the Source Control view ("Upload (N)" when
+  uploads are pending, otherwise "Sync") or the command. Sync is
+  bidirectional, including pulling Drive-side updates. The
+  `browser-ide.drive.autoSave` setting (off by default) enables
+  automatic saving (interval:
+  `browser-ide.drive.autoSaveDebounceSeconds`)
+- The SCM view groups conflicts, local changes, Drive-side updates,
+  and unsynced files, with diffs and editor gutter change markers.
+  Conflicts are never overwritten; click one to open the 3-way merge
+  editor and resolve it (or adopt the local / Drive side)
+- On first connect, a `.gdignore` file (.gitignore-compatible) is
+  created at the workspace root and drives exclusion matching.
+  `.git` / `node_modules` / `__pycache__` are always excluded.
+  Empty folders are not synced
+- Picker import (copy existing files you select individually) and a
+  change-history view (diff, restore, copy, and pin past revisions)
+  are supported. Google native formats such as Google Docs are not
+  read or written
+
 ### Preview serving
 
 The command "Browser IDE: Preview folder" (Ctrl+Alt+V, or right-click
