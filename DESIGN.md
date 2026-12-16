@@ -2751,6 +2751,44 @@ code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
 - クライアントID・APIキー・プロジェクト番号はブラウザ用公開識別子
   （リファラー制限前提）としてコードへ埋め込み、ログへ全文を出さない。
   `src/drive/drive.ts` と `public/drive-auth.html` の両方に同値を持つ
+- 変更履歴（revisions）もアクセス可能で、コマンド
+  「Google Driveファイルの変更履歴」を実装した。revisions.list / get /
+  updateはいずれもdrive.fileスコープで使える（公式リファレンスの
+  認可スコープ一覧で確認、2026-12-16）。専用フォルダ内ファイルは
+  一覧から、Picker選択ファイルはPicker経由で対象にできる。
+  履歴一覧（新しい順）から、ワークスペースへ復元（次回同期でDrive側も
+  その内容になる）、別名コピー保存、keepForeverの固定／解除ができる
+- revisionsの制限（公式ガイド「Manage file revisions」で確認）:
+  履歴アクセスにはowner / organizer / fileOrganizer / writerロールが
+  必要で、閲覧のみ共有のPicker選択ファイルでは失敗し得る。
+  通常ファイル（blob）の旧版ダウンロードはkeepForever=trueの版のみ
+  可能で、未固定の版は取得前にkeepForeverを立てる実装とした
+  （取得した版は保持固定される）。未固定の旧版は通常30日で自動削除
+  され、未固定が100件あるファイルではそれより早く消えることもある。
+  keepForeverは1ファイル最大200件でストレージ容量を消費する。
+  Googleネイティブ形式はkeepForever対象外で、版ごとのexportLinksから
+  エクスポート取得する。頻繁に編集されたドキュメント／シート／
+  スライドでは履歴一覧が不完全な場合がある
+- ソース管理view統合: git SCMと並ぶプロバイダ（id `google-drive`、
+  ラベル「Google Drive」）として、競合／ローカル変更（アップロード
+  待ち）／Drive側更新（ダウンロード待ち）／未同期のグループで変更状態を
+  表示する。クリックでDrive版⇔ローカルの差分（内容プロバイダ
+  `browser-ide-drive` スキーム）、quickDiffにもDrive版を出す。
+  monaco-vscode-api 41の型定義に `scm.createSourceControl` と
+  `workspace.registerTimelineProvider` の両方があることを確認し、
+  ファイルのTimelineにもrevisionsを新しい順に表示する。Timeline項目
+  クリックで旧版⇔ローカル差分、コンテキストメニューで復元／
+  コピー保存／keepForever切替。エクスプローラとSCM項目からも
+  変更履歴コマンドへ辿れる
+- 保存は明示保存（push的）が既定（ユーザー決定2026-12-16）。
+  ソース管理viewの保存ボタン／コマンド「Google Driveへ保存」で
+  ローカル変更・新規・削除だけをアップロードし、Drive側更新は
+  取り込まない（双方向は従来の同期コマンド）。接続直後も自動では
+  同期・保存しない。設定 `browser-ide.drive.autoSave`（既定false）で
+  自動保存を選べ、その場合は変更が
+  `browser-ide.drive.autoSaveDebounceSeconds`（既定30秒、最小5秒）
+  止まってからまとめてアップロードし、版の細切れを防ぐ。
+  競合ファイルは自動保存でも上書きせず通知して残す
 - 検証: typecheck / check-i18n / build通過。ヘッドレスChrome
   （ローカル配信）でIDE起動、drive拡張active、ステータスバー表示、
   接続クリック→認証ポップアップ表示（IDEはcrossOriginIsolated、

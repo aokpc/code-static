@@ -25,7 +25,14 @@
 // 取り込む（下記EXPORT_MAP）。逆方向の変換はしない。
 import * as vscode from 'vscode'
 import { currentLocale, t } from '../i18n'
-import { REAL_WORKSPACE_DIR, deletePath, writeBytes, zenfsPromises } from '../core/vfs'
+import {
+  REAL_WORKSPACE_DIR,
+  WORKSPACE_DIR,
+  deletePath,
+  onVfsChange,
+  writeBytes,
+  zenfsPromises
+} from '../core/vfs'
 import { walkZenfs } from '../core/walk'
 
 // ブラウザ用公開識別子（リファラー制限前提）。public/drive-auth.htmlと
@@ -529,7 +536,7 @@ interface SyncResult {
   conflicts: string[]
 }
 
-async function syncNow(): Promise<SyncResult> {
+async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
   const rootId = await ensureFolder()
   const baseline = loadBaseline(rootId)
   const [local, remote] = await Promise.all([
@@ -591,7 +598,9 @@ async function syncNow(): Promise<SyncResult> {
       } else if (localChanged && !remoteChanged) {
         await uploadFromLocal(rel, r.id)
       } else if (!localChanged && remoteChanged) {
-        await downloadToLocal(rel, r)
+        // 明示保存（push）ではDrive側更新を取り込まない
+        if (mode === 'sync') await downloadToLocal(rel, r)
+        else if (b) nextEntries[rel] = b
       } else {
         // 両側変更（または基準なしで両側に存在）: 内容が同じなら採用、
         // 違えば上書きせず競合として残す
@@ -611,10 +620,14 @@ async function syncNow(): Promise<SyncResult> {
       if (!b) {
         await uploadFromLocal(rel, null)
       } else if (l.hash === b.localHash) {
-        // Drive側で削除され、ローカルは未変更: 削除を伝播
-        await deletePath(`${REAL_WORKSPACE_DIR}/${rel}`)
-        result.deleted++
-        log(`ローカル削除（Drive側で削除済み）: ${rel}`)
+        if (mode === 'sync') {
+          // Drive側で削除され、ローカルは未変更: 削除を伝播
+          await deletePath(`${REAL_WORKSPACE_DIR}/${rel}`)
+          result.deleted++
+          log(`ローカル削除（Drive側で削除済み）: ${rel}`)
+        } else {
+          nextEntries[rel] = b
+        }
       } else {
         result.conflicts.push(rel)
         nextEntries[rel] = b
@@ -622,7 +635,7 @@ async function syncNow(): Promise<SyncResult> {
       }
     } else if (!l && r) {
       if (!b) {
-        await downloadToLocal(rel, r)
+        if (mode === 'sync') await downloadToLocal(rel, r)
       } else if ((r.md5Checksum ?? '') === b.remoteMd5) {
         await trashRemote(r.id)
         result.deleted++
@@ -640,7 +653,10 @@ async function syncNow(): Promise<SyncResult> {
   return result
 }
 
-async function runSync(showDone: boolean): Promise<void> {
+async function runSync(
+  showDone: boolean,
+  mode: 'sync' | 'save' = 'sync'
+): Promise<void> {
   if (syncing) return
   if (!tokenValid()) {
     if (showDone) {
@@ -657,7 +673,7 @@ async function runSync(showDone: boolean): Promise<void> {
   syncing = true
   updateStatus()
   try {
-    const result = await syncNow()
+    const result = await syncNow(mode)
     conflictCount = result.conflicts.length
     if (result.conflicts.length > 0) {
       void vscode.window.showWarningMessage(
@@ -668,7 +684,7 @@ async function runSync(showDone: boolean): Promise<void> {
       )
     } else if (showDone) {
       void vscode.window.showInformationMessage(
-        t('drive.syncDone', {
+        t(mode === 'save' ? 'drive.saveDone' : 'drive.syncDone', {
           uploaded: result.uploaded,
           downloaded: result.downloaded,
           deleted: result.deleted
@@ -682,7 +698,37 @@ async function runSync(showDone: boolean): Promise<void> {
   } finally {
     syncing = false
     updateStatus()
+    scheduleScmRefresh(true)
+    timelineEmitter.fire(undefined)
   }
+}
+
+async function runSave(showDone: boolean): Promise<void> {
+  await runSync(showDone, 'save')
+}
+
+// 自動保存（設定で有効化した場合のみ。既定は明示保存）。
+// 変更のたびにデバウンスを延ばし、入力が止まってからまとめて
+// アップロードすることで、Drive側の版が細切れになるのを防ぐ。
+// 競合ファイルは自動保存でも上書きせず、通知して残す（runSync共通）。
+let autoSaveTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleAutoSave(): void {
+  if (!config().get<boolean>('autoSave', false)) return
+  if (!tokenValid()) return
+  const seconds = Math.max(
+    5,
+    config().get<number>('autoSaveDebounceSeconds', 30)
+  )
+  if (autoSaveTimer) clearTimeout(autoSaveTimer)
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = null
+    if (syncing) {
+      scheduleAutoSave()
+      return
+    }
+    void runSave(false)
+  }, seconds * 1000)
 }
 
 function restartAutoTimer(): void {
@@ -714,7 +760,8 @@ async function connectCommand(): Promise<void> {
       t('drive.connected', { folder: configuredFolderName() })
     )
     restartAutoTimer()
-    await runSync(true)
+    // 既定は明示保存のため、接続直後に自動では同期・保存しない
+    await refreshScm(true)
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e)
     log(`接続失敗: ${detail}`)
@@ -735,7 +782,9 @@ async function disconnectCommand(): Promise<void> {
   token = null
   folderId = null
   folderNameCache = ''
+  cachedRemote = null
   conflictCount = 0
+  void refreshScm(false)
   restartAutoTimer()
   updateStatus()
   log('接続を解除しました')
@@ -810,6 +859,515 @@ async function openFolderCommand(): Promise<void> {
   }
 }
 
+// --- 変更履歴（revisions） ---
+//
+// revisions.list / get / update はいずれもdrive.fileスコープで使える
+// （公式リファレンスの認可スコープ一覧に含まれる）。ただし履歴への
+// アクセスにはファイルへのowner / organizer / fileOrganizer / writer
+// ロールが必要で、閲覧のみで共有されたPicker選択ファイルでは失敗し得る。
+// 通常ファイル（blob）の旧版ダウンロードはkeepForever=trueの版のみ
+// 可能で、未固定の版は取得前にkeepForeverを立てる（＝保持固定される）。
+// 未固定の旧版は通常30日で自動削除され、未固定が100件あると
+// それより早く消えることもある。keepForeverは1ファイル最大200件で
+// ストレージ容量を消費する。Googleネイティブ形式はkeepForever対象外で、
+// 版ごとのexportLinksからエクスポート取得する。頻繁に編集された
+// ドキュメント等では一覧が不完全な場合がある（公式注記）。
+
+interface Revision {
+  id: string
+  modifiedTime?: string
+  size?: string
+  mimeType?: string
+  keepForever?: boolean
+  exportLinks?: Record<string, string>
+  lastModifyingUser?: { displayName?: string }
+}
+
+async function listRevisions(fileId: string): Promise<Revision[]> {
+  const revisions: Revision[] = []
+  let pageToken: string | undefined
+  do {
+    const url =
+      `${DRIVE_API}/files/${fileId}/revisions?pageSize=100` +
+      '&fields=nextPageToken,revisions(id,modifiedTime,size,mimeType,keepForever,exportLinks,lastModifyingUser)' +
+      (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '')
+    const page = await driveJson<{
+      revisions: Revision[]
+      nextPageToken?: string
+    }>(url)
+    revisions.push(...page.revisions)
+    pageToken = page.nextPageToken
+  } while (pageToken)
+  return revisions
+}
+
+async function setKeepForever(
+  fileId: string,
+  revisionId: string,
+  keep: boolean
+): Promise<void> {
+  await driveJson(`${DRIVE_API}/files/${fileId}/revisions/${revisionId}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keepForever: keep })
+  })
+}
+
+async function downloadRevision(
+  file: { id: string; mimeType: string },
+  revision: Revision
+): Promise<Uint8Array> {
+  const exportAs = EXPORT_MAP[file.mimeType]
+  if (exportAs) {
+    let link = revision.exportLinks?.[exportAs.mimeType]
+    if (!link) {
+      const meta = await driveJson<Revision>(
+        `${DRIVE_API}/files/${file.id}/revisions/${revision.id}?fields=exportLinks`
+      )
+      link = meta.exportLinks?.[exportAs.mimeType]
+    }
+    if (!link) throw new DriveError('export link missing for revision', 0)
+    const response = await driveFetch(link)
+    return new Uint8Array(await response.arrayBuffer())
+  }
+  if (!revision.keepForever) {
+    // blob旧版はkeepForeverでないとダウンロードできない仕様のため、
+    // 取得前に保持固定する
+    await setKeepForever(file.id, revision.id, true)
+    log('旧版取得のためkeepForeverを設定しました')
+  }
+  const response = await driveFetch(
+    `${DRIVE_API}/files/${file.id}/revisions/${revision.id}?alt=media`
+  )
+  return new Uint8Array(await response.arrayBuffer())
+}
+
+interface HistoryTarget {
+  id: string
+  name: string
+  mimeType: string
+  /** 専用フォルダ内の相対パス。Picker選択ファイルはnull */
+  rel: string | null
+}
+
+async function historyCommand(presetRel?: string): Promise<void> {
+  try {
+    let target: HistoryTarget | null = null
+    if (presetRel && tokenValid()) {
+      const rootId = await ensureFolder()
+      const remote = cachedRemote ?? (await listRemoteTree(rootId))
+      cachedRemote = remote
+      const file = remote.files.get(presetRel)
+      if (file) {
+        target = {
+          id: file.id,
+          name: file.name,
+          mimeType: file.mimeType,
+          rel: presetRel
+        }
+      }
+    }
+    if (!target && tokenValid()) {
+      const rootId = await ensureFolder()
+      const remote = await listRemoteTree(rootId)
+      const items: Array<vscode.QuickPickItem & { target?: HistoryTarget }> =
+        [...remote.files.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([rel, file]) => ({
+            label: rel,
+            target: { id: file.id, name: file.name, mimeType: file.mimeType, rel }
+          }))
+      items.push({ label: t('drive.historyViaPicker') })
+      const picked = await vscode.window.showQuickPick(items, {
+        placeHolder: t('drive.historyPickFile')
+      })
+      if (!picked) return
+      target = picked.target ?? null
+    }
+    if (!target) {
+      const result = await openAuthPage('picker')
+      setToken(result.token)
+      if (result.cancelled || !result.docs || result.docs.length === 0) return
+      const doc = result.docs[0]
+      target = { id: doc.id, name: doc.name, mimeType: doc.mimeType, rel: null }
+    }
+
+    const revisions = await listRevisions(target.id)
+    if (revisions.length === 0) {
+      void vscode.window.showInformationMessage(t('drive.historyNone'))
+      return
+    }
+    const newestFirst = [...revisions].reverse()
+    const revisionItems = newestFirst.map((revision, index) => {
+      const time = revision.modifiedTime
+        ? new Date(revision.modifiedTime).toLocaleString()
+        : revision.id
+      const notes = [
+        index === 0 ? t('drive.historyLatest') : '',
+        revision.keepForever ? t('drive.historyKeepForever') : '',
+        revision.size ? `${revision.size} B` : '',
+        revision.lastModifyingUser?.displayName ?? ''
+      ]
+        .filter(Boolean)
+        .join(' / ')
+      return { label: time, description: notes, revision, time }
+    })
+    const pickedRevision = await vscode.window.showQuickPick(revisionItems, {
+      placeHolder: t('drive.historyPickRevision', { name: target.name })
+    })
+    if (!pickedRevision) return
+    const { revision, time } = pickedRevision
+    const isNative = EXPORT_MAP[target.mimeType] != null
+
+    const actions: Array<vscode.QuickPickItem & { action: string }> = [
+      { label: t('drive.historyActionRestore'), action: 'restore' },
+      { label: t('drive.historyActionCopy'), action: 'copy' }
+    ]
+    if (!isNative) {
+      actions.push(
+        revision.keepForever
+          ? { label: t('drive.historyActionUnpin'), action: 'unpin' }
+          : { label: t('drive.historyActionPin'), action: 'pin' }
+      )
+    }
+    const pickedAction = await vscode.window.showQuickPick(actions, {
+      placeHolder: `${target.name} @ ${time}`
+    })
+    if (!pickedAction) return
+
+    if (pickedAction.action === 'pin' || pickedAction.action === 'unpin') {
+      const keep = pickedAction.action === 'pin'
+      await setKeepForever(target.id, revision.id, keep)
+      void vscode.window.showInformationMessage(
+        keep ? t('drive.historyPinned') : t('drive.historyUnpinned')
+      )
+      return
+    }
+
+    const bytes = await downloadRevision(target, revision)
+    const exportAs = EXPORT_MAP[target.mimeType]
+    let baseName = target.rel ?? target.name.split('/').pop() ?? target.name
+    if (exportAs && !baseName.toLowerCase().endsWith(exportAs.extension)) {
+      baseName += exportAs.extension
+    }
+    if (pickedAction.action === 'restore') {
+      const choice = await vscode.window.showWarningMessage(
+        t('drive.historyConfirmRestore', { name: baseName, time }),
+        t('drive.overwrite'),
+        t('drive.skip')
+      )
+      if (choice !== t('drive.overwrite')) return
+      await writeBytes(`${REAL_WORKSPACE_DIR}/${baseName}`, bytes)
+      log(`履歴から復元: ${baseName} @ ${time}`)
+      void vscode.window.showInformationMessage(
+        t('drive.historyRestored', { name: baseName, time })
+      )
+    } else {
+      const stamp = (revision.modifiedTime ?? '')
+        .replace(/[^0-9]/g, '')
+        .slice(0, 14)
+      const dot = baseName.lastIndexOf('.')
+      const copyName =
+        dot > 0
+          ? `${baseName.slice(0, dot)}.rev-${stamp}${baseName.slice(dot)}`
+          : `${baseName}.rev-${stamp}`
+      await writeBytes(`${REAL_WORKSPACE_DIR}/${copyName}`, bytes)
+      log(`履歴をコピー保存: ${copyName} @ ${time}`)
+      void vscode.window.showInformationMessage(
+        t('drive.historyCopied', { name: copyName })
+      )
+    }
+  } catch (e) {
+    const detail = e instanceof Error ? e.message : String(e)
+    log(`変更履歴失敗: ${detail}`)
+    void vscode.window.showErrorMessage(t('drive.historyFailed', { detail }))
+  }
+  updateStatus()
+}
+
+// --- ソース管理（SCM）view・Timeline ---
+//
+// git SCMと並ぶプロバイダ（id: google-drive）として、同期対象の
+// 変更状態を 競合 / ローカル変更 / Drive側更新 / 未同期 のグループで
+// 表示する。状態判定は同期本体と同じ基準状態（localStorage）との
+// 比較で、Drive側一覧は接続・同期・手動更新時に取得してキャッシュし、
+// ローカル変更時はキャッシュに対して再判定する。
+// ファイルのTimelineにはrevisionsを新しい順に出し、クリックで
+// 旧版⇔ローカルの差分、コンテキストメニューで復元／コピー保存／
+// keepForever切替ができる。monaco-vscode-api 41のvscode.d.tsに
+// scm.createSourceControlとworkspace.registerTimelineProviderの
+// 両方があり、実機（ヘッドレスChrome）でも登録できることを確認済み。
+
+const CONTENT_SCHEME = 'browser-ide-drive'
+
+type ScmKind =
+  | 'conflict'
+  | 'localModified'
+  | 'localDeleted'
+  | 'remoteModified'
+  | 'remoteDeleted'
+  | 'newLocal'
+  | 'newRemote'
+
+interface DriveResourceState extends vscode.SourceControlResourceState {
+  rel: string
+  kind: ScmKind
+}
+
+let driveScm: vscode.SourceControl | null = null
+let scmGroups: Record<
+  'conflicts' | 'local' | 'remote' | 'unsynced',
+  vscode.SourceControlResourceGroup
+> | null = null
+let cachedRemote: RemoteTree | null = null
+let scmRefreshTimer: ReturnType<typeof setTimeout> | null = null
+const timelineEmitter = new vscode.EventEmitter<
+  vscode.Uri | vscode.Uri[] | undefined
+>()
+/** Timeline項目ID -> 対象（コンテキストメニュー用） */
+const revisionTargets = new Map<
+  string,
+  { target: HistoryTarget; revision: Revision }
+>()
+
+function contentUri(
+  file: { id: string; mimeType: string },
+  rel: string,
+  revisionId?: string
+): vscode.Uri {
+  return vscode.Uri.from({
+    scheme: CONTENT_SCHEME,
+    path: `/${rel}`,
+    query: new URLSearchParams({
+      fileId: file.id,
+      mimeType: file.mimeType,
+      ...(revisionId ? { revisionId } : {})
+    }).toString()
+  })
+}
+
+function kindLabel(kind: ScmKind): string {
+  switch (kind) {
+    case 'conflict':
+      return t('drive.scmConflict')
+    case 'localModified':
+      return t('drive.scmLocalModified')
+    case 'localDeleted':
+      return t('drive.scmLocalDeleted')
+    case 'remoteModified':
+      return t('drive.scmRemoteModified')
+    case 'remoteDeleted':
+      return t('drive.scmRemoteDeleted')
+    case 'newLocal':
+      return t('drive.scmNewLocal')
+    case 'newRemote':
+      return t('drive.scmNewRemote')
+  }
+}
+
+function makeResource(rel: string, kind: ScmKind): DriveResourceState {
+  return {
+    rel,
+    kind,
+    resourceUri: vscode.Uri.file(`${REAL_WORKSPACE_DIR}/${rel}`),
+    decorations: {
+      tooltip: kindLabel(kind),
+      strikeThrough: kind === 'localDeleted' || kind === 'remoteDeleted'
+    },
+    command: {
+      command: 'browser-ide.drive.openDiff',
+      title: t('drive.scmDiffTitle', { file: rel }),
+      arguments: [rel]
+    }
+  }
+}
+
+async function refreshScm(fetchRemote: boolean): Promise<void> {
+  if (!driveScm || !scmGroups) return
+  if (!tokenValid()) {
+    for (const group of Object.values(scmGroups)) group.resourceStates = []
+    driveScm.count = 0
+    driveScm.statusBarCommands = [
+      {
+        command: 'browser-ide.drive.connect',
+        title: t('drive.statusDisconnected')
+      }
+    ]
+    return
+  }
+  try {
+    const rootId = await ensureFolder()
+    if (fetchRemote || !cachedRemote) {
+      cachedRemote = await listRemoteTree(rootId)
+    }
+    const remote = cachedRemote
+    const baseline = loadBaseline(rootId)
+    const local = await listLocalTree()
+    const groups: Record<string, DriveResourceState[]> = {
+      conflicts: [],
+      local: [],
+      remote: [],
+      unsynced: []
+    }
+    const rels = new Set<string>([
+      ...local.keys(),
+      ...remote.files.keys(),
+      ...Object.keys(baseline.entries)
+    ])
+    for (const rel of [...rels].sort()) {
+      const l = local.get(rel)
+      const r = remote.files.get(rel)
+      const b = baseline.entries[rel]
+      let kind: ScmKind | null = null
+      let group = ''
+      if (l && r) {
+        const localChanged = !b || l.hash !== b.localHash
+        const remoteChanged = !b || (r.md5Checksum ?? '') !== b.remoteMd5
+        if (!b) {
+          kind = 'conflict'
+          group = 'conflicts'
+        } else if (localChanged && remoteChanged) {
+          kind = 'conflict'
+          group = 'conflicts'
+        } else if (localChanged) {
+          kind = 'localModified'
+          group = 'local'
+        } else if (remoteChanged) {
+          kind = 'remoteModified'
+          group = 'remote'
+        }
+      } else if (l && !r) {
+        if (!b) {
+          kind = 'newLocal'
+          group = 'unsynced'
+        } else if (l.hash === b.localHash) {
+          kind = 'remoteDeleted'
+          group = 'remote'
+        } else {
+          kind = 'conflict'
+          group = 'conflicts'
+        }
+      } else if (!l && r) {
+        if (!b) {
+          kind = 'newRemote'
+          group = 'unsynced'
+        } else if ((r.md5Checksum ?? '') === b.remoteMd5) {
+          kind = 'localDeleted'
+          group = 'local'
+        } else {
+          kind = 'conflict'
+          group = 'conflicts'
+        }
+      }
+      if (kind) groups[group].push(makeResource(rel, kind))
+    }
+    scmGroups.conflicts.resourceStates = groups.conflicts
+    scmGroups.local.resourceStates = groups.local
+    scmGroups.remote.resourceStates = groups.remote
+    scmGroups.unsynced.resourceStates = groups.unsynced
+    driveScm.count =
+      groups.conflicts.length +
+      groups.local.length +
+      groups.remote.length +
+      groups.unsynced.length
+    driveScm.statusBarCommands = [
+      {
+        command: 'browser-ide.drive.sync',
+        title: t('drive.statusConnected'),
+        tooltip: configuredFolderName()
+      }
+    ]
+  } catch (e) {
+    log(`SCM状態更新失敗: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+function scheduleScmRefresh(fetchRemote: boolean): void {
+  if (scmRefreshTimer) clearTimeout(scmRefreshTimer)
+  scmRefreshTimer = setTimeout(() => {
+    scmRefreshTimer = null
+    void refreshScm(fetchRemote)
+  }, 400)
+}
+
+async function openDiffCommand(rel: string): Promise<void> {
+  const localUri = vscode.Uri.file(`${REAL_WORKSPACE_DIR}/${rel}`)
+  const remoteFile = cachedRemote?.files.get(rel)
+  if (!remoteFile || !tokenValid()) {
+    await vscode.window.showTextDocument(localUri)
+    return
+  }
+  const exists = await zenfsPromises
+    .stat(`${REAL_WORKSPACE_DIR}/${rel}`)
+    .then(() => true)
+    .catch(() => false)
+  if (!exists) {
+    await vscode.window.showTextDocument(contentUri(remoteFile, rel))
+    return
+  }
+  await vscode.commands.executeCommand(
+    'vscode.diff',
+    contentUri(remoteFile, rel),
+    localUri,
+    t('drive.scmDiffTitle', { file: rel.split('/').pop() ?? rel })
+  )
+}
+
+function relFromUri(uri: vscode.Uri): string | null {
+  if (uri.scheme !== 'file') return null
+  for (const root of [REAL_WORKSPACE_DIR, WORKSPACE_DIR]) {
+    if (uri.path.startsWith(`${root}/`)) return uri.path.slice(root.length + 1)
+  }
+  return null
+}
+
+async function restoreRevisionTarget(
+  entry: { target: HistoryTarget; revision: Revision },
+  asCopy: boolean
+): Promise<void> {
+  const { target, revision } = entry
+  const time = revision.modifiedTime
+    ? new Date(revision.modifiedTime).toLocaleString()
+    : revision.id
+  const bytes = await downloadRevision(target, revision)
+  const exportAs = EXPORT_MAP[target.mimeType]
+  let baseName = target.rel ?? target.name.split('/').pop() ?? target.name
+  if (exportAs && !baseName.toLowerCase().endsWith(exportAs.extension)) {
+    baseName += exportAs.extension
+  }
+  if (!asCopy) {
+    const choice = await vscode.window.showWarningMessage(
+      t('drive.historyConfirmRestore', { name: baseName, time }),
+      t('drive.overwrite'),
+      t('drive.skip')
+    )
+    if (choice !== t('drive.overwrite')) return
+    await writeBytes(`${REAL_WORKSPACE_DIR}/${baseName}`, bytes)
+    void vscode.window.showInformationMessage(
+      t('drive.historyRestored', { name: baseName, time })
+    )
+  } else {
+    const stamp = (revision.modifiedTime ?? '').replace(/[^0-9]/g, '').slice(0, 14)
+    const dot = baseName.lastIndexOf('.')
+    const copyName =
+      dot > 0
+        ? `${baseName.slice(0, dot)}.rev-${stamp}${baseName.slice(dot)}`
+        : `${baseName}.rev-${stamp}`
+    await writeBytes(`${REAL_WORKSPACE_DIR}/${copyName}`, bytes)
+    void vscode.window.showInformationMessage(
+      t('drive.historyCopied', { name: copyName })
+    )
+  }
+  scheduleScmRefresh(false)
+}
+
+function revisionEntryFromItem(
+  item: unknown
+): { target: HistoryTarget; revision: Revision } | null {
+  const id = (item as { id?: string } | undefined)?.id
+  return id ? (revisionTargets.get(id) ?? null) : null
+}
+
 export function registerDrive(api: typeof vscode): vscode.Disposable[] {
   output = api.window.createOutputChannel('Browser IDE Drive')
   statusBar = api.window.createStatusBarItem(
@@ -819,9 +1377,119 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
   statusBar.tooltip = 'Google Drive'
   updateStatus()
   restartAutoTimer()
-  return [
+
+  driveScm = api.scm.createSourceControl(
+    'google-drive',
+    'Google Drive',
+    api.Uri.file(REAL_WORKSPACE_DIR)
+  )
+  driveScm.inputBox.visible = false
+  driveScm.quickDiffProvider = {
+    provideOriginalResource: (uri) => {
+      const rel = relFromUri(uri)
+      if (!rel || !tokenValid()) return undefined
+      const remoteFile = cachedRemote?.files.get(rel)
+      return remoteFile ? contentUri(remoteFile, rel) : undefined
+    }
+  }
+  scmGroups = {
+    conflicts: driveScm.createResourceGroup(
+      'drive-conflicts',
+      t('drive.scmConflicts')
+    ),
+    local: driveScm.createResourceGroup('drive-local', t('drive.scmLocal')),
+    remote: driveScm.createResourceGroup(
+      'drive-remote',
+      t('drive.scmRemote')
+    ),
+    unsynced: driveScm.createResourceGroup(
+      'drive-unsynced',
+      t('drive.scmUnsynced')
+    )
+  }
+  for (const group of Object.values(scmGroups)) group.hideWhenEmpty = true
+  void refreshScm(false)
+
+  const disposables: vscode.Disposable[] = [
     output,
     statusBar,
+    driveScm,
+    api.workspace.registerTextDocumentContentProvider(CONTENT_SCHEME, {
+      provideTextDocumentContent: async (uri) => {
+        const params = new URLSearchParams(uri.query)
+        const file = {
+          id: params.get('fileId') ?? '',
+          mimeType: params.get('mimeType') ?? ''
+        }
+        const revisionId = params.get('revisionId')
+        const bytes = revisionId
+          ? await downloadRevision(file, { id: revisionId })
+          : await downloadFile(file)
+        return new TextDecoder().decode(bytes)
+      }
+    }),
+    api.workspace.registerTimelineProvider(
+      'browser-ide.drive',
+      'Google Drive',
+      'file',
+      {
+        onDidChangeTimeline: timelineEmitter.event,
+        provideTimeline: async (uri) => {
+          const rel = relFromUri(uri)
+          if (!rel || !tokenValid()) return { items: [] }
+          const rootId = await ensureFolder()
+          if (!cachedRemote) cachedRemote = await listRemoteTree(rootId)
+          const file = cachedRemote.files.get(rel)
+          if (!file) return { items: [] }
+          const revisions = await listRevisions(file.id)
+          const items = [...revisions].reverse().map((revision, index) => {
+            const time = revision.modifiedTime
+              ? new Date(revision.modifiedTime)
+              : new Date(0)
+            const item = new api.TimelineItem(
+              time.toLocaleString(),
+              time.getTime()
+            )
+            item.id = `${file.id}|${revision.id}`
+            item.description = [
+              index === 0 ? t('drive.historyLatest') : '',
+              revision.keepForever ? t('drive.historyKeepForever') : '',
+              revision.size ? `${revision.size} B` : '',
+              revision.lastModifyingUser?.displayName ?? ''
+            ]
+              .filter(Boolean)
+              .join(' / ')
+            item.iconPath = new api.ThemeIcon('cloud')
+            item.contextValue = 'driveRevision'
+            item.command = {
+              command: 'browser-ide.drive.openRevisionDiff',
+              title: t('drive.scmRevisionDiffTitle', {
+                file: rel,
+                time: time.toLocaleString()
+              }),
+              arguments: [item.id]
+            }
+            revisionTargets.set(item.id, {
+              target: {
+                id: file.id,
+                name: file.name,
+                mimeType: file.mimeType,
+                rel
+              },
+              revision
+            })
+            return item
+          })
+          return { items }
+        }
+      }
+    ),
+    onVfsChange((path) => {
+      if (path.startsWith(`${REAL_WORKSPACE_DIR}/`) || path.startsWith(`${WORKSPACE_DIR}/`)) {
+        scheduleScmRefresh(false)
+        scheduleAutoSave()
+      }
+    }),
     api.commands.registerCommand('browser-ide.drive.connect', () =>
       connectCommand()
     ),
@@ -837,19 +1505,100 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
     api.commands.registerCommand('browser-ide.drive.openFolder', () =>
       openFolderCommand()
     ),
+    api.commands.registerCommand('browser-ide.drive.history', () =>
+      historyCommand()
+    ),
+    api.commands.registerCommand('browser-ide.drive.save', () =>
+      runSave(true)
+    ),
+    api.commands.registerCommand('browser-ide.drive.refreshScm', () =>
+      refreshScm(true)
+    ),
+    api.commands.registerCommand(
+      'browser-ide.drive.openDiff',
+      (rel: string) => openDiffCommand(rel)
+    ),
+    api.commands.registerCommand(
+      'browser-ide.drive.historyForFile',
+      (arg?: DriveResourceState | vscode.Uri) => {
+        const rel =
+          arg instanceof api.Uri
+            ? relFromUri(arg)
+            : (arg?.rel ?? relFromUri(api.window.activeTextEditor?.document.uri as vscode.Uri))
+        return historyCommand(rel ?? undefined)
+      }
+    ),
+    api.commands.registerCommand(
+      'browser-ide.drive.openRevisionDiff',
+      async (itemId: string) => {
+        const entry = revisionTargets.get(itemId)
+        if (!entry?.target.rel) return
+        const rel = entry.target.rel
+        const time = entry.revision.modifiedTime
+          ? new Date(entry.revision.modifiedTime).toLocaleString()
+          : entry.revision.id
+        await api.commands.executeCommand(
+          'vscode.diff',
+          contentUri(entry.target, rel, entry.revision.id),
+          api.Uri.file(`${REAL_WORKSPACE_DIR}/${rel}`),
+          t('drive.scmRevisionDiffTitle', {
+            file: rel.split('/').pop() ?? rel,
+            time
+          })
+        )
+      }
+    ),
+    api.commands.registerCommand(
+      'browser-ide.drive.restoreRevision',
+      async (item: unknown) => {
+        const entry = revisionEntryFromItem(item)
+        if (entry) await restoreRevisionTarget(entry, false)
+      }
+    ),
+    api.commands.registerCommand(
+      'browser-ide.drive.copyRevision',
+      async (item: unknown) => {
+        const entry = revisionEntryFromItem(item)
+        if (entry) await restoreRevisionTarget(entry, true)
+      }
+    ),
+    api.commands.registerCommand(
+      'browser-ide.drive.pinRevision',
+      async (item: unknown) => {
+        const entry = revisionEntryFromItem(item)
+        if (!entry) return
+        const keep = !entry.revision.keepForever
+        await setKeepForever(entry.target.id, entry.revision.id, keep)
+        entry.revision.keepForever = keep
+        timelineEmitter.fire(undefined)
+        void api.window.showInformationMessage(
+          keep ? t('drive.historyPinned') : t('drive.historyUnpinned')
+        )
+      }
+    ),
     api.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('browser-ide.drive')) {
         folderId = null
         folderNameCache = ''
+        cachedRemote = null
         restartAutoTimer()
+        scheduleScmRefresh(true)
       }
     }),
     {
       dispose: () => {
         if (autoTimer) clearInterval(autoTimer)
         autoTimer = null
+        if (autoSaveTimer) clearTimeout(autoSaveTimer)
+        autoSaveTimer = null
+        if (scmRefreshTimer) clearTimeout(scmRefreshTimer)
+        scmRefreshTimer = null
+        driveScm = null
+        scmGroups = null
+        cachedRemote = null
         token = null
       }
     }
   ]
+  return disposables
 }

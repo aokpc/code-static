@@ -1423,8 +1423,82 @@ const driveExtension: BuiltinExtension = {
         {
           command: 'browser-ide.drive.openFolder',
           title: t('cmd.driveOpenFolder')
+        },
+        {
+          command: 'browser-ide.drive.history',
+          title: t('cmd.driveHistory')
+        },
+        { command: 'browser-ide.drive.save', title: t('cmd.driveSave') },
+        {
+          command: 'browser-ide.drive.refreshScm',
+          title: t('cmd.driveRefreshScm'),
+          icon: '$(refresh)'
+        },
+        {
+          command: 'browser-ide.drive.historyForFile',
+          title: t('cmd.driveHistoryForFile')
+        },
+        {
+          command: 'browser-ide.drive.restoreRevision',
+          title: t('cmd.driveRestoreRevision')
+        },
+        {
+          command: 'browser-ide.drive.copyRevision',
+          title: t('cmd.driveCopyRevision')
+        },
+        {
+          command: 'browser-ide.drive.pinRevision',
+          title: t('cmd.drivePinRevision')
         }
       ],
+      menus: {
+        'scm/title': [
+          {
+            command: 'browser-ide.drive.save',
+            when: 'scmProvider == google-drive',
+            group: 'navigation'
+          },
+          {
+            command: 'browser-ide.drive.sync',
+            when: 'scmProvider == google-drive',
+            group: 'navigation'
+          },
+          {
+            command: 'browser-ide.drive.refreshScm',
+            when: 'scmProvider == google-drive',
+            group: 'navigation'
+          }
+        ],
+        'scm/resourceState/context': [
+          {
+            command: 'browser-ide.drive.historyForFile',
+            when: 'scmProvider == google-drive',
+            group: 'inline'
+          }
+        ],
+        'timeline/item/context': [
+          {
+            command: 'browser-ide.drive.restoreRevision',
+            when: 'timelineItem == driveRevision',
+            group: 'inline'
+          },
+          {
+            command: 'browser-ide.drive.copyRevision',
+            when: 'timelineItem == driveRevision'
+          },
+          {
+            command: 'browser-ide.drive.pinRevision',
+            when: 'timelineItem == driveRevision'
+          }
+        ],
+        'explorer/context': [
+          {
+            command: 'browser-ide.drive.historyForFile',
+            when: 'resourceScheme == file',
+            group: 'navigation'
+          }
+        ]
+      },
       configuration: {
         title: 'Browser IDE Google Drive',
         properties: {
@@ -1438,6 +1512,17 @@ const driveExtension: BuiltinExtension = {
             default: 0,
             minimum: 0,
             description: t('config.driveSyncInterval')
+          },
+          'browser-ide.drive.autoSave': {
+            type: 'boolean',
+            default: false,
+            description: t('config.driveAutoSave')
+          },
+          'browser-ide.drive.autoSaveDebounceSeconds': {
+            type: 'number',
+            default: 30,
+            minimum: 5,
+            description: t('config.driveAutoSaveDebounce')
           }
         }
       }
