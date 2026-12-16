@@ -1548,15 +1548,25 @@ const driveExtension: BuiltinExtension = {
           }
         ],
         'scm/resourceState/context': [
+          // インラインボタンは既定で非表示。設定で有効化した場合のみ出す。
+          // 同じ操作は下の非inline項目からコンテキストメニューでもできる
           {
             command: 'browser-ide.drive.historyForFile',
-            when: 'scmProvider == google-drive',
+            when: 'scmProvider == google-drive && config.browser-ide.drive.showInlineButtons',
             group: 'inline'
           },
           {
             command: 'browser-ide.drive.openMerge',
-            when: 'scmProvider == google-drive && scmResourceGroup == drive-conflicts',
+            when: 'scmProvider == google-drive && scmResourceGroup == drive-conflicts && config.browser-ide.drive.showInlineButtons',
             group: 'inline'
+          },
+          {
+            command: 'browser-ide.drive.historyForFile',
+            when: 'scmProvider == google-drive'
+          },
+          {
+            command: 'browser-ide.drive.openMerge',
+            when: 'scmProvider == google-drive && scmResourceGroup == drive-conflicts'
           },
           {
             command: 'browser-ide.drive.resolveConflictLocal',
@@ -1614,6 +1624,11 @@ const driveExtension: BuiltinExtension = {
             default: 30,
             minimum: 5,
             description: t('config.driveAutoSaveDebounce')
+          },
+          'browser-ide.drive.showInlineButtons': {
+            type: 'boolean',
+            default: false,
+            description: t('config.driveShowInlineButtons')
           }
         }
       }

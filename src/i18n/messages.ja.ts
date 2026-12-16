@@ -672,6 +672,7 @@ export const ja = {
   'drive.mergeEditorDone': 'マージ完了（ローカルを採用）',
   'config.driveAutoSave': 'Google Drive自動保存。既定は明示保存（ソース管理viewやコマンドから保存）で、自動ではアップロードしません。有効にすると、変更が止まってからデバウンス後にまとめてアップロードします。競合ファイルは上書きせず通知します',
   'config.driveAutoSaveDebounce': 'Google Drive自動保存のデバウンス秒数。変更がこの秒数止まってから保存します（最小5秒）。長くするとDrive側の版が細切れになりにくくなります',
+  'config.driveShowInlineButtons': 'ソース管理viewのGoogle Driveファイル行にインラインボタン（変更履歴など）を表示します。既定は非表示で、同じ操作は右クリックのコンテキストメニューからできます',
   'shell.needCommandString': '{cmd}: -c: コマンド文字列が必要です\n',
   'shell.unsupportedOption': '{cmd}: {arg}: 未対応のオプションです\n',
   'shell.noSuchFile': '{cmd}: {file}: そのようなファイルやディレクトリはありません\n',

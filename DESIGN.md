@@ -3349,3 +3349,19 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   cloneは既存の進捗通知（?initgitrepo=）とシェルの端末進捗が
   あるため重複させない
 - この変更も旧版ブランチ（legacy/github-io）へ取り込む
+## Driveインラインボタン既定非表示（2026-12-16）
+
+- ユーザー指示「Driveのインラインボタンをデフォルトで
+  非表示に」への対応。ソース管理viewのGoogle Drive
+  ファイル行に出るインラインボタン（変更履歴、競合時の
+  マージエディタ）は既定で非表示にする
+- 設定 `browser-ide.drive.showInlineButtons`（boolean、
+  既定false）を有効にすると表示に戻る。メニューの
+  when条件 `config.browser-ide.drive.showInlineButtons`
+  で切り替える
+- 同じ操作は非inline項目としてコンテキストメニューに
+  常時残す（変更履歴、マージエディタ、競合採用）。
+  エクスプローラーの右クリックからも変更履歴を開ける
+- git側のインラインボタン（ステージ／アンステージ）は
+  変更しない
+- この変更も旧版ブランチ（legacy/github-io）へ取り込む
