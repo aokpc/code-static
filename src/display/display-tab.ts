@@ -60,7 +60,7 @@ export interface DisplayAttachment {
   dispose: () => void
 }
 
-let enabled = false
+let enabled = true
 let api: typeof vscode | null = null
 let compositor: Compositor | null = null
 let compositorPromise: Promise<Compositor> | null = null

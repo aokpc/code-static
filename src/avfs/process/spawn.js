@@ -181,8 +181,15 @@ export class SpawnClient {
 
   /**
    * 子プロセスを起動する。
-   * spec: {path, argv, env, cwd, exec, stdin, stdout, stderr}
+   * spec: {path, argv, env, cwd, exec, stdin, stdout, stderr,
+   *        shellCommand, runtime, code, filename}
+   * runtime+code 指定時はファイル解決をせず、その実行系で
+   * コードを直接実行する（node REPL / -p 等の仮想ランタイム）。
    * stdio: 'inherit' | 'pipe' | 'null' | {mode:'file', path, append}
+   * stderr のみ 'stdout'（stdout へ合流。subprocess stderr=STDOUT）。
+   * shellCommand 指定時は path 解決をせず、manager の
+   * commandRunner（シェルエンジン）でコマンド文字列を実行する
+   * （subprocess shell=True 用）。
    * 戻り値: {pid, stdin: PipeWriter|null, stdout: PipeReader|null,
    *          stderr: PipeReader|null}
    * 実行ファイルが無い・形式不明等は errno 文字列付き Error を投げる
@@ -200,7 +207,8 @@ export class SpawnClient {
           stdio[name] = { mode: 'pipe', ring: index }
         } else if (s.mode === 'file') {
           stdio[name] = { mode: 'file', path: s.path, append: !!s.append }
-        } else if (s.mode === 'inherit' || s.mode === 'null') {
+        } else if (s.mode === 'inherit' || s.mode === 'null' ||
+            (name === 'stderr' && s.mode === 'stdout')) {
           stdio[name] = { mode: s.mode }
         } else {
           throw spawnError('EINVAL', `bad stdio mode: ${s.mode}`)
@@ -214,6 +222,10 @@ export class SpawnClient {
         cwd: spec.cwd ?? this.cwd,
         exec: !!spec.exec,
         searchPath: spec.searchPath !== false,
+        shellCommand: spec.shellCommand ?? null,
+        runtime: spec.runtime ?? null,
+        code: spec.code ?? null,
+        filename: spec.filename ?? null,
         ...stdio
       })
       const make = (name) => {
@@ -238,11 +250,12 @@ export class SpawnClient {
 
   /**
    * 子の終了を待つ。pid=-1 で任意の子。
-   * 戻り値 {pid, code, signal}。nohang で未終了なら null。
+   * 戻り値 {pid, code, signal}。nohang / timeoutMs 経過で
+   * 未終了なら null（子は回収されず、再度 wait できる）。
    * 子が居なければ ECHILD を投げる。回収済みの子は再度待てない。
    */
-  wait(pid = -1, { nohang = false } = {}) {
-    const result = this.#call({ op: 'wait', pid, nohang })
+  wait(pid = -1, { nohang = false, timeoutMs = null } = {}) {
+    const result = this.#call({ op: 'wait', pid, nohang, timeoutMs })
     return result.result ?? null
   }
 

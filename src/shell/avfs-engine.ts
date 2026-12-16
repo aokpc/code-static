@@ -24,8 +24,15 @@
 // SHA-256 照合し、コンパイル済み Module を Worker へ渡す。
 //
 // 切替フラグ（browser-ide.runtime.<runtime>.engine）が 'avfs' の
-// 実行系だけがここを通る。既定は 'legacy'。
+// 実行系だけがここを通る。既定は 'avfs'（2026-12-17決定）。
 import { ensureAvfsHome, onHomeLeaderChange } from '../core/avfs-home'
+import { shellFileSystem, zenfsPromises } from '../core/vfs'
+import {
+  Shell,
+  dispatchExternalCommand,
+  type RunningProcess,
+  type ShellIO
+} from './shell'
 import { attachDisplay } from '../display/display-tab'
 import { createModuleWorker } from '../core/worker-blob'
 import {
@@ -62,15 +69,15 @@ export function setRuntimeEngine(runtime: string, engine: RuntimeEngine): void {
 }
 
 export function runtimeEngine(runtime: string): RuntimeEngine {
-  return engines[runtime] ?? 'legacy'
+  return engines[runtime] ?? 'avfs'
 }
 
 // --- Java（第6段階） ---
 // 既存 staticode に Java 実行経路は無いため engine 切替ではなく
-// 有効化フラグ（browser-ide.runtime.java.enabled、既定 false）。
+// 有効化フラグ（browser-ide.runtime.java.enabled、既定 true。資産取得は初回実行時のみ）。
 // guiMode は GUI 表示方式（xwayland 既定 / copy / overlay）。
 export type JavaGuiMode = 'xwayland' | 'copy' | 'overlay'
-let javaEnabled = false
+let javaEnabled = true
 let javaGuiMode: JavaGuiMode = 'xwayland'
 
 export function setJavaEnabled(value: boolean): void {
@@ -399,6 +406,195 @@ export function javaWorkerOptions(): Record<string, unknown> {
   }
 }
 
+// --- 委譲子のコマンドランナー（シェルエンジン） ---
+//
+// Python subprocess / Node child_process 等の spawn 委譲で、
+// 組み込み実行系（python / node / clang / java 等）と PATH 上の
+// 実行ファイルで解決できないコマンド（シェル組み込み echo / ls、
+// npm / apt / dpkg、sh / bash、shebang スクリプト）と
+// shellCommand（subprocess shell=True）を、legacy ホスト委譲
+// （src/node/host-bridge.ts）と同じくシェルエンジンで実行する。
+// コマンド不在は null を返し、manager が ENOENT にする
+// （Popen コンストラクタの FileNotFoundError 相当）。
+
+interface DelegatedCommandSpec {
+  command: string
+  args: string[]
+  shellCommand: string | null
+  cwd: string
+  env: Record<string, string>
+  onStdoutBytes: (data: Uint8Array) => void
+  onStderrBytes: (data: Uint8Array) => void
+}
+
+interface DelegatedCommandHandle {
+  exit: Promise<{ code: number }>
+  kill(): void
+  writeStdin(data: string | Uint8Array): void
+  closeStdin(): void
+}
+
+function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(arg)) return arg
+  return `'${arg.replace(/'/g, `'\\''`)}'`
+}
+
+async function shellCommandExists(
+  command: string,
+  cwd: string,
+  env: Record<string, string>
+): Promise<boolean> {
+  if (command.includes('/')) {
+    const path = command.startsWith('/')
+      ? command
+      : `${cwd}/${command.replace(/^\.\//, '')}`
+    const stat = await zenfsPromises.stat(path).catch(() => null)
+    return stat != null && !stat.isDirectory()
+  }
+  // シェルの which で解決可否を見る（組み込み・外部・rootfs・PATH）
+  const shell = new Shell(shellFileSystem, dispatchExternalCommand)
+  shell.cwd = cwd
+  shell.env = env
+  let found = false
+  const io: ShellIO = {
+    write: (text) => {
+      if (text.trim() !== '') found = true
+    },
+    writeErr: () => {},
+    clear: () => {},
+    attachProcess: () => {},
+    readLine: async () => null
+  }
+  await shell.exec(`which ${shellQuote(command)}`, io).catch(() => {})
+  return found && shell.lastExit === 0
+}
+
+async function runDelegatedShellCommand(
+  spec: DelegatedCommandSpec
+): Promise<DelegatedCommandHandle | null> {
+  const cwdStat = await zenfsPromises.stat(spec.cwd).catch(() => null)
+  if (cwdStat == null || !cwdStat.isDirectory()) {
+    const e = new Error(
+      `spawn ${spec.command} ENOENT: cwd does not exist: ${spec.cwd}`
+    ) as Error & { code?: string }
+    e.code = 'ENOENT'
+    throw e
+  }
+  const env: Record<string, string> = {
+    HOME: '/home/user',
+    USER: 'user',
+    ...spec.env,
+    PWD: spec.cwd
+  }
+  const binDir = `${spec.cwd}/node_modules/.bin`
+  env.PATH = env.PATH != null && env.PATH !== ''
+    ? `${binDir}:${env.PATH}`
+    : binDir
+  if (spec.shellCommand == null) {
+    const exists = await shellCommandExists(spec.command, spec.cwd, env)
+    if (!exists) return null
+  }
+
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder()
+  let proc: RunningProcess | null = null
+  let killed = false
+  let finished = false
+  const stdinQueue: string[] = []
+  let stdinEof = false
+  let lineBuffer = ''
+  const lineWaiters: ((line: string | null) => void)[] = []
+
+  const feedStdin = (text: string): void => {
+    if (proc != null) proc.writeStdin(text)
+    else stdinQueue.push(text)
+    // シェル組み込みの readLine 用にも行単位で保持する
+    lineBuffer += text
+    let index: number
+    while ((index = lineBuffer.indexOf('\n')) >= 0) {
+      const line = lineBuffer.slice(0, index).replace(/\r$/, '')
+      lineBuffer = lineBuffer.slice(index + 1)
+      const waiter = lineWaiters.shift()
+      if (waiter != null) waiter(line)
+      else stdinQueue.push(`\0line:${line}`)
+    }
+  }
+  const feedStdinEof = (): void => {
+    stdinEof = true
+    proc?.closeStdin()
+    for (const waiter of lineWaiters.splice(0)) {
+      waiter(lineBuffer !== '' ? lineBuffer : null)
+      lineBuffer = ''
+    }
+  }
+  const attachProcess = (next: RunningProcess | null): void => {
+    proc = next
+    if (proc != null) {
+      for (const queued of stdinQueue.splice(0)) {
+        if (queued.startsWith('\0line:')) continue
+        proc.writeStdin(queued)
+      }
+      if (stdinEof) proc.closeStdin()
+      if (killed) proc.interrupt()
+    }
+  }
+
+  const shell = new Shell(shellFileSystem, dispatchExternalCommand)
+  shell.cwd = spec.cwd
+  shell.env = env
+  const io: ShellIO = {
+    write: (text) => spec.onStdoutBytes(encoder.encode(text)),
+    writeErr: (text) => spec.onStderrBytes(encoder.encode(text)),
+    clear: () => {},
+    attachProcess,
+    readLine: () =>
+      new Promise<string | null>((resolve) => {
+        const queuedIndex = stdinQueue.findIndex((entry) =>
+          entry.startsWith('\0line:')
+        )
+        if (queuedIndex >= 0) {
+          const [entry] = stdinQueue.splice(queuedIndex, 1)
+          resolve(entry.slice('\0line:'.length))
+        } else if (stdinEof) {
+          resolve(lineBuffer !== '' ? lineBuffer : null)
+          lineBuffer = ''
+        } else {
+          lineWaiters.push(resolve)
+        }
+      }),
+    writeRaw: (text) => spec.onStdoutBytes(encoder.encode(text)),
+    setRawInput: () => {},
+    terminalSize: () => null
+  }
+  const line =
+    spec.shellCommand ??
+    [spec.command, ...spec.args.map(shellQuote)].join(' ')
+  const exit = (async (): Promise<{ code: number }> => {
+    try {
+      await shell.exec(line, io)
+      return { code: shell.lastExit }
+    } catch (e) {
+      spec.onStderrBytes(
+        encoder.encode(`${e instanceof Error ? e.message : String(e)}\n`))
+      return { code: 1 }
+    } finally {
+      finished = true
+    }
+  })()
+  return {
+    exit,
+    kill: () => {
+      if (finished) return
+      killed = true
+      proc?.interrupt()
+    },
+    writeStdin: (data) => {
+      feedStdin(typeof data === 'string' ? data : decoder.decode(data))
+    },
+    closeStdin: () => feedStdinEof()
+  }
+}
+
 // --- ProcessManager（遅延初期化シングルトン） ---
 
 let managerPromise: Promise<ProcessManagerType> | null = null
@@ -422,6 +618,44 @@ export function getAvfsManager(): Promise<ProcessManagerType> {
         createModuleWorker(url.toString()),
       // exec/posix_spawn 委譲子にも表示チャネルを発行する（第5段階）
       displayFactory: (runtime: string) => attachDisplay(runtime),
+      // 委譲子（subprocess の python / clang / java 等）の資産
+      // オプション。clang / java は初回に資産取得（進捗は子の
+      // stderr へ）。java 無効時は null でシェル経路（無効表示）へ
+      runtimeOptions: {
+        python: () => pythonWorkerOptions(),
+        elf: () => ({ elfModuleUrl: elfModuleUrl() }),
+        clang: async (
+          _runtime: string,
+          ctx: { onStderrBytes: (data: Uint8Array) => void }
+        ) => {
+          const encoder = new TextEncoder()
+          let last = ''
+          const assets = await ensureClangAssets((message) => {
+            if (message !== last) {
+              last = message
+              ctx.onStderrBytes(encoder.encode(`${message}\n`))
+            }
+          })
+          return clangWorkerOptions(assets)
+        },
+        java: async (
+          _runtime: string,
+          ctx: { onStderrBytes: (data: Uint8Array) => void }
+        ) => {
+          if (!isJavaEnabled()) return null
+          const encoder = new TextEncoder()
+          let last = ''
+          await ensureJavaAssets((message) => {
+            if (message !== last) {
+              last = message
+              ctx.onStderrBytes(encoder.encode(`${message}\n`))
+            }
+          })
+          return javaWorkerOptions()
+        }
+      },
+      // シェル組み込み・npm / apt・shell=True はシェルエンジンで
+      commandRunner: runDelegatedShellCommand,
       limits: { ...poolLimits },
       memoryBudgets: { python: memoryBudgetMB * 1024 * 1024 },
       warmPool: { python: pythonWarmPool }

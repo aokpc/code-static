@@ -29,8 +29,11 @@
 //   （builtins.__avfs_display_bridge__）は表示実行の間だけ差し込み
 //   終了時に外すため、表示なし実行でシムを import しても
 //   DisplayUnavailable になる（warm 再利用でも漏れない）。
-// - subprocess のホスト委譲シムは未設置（legacy 経路のみ）。
-//   avfs 経路では標準 subprocess は実プロセスを作れず失敗する。
+// - subprocess は ProcessManager の exec / posix_spawn 委譲
+//   （SpawnClient）で実プロセスを起動するシムを常時設置する
+//   （workers/python-subprocess.js。legacy ホスト委譲の再実装で、
+//   run / Popen / capture_output / shell=True 等が使える。
+//   Jupyter セッションも session-init の spawnSab で同じ経路）。
 import { AsyncFsClient, SyncFsClient } from '../vfs/clients.js'
 import { StdinReader } from '../vfs/protocol.js'
 import { mountPyodideFs, probePyodideFs } from '../runtimes/python.js'
@@ -38,6 +41,8 @@ import { importVerifiedModule } from '../../core/integrity.ts'
 import { setLocaleOverride, t } from '../../i18n/index.ts'
 import { waitNotebookInput } from '../../shell/stdin-channel.ts'
 import { DisplayBridge } from '../display/python-shim/bridge.js'
+import { SpawnClient } from '../process/spawn.js'
+import { SUBPROCESS_PY, makeSubprocessHost } from './python-subprocess.js'
 import threadingShimPy from '../display/python-shim/_avfs_threading.py?raw'
 import threadingPy from '../display/python-shim/threading.py?raw'
 import lowThreadPy from '../display/python-shim/_thread.py?raw'
@@ -389,6 +394,25 @@ function deactivateDisplay(guest, { closeBridge = true } = {}) {
     else guest.displayBridge.destroyAllWindows()
   } catch { /* 無視 */ }
   if (closeBridge) guest.displayBridge = null
+}
+
+/**
+ * subprocess シムを設置する。ホストは実行ごとに作り直す
+ * （warm 再利用で前実行の子状態を持ち越さない。未終了の子は
+ * manager が親終了時に kill する）。Jupyter セッションだけは
+ * セル間で Popen オブジェクトを持ち回れるようホストを保持する。
+ * spawn チャネルが無い Worker（manager 外起動）でもシムは入れ、
+ * Popen 時に OSError(ENOSYS) になる。
+ */
+function activateSubprocess(guest) {
+  if (!guest.session || guest.subprocessHost == null) {
+    guest.subprocessHost = makeSubprocessHost({
+      spawnClient: guest.spawnClient ?? null
+    })
+  }
+  pyodide.globals.set('__avfs_subprocess_host', guest.subprocessHost)
+  pyodide.runPython(SUBPROCESS_PY)
+  pyodide.globals.delete('__avfs_subprocess_host')
 }
 
 function abortThreads(guest) {
@@ -1106,6 +1130,16 @@ function makeGuest(msg, session) {
     termiosState: null,
     threadingShim: false,
     displayBridge: null,
+    // exec / posix_spawn 委譲（subprocess 用。manager / カーネルが発行）
+    spawnClient: msg.spawnSab != null
+      ? new SpawnClient({
+          sab: msg.spawnSab,
+          pipes: msg.spawnPipes ?? [],
+          cwd: msg.cwd ?? '/home/user/workspace',
+          env: msg.env ?? {}
+        })
+      : null,
+    subprocessHost: null,
     suppressStdout: false,
     fsSync: new SyncFsClient(msg.sab, msg.cwd ?? '/home/user/workspace'),
     fsAsync: msg.fsPort != null
@@ -1216,6 +1250,7 @@ self.addEventListener('message', async (event) => {
       sessionGuest = makeGuest(msg, true)
       await prepareGuest(sessionGuest, msg)
       activateThreadingShim(sessionGuest)
+      activateSubprocess(sessionGuest)
       activateDisplay(sessionGuest, msg.display ?? null)
       self.postMessage({ type: 'session-ready', heapBytes: heapBytes() })
     } catch (e) {
@@ -1254,6 +1289,7 @@ self.addEventListener('message', async (event) => {
       // 前世代の daemon スレッドを畳む
       if (msg.restart === true) {
         activateThreadingShim(guest)
+        activateSubprocess(guest)
         deactivateDisplay(guest, { closeBridge: false })
         // 再起動後も表示シムを使えるようブリッジを張り直す
         if (guest.displayBridge != null) {
@@ -1296,6 +1332,7 @@ self.addEventListener('message', async (event) => {
     await prepareGuest(guest, msg)
     resetInterpreter()
     activateThreadingShim(guest)
+    activateSubprocess(guest)
     if (msg.displayChannel != null) {
       activateDisplay(guest, {
         channel: msg.displayChannel,

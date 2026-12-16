@@ -307,35 +307,35 @@ const coreExtension: BuiltinExtension = {
           'browser-ide.runtime.node.engine': {
             type: 'string',
             enum: ['legacy', 'avfs'],
-            default: 'legacy',
+            default: 'avfs',
             description:
               t('config.runtimeNodeEngine')
           },
           'browser-ide.runtime.wasi.engine': {
             type: 'string',
             enum: ['legacy', 'avfs'],
-            default: 'legacy',
+            default: 'avfs',
             description:
               t('config.runtimeWasiEngine')
           },
           'browser-ide.runtime.elf.engine': {
             type: 'string',
             enum: ['legacy', 'avfs'],
-            default: 'legacy',
+            default: 'avfs',
             description:
               t('config.runtimeElfEngine')
           },
           'browser-ide.runtime.python.engine': {
             type: 'string',
             enum: ['legacy', 'avfs'],
-            default: 'legacy',
+            default: 'avfs',
             description:
               t('config.runtimePythonEngine')
           },
           'browser-ide.runtime.clang.engine': {
             type: 'string',
             enum: ['legacy', 'avfs'],
-            default: 'legacy',
+            default: 'avfs',
             description:
               t('config.runtimeClangEngine')
           },
@@ -397,13 +397,13 @@ const coreExtension: BuiltinExtension = {
           },
           'browser-ide.runtime.display.enabled': {
             type: 'boolean',
-            default: false,
+            default: true,
             description:
               t('config.runtimeDisplayEnabled')
           },
           'browser-ide.runtime.java.enabled': {
             type: 'boolean',
-            default: false,
+            default: true,
             description:
               t('config.runtimeJavaEnabled')
           },
@@ -542,8 +542,8 @@ const coreExtension: BuiltinExtension = {
       for (const runtime of ['node', 'wasi', 'elf', 'python', 'clang']) {
         const engine = api.workspace
           .getConfiguration(`browser-ide.runtime.${runtime}`)
-          .get<string>('engine', 'legacy')
-        setRuntimeEngine(runtime, engine === 'avfs' ? 'avfs' : 'legacy')
+          .get<string>('engine', 'avfs')
+        setRuntimeEngine(runtime, engine === 'legacy' ? 'legacy' : 'avfs')
       }
       // 同時実行上限はProcessManager生成時に固定される（変更はリロード後）
       const pool = api.workspace.getConfiguration('browser-ide.runtime.pool')
@@ -566,13 +566,13 @@ const coreExtension: BuiltinExtension = {
       setDisplayEnabled(
         api.workspace
           .getConfiguration('browser-ide.runtime.display')
-          .get<boolean>('enabled', false)
+          .get<boolean>('enabled', true)
       )
       setRuntimePool('java', pool.get<number>('java', 1))
       const javaConfig = api.workspace.getConfiguration(
         'browser-ide.runtime.java'
       )
-      setJavaEnabled(javaConfig.get<boolean>('enabled', false))
+      setJavaEnabled(javaConfig.get<boolean>('enabled', true))
       setJavaGuiMode(javaConfig.get<string>('guiMode', 'xwayland'))
     }
     applyRuntimeEngines()

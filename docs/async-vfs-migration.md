@@ -407,8 +407,22 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     opencv_imshow 等の表示シムは移管せず、第5段階で表示チャネル
     付き実行時のみ有効化する（設置先 `/avfs-shims` と sys.path
     先頭固定は本段階で用意済み）。
-  - 残制限: subprocess のホスト委譲シムは未設置（legacy のみ。
-    avfs では標準 subprocess は実プロセスを作れず失敗する）。
+  - subprocess: 当初は未設置（残制限）だったが、2026-12-17 決定で
+    再実装済み。`src/avfs/workers/python-subprocess.js` のシムが
+    ProcessManager の exec / posix_spawn 委譲（SpawnClient）で
+    実プロセスを起動する（run / Popen / capture_output / text /
+    input / timeout / check、cwd / env、stderr=STDOUT、DEVNULL、
+    ファイルリダイレクト、shell=True はシェルエンジン経由、
+    sys.executable 読み替え、os.system / os.popen）。
+    組み込みコマンド名（python / node / clang / java / pip / elf）は
+    manager の委譲解決で pool limiter を通らず起動し、シェル
+    組み込み・npm / apt 等は commandRunner（avfs-engine の
+    シェルエンジン）へ回る。Jupyter カーネルも
+    serveDelegatedSpawn で同じ経路。制約は legacy と同じく
+    入出力バッファリング（inherit のみリアルタイム、各 8MB 上限）、
+    対話 stdin 一括投入のみ、Popen.stdout の逐次読み不可。
+    shell=True 経由の python / node は pool limiter を通るため
+    深い入れ子では上限到達で待ち得る。
     REPL の Ctrl+C は入力待ち中は割り込みバッファが効かず、
     2 回目（2 秒以内）で Worker kill になる。ctypes `.so` 読み込みは
     第4段階（clang `-shared`）と対で検証する。
@@ -748,7 +762,10 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   legacy へ切り戻して同一 site-packages から import。
 - 未検証: Safari実機（JSPI有無含む）、実機ブラウザでの
   Pyodide取得・SWキャッシュ、REPL対話の目視、ctypes `.so`
-  （第4段階で検証済み、§6.6）、subprocess（未設置・残制限）。
+  （第4段階で検証済み、§6.6）。subprocess は 2026-12-17 に
+  再実装し、単体テスト（tests/avfs/subprocess.test.js）と
+  ヘッドレス Chrome QA（python / node / ELF / echo / shell=True /
+  capture / stdin / cwd / env / timeout / Jupyter セル）で検証済み。
 
 ### 6.6 第4段階で実施した検証
 
@@ -942,7 +959,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 
 | # | 事項 | 現状 | 撤去/変更すると失われるもの・影響 | 推奨 |
 |---|---|---|---|---|
-| 1 | legacy engine 撤去（node/wasi/elf/python/clang の旧経路＋collect 設定の完全撤去） | engine 既定 legacy、avfs は設定で切替。collect 設定は legacy 専用として残置 | Node REPL・http 疑似サーバ・child_process ホスト委譲（avfs Node は http/net 明示エラー、REPL 無し）、Python subprocess ホスト委譲（avfs 未設置）、SAB未対応環境での実行。撤去はこれらの機能廃止と同義 | 先に engine 既定を avfs へ寄せて実利用で安定確認し、Node http/REPL・Python subprocess の要否を決めてから撤去 |
+| 1 | legacy engine 撤去（node/wasi/elf/python/clang の旧経路＋collect 設定の完全撤去） | engine 既定 legacy、avfs は設定で切替。collect 設定は legacy 専用として残置 | Node REPL・http 疑似サーバ・child_process ホスト委譲（avfs Node は http/net 明示エラー、REPL 無し）、SAB未対応環境での実行。撤去はこれらの機能廃止と同義 | 先に engine 既定を avfs へ寄せて実利用で安定確認し、Node http/REPL の要否を決めてから撤去（Python subprocess は 2026-12-17 に avfs へ再実装済み） |
 | 2 | engine 既定を avfs へ寄せるか | 既定 legacy（第1〜4段階の検証は avfs 経路で実施済み、多タブ・`/mnt` も avfs 前提で揃った） | 既定変更直後から全利用者が新経路になる。warm pool 常駐（Python 約+130〜150MB）は python engine=avfs 時のみ事前起動するため、既定 avfs 化で常駐メモリが増える | avfs 既定化が移行の本来の到達点。ただしメモリ常駐と Safari 実機未検証を踏まえ、時期はユーザーが決める |
 | 3 | 表示タブ既定（display.enabled） | 既定 false | 有効化すると表示チャネル付き実行で Python 16MB / WASI arena 32MB の SAB を確保する | Java GUI・cv2 等を使う利用者向けに既定 true 化も可能だが、SAB 確保コストと合わせて判断 |
 | 4 | Java 有効化既定（java.enabled） | 既定 false、初回約66.5MB取得 | 既定 true でも取得は初回実行時のみ。java コマンドが常時使えるようになる | 需要次第。資産サイズを README で明示した上で既定 true 化は可能 |

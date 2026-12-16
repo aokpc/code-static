@@ -28,6 +28,46 @@ export interface ProcessManagerOptions {
     env?: Record<string, string>
     dispose?: () => void
   } | null>
+  /**
+   * 委譲子（組み込みコマンド名・実行ファイル）の Worker options。
+   * null を返した実行系は組み込みとして扱わず commandRunner /
+   * ENOENT へ回す（java 無効時等）。
+   */
+  runtimeOptions?: Partial<Record<
+    AvfsRuntime,
+    | Record<string, unknown>
+    | ((
+        runtime: AvfsRuntime,
+        ctx: {
+          parentSpec: SpawnSpec
+          command: string
+          args: string[]
+          cwd: string
+          env: Record<string, string>
+          onStderrBytes: (data: Uint8Array) => void
+        }
+      ) => Promise<Record<string, unknown> | null> |
+        Record<string, unknown> | null)
+  >>
+  /**
+   * ファイル・組み込み実行系で解決できないコマンドと
+   * shellCommand（subprocess shell=True）をホスト側で実行する。
+   * コマンド不在なら null（ENOENT になる）。
+   */
+  commandRunner?: (spec: {
+    command: string
+    args: string[]
+    shellCommand: string | null
+    cwd: string
+    env: Record<string, string>
+    onStdoutBytes: (data: Uint8Array) => void
+    onStderrBytes: (data: Uint8Array) => void
+  }) => Promise<{
+    exit: Promise<{ code: number }>
+    kill(): void
+    writeStdin(data: string | Uint8Array): void
+    closeStdin(): void
+  } | null>
 }
 
 export interface SpawnSpec {
@@ -66,6 +106,20 @@ export interface SpawnSpec {
     echo?: boolean
     [key: string]: unknown
   }) => void
+  /**
+   * stdout/stderr/exit/termios/progress 以外の Worker メッセージ
+   * （Node http 疑似サーバのホスト委譲等）。reply はその Worker
+   * への返信。委譲子へも継承される。
+   */
+  onWorkerMessage?: (
+    message: { type: string; [key: string]: unknown },
+    reply: (message: unknown, transfer?: Transferable[]) => void,
+    pid: number
+  ) => void
+  /** プロセス終了通知（委譲子へも継承） */
+  onWorkerExit?: (pid: number) => void
+  /** このプロセス自身の終了のみ（委譲子へ継承しない） */
+  onExit?: (code: number, pid: number) => void
   options?: Record<string, unknown>
   /** 表示チャネル（第5段階）。コンポジタ側 attach は呼び出し側 */
   display?: {
@@ -103,6 +157,7 @@ export interface ProcessHandle {
   readonly stdinQueuedBytes: number
   readonly stdinBufferedBytes: number
   resizeTerminal(cols: number, rows: number): void
+  postMessage(message: unknown, transfer?: Transferable[]): void
 }
 
 export declare const DEFAULT_STDIN_QUEUE_LIMIT_BYTES: number
@@ -134,4 +189,13 @@ export declare class ProcessManager {
     idleWarm: number
   }
   prewarm(runtime: AvfsRuntime, options?: Record<string, unknown>): Promise<void>
+  /**
+   * spawn() を通らない常駐ゲスト（Jupyter カーネル等）へ
+   * exec/posix_spawn 委譲チャネルを発行する。
+   */
+  serveDelegatedSpawn(parentSpec?: SpawnSpec): {
+    spawnSab: SharedArrayBuffer
+    spawnPipes: SharedArrayBuffer[]
+    dispose(): void
+  }
 }

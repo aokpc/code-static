@@ -1,20 +1,39 @@
-// Node.js 互換ランタイム Worker。
+// Node.js 互換ランタイム Worker（avfs）。
 //
-// トップレベル: ProcessManager から init（SAB 同期チャネル＋非同期ポート）
-// を受け取る。child_process / worker_threads の子は、この Worker が
-// nested Worker として起動し、親ゲストが FS プロキシになる:
-//   子の同期チャネル（SAB）は serveSyncChannel で受け、親の fsAsync へ中継
-//   子の非同期ポートも同様に中継
-// これにより manager.js を変更せずに子プロセスが共有 FS を使える。
-// 制限: 子は親の FS セッション（ACL・ハンドル名前空間）を共有する。
-//       親が同期処理でブロックしている間、子の FS アクセスは待たされる。
+// トップレベル: ProcessManager から init（SAB 同期チャネル＋非同期
+// ポート＋spawn 委譲チャネル）を受け取る。
+// - child_process: spawn 委譲（ProcessManager）で子プロセスを起動。
+//   fork / worker_threads の子は nested Worker として起動し、
+//   親ゲストが FS プロキシになる（子の FS は親セッション共有）。
+// - http 疑似サーバ: listen をホスト（NodeHostBridge）へ委譲し、
+//   プレビュー SW 経由のリクエストを postMessage で受ける。
+//   nested 子のホスト委譲メッセージは親が中継する（id = 子 pid）。
+// - REPL: options.repl で対話評価（stdin 行駆動）。
 import { AsyncFsClient, SyncFsClient } from '../vfs/clients.js'
 import {
   createStdinChannel, createSyncChannel, StdinReader, StdinWriter
 } from '../vfs/protocol.js'
-import { createNodeRuntime, EventEmitter, serveFsProxy } from '../runtimes/node.js'
+import { SpawnClient } from '../process/spawn.js'
+import {
+  createHostClient, createNodeRuntime, EventEmitter, inspectValue,
+  serveFsProxy
+} from '../runtimes/node.js'
+
+// process.exit は例外で巻き戻す実装のため、タイマー等から呼ばれると
+// 未捕捉例外になる。終了通知は送信済みなので握り潰す
+self.addEventListener('error', (event) => {
+  if (event.error?.__processExit != null) event.preventDefault()
+})
+self.addEventListener('unhandledrejection', (event) => {
+  if (event.reason?.__processExit != null) event.preventDefault()
+})
 
 let nextChildPid = 1000
+// nested 子 pid -> Worker（ホスト委譲返信の振り分け用）
+const nestedWorkers = new Map()
+let runtime = null
+let exited = false
+let ownPid = 1
 
 function makeSpawnHost(guest) {
   return (spec) => {
@@ -22,6 +41,7 @@ function makeSpawnHost(guest) {
       type: 'module'
     })
     const pid = nextChildPid++
+    nestedWorkers.set(pid, worker)
     const sab = createSyncChannel()
     const stdinSab = createStdinChannel()
     const stdinWriter = new StdinWriter(stdinSab)
@@ -44,10 +64,11 @@ function makeSpawnHost(guest) {
     const ipcChannel = spec.ipc ? new MessageChannel() : null
 
     const stdoutCbs = [], stderrCbs = [], exitCbs = [], messageCbs = []
-    let exited = false
+    let exitedChild = false
     const fireExit = (code) => {
-      if (exited) return
-      exited = true
+      if (exitedChild) return
+      exitedChild = true
+      nestedWorkers.delete(pid)
       stopDrainWatch()
       stdinWriter.close()
       stopProxy()
@@ -58,6 +79,14 @@ function makeSpawnHost(guest) {
       if (msg.type === 'stdout') for (const cb of stdoutCbs) cb(msg.data)
       else if (msg.type === 'stderr') for (const cb of stderrCbs) cb(msg.data)
       else if (msg.type === 'exit') fireExit(msg.code ?? 0)
+      else if (typeof msg.type === 'string' &&
+          (msg.type.startsWith('node-host-') ||
+           msg.type.startsWith('node-http-'))) {
+        // nested 子のホスト委譲（http listen / shell exec）を
+        // メインスレッドの bridge へ中継する。返信は id（子 pid）で
+        // この Worker へ戻ってくる（下の message ハンドラ参照）
+        self.postMessage(msg)
+      }
     })
     worker.addEventListener('error', (event) => {
       for (const cb of stderrCbs) cb(String(event.message ?? event) + '\n')
@@ -77,6 +106,11 @@ function makeSpawnHost(guest) {
       cwd: spec.cwd ?? guest.cwd, env: spec.env ?? guest.env,
       sab, stdinSab, fsPort: fsChannel.port1, stdinData: spec.stdinData,
       filename: spec.filename,
+      // nested 子には spawn 委譲チャネルが無い（親の SAB を共有
+      // できない）。child_process は nested / ホスト委譲へ回る
+      spawnSab: null,
+      spawnPipes: null,
+      stdinIsTty: false,
       options: {
         workerData: spec.workerData,
         workerThread: spec.workerThread ?? false,
@@ -108,9 +142,6 @@ function makeSpawnHost(guest) {
   }
 }
 
-let runtime = null
-let exited = false
-
 self.addEventListener('message', async (event) => {
   const msg = event.data
   if (msg.type === 'stdin') {
@@ -121,11 +152,26 @@ self.addEventListener('message', async (event) => {
     runtime?.stdinStream.emit('end')
     return
   }
+  if (msg.type === 'repl-interrupt') {
+    runtime?.replInterrupt()
+    return
+  }
+  if (typeof msg.type === 'string' &&
+      (msg.type.startsWith('node-host-') ||
+       msg.type.startsWith('node-http-'))) {
+    // ホスト委譲の返信。nested 子宛（id が子 pid）なら転送する
+    const nested = msg.id != null && msg.id !== ownPid
+      ? nestedWorkers.get(msg.id) : null
+    if (nested != null) nested.postMessage(msg)
+    else runtime?.handleHostMessage(msg)
+    return
+  }
   if (msg.type !== 'init') return
 
+  ownPid = msg.pid ?? 1
   const cwd = msg.cwd ?? '/'
   const guest = {
-    pid: msg.pid,
+    pid: ownPid,
     argv: msg.argv ?? [],
     cwd,
     env: msg.env ?? {},
@@ -149,6 +195,19 @@ self.addEventListener('message', async (event) => {
     self.postMessage({ type: 'exit', code })
   }
 
+  const hostClient = createHostClient({
+    post: (message, transfer) => self.postMessage(message, transfer ?? []),
+    runId: ownPid
+  })
+  const spawnClient = msg.spawnSab != null
+    ? new SpawnClient({
+        sab: msg.spawnSab,
+        pipes: msg.spawnPipes ?? [],
+        cwd,
+        env: guest.env
+      })
+    : null
+
   runtime = createNodeRuntime({
     fsSync: guest.fsSync,
     fsAsync: guest.fsAsync,
@@ -160,16 +219,20 @@ self.addEventListener('message', async (event) => {
     stdout: {
       write: (data) => self.postMessage({
         type: 'stdout',
-        data: typeof data === 'string' ? data : new TextDecoder().decode(data)
+        data: typeof data === 'string' ? data : new Uint8Array(data)
       })
     },
     stderr: {
       write: (data) => self.postMessage({
         type: 'stderr',
-        data: typeof data === 'string' ? data : new TextDecoder().decode(data)
+        data: typeof data === 'string' ? data : new Uint8Array(data)
       })
     },
     spawnHost: makeSpawnHost(guest),
+    spawnClient,
+    hostClient,
+    stdinIsTty: msg.stdinIsTty ?? false,
+    terminalSize: msg.terminalSize ?? null,
     stdin: msg.stdinSab != null ? (() => {
       const reader = new StdinReader(msg.stdinSab)
       return {
@@ -196,10 +259,34 @@ self.addEventListener('message', async (event) => {
   }
 
   try {
-    const filename = msg.filename ?? options.filename ?? `${cwd}/[eval]`
-    const code = await runtime.run(msg.code ?? '', filename)
+    let code
+    if (options.repl === true) {
+      code = await runtime.runRepl({
+        welcome: options.replWelcome,
+        help: options.replHelp
+      })
+      // REPL 終了後も http サーバ等が残っていれば生かす
+      await runtime.waitIdle()
+      code = runtime.process.exitCode ?? code
+    } else if (options.printEval === true) {
+      const result = await runtime.evaluate(msg.code ?? '')
+      if (result !== undefined) {
+        self.postMessage({
+          type: 'stdout', data: `${inspectValue(result)}\n`
+        })
+      }
+      await runtime.waitIdle()
+      code = runtime.process.exitCode ?? 0
+    } else {
+      const filename = msg.filename ?? options.filename ?? `${cwd}/[eval]`
+      code = await runtime.run(msg.code ?? '', filename)
+    }
     exit(code)
   } catch (e) {
+    if (e?.__processExit != null) {
+      exit(e.__processExit)
+      return
+    }
     self.postMessage({ type: 'stderr', data: `${e?.stack ?? e}\n` })
     exit(1)
   }

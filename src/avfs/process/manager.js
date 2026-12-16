@@ -328,6 +328,8 @@ export class ProcessManager {
   #spawnPipeCount
   #spawnPipeCapacity
   #displayFactory
+  #runtimeOptions
+  #commandRunner
   #delegatedRunning = 0
   #autoFsByGrants = new Map()
   #nextPid = 1
@@ -347,6 +349,21 @@ export class ProcessManager {
    * 委譲子は pool limiter を通らない（親がスロットを保持したまま
    * wait するため、通すとデッドロックし得る）。代わりにこの総数と
    * 深さ上限（8）で fork bomb を抑える。
+   * runtimeOptions: {runtime: options | (runtime, ctx) => options|null}
+   * 委譲子（python / node / clang / java 等の組み込みコマンド名・
+   * 実行ファイル）の Worker options。資産 URL・SHA・locale 等、
+   * 親 spec の options では足りない実行系固有値を注入する。
+   * null を返した実行系は組み込みコマンドとして扱わず、
+   * commandRunner / ENOENT へ回す（java 無効時等）。
+   * ctx: {parentSpec, command, args, cwd, env, onStderrBytes}
+   * commandRunner: (spec) => Promise<handle|null>
+   * ファイル・組み込み実行系で解決できないコマンド（シェル
+   * 組み込み・npm / apt 等）と shellCommand（subprocess
+   * shell=True）をホスト側シェルエンジンで実行する注入点。
+   * spec: {command, args, shellCommand, cwd, env,
+   *        onStdoutBytes, onStderrBytes}
+   * handle: {exit: Promise<{code}>, kill(), writeStdin(data),
+   *          closeStdin()}。コマンド不在なら null（ENOENT になる）。
    */
   constructor({
     daemonPort, workerUrls, workerFactory, limits, memoryBudgets,
@@ -359,7 +376,9 @@ export class ProcessManager {
     maxDelegatedChildren = 32,
     spawnPipeCount = undefined,
     spawnPipeCapacity = undefined,
-    displayFactory = null
+    displayFactory = null,
+    runtimeOptions = null,
+    commandRunner = null
   }) {
     this.#daemonPort = daemonPort
     this.#workerUrls = workerUrls
@@ -376,6 +395,8 @@ export class ProcessManager {
     this.#spawnPipeCount = spawnPipeCount
     this.#spawnPipeCapacity = spawnPipeCapacity
     this.#displayFactory = displayFactory
+    this.#runtimeOptions = runtimeOptions
+    this.#commandRunner = commandRunner
   }
 
   /** ジョブ一覧。終了済みは wait(pid) で回収するまで残る。 */
@@ -515,6 +536,12 @@ export class ProcessManager {
    *   wasi / elf / node / python で有効、false で無効。ゲスト側は
    *   init の spawnSab / spawnPipes から SpawnClient を作る
    *   （src/process/spawn.js）。委譲した子は親終了時に kill される。
+   * - onWorkerMessage(msg, reply, pid): stdout/stderr/exit/termios/
+   *   progress 以外の Worker メッセージ（Node http 疑似サーバの
+   *   ホスト委譲等）。reply(msg, transfer?) はその Worker への返信。
+   *   委譲子へも継承され、reply は子 Worker を指す。
+   * - onWorkerExit(pid): プロセス終了通知（委譲子へも継承）。
+   *   onExit(code, pid) はこのプロセス自身の終了のみ（継承しない）。
    * 戻り値: {pid, exit: Promise<{code, heapBytes}>, kill(), writeStdin,
    * closeStdin}。exit を待たなければバックグラウンド実行になる。
    */
@@ -540,14 +567,10 @@ export class ProcessManager {
     // exec / posix_spawn 委譲チャネル（SAB 同期 RPC + pipe リング群）
     const spawnEnabled = spec.spawn ??
       ['wasi', 'elf', 'node', 'python'].includes(spec.runtime)
-    const spawnChannel = spawnEnabled
-      ? createSpawnChannel({
-          pipeCount: this.#spawnPipeCount,
-          pipeCapacity: this.#spawnPipeCapacity
-        })
+    const delegated = spawnEnabled
+      ? this.#createDelegatedChannel(spec, stdinSab)
       : null
-    const delegatedChildren = new Map() // pid -> child record
-    let stopSpawnChannel = null
+    const spawnChannel = delegated?.channel ?? null
     const channel = new MessageChannel()
     this.#daemonPort.postMessage(
       { type: 'attach', sab, port: channel.port2, grants: spec.grants },
@@ -688,11 +711,10 @@ export class ProcessManager {
       stdinWriter.close()
       // 委譲した子は親と運命を共にする（孤児化させない）。
       // exec 近似では親が wait 済みなので通常ここには残らない。
-      stopSpawnChannel?.()
+      delegated?.dispose()
+      try { spec.onWorkerExit?.(pid) } catch { /* 無視 */ }
+      try { spec.onExit?.(code, pid) } catch { /* 無視 */ }
       try { spec._displayDispose?.() } catch { /* 無視 */ }
-      for (const child of delegatedChildren.values()) {
-        if (child.result == null) child.handle.kill()
-      }
       worker.removeEventListener?.('message', onMessage)
       worker.removeEventListener?.('error', onError)
       if (protectedPaths.length > 0) {
@@ -742,6 +764,13 @@ export class ProcessManager {
       // 第3段階: Python の Pyodide ロード中などの進捗表示
       else if (msg.type === 'progress') spec.onProgress?.(msg.message)
       else if (msg.type === 'exit') finish(msg.code ?? 0, msg)
+      else if (spec.onWorkerMessage != null) {
+        // Node http 疑似サーバ等のホスト委譲。reply はこの Worker 宛
+        spec.onWorkerMessage(
+          msg,
+          (replyMsg, transfer) => worker.postMessage(replyMsg, transfer),
+          pid)
+      }
     }
     const onError = (event) => {
       spec.onStderr?.(String(event.message ?? event))
@@ -749,11 +778,7 @@ export class ProcessManager {
     }
     worker.addEventListener('message', onMessage)
     worker.addEventListener('error', onError)
-    if (spawnChannel != null) {
-      stopSpawnChannel = serveSyncChannel(spawnChannel.sab, (request) =>
-        this.#handleSpawnRequest(
-          spec, stdinSab, spawnChannel, delegatedChildren, request))
-    }
+    delegated?.start()
     worker.postMessage({
       type: 'init', pid,
       code: spec.code, wasmBytes: spec.wasmBytes, elfBytes: spec.elfBytes,
@@ -794,7 +819,8 @@ export class ProcessManager {
       get stdinQueueLimitBytes() { return stdinQueueLimitBytes },
       get stdinReaderClosed() { return stdinWriter.readerClosed },
       resizeTerminal: (cols, rows) =>
-        worker.postMessage({ type: 'terminal-resize', cols, rows })
+        worker.postMessage({ type: 'terminal-resize', cols, rows }),
+      postMessage: (msg, transfer) => worker.postMessage(msg, transfer)
     }
     job.handle = handle
     return handle
@@ -808,6 +834,55 @@ export class ProcessManager {
   // maxDelegatedChildren と深さ上限で抑える。
   // 実行ファイル解決・形式判定は起動前に済ませ、ENOENT / ENOEXEC を
   // 同期的に返す（posix_spawn のエラー報告と同じ意味論）。
+  // 解決順序はシェルと同じ: 組み込み実行系コマンド名
+  // （python / node / clang / java / pip / elf 等）→ PATH 上の
+  // 実行ファイル（ELF / wasm / .js / .py / shebang）→
+  // commandRunner（シェル組み込み・npm / apt・shellCommand）。
+
+  #createDelegatedChannel(parentSpec, parentStdinSab = null) {
+    const channel = createSpawnChannel({
+      pipeCount: this.#spawnPipeCount,
+      pipeCapacity: this.#spawnPipeCapacity
+    })
+    const children = new Map() // pid -> child record
+    let stop = null
+    return {
+      channel,
+      children,
+      start: () => {
+        stop ??= serveSyncChannel(channel.sab, (request) =>
+          this.#handleSpawnRequest(
+            parentSpec, parentStdinSab, channel, children, request))
+      },
+      dispose: () => {
+        stop?.()
+        stop = null
+        for (const child of children.values()) {
+          if (child.result == null) child.handle.kill()
+        }
+      }
+    }
+  }
+
+  /**
+   * spawn() を通らない常駐ゲスト（Jupyter カーネルセッション等）へ
+   * exec / posix_spawn 委譲チャネルを発行する。ゲスト Worker の
+   * init に spawnSab / spawnPipes を渡し、SpawnClient を作らせる。
+   * parentSpec は spawn spec と同じ形（cwd / env / grants /
+   * onStdoutBytes / onStderrBytes / display / options 等）。
+   * onStdoutBytes 等は spawn 要求時点で読むため、呼び出し側が
+   * parentSpec を書き換えれば次の子から反映される（セルごとの
+   * 出力先切替用）。dispose で未終了の委譲子を kill する。
+   */
+  serveDelegatedSpawn(parentSpec = {}) {
+    const delegated = this.#createDelegatedChannel(parentSpec)
+    delegated.start()
+    return {
+      spawnSab: delegated.channel.sab,
+      spawnPipes: delegated.channel.pipes,
+      dispose: () => delegated.dispose()
+    }
+  }
 
   #spawnFs(grants) {
     if (this.#fsAsync != null) return this.#fsAsync
@@ -905,6 +980,127 @@ export class ProcessManager {
     }
   }
 
+  /**
+   * 委譲子の Worker options。runtimeOptions 注入があればそれを、
+   * 無ければ親 options の資産系キー引き継ぎを使う。
+   * 戻り値 null は「この実行系は組み込みとして扱わない」
+   * （java 無効時等。commandRunner / ENOENT へ回す）。
+   */
+  async #runtimeOptionsFor(runtime, ctx) {
+    const parentOptions = ctx.parentSpec.options ?? {}
+    const inherited = {}
+    for (const key of [
+      'pyodideUrl', 'pyodideIndexURL', 'pyodideSha256', 'locale',
+      'elfModuleUrl', 'wasmModule', 'wasmUrl', 'wasmSha256',
+      'javaScriptUrl', 'javaScriptSha256', 'progressMessage'
+    ]) {
+      if (parentOptions[key] != null) inherited[key] = parentOptions[key]
+    }
+    const entry = this.#runtimeOptions?.[runtime]
+    if (entry == null) return inherited
+    const value = typeof entry === 'function'
+      ? await entry(runtime, ctx)
+      : entry
+    if (value == null) return null
+    return { ...inherited, ...value }
+  }
+
+  /**
+   * 組み込み実行系コマンド名（python / node / clang / java / pip /
+   * elf）を子 spec へ解決する。対象外・無効化された実行系は null
+   * （PATH 解決 → commandRunner の順でフォールバックする）。
+   * シェルの名前解決（外部コマンドが rootfs より優先）と同じ順序。
+   */
+  async #builtinChildSpec(command, args, ctx) {
+    const { cwd, env, parentSpec } = ctx
+    const fail = (code, message) => {
+      const e = new Error(message ?? code)
+      e.code = code
+      throw e
+    }
+    const normalizeAlias = (p) => p === '/workspace'
+      ? '/home/user/workspace'
+      : p.startsWith('/workspace/')
+        ? `/home/user/workspace${p.slice('/workspace'.length)}`
+        : p
+    let runtime = null
+    let spec = null
+    if (command === 'python' || command === 'python3') {
+      runtime = 'python'
+      spec = { argv: args.map(normalizeAlias) }
+    } else if (command === 'pip' || command === 'pip3') {
+      runtime = 'python'
+      spec = { argv: ['-m', 'pip', ...args] }
+    } else if (command === 'node' || command === 'nodejs') {
+      runtime = 'node'
+      if (args[0] === '-e' || args[0] === '--eval') {
+        if (args[1] == null) fail('EINVAL', 'node -e requires code')
+        spec = {
+          code: args[1],
+          filename: `${cwd}/[eval]`,
+          argv: args.slice(2)
+        }
+      } else if (args[0] === '--version' || args[0] === '-v') {
+        spec = {
+          code: 'console.log(process.version)',
+          filename: `${cwd}/[eval]`,
+          argv: []
+        }
+      } else if (args[0] != null && !args[0].startsWith('-')) {
+        const path = normalizeAlias(args[0].startsWith('/')
+          ? args[0]
+          : `${cwd}/${args[0].replace(/^\.\//, '')}`)
+        let code
+        try {
+          code = new TextDecoder().decode(
+            await this.#readExecutableFile(path, parentSpec.grants))
+        } catch (e) {
+          if (e?.code !== 'ENOENT' && e?.code !== 'ENOTDIR') throw e
+          // 実 Node と同じく起動後にエラー終了する（Popen 自体は成功）
+          code = 'console.error(' +
+            JSON.stringify(`Error: Cannot find module '${path}'`) +
+            '); process.exit(1)'
+        }
+        spec = { code, filename: path, argv: args.slice(1) }
+      } else {
+        return null // REPL・その他オプションは commandRunner へ
+      }
+    } else if (command === 'clang' || command === 'clang++' ||
+        command === 'wasm-ld') {
+      runtime = 'clang'
+      spec = { argv: [command, ...args.map(normalizeAlias)] }
+    } else if (command === 'java' || command === 'javac') {
+      runtime = 'java'
+      spec = {
+        argv: (command === 'javac'
+          ? ['-m', 'jdk.compiler/com.sun.tools.javac.Main', ...args]
+          : args).map(normalizeAlias)
+      }
+      env.DISPLAY = ''
+    } else if (command === 'elf') {
+      if (args[0] == null) return null
+      const exe = await this.#resolveExecutable(
+        normalizeAlias(args[0]), cwd, env, parentSpec.grants)
+      if (exe.runtime !== 'elf') {
+        fail('ENOEXEC', `exec format error: ${exe.path}`)
+      }
+      runtime = 'elf'
+      spec = {
+        elfBytes: exe.bytes,
+        argv: [args[0], ...args.slice(1)],
+        protectedPaths: [exe.path]
+      }
+    } else {
+      return null
+    }
+    if (this.#workerUrls[runtime] == null) return null
+    const options = await this.#runtimeOptionsFor(runtime, ctx)
+    if (options == null) return null
+    env.HOME ??= '/home/user'
+    env.PWD = cwd
+    return { runtime, ...spec, options }
+  }
+
   async #delegatedSpawn(parentSpec, parentStdinSab, channel, children, request) {
     // 表示チャネルは委譲子にも新規発行する（displayFactory が
     // 設定され親が表示付きの場合のみ。移行第5段階）
@@ -918,7 +1114,13 @@ export class ProcessManager {
     if (this.#delegatedRunning >= this.#maxDelegatedChildren) {
       fail('EAGAIN', 'too many delegated children')
     }
-    const cwd = request.cwd ?? parentSpec.cwd ?? '/'
+    const normalizeAlias = (p) => typeof p !== 'string' ? p
+      : p === '/workspace'
+        ? '/home/user/workspace'
+        : p.startsWith('/workspace/')
+          ? `/home/user/workspace${p.slice('/workspace'.length)}`
+          : p
+    const cwd = normalizeAlias(request.cwd ?? parentSpec.cwd ?? '/')
     const env = Array.isArray(request.env)
       ? Object.fromEntries(request.env.map((entry) => {
           const i = String(entry).indexOf('=')
@@ -927,63 +1129,15 @@ export class ProcessManager {
             : [String(entry).slice(0, i), String(entry).slice(i + 1)]
         }))
       : { ...(request.env ?? parentSpec.env ?? {}) }
-    const argv = (request.argv ?? [request.path]).map(String)
-    const exe = await this.#resolveExecutable(
-      request.path, cwd, env, parentSpec.grants,
-      request.searchPath !== false)
-    if (this.#workerUrls[exe.runtime] == null) {
-      fail('ENOSYS', `no worker for runtime: ${exe.runtime}`)
-    }
+    const command = normalizeAlias(request.path ?? '')
+    const argv = (request.argv ?? [command]).map(String)
+    const args = argv.slice(1)
+    const shellCommand = request.shellCommand ?? null
     const fs = this.#spawnFs(parentSpec.grants)
     const decoder = new TextDecoder()
+    const encoder = new TextEncoder()
 
-    const childSpec = {
-      runtime: exe.runtime,
-      cwd,
-      env,
-      grants: parentSpec.grants,
-      spawn: true,
-      _preAcquired: true,
-      _limiterCounted: false,
-      _spawnDepth: depth + 1,
-      // elfModuleUrl 等、親の実行時オプションを引き継ぐ
-      options: {
-        ...(parentSpec.options?.elfModuleUrl != null
-          ? { elfModuleUrl: parentSpec.options.elfModuleUrl }
-          : {}),
-        ...(exe.runtime === 'elf' ? { protectedPath: exe.path } : {})
-      },
-      protectedPaths: exe.runtime === 'elf' ? [exe.path] : undefined,
-      terminalSize: parentSpec.terminalSize,
-      stdinIsTty: parentSpec.stdinIsTty
-    }
-    if (parentSpec.display != null &&
-        typeof this.#displayFactory === 'function') {
-      try {
-        const attached = await this.#displayFactory(exe.runtime, env)
-        if (attached?.display != null) {
-          childSpec.display = attached.display
-          Object.assign(env, attached.env ?? {})
-          childSpec._displayDispose = attached.dispose ?? null
-        }
-      } catch { /* 表示なしで続行 */ }
-    }
-    if (exe.runtime === 'elf') {
-      childSpec.elfBytes = exe.bytes
-      childSpec.argv = argv
-    } else if (exe.runtime === 'wasi') {
-      childSpec.wasmBytes = exe.bytes
-      childSpec.argv = argv
-    } else if (exe.runtime === 'node') {
-      childSpec.code = decoder.decode(exe.bytes)
-      childSpec.filename = exe.path
-      childSpec.argv = argv.slice(1)
-    } else if (exe.runtime === 'python') {
-      childSpec.code = decoder.decode(exe.bytes)
-      childSpec.argv = argv
-    }
-
-    // --- stdio 配線 ---
+    // --- stdio 配線（解決失敗時も後始末できるよう先に張る） ---
     const closers = [] // 子終了時に閉じるもの
     const flushers = [] // 子終了後に完了を待つもの（ファイル書き込み）
     const ringOf = (stdio) => {
@@ -993,94 +1147,300 @@ export class ProcessManager {
       new Int32Array(ring, 0, 4).fill(0)
       return ring
     }
+    // 戻り値 {onBytes, onText, preferText}: preferText は親の
+    // onStdout（テキスト）へそのまま流す inherit の場合のみ。
     const wireOutput = async (name, stdio) => {
       const mode = stdio?.mode ?? 'inherit'
-      if (mode === 'null') return
+      if (mode === 'null') return { onBytes: null, onText: null }
       if (mode === 'inherit') {
-        if (name === 'stdout') {
-          if (parentSpec.onStdoutBytes != null) {
-            childSpec.onStdoutBytes = parentSpec.onStdoutBytes
-          } else childSpec.onStdout = parentSpec.onStdout
-        } else {
-          if (parentSpec.onStderrBytes != null) {
-            childSpec.onStderrBytes = parentSpec.onStderrBytes
-          } else childSpec.onStderr = parentSpec.onStderr
+        const bytesCb = name === 'stdout'
+          ? parentSpec.onStdoutBytes : parentSpec.onStderrBytes
+        const textCb = name === 'stdout'
+          ? parentSpec.onStdout : parentSpec.onStderr
+        if (bytesCb != null) {
+          return {
+            onBytes: bytesCb,
+            onText: (text) => bytesCb(encoder.encode(text))
+          }
         }
-        return
+        if (textCb != null) {
+          return {
+            onBytes: (bytes) => textCb(bytes),
+            onText: textCb,
+            preferText: true
+          }
+        }
+        return { onBytes: null, onText: null }
       }
       if (mode === 'pipe') {
         const writer = makeRingWriter(ringOf(stdio))
         closers.push(() => writer.close())
-        if (name === 'stdout') childSpec.onStdoutBytes = writer.write
-        else childSpec.onStderrBytes = writer.write
-        return
+        return {
+          onBytes: writer.write,
+          onText: (text) => writer.write(encoder.encode(text))
+        }
       }
       if (mode === 'file') {
         if (fs == null) fail('ENOSYS', 'file stdio needs fsAsync')
-        const path = stdio.path.startsWith('/')
-          ? stdio.path : `${cwd}/${stdio.path}`
-        const handle = await fs.open(path, {
+        const path = normalizeAlias(stdio.path.startsWith('/')
+          ? stdio.path : `${cwd}/${stdio.path}`)
+        const fileHandle = await fs.open(path, {
           write: true, create: true,
           truncate: !stdio.append, append: !!stdio.append
         })
         let chain = Promise.resolve()
         const write = (bytes) => {
-          chain = chain.then(() => fs.write(handle, bytes)).catch(() => {})
+          chain = chain.then(() => fs.write(fileHandle, bytes))
+            .catch(() => {})
         }
         flushers.push(async () => {
           await chain
-          await fs.close(handle).catch(() => {})
+          await fs.close(fileHandle).catch(() => {})
         })
-        if (name === 'stdout') childSpec.onStdoutBytes = write
-        else childSpec.onStderrBytes = write
-        return
+        return {
+          onBytes: write,
+          onText: (text) => write(encoder.encode(text))
+        }
       }
       fail('EINVAL', `bad ${name} mode: ${mode}`)
     }
-    await wireOutput('stdout', request.stdout)
-    await wireOutput('stderr', request.stderr)
-
-    const stdinMode = request.stdin?.mode ?? 'inherit'
-    let stdinRing = null
-    if (stdinMode === 'pipe') {
-      stdinRing = ringOf(request.stdin)
-      childSpec.stdinPipe = true
-    } else if (stdinMode === 'file') {
-      const path = request.stdin.path.startsWith('/')
-        ? request.stdin.path : `${cwd}/${request.stdin.path}`
-      childSpec.stdinData = await this.#readExecutableFile(
-        path, parentSpec.grants)
-    } else if (stdinMode === 'inherit' && request.exec) {
-      // exec 近似: 親は wait でブロックしているので stdin リングを
-      // そのまま子へ渡す。子終了でリングは閉じる（親も直後に終了する
-      // 前提）。非 exec の inherit stdin は EOF（親と競合するため）。
-      childSpec._stdinSab = parentStdinSab
-      childSpec.stdinPipe = true
-    } else if (stdinMode !== 'inherit' && stdinMode !== 'null') {
-      fail('EINVAL', `bad stdin mode: ${stdinMode}`)
-    }
-
-    this.#delegatedRunning++
-    let handle
+    let stdoutWire
+    let stderrWire
     try {
-      handle = await this.spawn(childSpec)
+      stdoutWire = await wireOutput('stdout', request.stdout)
+      // stderr=STDOUT（subprocess の合流指定）は stdout と同じ配線
+      stderrWire = request.stderr?.mode === 'stdout'
+        ? stdoutWire
+        : await wireOutput('stderr', request.stderr)
     } catch (e) {
-      this.#delegatedRunning--
+      for (const close of closers) close()
+      for (const flush of flushers) await flush().catch(() => {})
       throw e
     }
-    const record = { pid: handle.pid, handle, result: null, signal: null }
-    record.exit = handle.exit.then(async ({ code }) => {
-      record.result = { pid: handle.pid, code, signal: record.signal }
-      this.#delegatedRunning--
+    const cleanupWiring = async () => {
       for (const close of closers) close()
-      for (const flush of flushers) await flush()
-      return record.result
-    })
-    children.set(handle.pid, record)
-    if (stdinRing != null) {
-      pumpRingToChild(stdinRing, handle, () => record.result == null)
+      for (const flush of flushers) await flush().catch(() => {})
     }
-    return { pid: handle.pid }
+    const ctx = {
+      parentSpec, command, args, cwd, env,
+      onStderrBytes: stderrWire.onBytes ?? (() => {})
+    }
+
+    let childSpec = null
+    let runnerSpec = null
+    try {
+      if (request.runtime != null) {
+        // 仮想ランタイム（node REPL / -p 等、ファイルの無いコード実行）
+        const runtime = request.runtime
+        if (this.#workerUrls[runtime] == null) {
+          fail('ENOSYS', `no worker for runtime: ${runtime}`)
+        }
+        const options = await this.#runtimeOptionsFor(runtime, ctx) ?? {}
+        childSpec = {
+          runtime,
+          code: typeof request.code === 'string' ? request.code : '',
+          filename: request.filename ?? undefined,
+          argv: Array.isArray(request.argv) ? request.argv.map(String) : [],
+          options
+        }
+        env.HOME ??= '/home/user'
+        env.PWD = cwd
+      } else if (shellCommand != null) {
+        if (typeof this.#commandRunner !== 'function') {
+          fail('ENOSYS', 'shell command requires commandRunner')
+        }
+        runnerSpec = { command: 'sh', args: [], shellCommand }
+      } else {
+        if (!command.includes('/')) {
+          childSpec = await this.#builtinChildSpec(command, args, ctx)
+        }
+        if (childSpec == null) {
+          let exe = null
+          try {
+            exe = await this.#resolveExecutable(
+              command, cwd, env, parentSpec.grants,
+              request.searchPath !== false)
+          } catch (e) {
+            if ((e?.code === 'ENOENT' || e?.code === 'ENOEXEC') &&
+                typeof this.#commandRunner === 'function') {
+              // シェル組み込み・npm / apt・shebang スクリプト等。
+              // runner が null を返したら元の ENOENT / ENOEXEC。
+              runnerSpec = { command, args, shellCommand: null, cause: e }
+            } else {
+              throw e
+            }
+          }
+          if (exe != null) {
+            if (this.#workerUrls[exe.runtime] == null) {
+              fail('ENOSYS', `no worker for runtime: ${exe.runtime}`)
+            }
+            const options = await this.#runtimeOptionsFor(
+              exe.runtime, ctx) ?? {}
+            childSpec = {
+              runtime: exe.runtime,
+              options: {
+                ...options,
+                ...(exe.runtime === 'elf'
+                  ? { protectedPath: exe.path } : {})
+              },
+              protectedPaths: exe.runtime === 'elf'
+                ? [exe.path] : undefined
+            }
+            if (exe.runtime === 'elf') {
+              childSpec.elfBytes = exe.bytes
+              childSpec.argv = argv
+            } else if (exe.runtime === 'wasi') {
+              childSpec.wasmBytes = exe.bytes
+              childSpec.argv = argv
+            } else if (exe.runtime === 'node') {
+              childSpec.code = decoder.decode(exe.bytes)
+              childSpec.filename = exe.path
+              childSpec.argv = argv.slice(1)
+            } else if (exe.runtime === 'python') {
+              childSpec.code = decoder.decode(exe.bytes)
+              // sys.argv[0] は解決済み実パス（PATH 上のスクリプトでも
+              // run_path が開ける。従来は argv[0] のまま未接続だった）
+              childSpec.argv = [exe.path, ...argv.slice(1)]
+              env.HOME ??= '/home/user'
+              env.PWD = cwd
+            }
+          }
+        }
+      }
+
+      // --- stdin 配線 ---
+      const stdinMode = request.stdin?.mode ?? 'inherit'
+      let stdinRing = null
+      let stdinData = null
+      let inheritStdinSab = null
+      if (stdinMode === 'pipe') {
+        stdinRing = ringOf(request.stdin)
+      } else if (stdinMode === 'file') {
+        const path = normalizeAlias(request.stdin.path.startsWith('/')
+          ? request.stdin.path : `${cwd}/${request.stdin.path}`)
+        stdinData = await this.#readExecutableFile(path, parentSpec.grants)
+      } else if (stdinMode === 'inherit' && request.exec &&
+          parentStdinSab != null && runnerSpec == null) {
+        // exec 近似: 親は wait でブロックしているので stdin リングを
+        // そのまま子へ渡す。子終了でリングは閉じる（親も直後に終了する
+        // 前提）。非 exec の inherit stdin は EOF（親と競合するため）。
+        inheritStdinSab = parentStdinSab
+      } else if (stdinMode !== 'inherit' && stdinMode !== 'null') {
+        fail('EINVAL', `bad stdin mode: ${stdinMode}`)
+      }
+
+      this.#delegatedRunning++
+      let handle
+      try {
+        if (runnerSpec != null) {
+          const runnerHandle = await this.#commandRunner({
+            command: runnerSpec.command,
+            args: runnerSpec.args,
+            shellCommand: runnerSpec.shellCommand,
+            cwd,
+            env,
+            onStdoutBytes: stdoutWire.onBytes ?? (() => {}),
+            onStderrBytes: stderrWire.onBytes ?? (() => {})
+          })
+          if (runnerHandle == null) {
+            throw runnerSpec.cause ?? Object.assign(
+              new Error(`no such file: ${command}`), { code: 'ENOENT' })
+          }
+          handle = { pid: this.#nextPid++, ...runnerHandle }
+          if (stdinData != null) {
+            handle.writeStdin(stdinData)
+            handle.closeStdin()
+          } else if (stdinRing == null) {
+            handle.closeStdin()
+          }
+        } else {
+          if (childSpec.runtime === 'elf') {
+            // rootfs の bin / ライブラリ検索（tools.ts の
+            // buildAvfsElfSpec と同じ既定。/lib は同梱 glibc 専用）
+            env.PATH =
+              '/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:' +
+              '/usr/sbin:/sbin:/usr/games:/usr/local/games' +
+              (env.PATH ? `:${env.PATH}` : '')
+            env.LD_LIBRARY_PATH =
+              '/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:' +
+              '/usr/local/lib' +
+              (env.LD_LIBRARY_PATH ? `:${env.LD_LIBRARY_PATH}` : '')
+            env.TERM ??= 'xterm-256color'
+          }
+          Object.assign(childSpec, {
+            cwd,
+            env,
+            grants: parentSpec.grants,
+            spawn: true,
+            _preAcquired: true,
+            _limiterCounted: false,
+            _spawnDepth: depth + 1,
+            terminalSize: parentSpec.terminalSize,
+            stdinIsTty: parentSpec.stdinIsTty,
+            // http 疑似サーバ等のホスト委譲と進捗・termios は
+            // 委譲子からも親と同じ宛先へ届ける（onExit は継承しない）
+            onWorkerMessage: parentSpec.onWorkerMessage,
+            onWorkerExit: parentSpec.onWorkerExit,
+            onProgress: parentSpec.onProgress,
+            onTermiosChange: parentSpec.onTermiosChange
+          })
+          const applyWire = (name, wire) => {
+            if (wire.preferText) {
+              childSpec[name === 'stdout' ? 'onStdout' : 'onStderr'] =
+                wire.onText
+            } else if (wire.onBytes != null) {
+              childSpec[name === 'stdout'
+                ? 'onStdoutBytes' : 'onStderrBytes'] = wire.onBytes
+            }
+          }
+          applyWire('stdout', stdoutWire)
+          if (stderrWire !== stdoutWire) applyWire('stderr', stderrWire)
+          else if (stdoutWire.preferText) {
+            childSpec.onStderr = stdoutWire.onText
+          } else if (stdoutWire.onBytes != null) {
+            childSpec.onStderrBytes = stdoutWire.onBytes
+          }
+          if (parentSpec.display != null &&
+              typeof this.#displayFactory === 'function') {
+            try {
+              const attached = await this.#displayFactory(
+                childSpec.runtime, env)
+              if (attached?.display != null) {
+                childSpec.display = attached.display
+                Object.assign(env, attached.env ?? {})
+                childSpec._displayDispose = attached.dispose ?? null
+              }
+            } catch { /* 表示なしで続行 */ }
+          }
+          if (stdinRing != null) childSpec.stdinPipe = true
+          else if (stdinData != null) childSpec.stdinData = stdinData
+          else if (inheritStdinSab != null) {
+            childSpec._stdinSab = inheritStdinSab
+            childSpec.stdinPipe = true
+          }
+          handle = await this.spawn(childSpec)
+        }
+      } catch (e) {
+        this.#delegatedRunning--
+        throw e
+      }
+      const record = { pid: handle.pid, handle, result: null, signal: null }
+      record.exit = handle.exit.then(async ({ code }) => {
+        record.result = { pid: handle.pid, code, signal: record.signal }
+        this.#delegatedRunning--
+        for (const close of closers) close()
+        for (const flush of flushers) await flush()
+        return record.result
+      })
+      children.set(handle.pid, record)
+      if (stdinRing != null) {
+        pumpRingToChild(stdinRing, handle, () => record.result == null)
+      }
+      return { pid: handle.pid }
+    } catch (e) {
+      await cleanupWiring()
+      throw e
+    }
   }
 
   async #delegatedWait(children, request) {
@@ -1106,7 +1466,20 @@ export class ProcessManager {
       return { result: done.result }
     }
     if (request.nohang) return { result: null }
-    const result = await Promise.race(records.map((r) => r.exit))
+    const exits = records.map((r) => r.exit)
+    let result
+    if (request.timeoutMs != null && request.timeoutMs >= 0) {
+      // タイムアウト時は回収せず result:null（subprocess の
+      // wait(timeout=) / communicate(timeout=) 用）
+      result = await Promise.race([
+        ...exits,
+        new Promise((resolve) =>
+          setTimeout(() => resolve(null), request.timeoutMs))
+      ])
+      if (result == null) return { result: null, timeout: true }
+    } else {
+      result = await Promise.race(exits)
+    }
     children.delete(result.pid)
     return { result }
   }

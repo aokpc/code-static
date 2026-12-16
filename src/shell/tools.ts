@@ -1452,45 +1452,177 @@ function buildAvfsElfSpec(
   }
 }
 
-/** Node 実行 spec。対応形式以外は null（旧経路へ）。 */
+/**
+ * Node 実行 spec。legacy と同じ引数解釈をする:
+ * - 引数なし + ターミナル: REPL / 引数なし + パイプ: stdin スクリプト
+ * - -e/--eval, -p/--print, -v/--version, -h/--help, -- 以降スクリプト
+ * - スクリプトファイル（拡張子補完・ディレクトリ・不存在エラー）
+ * http 疑似サーバのプレビュー登録と、spawn 委譲で解決できない
+ * コマンドのホスト委譲は NodeHostBridge を spec へ接続する
+ * （委譲子・nested 子からも同じ bridge へ届く）。
+ * ESM エントリ（.mjs / --input-type=module）だけは null で旧経路へ。
+ */
 async function buildAvfsNodeSpec(input: {
   args: string[]
   cwd: string
   env: Record<string, string>
   stdin: ExternalContext['stdin']
   terminalSize?: ExternalContext['terminalSize']
+  write?: (text: string) => void
+  writeErr?: (text: string) => void
 }): Promise<SpawnSpec | null> {
-  const args = input.args
-  let code: string
-  let filename: string
-  let scriptArgs: string[]
-  if (args[0] === '-e' || args[0] === '--eval') {
-    if (args[1] == null) return null
-    code = args[1]
-    filename = `${normalizeWorkspaceAlias(input.cwd)}/[eval]`
-    scriptArgs = args.slice(2)
-  } else if (args[0] != null && !args[0].startsWith('-')) {
-    const path = args[0].startsWith('/')
-      ? args[0]
-      : `${input.cwd}/${args[0].replace(/^\.\//, '')}`
-    if (!isAvfsPath(path)) return null
-    try {
-      code = await zenfsPromises.readFile(path, 'utf8')
-    } catch {
+  const cwd = normalizeWorkspaceAlias(input.cwd)
+  const env = { ...input.env }
+  env.HOME ??= HOME_DIR
+  env.PWD = cwd
+  const options: Record<string, unknown> = {}
+  let code = ''
+  let filename = `${cwd}/[eval]`
+  let scriptArgs: string[] = []
+  let stdinOverride: Partial<SpawnSpec> | null = null
+
+  const rest = [...input.args]
+  let evalCode: string | null = null
+  let printEval = false
+  let decided = false
+  while (rest.length > 0) {
+    const arg = rest[0]
+    if (arg === '-v' || arg === '--version') {
+      code = `process.stdout.write('v22.0.0\\n')`
+      decided = true
+      rest.length = 0
+      break
+    }
+    if (arg === '-h' || arg === '--help') {
+      const help = t('worker.node.help')
+      code = `process.stdout.write(${JSON.stringify(
+        help.endsWith('\n') ? help : `${help}\n`
+      )})`
+      decided = true
+      rest.length = 0
+      break
+    }
+    if (arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print') {
+      printEval = arg === '-p' || arg === '--print'
+      evalCode = rest[1] ?? ''
+      scriptArgs = rest.slice(2)
+      rest.length = 0
+      break
+    }
+    if (arg === '--input-type=module') {
+      // ESM 評価は旧経路（loadEsm）に残す
       return null
     }
-    filename = normalizeWorkspaceAlias(path)
-    scriptArgs = args.slice(1)
-  } else {
-    return null
+    if (arg === '--') {
+      rest.shift()
+      break
+    }
+    if (arg.startsWith('-') && arg !== '-') {
+      code =
+        `process.stderr.write(${JSON.stringify(
+          t('worker.node.unknownOption', { arg })
+        )}); process.exitCode = 9`
+      decided = true
+      rest.length = 0
+      break
+    }
+    break
   }
-  return {
+
+  if (evalCode != null) {
+    code = evalCode
+    filename = `${cwd}/[eval]`
+    if (printEval) options.printEval = true
+  } else if (!decided && rest.length === 0) {
+    if (input.stdin.kind === 'terminal') {
+      // REPL（対話実行）
+      options.repl = true
+      options.replWelcome = t('worker.node.replWelcome')
+      options.replHelp = t('worker.node.replHelp')
+      filename = `${cwd}/[repl]`
+    } else {
+      // パイプ入力はスクリプトとして実行する（実 Node と同じ）
+      code = new TextDecoder().decode(input.stdin.data)
+      filename = `${cwd}/[stdin]`
+      stdinOverride = {
+        stdinPipe: false,
+        stdinData: undefined,
+        stdinIsTty: false
+      }
+    }
+  } else if (!decided) {
+    const scriptArg = rest[0]
+    scriptArgs = rest.slice(1)
+    if (scriptArg.endsWith('.mjs')) return null
+    const rawPath = scriptArg.startsWith('/')
+      ? scriptArg
+      : `${input.cwd}/${scriptArg.replace(/^\.\//, '')}`
+    const path = normalizeWorkspaceAlias(rawPath)
+    // ファイル / 拡張子補完 / ディレクトリの順で解決する
+    let resolved: string | null = null
+    let isDirectory = false
+    for (const candidate of [path, `${path}.js`, `${path}.cjs`, `${path}.json`]) {
+      const stat = await zenfsPromises.stat(candidate).catch(() => null)
+      if (stat?.isFile()) {
+        resolved = candidate
+        break
+      }
+      if (candidate === path && stat?.isDirectory()) isDirectory = true
+    }
+    if (resolved != null) {
+      try {
+        code = await zenfsPromises.readFile(resolved, 'utf8')
+      } catch {
+        resolved = null
+      }
+      if (resolved != null) filename = resolved
+    }
+    if (resolved == null && isDirectory) {
+      // package.json main / index.js はモジュール解決に任せる
+      code = `require(${JSON.stringify(path)})`
+      filename = path
+      resolved = path
+    }
+    if (resolved == null) {
+      code =
+        `process.stderr.write(${JSON.stringify(
+          t('worker.node.cannotFindModule', { path })
+        )}); process.exitCode = 1`
+      filename = path
+    }
+  }
+
+  const bridge = new NodeHostBridge(0, {
+    post: () => {},
+    write: (text) => input.write?.(text),
+    writeErr: (text) => input.writeErr?.(text),
+    runNestedNode: (nestedOptions: NestedNodeOptions) =>
+      runNestedNode(nestedOptions)
+  })
+  const spec: SpawnSpec = {
     runtime: 'node',
     code,
     filename,
-    argv: [filename, ...scriptArgs],
-    ...avfsBaseSpec(input)
+    argv: scriptArgs,
+    ...avfsBaseSpec(input),
+    env,
+    options,
+    onWorkerMessage: (message, reply) => {
+      if (
+        message.type.startsWith('node-host-') ||
+        message.type.startsWith('node-http-')
+      ) {
+        bridge.handle(
+          message as unknown as NodeHostMessage,
+          reply as (message: NodeHostReply, transfer?: Transferable[]) => void
+        )
+      }
+    },
+    onWorkerExit: (pid) => bridge.disposeFor(pid),
+    onExit: () => bridge.dispose()
   }
+  if (stdinOverride != null) Object.assign(spec, stdinOverride)
+  return spec
 }
 
 /**
@@ -1513,7 +1645,8 @@ async function attachDisplayToSpec(spec: SpawnSpec): Promise<void> {
 /** spec を1プロセス実行し、ターミナルへ接続する共通部。 */
 async function runAvfsSpec(
   ctx: ExternalContext,
-  spec: SpawnSpec
+  spec: SpawnSpec,
+  runOptions?: { repl?: boolean }
 ): Promise<number> {
   const manager = await getAvfsManager()
   const writer = new AvfsTerminalWriter(ctx)
@@ -1524,11 +1657,20 @@ async function runAvfsSpec(
   await attachDisplayToSpec(spec)
   const handle = await manager.spawn(spec)
   let interrupted = false
+  let lastReplInterrupt = 0
   ctx.attachProcess({
     pid: handle.pid,
     writeStdin: (data) => handle.writeStdin(data),
     closeStdin: () => handle.closeStdin(),
     interrupt: () => {
+      // REPL は初回 Ctrl+C で入力中行の破棄、2秒以内の2回目で終了
+      // （legacy と同じ）。それ以外は即 kill
+      const now = Date.now()
+      if (runOptions?.repl === true && now - lastReplInterrupt > 2000) {
+        lastReplInterrupt = now
+        handle.postMessage({ type: 'repl-interrupt' })
+        return
+      }
       interrupted = true
       handle.kill()
     }
@@ -1558,19 +1700,18 @@ async function runAvfsWasi(
 
 /**
  * 新基盤（async-vfs）でNodeを実行する。
- * 対応形式: node <file> [args] / node -e <code> [args]。
- * REPL（引数なし）等はnullを返し旧経路へ回す。
+ * REPL（引数なし）/ -e / -p / -v / -h / スクリプト / http 疑似
+ * サーバ / child_process 委譲まで対応。ESM エントリ等だけ null
+ * を返し旧経路へ回す。
  */
 async function runAvfsNode(
   ctx: ExternalContext,
   args: string[]
 ): Promise<number | null> {
   const spec = await buildAvfsNodeSpec({ ...ctx, args })
-  if (spec == null) {
-    // ファイルが無い場合は旧経路のエラー表示に任せる
-    return null
-  }
-  return runAvfsSpec(ctx, spec)
+  if (spec == null) return null
+  const repl = (spec.options as { repl?: boolean } | undefined)?.repl === true
+  return runAvfsSpec(ctx, spec, { repl })
 }
 
 /**
@@ -1994,6 +2135,8 @@ async function buildAvfsStageSpec(
   const input = { ...stage }
   if (command === 'node') {
     if (runtimeEngine('node') !== 'avfs') return null
+    // REPL（引数なし + ターミナル）はパイプライン段にしない
+    if (args.length === 0 && stage.stdin.kind === 'terminal') return null
     return buildAvfsNodeSpec(input)
   }
   if (command === 'python' || command === 'python3' ||
@@ -2503,6 +2646,17 @@ interface AvfsNotebookKernel {
   chain: Promise<unknown>
   nextId: number
   displayDispose: (() => void) | null
+  // subprocess 委譲（ProcessManager.serveDelegatedSpawn）。
+  // parentSpec の出力先はセルごとに差し替える（inherit 出力用）
+  spawnDispose: (() => void) | null
+  spawnParentSpec: {
+    cwd: string
+    env: Record<string, string>
+    options: Record<string, unknown>
+    display: unknown
+    onStdoutBytes: ((data: Uint8Array) => void) | null
+    onStderrBytes: ((data: Uint8Array) => void) | null
+  }
 }
 
 let avfsKernel: AvfsNotebookKernel | null = null
@@ -2513,6 +2667,7 @@ function shutdownAvfsKernel(): void {
   avfsKernel = null
   kernel.stdinWriter.close()
   kernel.displayDispose?.()
+  kernel.spawnDispose?.()
   kernel.worker.terminate()
   void ensureAvfsHome()
     .then((home) =>
@@ -2534,6 +2689,21 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
   // 表示チャネル（第5段階）はカーネル存続期間で保持し、
   // セル間でウィンドウを共有する。再起動時はウィンドウだけ畳む
   const displayAttached = await attachDisplay('python').catch(() => null)
+  // subprocess 委譲チャネル。カーネルは pool 外のため manager の
+  // spawn を通らず、ここで委譲だけ発行する。子の inherit 出力は
+  // spawnParentSpec 経由で実行中セルの出力へ流す
+  const manager = await getAvfsManager()
+  const spawnParentSpec: AvfsNotebookKernel['spawnParentSpec'] = {
+    cwd: normalizeWorkspaceAlias(cwd),
+    env: { HOME: HOME_DIR },
+    options: pythonWorkerOptions(),
+    display: displayAttached?.display ?? null,
+    onStdoutBytes: null,
+    onStderrBytes: null
+  }
+  const delegated = manager.serveDelegatedSpawn(
+    spawnParentSpec as Parameters<typeof manager.serveDelegatedSpawn>[0]
+  )
   const kernel: AvfsNotebookKernel = {
     worker,
     sab,
@@ -2541,7 +2711,9 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
     ready: Promise.resolve(),
     chain: Promise.resolve(),
     nextId: 1,
-    displayDispose: displayAttached?.dispose ?? null
+    displayDispose: displayAttached?.dispose ?? null,
+    spawnDispose: delegated.dispose,
+    spawnParentSpec
   }
   kernel.ready = new Promise<void>((resolve, reject) => {
     const onMessage = (event: MessageEvent) => {
@@ -2561,6 +2733,8 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
         sab,
         fsPort: channel.port1,
         stdinSab,
+        spawnSab: delegated.spawnSab,
+        spawnPipes: delegated.spawnPipes,
         cwd: normalizeWorkspaceAlias(cwd),
         display: displayAttached != null
           ? {
@@ -2596,6 +2770,14 @@ async function runAvfsNotebookCell(
     const inputWriter = new NotebookInputWriter()
     const stdoutDecoder = new TextDecoder()
     const stderrDecoder = new TextDecoder()
+    // subprocess 子の inherit 出力をこのセルへ流す
+    const childStdoutDecoder = new TextDecoder()
+    const childStderrDecoder = new TextDecoder()
+    kernel.spawnParentSpec.cwd = normalizeWorkspaceAlias(options.cwd)
+    kernel.spawnParentSpec.onStdoutBytes = (data) =>
+      options.onStdout(childStdoutDecoder.decode(data, { stream: true }))
+    kernel.spawnParentSpec.onStderrBytes = (data) =>
+      options.onStderr(childStderrDecoder.decode(data, { stream: true }))
     let finished = false
     let graceTimer: ReturnType<typeof setTimeout> | null = null
     let forceResolve: ((result: NotebookCellResult) => void) | null = null
@@ -2675,6 +2857,8 @@ async function runAvfsNotebookCell(
     } finally {
       finished = true
       if (graceTimer != null) clearTimeout(graceTimer)
+      kernel.spawnParentSpec.onStdoutBytes = null
+      kernel.spawnParentSpec.onStderrBytes = null
     }
   }
   // セルは直列実行（カーネルは 1 セッション）
@@ -2965,6 +3149,28 @@ async function runNodeExec(
  * 親nodeのロック・スナップショットと競合させない。
  */
 async function runNestedNode(options: NestedNodeOptions): Promise<number> {
+  // avfs 経路ではホスト委譲で来た node 子も avfs で実行する
+  // （fork の IPC は旧経路に残す。ESM 等 null の場合も旧経路）
+  if (
+    options.fork !== true &&
+    runtimeEngine('node') === 'avfs' &&
+    avfsSupported() &&
+    isAvfsPath(options.cwd)
+  ) {
+    const ctx: ExternalContext = {
+      command: 'node',
+      args: options.args,
+      cwd: options.cwd,
+      env: options.env,
+      stdin: { kind: 'bytes', data: new Uint8Array(0) },
+      color: false,
+      write: options.write,
+      writeErr: options.writeErr,
+      attachProcess: options.attachProcess
+    }
+    const code = await runAvfsNode(ctx, options.args)
+    if (code != null) return code
+  }
   const worker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl))
   ephemeralNodeWorkers.add(worker)
   let runId = 0

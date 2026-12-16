@@ -1,10 +1,32 @@
-// Node.js 互換 fs 層。callback / promises は AsyncFsClient（真に非同期）、
-// *Sync は SyncFsClient（SAB）。memfs スナップショットは持たない。
+// Node.js 互換ランタイム（avfs）。fs は callback / promises が
+// AsyncFsClient（真に非同期）、*Sync が SyncFsClient（SAB）。
+// memfs スナップショットは持たない。http/https/net 疑似サーバは
+// node-http.js、stream は node-stream.js、events は node-events.js。
+// child_process は spawn 委譲（ProcessManager）＋ホスト委譲
+// （シェル組み込み等、NodeHostBridge）＋nested Worker（fork）の
+// 3経路。REPL は runRepl（対話評価）。
 import { resolvePath } from '../vfs/paths.js'
 import { serveSyncChannel } from '../vfs/protocol.js'
+import { EventEmitter } from './node-events.js'
+import { Buffer } from './node-buffer.js'
+import streamModule from './node-stream.js'
+import { makeHttpModules } from './node-http.js'
+import { createChildProcess } from './node-child-process.js'
+import { createHostClient } from './node-host.js'
+
+export { createChildProcess, createHostClient }
+
+export { EventEmitter, Buffer }
 
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
+
+// REPL 評価は globalThis のタイマを guest 用へ差し替えるため、
+// ランタイム内部は読込時点のネイティブタイマを使う
+const nativeSetTimeout = globalThis.setTimeout.bind(globalThis)
+const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis)
+const nativeSetInterval = globalThis.setInterval.bind(globalThis)
+const nativeClearInterval = globalThis.clearInterval.bind(globalThis)
 
 function toBytes(data, encoding) {
   if (typeof data === 'string') return encoder.encode(data)
@@ -337,44 +359,6 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin }) {
   return fs
 }
 
-// ---------------------------------------------------------------------------
-// Buffer（最小形）
-// ---------------------------------------------------------------------------
-
-export class Buffer extends Uint8Array {
-  static from(data, encoding) {
-    if (typeof data === 'string') return new Buffer(encoder.encode(data))
-    if (data instanceof ArrayBuffer) return new Buffer(new Uint8Array(data))
-    return new Buffer(Uint8Array.from(data))
-  }
-  static alloc(size, fill = 0) {
-    const buf = new Buffer(size)
-    if (fill) buf.fill(typeof fill === 'string' ? fill.charCodeAt(0) : fill)
-    return buf
-  }
-  static concat(list, totalLength) {
-    const total = totalLength ?? list.reduce((n, b) => n + b.length, 0)
-    const out = new Buffer(total)
-    let at = 0
-    for (const b of list) { out.set(b.subarray(0, total - at), at); at += b.length }
-    return out
-  }
-  static isBuffer(value) { return value instanceof Buffer }
-  static byteLength(data) {
-    return typeof data === 'string' ? encoder.encode(data).length : data.length
-  }
-  toString(encoding = 'utf8') {
-    if (encoding === 'hex') {
-      return [...this].map((b) => b.toString(16).padStart(2, '0')).join('')
-    }
-    if (encoding === 'base64') {
-      let bin = ''
-      for (const b of this) bin += String.fromCharCode(b)
-      return btoa(bin)
-    }
-    return decoder.decode(this)
-  }
-}
 
 // ---------------------------------------------------------------------------
 // path（posix 最小形）
@@ -580,46 +564,10 @@ export async function realpathWith(fsAsync, input) {
 }
 
 // ---------------------------------------------------------------------------
-// events（最小形）
-// ---------------------------------------------------------------------------
-
-export class EventEmitter {
-  #listeners = new Map()
-  on(event, fn) {
-    const list = this.#listeners.get(event) ?? []
-    list.push(fn)
-    this.#listeners.set(event, list)
-    return this
-  }
-  once(event, fn) {
-    const wrap = (...args) => { this.off(event, wrap); fn(...args) }
-    return this.on(event, wrap)
-  }
-  off(event, fn) {
-    const list = this.#listeners.get(event) ?? []
-    this.#listeners.set(event, list.filter((f) => f !== fn))
-    return this
-  }
-  removeListener(event, fn) { return this.off(event, fn) }
-  addListener(event, fn) { return this.on(event, fn) }
-  removeAllListeners(event) {
-    if (event == null) this.#listeners.clear()
-    else this.#listeners.delete(event)
-    return this
-  }
-  emit(event, ...args) {
-    const list = this.#listeners.get(event) ?? []
-    if (event === 'error' && list.length === 0) {
-      throw args[0] instanceof Error ? args[0] : new Error(String(args[0]))
-    }
-    for (const fn of [...list]) fn(...args)
-    return list.length > 0
-  }
-  listenerCount(event) { return (this.#listeners.get(event) ?? []).length }
-}
-
-// ---------------------------------------------------------------------------
-// 未対応 builtin（生ソケットが無いため http/net 等は明示エラー）
+// 未対応 builtin（生ソケットが無いものは明示エラー。http/https/net は
+// node-http.js の疑似実装が builtin として登録されるため、ここには
+// 残さない。ただし builtin 未登録のモジュールシステム単体では
+// 従来どおり未対応エラーになるよう、名前だけ残す）
 // ---------------------------------------------------------------------------
 
 export const UNSUPPORTED_BUILTINS = new Map([
@@ -1019,10 +967,11 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
 
   function builtinResult(name) {
     const bare = name.replace(/^node:/, '')
-    if (UNSUPPORTED_BUILTINS.has(bare)) throw unsupportedError(name)
+    // 登録済み builtin（http 疑似実装等）を未対応表より優先する
     if (name in builtins) return { builtin: name }
     if (`node:${bare}` in builtins) return { builtin: `node:${bare}` }
     if (bare in builtins) return { builtin: bare }
+    if (UNSUPPORTED_BUILTINS.has(bare)) throw unsupportedError(name)
     return null
   }
 
@@ -1111,12 +1060,15 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
           'exports', 'require', 'module', '__filename', '__dirname',
           'process', 'console', 'Buffer', 'setTimeout', 'clearTimeout',
           'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate',
-          source)
+          'fetch',
+          source.startsWith('#!')
+            ? source.replace(/^#![^\n]*/, '') : source)
         fn(mod.exports, localRequire, mod, filename, dirname,
           globals.process, globals.console, Buffer,
           globals.setTimeout, globals.clearTimeout,
           globals.setInterval, globals.clearInterval,
-          globals.setImmediate, globals.clearImmediate)
+          globals.setImmediate, globals.clearImmediate,
+          globals.fetch ?? globalThis.fetch)
       }
       mod.loaded = true
       return mod.exports
@@ -1150,166 +1102,15 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
 // ---------------------------------------------------------------------------
 // child_process / worker_threads
 //
-// ホスト（ProcessManager）へは直接届かないため、ゲスト Worker が nested
-// Worker を起動し、親ゲストが FS プロキシになる（node.worker.js 参照）。
-// spawnHost(spec) はその起動を抽象化した注入点:
+// child_process 本体は node-child-process.js（spawn 委譲＋ホスト委譲＋
+// nested Worker）。fork / worker_threads の nested Worker は親ゲストが
+// FS プロキシになる（node.worker.js 参照）。spawnHost(spec) はその
+// 起動を抽象化した注入点:
 //   spec: {code, filename, argv, cwd, env, workerData, ipc, stdinData}
 //   戻り値 handle: {pid, onStdout(cb), onStderr(cb), onExit(cb), onMessage(cb),
 //                   postMessage(data), writeStdin(data), closeStdin(), kill()}
 // 子の FS は親のセッションを共有する（ACL・ハンドル名前空間も共有）。
-// 同期版（execFileSync 等）は、親スレッドがブロックすると FS プロキシを
-// 処理できずデッドロックするため明示エラーにする。
 // ---------------------------------------------------------------------------
-
-class PipeStream extends EventEmitter {
-  constructor() { super(); this.encoding = null }
-  setEncoding(enc) { this.encoding = enc; return this }
-  push(data) {
-    this.emit('data', this.encoding ? String(data) : Buffer.from(String(data)))
-  }
-}
-
-export class ChildProcess extends EventEmitter {
-  constructor(handle) {
-    super()
-    this.pid = handle.pid
-    this.stdout = new PipeStream()
-    this.stderr = new PipeStream()
-    this.stdin = {
-      write: (data) => { handle.writeStdin(String(data)); return true },
-      end: (data) => {
-        if (data != null) handle.writeStdin(String(data))
-        handle.closeStdin()
-      }
-    }
-    this._handle = handle
-    handle.onStdout((data) => this.stdout.push(data))
-    handle.onStderr((data) => this.stderr.push(data))
-    handle.onMessage?.((data) => this.emit('message', data))
-    handle.onExit((code) => {
-      this.exitCode = code
-      this.emit('exit', code, null)
-      this.emit('close', code, null)
-    })
-  }
-  kill() { this._handle.kill(); return true }
-  send(data) { this._handle.postMessage(data); return true }
-}
-
-function syncChildError(api) {
-  const e = new Error(
-    `ERR_NOT_SUPPORTED: ${api} は未対応（親スレッドをブロックすると ` +
-    '子への FS プロキシ処理が止まりデッドロックするため。非同期版を使うこと）')
-  e.code = 'ERR_NOT_SUPPORTED'
-  return e
-}
-
-export function createChildProcess({ spawnHost, fsSync, getCwd, getEnv, trackActive }) {
-  const path = createPath(getCwd)
-
-  function launchNode(args, options = {}) {
-    // args: [scriptPath, ...rest] または ['-e', code, ...rest]
-    let code, filename, argv
-    if (args[0] === '-e' || args[0] === '--eval') {
-      code = args[1] ?? ''
-      filename = `${options.cwd ?? getCwd()}/[eval]`
-      argv = args.slice(2)
-    } else if (args[0] != null) {
-      filename = path.resolve(options.cwd ?? getCwd(), args[0])
-      code = decoder.decode(fsSync.readFile(filename))
-      argv = args.slice(1)
-    } else {
-      code = ''
-      filename = `${options.cwd ?? getCwd()}/[eval]`
-      argv = []
-    }
-    if (spawnHost == null) {
-      const e = new Error(
-        'ERR_NOT_SUPPORTED: child_process の起動先（spawnHost）が無い環境')
-      e.code = 'ERR_NOT_SUPPORTED'
-      throw e
-    }
-    const done = trackActive?.()
-    const handle = spawnHost({
-      code, filename, argv,
-      cwd: options.cwd ?? getCwd(),
-      env: options.env ?? getEnv(),
-      ipc: options.ipc ?? false,
-      stdinData: options.input != null ? String(options.input) : undefined
-    })
-    const child = new ChildProcess(handle)
-    child.on('exit', () => done?.())
-    return child
-  }
-
-  function spawn(command, args = [], options = {}) {
-    if (Array.isArray(args)) { /* ok */ } else { options = args; args = [] }
-    const isNode = command === 'node' || command === 'nodejs' ||
-      command.endsWith('/node') || command === globalThis.process?.execPath
-    if (!isNode) {
-      // Node の ENOENT 相当: error イベント + close(127)
-      const child = new EventEmitter()
-      child.pid = undefined
-      child.stdout = new PipeStream()
-      child.stderr = new PipeStream()
-      child.stdin = { write: () => false, end: () => {} }
-      child.kill = () => false
-      queueMicrotask(() => {
-        const e = new Error(`spawn ${command} ENOENT`)
-        e.code = 'ENOENT'
-        child.emit('error', e)
-        child.emit('close', 127, null)
-      })
-      return child
-    }
-    return launchNode(args, options)
-  }
-
-  function execFile(file, args, options, callback) {
-    if (typeof args === 'function') { callback = args; args = []; options = {} }
-    if (typeof options === 'function') { callback = options; options = {} }
-    const child = spawn(file, args ?? [], options ?? {})
-    let stdout = '', stderr = ''
-    child.stdout.setEncoding('utf8').on('data', (d) => { stdout += d })
-    child.stderr.setEncoding('utf8').on('data', (d) => { stderr += d })
-    let settled = false
-    child.on('error', (e) => {
-      if (settled) return
-      settled = true
-      callback?.(e, stdout, stderr)
-    })
-    child.on('close', (code) => {
-      if (settled) return
-      settled = true
-      if (code === 0) callback?.(null, stdout, stderr)
-      else {
-        const e = new Error(`Command failed: ${file} ${(args ?? []).join(' ')}\n${stderr}`)
-        e.code = code
-        callback?.(e, stdout, stderr)
-      }
-    })
-    return child
-  }
-
-  function exec(command, options, callback) {
-    if (typeof options === 'function') { callback = options; options = {} }
-    // シェルは無い。単純な空白分割のみ（クォート・パイプ等は未対応）。
-    const parts = String(command).trim().split(/\s+/)
-    return execFile(parts[0], parts.slice(1), options ?? {}, callback)
-  }
-
-  function fork(modulePath, args = [], options = {}) {
-    if (!Array.isArray(args)) { options = args; args = [] }
-    return launchNode([modulePath, ...args], { ...options, ipc: true })
-  }
-
-  return {
-    spawn, execFile, exec, fork,
-    spawnSync: () => { throw syncChildError('spawnSync') },
-    execFileSync: () => { throw syncChildError('execFileSync') },
-    execSync: () => { throw syncChildError('execSync') }
-  }
-}
 
 export function createWorkerThreads({ spawnHost, fsSync, getCwd, getEnv, trackActive, isMainThread, parentPort, workerData }) {
   const path = createPath(getCwd)
@@ -1358,14 +1159,119 @@ export function createWorkerThreads({ spawnHost, fsSync, getCwd, getEnv, trackAc
   }
 }
 
+
+// ---------------------------------------------------------------------------
+// util.inspect / format（サブセット、legacy node.worker から移植）
+// ---------------------------------------------------------------------------
+
+export function inspectValue(value, depth = 0, seen = new Set()) {
+  if (value === null) return 'null'
+  if (value === undefined) return 'undefined'
+  if (typeof value === 'string') {
+    return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  if (typeof value === 'bigint') return `${value}n`
+  if (typeof value === 'symbol') return value.toString()
+  if (typeof value === 'function') {
+    return `[Function${value.name ? `: ${value.name}` : ' (anonymous)'}]`
+  }
+  if (value instanceof Error) return value.stack ?? `${value.name}: ${value.message}`
+  if (value instanceof Date) return value.toISOString()
+  if (value instanceof RegExp) return value.toString()
+  if (Buffer.isBuffer(value)) {
+    const hex = [...value.subarray(0, 50)]
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join(' ')
+    return `<Buffer ${hex}${value.length > 50 ? ' ...' : ''}>`
+  }
+  if (value instanceof Uint8Array) {
+    return `Uint8Array(${value.length}) [ ${[...value.subarray(0, 20)].join(', ')}${value.length > 20 ? ', ...' : ''} ]`
+  }
+  if (value instanceof Promise) return 'Promise { <pending> }'
+  if (value instanceof Map) {
+    const entries = [...value.entries()].slice(0, 20)
+      .map(([k, v]) => `${inspectValue(k, depth + 1, seen)} => ${inspectValue(v, depth + 1, seen)}`)
+    return `Map(${value.size}) { ${entries.join(', ')} }`
+  }
+  if (value instanceof Set) {
+    const entries = [...value.values()].slice(0, 20)
+      .map((v) => inspectValue(v, depth + 1, seen))
+    return `Set(${value.size}) { ${entries.join(', ')} }`
+  }
+  if (seen.has(value)) return '[Circular]'
+  if (depth > 3) return Array.isArray(value) ? '[Array]' : '[Object]'
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) {
+      if (value.length === 0) return '[]'
+      const items = value.slice(0, 100)
+        .map((v) => inspectValue(v, depth + 1, seen))
+      return `[ ${items.join(', ')}${value.length > 100 ? ', ...' : ''} ]`
+    }
+    const keys = Object.keys(value)
+    if (keys.length === 0) return '{}'
+    const items = keys.slice(0, 100).map((key) => {
+      const label = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key)
+        ? key : inspectValue(key, depth + 1, seen)
+      let rendered
+      try {
+        rendered = inspectValue(value[key], depth + 1, seen)
+      } catch {
+        rendered = '[Getter]'
+      }
+      return `${label}: ${rendered}`
+    })
+    const ctor = value.constructor?.name
+    const prefix = ctor != null && ctor !== 'Object' ? `${ctor} ` : ''
+    return `${prefix}{ ${items.join(', ')}${keys.length > 100 ? ', ...' : ''} }`
+  } finally {
+    seen.delete(value)
+  }
+}
+
+export function formatValue(...args) {
+  if (args.length === 0) return ''
+  const [first, ...rest] = args
+  if (typeof first !== 'string') {
+    return args.map((a) => typeof a === 'string' ? a : inspectValue(a))
+      .join(' ')
+  }
+  let index = 0
+  const formatted = first.replace(/%[%sdifjoO]/g, (spec) => {
+    if (spec === '%%') return '%'
+    if (index >= rest.length) return spec
+    const value = rest[index++]
+    switch (spec) {
+      case '%s': return typeof value === 'object' && value !== null
+        ? inspectValue(value) : String(value)
+      case '%d': return String(Number(value))
+      case '%i': return String(parseInt(value, 10))
+      case '%f': return String(parseFloat(value))
+      case '%j':
+        try { return JSON.stringify(value) ?? 'undefined' } catch {
+          return '[Circular]'
+        }
+      default: return inspectValue(value)
+    }
+  })
+  const extra = rest.slice(index)
+    .map((a) => typeof a === 'string' ? a : inspectValue(a))
+  return extra.length > 0 ? `${formatted} ${extra.join(' ')}` : formatted
+}
+
 // ---------------------------------------------------------------------------
 // ランタイム組み立て
 // ---------------------------------------------------------------------------
 
 export function createNodeRuntime({
   fsSync, fsAsync, cwd = '/', argv = [], env = {}, pid = 1, filename,
-  stdout, stderr, spawnHost, isMainThread = true, parentPort = null,
-  workerData = null, onExit, stdin
+  stdout, stderr, spawnHost, spawnClient = null, hostClient = null,
+  isMainThread = true, parentPort = null,
+  workerData = null, onExit, stdin, stdinIsTty = false,
+  terminalSize = null, fetchImpl = null
 }) {
   let currentCwd = cwd
   const getCwd = () => currentCwd
@@ -1393,7 +1299,7 @@ export function createNodeRuntime({
   const timerDone = new Map()
   const armTimer = (fn, ms, args) => {
     const done = trackActive()
-    const id = setTimeout(() => {
+    const id = nativeSetTimeout(() => {
       timerDone.delete(id)
       done()
       fn(...args)
@@ -1402,7 +1308,7 @@ export function createNodeRuntime({
     return id
   }
   const disarmTimer = (id) => {
-    clearTimeout(id)
+    nativeClearTimeout(id)
     const done = timerDone.get(id)
     if (done != null) {
       timerDone.delete(id)
@@ -1412,8 +1318,8 @@ export function createNodeRuntime({
   const timers = {
     setTimeout: (fn, ms, ...args) => armTimer(fn, ms, args),
     clearTimeout: disarmTimer,
-    setInterval: (fn, ms, ...args) => setInterval(fn, ms, ...args),
-    clearInterval: (id) => clearInterval(id),
+    setInterval: (fn, ms, ...args) => nativeSetInterval(fn, ms, ...args),
+    clearInterval: (id) => nativeClearInterval(id),
     setImmediate: (fn, ...args) => armTimer(fn, 0, args),
     clearImmediate: disarmTimer
   }
@@ -1449,7 +1355,8 @@ export function createNodeRuntime({
     }
   }
   stdinStream.readable = true
-  stdinStream.isTTY = false
+  stdinStream.isTTY = stdinIsTty === true
+  stdinStream.fd = 0
   let stdinEncoding = null
   stdinStream.setEncoding = (enc) => { stdinEncoding = enc; return stdinStream }
   stdinStream.resume = () => stdinStream
@@ -1477,15 +1384,50 @@ export function createNodeRuntime({
     timer.unref?.()
   }
 
+  const makeOutputStream = (sink, fd) => {
+    const stream = new streamModule.Writable({
+      write: (chunk, _enc, cb) => {
+        sink.write(chunk)
+        cb()
+      }
+    })
+    stream.fd = fd
+    stream.isTTY = stdinIsTty === true
+    stream.columns = terminalSize?.cols ?? 80
+    stream.rows = terminalSize?.rows ?? 24
+    stream.write = (data, encoding, cb) => {
+      if (typeof encoding === 'function') { cb = encoding; encoding = undefined }
+      sink.write(data)
+      if (typeof cb === 'function') cb()
+      return true
+    }
+    return stream
+  }
+  const stdoutStream = makeOutputStream(stdout, 1)
+  const stderrStream = makeOutputStream(stderr, 2)
+
   const processShim = new EventEmitter()
   Object.assign(processShim, {
     argv: filename != null ? ['node', filename, ...argv] : ['node', ...argv],
+    argv0: 'node',
+    execArgv: [],
     env, pid,
-    execPath: 'node',
-    platform: 'browser',
-    arch: 'wasm32',
-    version: 'v0.0.0-async-vfs',
-    versions: { node: '0.0.0-async-vfs' },
+    ppid: 1,
+    title: 'node',
+    execPath: '/usr/local/bin/node',
+    platform: 'linux',
+    arch: 'x64',
+    version: 'v22.0.0',
+    versions: { node: '22.0.0', v8: '12.0.0', modules: '127' },
+    getuid: () => 1000,
+    getgid: () => 1000,
+    geteuid: () => 1000,
+    getegid: () => 1000,
+    umask: () => 0o022,
+    memoryUsage: () => ({
+      rss: 0, heapTotal: 0, heapUsed: 0, external: 0, arrayBuffers: 0
+    }),
+    uptime: () => performance.now() / 1000,
     cwd: getCwd,
     chdir: (dir) => {
       currentCwd = path.resolve(currentCwd, String(dir))
@@ -1500,8 +1442,8 @@ export function createNodeRuntime({
       throw e
     },
     exitCode: undefined,
-    stdout: { write: (data) => { stdout.write(data); return true } },
-    stderr: { write: (data) => { stderr.write(data); return true } },
+    stdout: stdoutStream,
+    stderr: stderrStream,
     stdin: stdinStream,
     nextTick: (fn, ...args) => queueMicrotask(() => fn(...args)),
     hrtime: Object.assign(
@@ -1588,46 +1530,168 @@ export function createNodeRuntime({
     }
   }
 
+  const timeStarts = new Map()
   const consoleShim = {
-    log: (...args) => stdout.write(args.map(formatArg).join(' ') + '\n'),
-    info: (...args) => stdout.write(args.map(formatArg).join(' ') + '\n'),
-    error: (...args) => stderr.write(args.map(formatArg).join(' ') + '\n'),
-    warn: (...args) => stderr.write(args.map(formatArg).join(' ') + '\n')
-  }
-  function formatArg(a) {
-    if (typeof a === 'string') return a
-    if (a instanceof Error) return a.stack ?? String(a)
-    try { return JSON.stringify(a) ?? String(a) } catch { return String(a) }
+    log: (...args) => stdout.write(formatValue(...args) + '\n'),
+    info: (...args) => stdout.write(formatValue(...args) + '\n'),
+    debug: (...args) => stdout.write(formatValue(...args) + '\n'),
+    error: (...args) => stderr.write(formatValue(...args) + '\n'),
+    warn: (...args) => stderr.write(formatValue(...args) + '\n'),
+    dir: (value) => stdout.write(inspectValue(value) + '\n'),
+    trace: (...args) => stderr.write(
+      `Trace: ${formatValue(...args)}\n${new Error().stack}\n`),
+    assert: (value, ...args) => {
+      if (!value) {
+        stderr.write(`Assertion failed${args.length > 0
+          ? `: ${formatValue(...args)}` : ''}\n`)
+      }
+    },
+    count: (() => {
+      const counts = new Map()
+      return (label = 'default') => {
+        const n = (counts.get(label) ?? 0) + 1
+        counts.set(label, n)
+        stdout.write(`${label}: ${n}\n`)
+      }
+    })(),
+    time: (label = 'default') => {
+      timeStarts.set(label, performance.now())
+    },
+    timeEnd: (label = 'default') => {
+      const start = timeStarts.get(label)
+      if (start != null) {
+        timeStarts.delete(label)
+        stdout.write(`${label}: ${(performance.now() - start).toFixed(3)}ms\n`)
+      }
+    },
+    group: (...args) => {
+      if (args.length > 0) stdout.write(formatValue(...args) + '\n')
+    },
+    groupEnd: () => {},
+    table: (value) => stdout.write(inspectValue(value) + '\n'),
+    clear: () => stdout.write('\x1b[2J\x1b[H')
   }
 
+  const writeStdoutBytes = (bytes) => stdout.write(bytes)
+  const writeStderrBytes = (bytes) => stderr.write(bytes)
+
   const childProcess = createChildProcess({
-    spawnHost, fsSync, getCwd, getEnv: () => env, trackActive
+    Buffer,
+    spawnHost,
+    spawnClient,
+    hostClient,
+    fsSync,
+    getCwd,
+    getEnv: () => env,
+    trackActive,
+    writeStdout: writeStdoutBytes,
+    writeStderr: writeStderrBytes
   })
   const workerThreads = createWorkerThreads({
     spawnHost, fsSync, getCwd, getEnv: () => env, trackActive,
     isMainThread, parentPort: ipcPort, workerData
   })
 
+  // http/https/net 疑似サーバ。listen のプレビュー登録は
+  // hostClient（NodeHostBridge）経由。無い環境ではローカル
+  // ディスパッチのみ（http.get / fetch の localhost 自サーバ宛）。
+  const httpModules = makeHttpModules({
+    Buffer,
+    trackActive,
+    listen: hostClient != null
+      ? (serverId, port, host) => hostClient.listen(serverId, port, host)
+      : null,
+    closeServer: hostClient != null
+      ? (serverId) => hostClient.closeServer(serverId)
+      : null,
+    unsupported: (name) => unsupportedError(name),
+    fetch: fetchImpl ?? undefined
+  })
+  if (hostClient != null) {
+    hostClient.setHttpRequestHandler((message, reply) => {
+      httpModules.handleRequest(message, reply)
+    })
+  }
+
+  // fetch('http://localhost:<port>/...') は自プロセスの疑似サーバへ
+  const baseFetch = fetchImpl ?? globalThis.fetch
+  const fetchShim = (input, init) => {
+    try {
+      const url = new URL(
+        typeof input === 'string' || input instanceof URL
+          ? String(input) : input.url)
+      const local = httpModules.dispatchLocalFetch(url, init ??
+        (typeof input === 'object' && input != null &&
+         typeof input.method === 'string'
+          ? { method: input.method, headers: input.headers }
+          : undefined))
+      if (local != null) return local
+    } catch { /* 通常 fetch へ */ }
+    return baseFetch(input, init)
+  }
+
   const util = {
     promisify: (fn) => (...args) => new Promise((resolve, reject) => {
-      fn(...args, (err, ...rest) => err ? reject(err) : resolve(rest[0]))
+      fn(...args, (err, ...rest) => {
+        if (err) reject(err)
+        else resolve(rest.length <= 1 ? rest[0] : rest)
+      })
     }),
-    format: (...args) => args.map(formatArg).join(' '),
-    inspect: (v) => formatArg(v),
-    types: { isPromise: (v) => v instanceof Promise }
+    callbackify: (fn) => (...args) => {
+      const cb = args.pop()
+      Promise.resolve()
+        .then(() => fn(...args))
+        .then((value) => cb(null, value), (err) => cb(err))
+    },
+    format: formatValue,
+    inspect: inspectValue,
+    types: {
+      isPromise: (v) => v instanceof Promise,
+      isDate: (v) => v instanceof Date,
+      isRegExp: (v) => v instanceof RegExp,
+      isNativeError: (v) => v instanceof Error,
+      isMap: (v) => v instanceof Map,
+      isSet: (v) => v instanceof Set,
+      isTypedArray: (v) => ArrayBuffer.isView(v) && !(v instanceof DataView)
+    },
+    inherits: (ctor, superCtor) => {
+      Object.setPrototypeOf(ctor.prototype, superCtor.prototype)
+      Object.setPrototypeOf(ctor, superCtor)
+      ctor.super_ = superCtor
+    },
+    deprecate: (fn) => fn,
+    debuglog: () => () => {},
+    TextEncoder,
+    TextDecoder
   }
+  util.inspect.custom = Symbol.for('nodejs.util.inspect.custom')
   const os = {
-    platform: () => 'browser',
-    arch: () => 'wasm32',
+    platform: () => 'linux',
+    arch: () => 'x64',
+    type: () => 'Linux',
+    release: () => '0.0.0-async-vfs',
     hostname: () => 'async-vfs',
-    homedir: () => '/home/user',
+    homedir: () => env.HOME ?? '/home/user',
     tmpdir: () => '/tmp',
+    userInfo: () => ({
+      username: 'user', uid: 1000, gid: 1000,
+      shell: '/bin/sh', homedir: env.HOME ?? '/home/user'
+    }),
     cpus: () => Array.from(
       { length: globalThis.navigator?.hardwareConcurrency ?? 4 },
       () => ({ model: 'wasm', speed: 0, times: {} })),
     totalmem: () => 0,
     freemem: () => 0,
-    EOL: '\n'
+    uptime: () => performance.now() / 1000,
+    loadavg: () => [0, 0, 0],
+    networkInterfaces: () => ({
+      lo: [{
+        address: '127.0.0.1', netmask: '255.0.0.0', family: 'IPv4',
+        mac: '00:00:00:00:00:00', internal: true, cidr: '127.0.0.1/8'
+      }]
+    }),
+    EOL: '\n',
+    constants: { signals: {}, errno: {} }
   }
 
   const builtins = {}
@@ -1673,10 +1737,223 @@ export function createNodeRuntime({
       fail: (message) => { throw new Error(message ?? 'assert.fail') }
     }))
 
+
+  addBuiltin('stream', streamModule)
+  builtins['stream/promises'] = streamModule.promises
+  builtins['node:stream/promises'] = streamModule.promises
+  addBuiltin('http', httpModules.http)
+  addBuiltin('https', httpModules.https)
+  addBuiltin('net', httpModules.net)
+  addBuiltin('console', consoleShim)
+  builtins['assert/strict'] = builtins.assert
+  builtins['node:assert/strict'] = builtins.assert
+  builtins['path/posix'] = path
+  builtins['node:path/posix'] = path
+  addBuiltin('timers/promises', {
+    setTimeout: (ms, value) => new Promise((resolve) => {
+      timers.setTimeout(() => resolve(value), ms)
+    }),
+    setImmediate: (value) => new Promise((resolve) => {
+      timers.setImmediate(() => resolve(value))
+    }),
+    setInterval: async function* (ms, value) {
+      for (;;) {
+        await new Promise((resolve) => timers.setTimeout(resolve, ms))
+        yield value
+      }
+    }
+  })
+  addBuiltin('url', {
+    URL,
+    URLSearchParams,
+    parse: (urlString) => {
+      try {
+        const u = new URL(urlString, 'http://localhost')
+        return {
+          protocol: u.protocol, hostname: u.hostname, host: u.host,
+          port: u.port, pathname: u.pathname, path: u.pathname + u.search,
+          search: u.search, query: u.search.replace(/^\?/, ''),
+          hash: u.hash, href: u.href
+        }
+      } catch {
+        return { pathname: String(urlString), path: String(urlString) }
+      }
+    },
+    format: (obj) => {
+      if (obj instanceof URL) return obj.href
+      const protocol = obj.protocol ?? 'http:'
+      const host = obj.host ?? obj.hostname ?? ''
+      const pathname = obj.pathname ?? obj.path ?? '/'
+      return `${protocol}//${host}${pathname}`
+    },
+    fileURLToPath: (url) => decodeURIComponent(new URL(url).pathname),
+    pathToFileURL: (filepath) => new URL(
+      `file://${path.resolve(filepath).split('/').map(encodeURIComponent).join('/')}`)
+  })
+  addBuiltin('querystring', {
+    parse: (str) => Object.fromEntries(new URLSearchParams(str)),
+    stringify: (obj) => new URLSearchParams(
+      Object.entries(obj ?? {}).map(([k, v]) => [k, String(v)])).toString(),
+    escape: encodeURIComponent,
+    unescape: decodeURIComponent
+  })
+  addBuiltin('string_decoder', {
+    StringDecoder: class StringDecoder {
+      #decoder = new TextDecoder()
+      constructor(encoding = 'utf8') { this.encoding = encoding }
+      write(buffer) {
+        return this.#decoder.decode(buffer, { stream: true })
+      }
+      end(buffer) {
+        const head = buffer != null
+          ? this.#decoder.decode(buffer, { stream: true }) : ''
+        return head + this.#decoder.decode()
+      }
+    }
+  })
+  addBuiltin('tty', {
+    isatty: (fd) => fd === 0 || fd === 1 || fd === 2
+      ? stdinIsTty === true : false,
+    ReadStream: streamModule.Readable,
+    WriteStream: streamModule.Writable
+  })
+  addBuiltin('constants', {})
+  addBuiltin('module', {
+    createRequire: (from) => {
+      const fromPath = String(from).startsWith('file://')
+        ? decodeURIComponent(new URL(from).pathname) : String(from)
+      return moduleSystem.makeRequire(path.dirname(fromPath))
+    },
+    get builtinModules() {
+      return Object.keys(builtins).filter((name) => !name.startsWith('node:'))
+    },
+    Module: class Module {
+      static get builtinModules() {
+        return Object.keys(builtins)
+          .filter((name) => !name.startsWith('node:'))
+      }
+      static createRequire(from) {
+        const fromPath = String(from).startsWith('file://')
+          ? decodeURIComponent(new URL(from).pathname) : String(from)
+        return moduleSystem.makeRequire(path.dirname(fromPath))
+      }
+    }
+  })
+
+  // readline（legacy makeReadline 相当）
+  const readlineModule = (() => {
+    class Interface extends EventEmitter {
+      constructor(options = {}) {
+        super()
+        this._options = options
+        this._buffer = ''
+        this._closed = false
+        this._questionCb = null
+        const input = options.input ?? stdinStream
+        this._input = input
+        this._onData = (chunk) => {
+          this._buffer += typeof chunk === 'string'
+            ? chunk : decoder.decode(chunk)
+          let index
+          while ((index = this._buffer.indexOf('\n')) >= 0) {
+            const line = this._buffer.slice(0, index).replace(/\r$/, '')
+            this._buffer = this._buffer.slice(index + 1)
+            this._handleLine(line)
+          }
+        }
+        this._onEnd = () => {
+          if (this._buffer !== '') {
+            const line = this._buffer.replace(/\r$/, '')
+            this._buffer = ''
+            this._handleLine(line)
+          }
+          this.close()
+        }
+        input.on('data', this._onData)
+        input.on('end', this._onEnd)
+        // stdin 以外の入力はプロセスを延命する（stdin は購読自体が数える）
+        this._done = input === stdinStream ? null : trackActive()
+      }
+      _handleLine(line) {
+        if (this._questionCb != null) {
+          const cb = this._questionCb
+          this._questionCb = null
+          cb(line)
+        } else {
+          this.emit('line', line)
+        }
+      }
+      question(query, cb) {
+        this._options.output?.write(query)
+        if (cb != null) {
+          this._questionCb = cb
+          return undefined
+        }
+        return new Promise((resolve) => { this._questionCb = resolve })
+      }
+      setPrompt(prompt) { this._options.prompt = prompt }
+      prompt() {
+        this._options.output?.write(this._options.prompt ?? '> ')
+      }
+      write(data) { this._options.output?.write(data) }
+      pause() { return this }
+      resume() { return this }
+      close() {
+        if (this._closed) return
+        this._closed = true
+        this._input.off?.('data', this._onData)
+        this._input.off?.('end', this._onEnd)
+        this._done?.()
+        this.emit('close')
+      }
+    }
+    return {
+      createInterface: (options) => new Interface(options),
+      Interface,
+      clearLine: () => true,
+      clearScreenDown: () => true,
+      cursorTo: () => true,
+      moveCursor: () => true,
+      emitKeypressEvents: () => {}
+    }
+  })()
+  addBuiltin('readline', readlineModule)
+  builtins['readline/promises'] = readlineModule
+  builtins['node:readline/promises'] = readlineModule
+
+  // repl（runRepl は下で定義。関数宣言のため巻き上げられる）
+  addBuiltin('repl', {
+    start: (options = {}) => {
+      const server = new EventEmitter()
+      server.context = globalThis
+      void runRepl(options).then(() => server.emit('exit'))
+      return server
+    },
+    REPLServer: class extends EventEmitter {}
+  })
+
   const moduleSystem = createModuleSystem({
     fsSync, builtins, getCwd,
-    globals: { process: processShim, console: consoleShim, ...timers }
+    globals: { process: processShim, console: consoleShim, fetch: fetchShim, ...timers }
   })
+
+  // イベントループが空になるまで待つ。beforeExit を通知し、
+  // 新たにスケジュールされたら待ち続ける（legacy と同じ）。
+  async function waitEventLoopIdle() {
+    for (;;) {
+      await waitIdle()
+      // マイクロタスク＋マクロタスクを流し切ってから判定する
+      await Promise.resolve()
+      await new Promise((r) => setTimeout(r, 0))
+      await Promise.resolve()
+      if (active > 0) continue
+      const before = active
+      processShim.emit('beforeExit', processShim.exitCode ?? 0)
+      await Promise.resolve()
+      await new Promise((r) => setTimeout(r, 0))
+      if (active === before) return
+    }
+  }
 
   async function run(code, inputFilename) {
     // エントリも symlink 経由なら実パスにする（[eval] 等の仮想名はそのまま）
@@ -1694,26 +1971,241 @@ export function createNodeRuntime({
       'exports', 'require', 'module', '__filename', '__dirname',
       'process', 'console', 'Buffer', 'setTimeout', 'clearTimeout',
       'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate',
-      code)
+      'fetch',
+      code.startsWith('#!') ? code.replace(/^#![^\n]*/, '') : code)
     try {
       await fn(mod.exports, require, mod, filename, entryDir,
         processShim, consoleShim, Buffer,
         timers.setTimeout, timers.clearTimeout,
         timers.setInterval, timers.clearInterval,
-        timers.setImmediate, timers.clearImmediate)
+        timers.setImmediate, timers.clearImmediate,
+        fetchShim)
     } catch (e) {
       if (e?.__processExit != null) return e.__processExit
       throw e
     }
-    await waitIdle()
+    await waitEventLoopIdle()
     return processShim.exitCode ?? 0
+  }
+
+  // --- REPL / 対話評価 ---
+  //
+  // legacy runRepl と同じ意味論（welcome / '> ' / '... ' 継続 /
+  // .exit / .help / let・const を var へ寄せて次回も参照可能 /
+  // 結果の inspect 表示）。legacy は同期 readLine でブロックしたが、
+  // avfs では stdinStream の行イベントで駆動するため、REPL 中に
+  // 起動した http サーバやタイマーも並行して動く。
+  let replState = null
+
+  function setupEvalGlobals() {
+    const g = globalThis
+    g.require = moduleSystem.makeRequire(currentCwd)
+    g.module = { exports: {} }
+    g.exports = g.module.exports
+    g.__dirname = currentCwd
+    g.__filename = '[repl]'
+    g.process = processShim
+    g.console = consoleShim
+    g.Buffer = Buffer
+    g.fetch = fetchShim
+    g.setTimeout = timers.setTimeout
+    g.clearTimeout = timers.clearTimeout
+    g.setInterval = timers.setInterval
+    g.clearInterval = timers.clearInterval
+    g.setImmediate = timers.setImmediate
+    g.clearImmediate = timers.clearImmediate
+  }
+
+  /** 完了値を返す評価（REPL / -p 用）。Promise は解決値まで待つ。 */
+  async function evaluate(code) {
+    setupEvalGlobals()
+    const transformed = String(code)
+      .replace(/^(\s*)(let|const)\s+/gm, '$1var ')
+    let result
+    try {
+      result = (0, eval)(transformed)
+    } catch (e) {
+      // トップレベル await は async ラッパで再試行する
+      if (e instanceof SyntaxError && /\bawait\b/.test(transformed)) {
+        const AsyncFunction =
+          Object.getPrototypeOf(async () => {}).constructor
+        try {
+          result = await new AsyncFunction(
+            `return (${transformed})`)()
+          return result
+        } catch {
+          result = await new AsyncFunction(transformed)()
+          return result
+        }
+      }
+      throw e
+    }
+    if (result instanceof Promise) return await result
+    return result
+  }
+
+  function bracketBalance(code) {
+    let balance = 0
+    let quote = null
+    for (let i = 0; i < code.length; i++) {
+      const c = code[i]
+      if (quote != null) {
+        if (c === '\\') i++
+        else if (c === quote) quote = null
+        continue
+      }
+      if (c === '"' || c === "'" || c === '`') quote = c
+      else if ('{[( '.includes(c) && c !== ' ') balance++
+      else if ('}])'.includes(c)) balance--
+    }
+    return balance
+  }
+
+  async function runRepl(options = {}) {
+    if (replState != null) return replState.done
+    const welcome = options.welcome ??
+      'Welcome to Node.js v22.0.0 (browser-ide custom implementation).\n' +
+      'Type ".help" for more information.\n'
+    const help = options.help ??
+      '.exit  Exit the REPL\n.help  This help\n'
+    const promptText = options.prompt ?? '> '
+    setupEvalGlobals()
+    if (welcome !== '') stdout.write(welcome)
+
+    const done = trackActive()
+    let resolveDone
+    const finished = new Promise((r) => { resolveDone = r })
+    const state = {
+      pending: '',
+      buffer: '',
+      evaluating: false,
+      queue: [],
+      closed: false,
+      done: finished,
+      interrupt() {
+        if (state.closed) return
+        if (state.pending !== '' || state.buffer !== '') {
+          state.pending = ''
+          state.buffer = ''
+          stdout.write('\n')
+          stdout.write(promptText)
+        } else {
+          stdout.write(
+            '\n(To exit, press Ctrl+C again or Ctrl+D or type .exit)\n')
+          stdout.write(promptText)
+        }
+      }
+    }
+    replState = state
+
+    const close = () => {
+      if (state.closed) return
+      state.closed = true
+      stdinStream.off('data', onData)
+      stdinStream.off('end', onEnd)
+      done()
+      if (replState === state) replState = null
+      resolveDone(processShim.exitCode ?? 0)
+    }
+    state.close = close
+
+    const processLine = async (line) => {
+      const trimmed = line.trim()
+      if (state.pending === '' && trimmed === '.exit') {
+        close()
+        return
+      }
+      if (state.pending === '' && trimmed === '.help') {
+        stdout.write(help)
+        stdout.write(promptText)
+        return
+      }
+      if (state.pending === '' && trimmed === '') {
+        stdout.write(promptText)
+        return
+      }
+      state.pending = state.pending === ''
+        ? line : `${state.pending}\n${line}`
+      let result
+      try {
+        result = await evaluate(state.pending)
+      } catch (e) {
+        if (e?.__processExit != null) {
+          close()
+          return
+        }
+        if (e instanceof SyntaxError &&
+            /unexpected end|Unexpected token|Unexpected end/.test(e.message) &&
+            state.pending.split('\n').length < 20 &&
+            (/[{[(]$/.test(trimmed) || bracketBalance(state.pending) > 0)) {
+          stdout.write('... ')
+          return
+        }
+        state.pending = ''
+        stderr.write(
+          `${e instanceof Error ? (e.stack ?? e.message) : String(e)}\n`)
+        stdout.write(promptText)
+        return
+      }
+      state.pending = ''
+      if (result !== undefined) {
+        stdout.write(`${inspectValue(result)}\n`)
+      }
+      if (!state.closed) stdout.write(promptText)
+    }
+
+    const pumpQueue = async () => {
+      if (state.evaluating) return
+      state.evaluating = true
+      try {
+        while (state.queue.length > 0 && !state.closed) {
+          await processLine(state.queue.shift())
+        }
+      } finally {
+        state.evaluating = false
+      }
+    }
+
+    const onData = (chunk) => {
+      state.buffer += typeof chunk === 'string'
+        ? chunk : decoder.decode(chunk)
+      let index
+      while ((index = state.buffer.indexOf('\n')) >= 0) {
+        const line = state.buffer.slice(0, index).replace(/\r$/, '')
+        state.buffer = state.buffer.slice(index + 1)
+        state.queue.push(line)
+      }
+      void pumpQueue()
+    }
+    const onEnd = () => {
+      if (state.buffer !== '') {
+        state.queue.push(state.buffer.replace(/\r$/, ''))
+        state.buffer = ''
+      }
+      void pumpQueue().then(() => {
+        if (!state.closed) {
+          stdout.write('\n')
+          close()
+        }
+      })
+    }
+    stdinStream.on('data', onData)
+    stdinStream.on('end', onEnd)
+    stdout.write(promptText)
+    return finished
   }
 
   return {
     fs, path, process: processShim, console: consoleShim, Buffer,
     builtins, moduleSystem, timers, stdinStream,
+    stdoutStream, stderrStream,
+    childProcess, httpModules, hostClient,
     require: moduleSystem.makeRequire(currentCwd),
-    run, waitIdle, trackActive,
+    run, evaluate, runRepl,
+    replInterrupt: () => replState?.interrupt(),
+    handleHostMessage: (msg) => hostClient?.handleMessage(msg) ?? false,
+    closeHttp: () => httpModules.closeAll(),
+    waitIdle, trackActive,
     getCwd
   }
 }
