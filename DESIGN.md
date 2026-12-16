@@ -3067,3 +3067,69 @@ Emscripten factory（wasm取得・インスタンス化）には無く、無応�
   （pyodide.mjs、avr-gcc manifest、xz-decompress等）。
   curl直接では200のため製品側ではなく検証環境側の問題。
   リトライで全て成功した。
+
+## プライバシーポリシーページ（2026-12-16）
+
+Google Auth PlatformのブランディングでホームページURLと
+プライバシーポリシーURLが未入力のため「アプリを公開」が押せない
+問題への対応。静的ページ `public/privacy.html` を追加し、
+https://code-static.pages.dev/privacy （クリーンURL）で開ける。
+ホームページURLは https://code-static.pages.dev/ を使う。
+
+- 内容: データは原則ブラウザ内保存、Google Drive連携は
+  drive.fileスコープで専用フォルダとPicker選択ファイルのみ、
+  トークンはブラウザ内保存、外部送信先はdomains.mdと整合。
+  日英併記。連絡先はGitHubリポジトリIssueと、Google Auth
+  Platform登録のサポートメール
+- SW素通し条件に privacy.html / privacy を追加し、COOP/COEPの
+  影響を受けない単体ページとした。`public/_headers` にも
+  両表記へCache-Control: no-cacheを明示
+- 旧版ブランチ（legacy/github-io）へも取り込んだ。
+  プライバシーURLはpages.dev側を使う
+
+## OAuthアプリ公開（2026-12-16）
+
+Google Auth Platformでアプリを公開し、公開ステータスは
+「本番環境」、ユーザーの種類は「外部」になった。
+審査・追加情報は求められなかった。
+
+- ブランディング: ホームページ
+  https://code-static.pages.dev/ 、プライバシーポリシー
+  https://code-static.pages.dev/privacy 、利用規約は未入力
+- テストユーザー登録なしで同意可能になった
+
+## SCM大きなアクションボタンとDrive変更行ガター（2026-12-16）
+
+本家VSCode gitのコミットボタン（入力欄の下の大きな青ボタン＋
+ドロップダウン）と同じ形を、gitとGoogle Driveの両プロバイダに
+実装した。
+
+- 実測: monaco-vscode-api 41では提案API `scmActionButton`
+  （`SourceControl.actionButton`、secondaryCommandsが
+  ドロップダウン）が実行時にも実装されており、内蔵拡張manifestの
+  `enabledApiProposals: ['scmActionButton']` 宣言で有効化できる。
+  型は `src/vscode-proposed.d.ts` で補う。inputBox非表示の
+  Driveプロバイダでもボタンは表示される
+- git: 変更があれば主ボタン「コミット」（ステージ済みが無い間は
+  無効。明示ステージの既存仕様を維持）、クリーンなら「同期」
+  （ahead/behind件数付き、リモート未設定時は無効）。
+  ドロップダウンに同期／Pull／Push／すべてステージ／更新。
+  同期・Pull・Pushコマンド（`browser-ide.git.sync` 等）を新設し、
+  シェルと同じ認証・CORSプロキシ経路で実行する。実行中は
+  ボタンを無効化して「同期中…」表示
+- Google Drive: 未接続は「Google Driveに接続」、アップロード待ち
+  （ローカル変更＋未同期、Googleネイティブ形式は除く）があれば
+  「アップロード（N件）」、それ以外は「同期」（競合時は件数付き）。
+  ドロップダウンにもう一方＋状態更新。同期中は無効化
+- Drive変更行ガター: quickDiffProviderの基準はDrive側の現在内容
+  （通常は最後に同期した内容と一致）。Driveに無い同期対象
+  ファイルは空を基準にして全行「追加」表示とし、除外ディレクトリ
+  （.git / node_modules / __pycache__）とGoogleネイティブ形式は
+  対象外。gitプロバイダとは別プロバイダとして共存し、ガターは
+  両方の差分が重なって表示され、表示切替メニューで個別に切れる
+  （優先順位で一方が消える形ではない）
+- 検証: ヘッドレスChrome（ローカル配信、Drive APIモック＋
+  保存済みトークン注入）で、Drive「アップロード（12件）」
+  ボタン、git「コミット」ボタン＋ドロップダウン、main.cの
+  ガター変更行マーカー（追加・変更）表示を確認。pageerrorなし
+- 旧版ブランチ（legacy/github-io）へも取り込んだ

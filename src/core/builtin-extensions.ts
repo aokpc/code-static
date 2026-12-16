@@ -802,9 +802,14 @@ const gitExtension: BuiltinExtension = {
     name: 'git',
     displayName: 'Browser IDE Git',
     description: t('ext.git.description'),
+    // ソース管理viewの大きなアクションボタン（コミット／同期）
+    enabledApiProposals: ['scmActionButton'],
     contributes: {
       commands: [
         { command: 'browser-ide.git.commit', title: t('cmd.gitCommit') },
+        { command: 'browser-ide.git.sync', title: t('cmd.gitSync') },
+        { command: 'browser-ide.git.pull', title: t('cmd.gitPull') },
+        { command: 'browser-ide.git.push', title: t('cmd.gitPush') },
         {
           command: 'browser-ide.git.stage',
           title: t('cmd.gitStage'),
@@ -1405,6 +1410,8 @@ const driveExtension: BuiltinExtension = {
     name: 'drive',
     displayName: 'Browser IDE Google Drive',
     description: t('ext.drive.description'),
+    // ソース管理viewの大きなアクションボタン（アップロード／同期）
+    enabledApiProposals: ['scmActionButton'],
     // アカウントメニューからサインイン／サインアウトできるよう、
     // 認証プロバイダとして宣言する（登録本体はdrive.ts）
     activationEvents: [

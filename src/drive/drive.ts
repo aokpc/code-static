@@ -932,6 +932,7 @@ async function runSync(
   }
   syncing = true
   updateStatus()
+  updateDriveActionButton()
   let syncedTree: RemoteTree | null = null
   try {
     const result = await syncNow(mode)
@@ -968,6 +969,7 @@ async function runSync(
   } finally {
     syncing = false
     updateStatus()
+    updateDriveActionButton()
     // SCM表示は同期後一覧（アップロード結果を反映済み）を正とする。
     // 直後にDrive側一覧を取り直すと、反映遅延で古いmd5が返り
     // 「ローカル変更／Drive側更新」が残る場合があるため、再取得は
@@ -1551,6 +1553,72 @@ function makeResource(rel: string, kind: ScmKind): DriveResourceState {
 //   要求は保留し、同期完了時の更新でまとめて反映する
 // - 世代番号でも最新でない更新の結果を捨てる（直列化の保険）
 let scmRefreshGeneration = 0
+/** 直近のSCM件数（アクションボタンのラベル／有効判定用） */
+let scmCounts = { conflicts: 0, local: 0, remote: 0, unsynced: 0, native: 0 }
+
+/**
+ * 本家VSCode gitと同じ大きなアクションボタン（提案API
+ * scmActionButton。manifestのenabledApiProposalsで有効化）。
+ * 未接続は「接続」、アップロード待ちがあれば「アップロード」、
+ * それ以外は「同期」を主ボタンにし、ドロップダウンに
+ * もう一方＋状態更新を出す。競合は同期ラベルに件数を出す
+ * （アップロード／同期とも競合は上書きせず残す既存仕様）。
+ */
+function updateDriveActionButton(): void {
+  if (!driveScm) return
+  const saveCommand: vscode.Command = {
+    command: 'browser-ide.drive.save',
+    title: t('drive.actionUpload')
+  }
+  const syncCommand: vscode.Command = {
+    command: 'browser-ide.drive.sync',
+    title: t('drive.actionSync')
+  }
+  const refreshCommand: vscode.Command = {
+    command: 'browser-ide.drive.refreshScm',
+    title: t('cmd.driveRefreshScm')
+  }
+  if (syncing) {
+    driveScm.actionButton = {
+      command: { ...syncCommand, title: `$(sync~spin) ${t('drive.actionSyncing')}` },
+      enabled: false
+    }
+    return
+  }
+  if (!tokenValid()) {
+    driveScm.actionButton = {
+      command: {
+        command: 'browser-ide.drive.connect',
+        title: `$(cloud) ${t('drive.actionConnect')}`
+      },
+      enabled: true
+    }
+    return
+  }
+  const uploadCount = scmCounts.local + scmCounts.unsynced
+  if (uploadCount > 0) {
+    driveScm.actionButton = {
+      command: {
+        ...saveCommand,
+        title: `$(cloud-upload) ${t('drive.actionUploadCount', { count: uploadCount })}`
+      },
+      secondaryCommands: [[syncCommand], [refreshCommand]],
+      enabled: true
+    }
+    return
+  }
+  driveScm.actionButton = {
+    command: {
+      ...syncCommand,
+      title:
+        scmCounts.conflicts > 0
+          ? `$(sync) ${t('drive.actionSyncConflict', { count: scmCounts.conflicts })}`
+          : `$(sync) ${t('drive.actionSync')}`
+    },
+    secondaryCommands: [[saveCommand], [refreshCommand]],
+    enabled: true
+  }
+}
 let scmRefreshRunning = false
 let scmRefreshPending: boolean | null = null
 
@@ -1586,6 +1654,8 @@ async function refreshScmInner(fetchRemote: boolean): Promise<void> {
         title: t('drive.statusDisconnected')
       }
     ]
+    scmCounts = { conflicts: 0, local: 0, remote: 0, unsynced: 0, native: 0 }
+    updateDriveActionButton()
     return
   }
   try {
@@ -1670,6 +1740,16 @@ async function refreshScmInner(fetchRemote: boolean): Promise<void> {
       groups.local.length +
       groups.remote.length +
       groups.unsynced.length
+    scmCounts = {
+      conflicts: groups.conflicts.length,
+      local: groups.local.length,
+      remote: groups.remote.length,
+      // Googleネイティブ形式は読み書き対象外のため
+      // アップロード件数には数えない
+      unsynced: groups.unsynced.filter((r) => r.kind !== 'nativeBlocked').length,
+      native: groups.unsynced.filter((r) => r.kind === 'nativeBlocked').length
+    }
+    updateDriveActionButton()
     driveScm.statusBarCommands = [
       {
         command: 'browser-ide.drive.sync',
@@ -1877,12 +1957,23 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
     api.Uri.file(REAL_WORKSPACE_DIR)
   )
   driveScm.inputBox.visible = false
+  updateDriveActionButton()
+  // エディタ左ガターの変更行マーカー（gitと同じquickDiff）。
+  // 基準はDrive側の現在内容（通常は最後に同期した内容と一致）。
+  // Driveに無い同期対象ファイルは空を基準にして全行「追加」表示に
+  // する。gitプロバイダとは別プロバイダとして共存し、ガターの
+  // 表示切替メニュー（SCMQuickDiffDecorations）で個別に切れる。
   driveScm.quickDiffProvider = {
     provideOriginalResource: (uri) => {
       const rel = relFromUri(uri)
-      if (!rel || !tokenValid()) return undefined
-      const remoteFile = cachedRemote?.files.get(rel)
-      return remoteFile ? contentUri(remoteFile, rel) : undefined
+      if (!rel || !tokenValid() || !cachedRemote) return undefined
+      if (rel.split('/').some((part) => EXCLUDE_DIRS.has(part))) {
+        return undefined
+      }
+      if (cachedRemote.native.has(rel)) return undefined
+      const remoteFile = cachedRemote.files.get(rel)
+      if (remoteFile) return contentUri(remoteFile, rel)
+      return contentUri({ id: '', mimeType: 'text/plain' }, rel)
     }
   }
   scmGroups = {
@@ -1924,6 +2015,8 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
           mimeType: params.get('mimeType') ?? ''
         }
         const revisionId = params.get('revisionId')
+        // fileId空は「Driveに無いファイル」の空基準（quickDiff用）
+        if (!file.id) return ''
         const bytes = revisionId
           ? await downloadRevision(file, { id: revisionId })
           : await downloadFile(file)
