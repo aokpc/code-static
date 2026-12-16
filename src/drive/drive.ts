@@ -30,8 +30,11 @@
 // COOP緩和はisolation（SAB/clangd）を壊すため採らない。
 //
 // 同期は手動コマンド＋任意の定期実行。基準状態（前回同期時の
-// ローカルSHA-256とDrive側md5Checksum）をlocalStorageへ保持し、
-// 両側で変更されたファイルは上書きせず競合として提示する。
+// ローカルSHA-256とDrive側md5Checksum）をlocalStorageへ保持する。
+// 両側で変更されたテキストファイルは、基準revisionを共通祖先とする
+// 3-way自動マージを試み、変更箇所が重ならない場合（別位置への
+// 行追加等）は自動でマージしてアップロードする。同じ行の両側変更
+// 等でマージできない場合のみ、上書きせず競合として提示する。
 // 削除は、反対側が基準から変わっていない場合のみ伝播する。
 // 空フォルダは同期しない。.git / node_modules / __pycache__は除外。
 // Googleネイティブ形式（ドキュメント／スプレッドシート／スライド／
@@ -49,6 +52,7 @@ import {
   zenfsPromises
 } from '../core/vfs'
 import { walkZenfs } from '../core/walk'
+import { merge3 } from './merge'
 
 // ブラウザ用公開識別子（リファラー制限前提）。public/drive-auth.htmlと
 // 同値に保つこと。ログ・デバッグ出力へ全文を出さない。
@@ -887,12 +891,96 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
   return true
 }
 
+// --- 両側変更の自動マージ ---
+//
+// 基準内容は保持していないため、基準状態のremoteMd5と一致する
+// Drive revisionを共通祖先として取得する（マージエディタと同じ
+// 方法）。blob旧版の取得にはkeepForeverが必要だが、取得後に
+// 自分で立てた分は戻し、固定版が溜まらないようにする。
+// 判定結果は（相対パス＋ローカルhash＋Drive側md5＋基準md5）で
+// キャッシュし、SCM表示のたびに再取得しない。
+
+const autoMergeVerdicts = new Map<string, boolean>()
+
+function decodeText(bytes: Uint8Array): string | null {
+  if (bytes.includes(0)) return null
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return null
+  }
+}
+
+async function fetchBaseBytes(
+  remoteFile: RemoteFile,
+  baseMd5: string
+): Promise<Uint8Array | null> {
+  const revisions = await listRevisions(remoteFile.id)
+  const baseRevision = [...revisions]
+    .reverse()
+    .find((r) => r.md5Checksum && r.md5Checksum === baseMd5)
+  if (!baseRevision) return null
+  const pinnedByUs = !baseRevision.keepForever
+  if (pinnedByUs) await setKeepForever(remoteFile.id, baseRevision.id, true)
+  try {
+    const response = await driveFetch(
+      `${DRIVE_API}/files/${remoteFile.id}/revisions/${baseRevision.id}?alt=media`
+    )
+    return new Uint8Array(await response.arrayBuffer())
+  } finally {
+    if (pinnedByUs) {
+      await setKeepForever(remoteFile.id, baseRevision.id, false).catch(
+        () => undefined
+      )
+    }
+  }
+}
+
+/**
+ * 両側変更ファイルの自動マージを試みる。成功時はマージ結果の
+ * バイト列、競合・バイナリ・基準取得不可はnull。
+ * localHashは判定キャッシュ用（不明なら空文字でキャッシュしない）。
+ */
+async function tryAutoMerge(
+  rel: string,
+  remoteFile: RemoteFile,
+  baselineEntry: BaselineEntry | undefined,
+  localHash: string,
+  localBytes: Uint8Array,
+  remoteBytes: Uint8Array
+): Promise<Uint8Array | null> {
+  const localText = decodeText(localBytes)
+  const remoteText = decodeText(remoteBytes)
+  if (localText == null || remoteText == null) return null
+  let baseText = ''
+  if (baselineEntry?.remoteMd5) {
+    const baseBytes = await fetchBaseBytes(
+      remoteFile,
+      baselineEntry.remoteMd5
+    ).catch(() => null)
+    if (!baseBytes) return null
+    const decoded = decodeText(baseBytes)
+    if (decoded == null) return null
+    baseText = decoded
+  }
+  const merged = merge3(baseText, localText, remoteText)
+  if (localHash) {
+    autoMergeVerdicts.set(
+      `${rel}|${localHash}|${remoteFile.md5Checksum ?? ''}|${baselineEntry?.remoteMd5 ?? ''}`,
+      merged != null
+    )
+  }
+  return merged == null ? null : new TextEncoder().encode(merged)
+}
+
 // --- 同期本体 ---
 
 interface SyncResult {
   uploaded: number
   downloaded: number
   deleted: number
+  /** 両側変更を自動マージした件数 */
+  merged: number
   conflicts: string[]
   /** Googleネイティブ形式のためスキップした相対パス */
   skippedNative: string[]
@@ -915,6 +1003,7 @@ async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
     uploaded: 0,
     downloaded: 0,
     deleted: 0,
+    merged: 0,
     conflicts: [],
     skippedNative: [...remote.native].sort(),
     remoteTree: remote
@@ -990,7 +1079,8 @@ async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
         else if (b) nextEntries[rel] = b
       } else {
         // 両側変更（または基準なしで両側に存在）: 内容が同じなら採用、
-        // 違えば上書きせず競合として残す
+        // 変更箇所が重ならなければ自動マージしてアップロード、
+        // それ以外は上書きせず競合として残す
         const [localBytes, remoteBytes] = await Promise.all([
           readLocal(rel),
           downloadFile(r)
@@ -998,9 +1088,24 @@ async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
         if (bytesEqual(localBytes, remoteBytes)) {
           await adopt(rel, r, localBytes)
         } else {
-          result.conflicts.push(rel)
-          if (b) nextEntries[rel] = b
-          log(`競合（両側で変更、上書きしません）: ${rel}`)
+          const merged = await tryAutoMerge(
+            rel,
+            r,
+            b,
+            l.hash,
+            localBytes,
+            remoteBytes
+          ).catch(() => null)
+          if (merged) {
+            await writeBytes(`${REAL_WORKSPACE_DIR}/${rel}`, merged)
+            await uploadFromLocal(rel, r.id)
+            result.merged++
+            log(`自動マージ（両側変更、変更箇所が重ならない）: ${rel}`)
+          } else {
+            result.conflicts.push(rel)
+            if (b) nextEntries[rel] = b
+            log(`競合（両側で変更、上書きしません）: ${rel}`)
+          }
         }
       }
     } else if (l && !r) {
@@ -1072,6 +1177,11 @@ async function runSync(
           count: result.skippedNative.length,
           paths: result.skippedNative.slice(0, 5).join(', ')
         })
+      )
+    }
+    if (result.merged > 0) {
+      void vscode.window.showInformationMessage(
+        t('drive.autoMerged', { count: result.merged })
       )
     }
     if (result.conflicts.length > 0) {
@@ -1584,6 +1694,7 @@ const CONTENT_SCHEME = 'browser-ide-drive'
 
 type ScmKind =
   | 'conflict'
+  | 'autoMergeable'
   | 'localModified'
   | 'localDeleted'
   | 'remoteModified'
@@ -1637,6 +1748,8 @@ function kindLabel(kind: ScmKind): string {
   switch (kind) {
     case 'conflict':
       return t('drive.scmConflict')
+    case 'autoMergeable':
+      return t('drive.scmAutoMergeable')
     case 'localModified':
       return t('drive.scmLocalModified')
     case 'localDeleted':
@@ -1828,6 +1941,47 @@ async function refreshScmInner(fetchRemote: boolean): Promise<void> {
     for (const rel of [...rels]) {
       if (isGdignored(rel)) rels.delete(rel)
     }
+    // 両側変更は、自動マージ可能なら競合ではなくローカル変更側に
+    // 出す（同期／アップロードで自動マージされる）。判定は内容取得が
+    // 必要なためキャッシュし、未判定分だけ並行に調べる
+    const mergeable = new Map<string, boolean>()
+    await Promise.all(
+      [...rels].map(async (rel) => {
+        const l = local.get(rel)
+        const r = remote.files.get(rel)
+        const b = baseline.entries[rel]
+        if (!l || !r) return
+        const localChanged = !b || l.hash !== b.localHash
+        const remoteChanged = !b || (r.md5Checksum ?? '') !== b.remoteMd5
+        if (!localChanged || !remoteChanged) return
+        const key = `${rel}|${l.hash}|${r.md5Checksum ?? ''}|${b?.remoteMd5 ?? ''}`
+        const cached = autoMergeVerdicts.get(key)
+        if (cached != null) {
+          mergeable.set(rel, cached)
+          return
+        }
+        const [localBytes, remoteBytes] = await Promise.all([
+          readLocal(rel),
+          downloadFile(r)
+        ]).catch(() => [null, null] as const)
+        if (!localBytes || !remoteBytes) return
+        if (bytesEqual(localBytes, remoteBytes)) {
+          mergeable.set(rel, true)
+          autoMergeVerdicts.set(key, true)
+          return
+        }
+        const merged = await tryAutoMerge(
+          rel,
+          r,
+          b,
+          l.hash,
+          localBytes,
+          remoteBytes
+        ).catch(() => null)
+        mergeable.set(rel, merged != null)
+      })
+    )
+    if (generation !== scmRefreshGeneration) return
     for (const rel of [...rels].sort()) {
       const l = local.get(rel)
       const r = remote.files.get(rel)
@@ -1837,12 +1991,14 @@ async function refreshScmInner(fetchRemote: boolean): Promise<void> {
       if (l && r) {
         const localChanged = !b || l.hash !== b.localHash
         const remoteChanged = !b || (r.md5Checksum ?? '') !== b.remoteMd5
-        if (!b) {
-          kind = 'conflict'
-          group = 'conflicts'
-        } else if (localChanged && remoteChanged) {
-          kind = 'conflict'
-          group = 'conflicts'
+        if (localChanged && remoteChanged) {
+          if (mergeable.get(rel)) {
+            kind = 'autoMergeable'
+            group = 'local'
+          } else {
+            kind = 'conflict'
+            group = 'conflicts'
+          }
         } else if (localChanged) {
           kind = 'localModified'
           group = 'local'
