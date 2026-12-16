@@ -125,7 +125,11 @@ function serviceWorkerPlugin(): Plugin {
           '  const url = new URL(request.url)',
           "  if (url.origin !== self.location.origin || !url.pathname.endsWith('.html')) return",
           '  event.respondWith((async () => {',
-          '    const response = await fetch(request)',
+          // navigateリクエストをそのままfetchするとredirect:manualで
+          // Cloudflare PagesのクリーンURL 308が返り、合成レスポンスが
+          // ERR_FAILEDになってWebviewが空白になる（pages.dev実測）。
+          // .htmlを除いたクリーンURLを直接取得して308を踏まない
+          "    const response = await fetch(request.url.replace(/\\.html(\\?|$)/, '$1'))",
           '    const headers = new Headers(response.headers)',
           "    headers.set('Cross-Origin-Embedder-Policy', 'require-corp')",
           "    headers.set('Cross-Origin-Resource-Policy', 'cross-origin')",
