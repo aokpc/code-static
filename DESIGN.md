@@ -3231,3 +3231,33 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   同じ挿入、削除と変更、別行変更、同一変更、改行なし最終行、
   空基準、CRLF保持）全PASS。typecheck / check-i18n / build通過
 - mainと旧版ブランチ（legacy/github-io）の両方へ反映する
+
+## ipynb Pythonセル構文ハイライト（2026-12-16）
+
+- 原因: Python TextMate文法（python-default-extension）は登録済みで
+  キーワード等は色付いていたが、変数・関数名等のセマンティック
+  トークンを出すPyrightのプロバイダselectorと対象判定が
+  `scheme: 'file'` のみで、Notebookセルの
+  `vscode-notebook-cell` スキーム文書に適用されなかった。
+  ノートブックを開いただけではPyrightも起動しなかった
+- 修正: LspServerDefinitionへ `supportNotebookCells` を追加し
+  Pyrightのみ有効化。selectorへ `vscode-notebook-cell` を追加し、
+  セルはノートブックと同一フォルダ内の合成 `.py`
+  （`main.ipynb.__browser_ide_cell_<fragment>_<hash>.py`）として
+  既存Pyrightセッションへ渡す（隣接モジュールのimport解決も
+  通常の.pyと同じ）。補完・hover・定義ジャンプも同じ経路で効く
+- セル間参照: 合成文書には前段のコードセルを前置し、現セルの
+  開始行オフセットでセマンティックトークン・診断・補完範囲・
+  hover範囲・定義ジャンプ位置を現セル／前段セルへ戻す。
+  前段セル編集・セル追加/削除/並べ替えでは後段セルも再同期する。
+  自動import等の前段セルへの追加編集は現セルへ適用できないため
+  落とす。未保存（untitled）等 `/workspace|/home|/mnt` 外の
+  ノートブックは対象外
+- アイドル停止判定では `.ipynb` タブをPyright対象として扱い、
+  ノートブック表示中にPyrightを止めない
+- 検証: ヘッドレスChrome（ローカル配信、PagesのクリーンURLを
+  再現する静的サーバ）で main.ipynb を開き、Markdownセル描画と
+  Pythonセルのセマンティック色分け（fib/print/range=関数色、
+  values=変数色。2つ目のセルのセル間参照 values[-1] 含む）を
+  スクリーンショットとspan色ダンプで確認。診断0件
+- mainと旧版ブランチ（legacy/github-io）の両方へ反映する

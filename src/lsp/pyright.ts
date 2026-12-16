@@ -216,5 +216,7 @@ export const pyrightDefinition: LspServerDefinition = {
   // 疑似didOpenだけではimport解決の存在判定に載らないため、
   // .pyの作成/削除では再起動して初期投入し直す（デバウンスで1回にまとめる）
   restartOnFileCreateDelete: true,
+  // NotebookのPythonセルにもセマンティックハイライト等を効かせる
+  supportNotebookCells: true,
   start: startPyright
 }
