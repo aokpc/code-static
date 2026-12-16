@@ -7,7 +7,8 @@
 ## エディタ・言語
 
 - 左のエクスプローラから `main.c` / `main.py` / `main.js` /
-  `main.mjs` を編集できます。
+  `main.mjs` を編集できます。`main.ipynb` はJupyter Notebookで、
+  開いてセルをそのまま実行できます（ブラウザ内Python）。
   C/C++（clangd）とPython（Pyright）は診断・補完・hover・定義ジャンプが
   効きます。HTML/CSS/JavaScript/TypeScriptも同様です
 - 拡張機能タブからOpen VSXのWeb拡張をインストールできます
