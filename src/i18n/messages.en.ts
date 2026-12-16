@@ -673,6 +673,7 @@ export const en: Messages = {
   'drive.mergeEditorDone': 'Merge Complete (Keep Local)',
   'config.driveAutoSave': 'Google Drive auto-save. By default saving is explicit (from the Source Control view or command) and nothing uploads automatically. When enabled, changes upload in a batch after the debounce. Conflicting files are never overwritten',
   'config.driveAutoSaveDebounce': 'Debounce seconds for Google Drive auto-save. Saves after changes stop for this long (minimum 5). Longer values keep Drive revisions from fragmenting',
+  'config.driveShowInlineButtons': 'Show inline buttons (such as revision history) on Google Drive file rows in the Source Control view. Hidden by default; the same actions are available from the right-click context menu',
   'shell.needCommandString': '{cmd}: -c: command string required\n',
   'shell.unsupportedOption': '{cmd}: {arg}: unsupported option\n',
   'shell.noSuchFile': '{cmd}: {file}: no such file or directory\n',
