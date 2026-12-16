@@ -5,7 +5,7 @@
 // pip(micropip) / Jupyter セル、JS ブリッジ無効化、Pyodide 資産の
 // SHA-256 照合）を共有 FS 上で動く形へ移したもの。
 //
-// - FS: カスタム Emscripten FS（runtimes/python.js）で /home と /tmp を
+// - FS: カスタム Emscripten FS（runtimes/python.js）で /home・/tmp・/mnt を
 //   デーモン所有の共有 FS（OPFS 実体）へ直接マウントする。収集・
 //   書き戻し・site-packages 全体同期は無い。pip の配置先
 //   /home/user/.local/lib/python3.14/site-packages も共有 FS 上の
@@ -172,7 +172,7 @@ function ensureMounted() {
       `custom FS registration unavailable (${probe.reason ?? 'unknown'})`)
   }
   mountPyodideFs(pyodide, delegatingFsSync, [
-    { path: '/home' }, { path: '/tmp' }
+    { path: '/home' }, { path: '/tmp' }, { path: '/mnt' }
   ])
   mounted = true
 }

@@ -21,12 +21,15 @@
 // どちらも旧 browser-ide-home とは別実体であり、フラグを戻しても
 // OPFS 側で作ったワークスペースは自動では戻らない。
 //
-// 他タブとの競合: Web Locks でデーモン所有権を1タブに限定する。
-// 取得できないタブは init-error（locked）で起動を止める。OPFS の
+// 他タブとの競合: マルチタブ共有（第7段階、vfs/multi-tab.js）では
+// リーダータブだけがこの Worker を起動し、フォロワーは
+// SharedWorker 経由で同じデーモンへ接続する。Web Locks の
+// デーモン所有ロックは安全弁として残し、リーダー交代時の
+// 解放待ちに備えて短時間再試行してから EBUSY にする。OPFS の
 // sync handle 排他だけでは未オープンのレコードへ書けてしまい、
 // タブごとに実体が分裂するため、黙って IndexedDB へ落とすことはしない。
-// マルチタブ共有（SharedWorker＋リーダー再選出）は第7段階。
-// mount-webaccess メッセージは第7段階まで受け付けない。
+// /mnt 実フォルダは mount-webaccess でこのデーモンへマウントし、
+// エディタ・シェル・実行プロセスが同じ実体を見る（第7段階）。
 import { AsyncVFS } from '../vfs/core.js'
 import { VfsDaemon } from '../vfs/daemon.js'
 import { IndexedDbBackend } from '../vfs/backend-indexeddb.js'
@@ -39,6 +42,7 @@ import {
   OverlayProvider, SubtreeVfs, parseTar, staticTree
 } from '../vfs/backend-overlay.js'
 import { ROOTFS_BASICS } from '../vfs/rootfs-basics.js'
+import { WebAccessProvider } from '../vfs/backend-webaccess.js'
 // guest スタブ群（第4段階で移管）。sysroot overlay の下層へ
 // ヘッダ（/usr/include/）とソース（/usr/share/avfs-guest/）として
 // 混ぜ込む。termios/spawn は avfs_tty / avfs_spawn 拡張へ接続し、
@@ -66,6 +70,7 @@ let backendName = null
 let rootSession = null
 let sysrootMounted = false
 const detachBySab = new Map()
+const webaccessProviders = new Map() // path -> WebAccessProvider
 
 function indexedDbBackend(dbName = IDB_NAME) {
   return new ChunkedBackend({
@@ -81,25 +86,32 @@ function memoryBackend() {
   })
 }
 
-/** デーモン所有ロックを取る。取得できたら true（Worker存続中保持）。 */
-function acquireDaemonLock() {
+/** デーモン所有ロックを取る。取得できたら true（Worker存続中保持）。
+ * リーダー交代時は旧デーモンのロック解放と競合し得るため、
+ * 最大約10秒まで再試行してから諦める。 */
+async function acquireDaemonLock() {
   const locks = globalThis.navigator?.locks
-  if (locks?.request == null) return Promise.resolve(true)
-  return new Promise((resolve) => {
-    let settled = false
-    locks.request(LOCK_NAME, { mode: 'exclusive', ifAvailable: true },
-      async (lock) => {
-        if (lock == null) {
-          if (!settled) { settled = true; resolve(false) }
-          return
-        }
-        if (!settled) { settled = true; resolve(true) }
-        // Worker が生きている間ロックを保持し続ける
-        await new Promise(() => {})
-      }).catch(() => {
-        if (!settled) { settled = true; resolve(true) }
-      })
-  })
+  if (locks?.request == null) return true
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const acquired = await new Promise((resolve) => {
+      let settled = false
+      locks.request(LOCK_NAME, { mode: 'exclusive', ifAvailable: true },
+        async (lock) => {
+          if (lock == null) {
+            if (!settled) { settled = true; resolve(false) }
+            return
+          }
+          if (!settled) { settled = true; resolve(true) }
+          // Worker が生きている間ロックを保持し続ける
+          await new Promise(() => {})
+        }).catch(() => {
+          if (!settled) { settled = true; resolve(true) }
+        })
+    })
+    if (acquired) return true
+    await new Promise((r) => setTimeout(r, 250))
+  }
+  return false
 }
 
 async function createVfs(candidate) {
@@ -358,10 +370,12 @@ self.addEventListener('message', async (event) => {
       if (msg.port != null) {
         detachers.push(daemon.attachPort(msg.port, msg.grants))
       }
-      if (msg.sab != null) detachBySab.set(msg.sab, detachers)
+      // SAB は clone で同一性が失われるため attachId で対応付ける
+      if (msg.sab != null) detachBySab.set(msg.attachId ?? msg.sab, detachers)
     } else if (msg.type === 'detach') {
-      const detachers = detachBySab.get(msg.sab) ?? []
-      detachBySab.delete(msg.sab)
+      const key = msg.attachId ?? msg.sab
+      const detachers = detachBySab.get(key) ?? []
+      detachBySab.delete(key)
       for (const detach of detachers) await detach()
     } else if (msg.type === 'mount-overlay') {
       await ensureMountPoint(msg.path)
@@ -374,15 +388,46 @@ self.addEventListener('message', async (event) => {
       const provider = new OverlayProvider({ lower, upper })
       await provider.init()
       vfs.mount(msg.path, provider)
-      self.postMessage({ type: 'mounted', path: msg.path, kind: 'overlay' })
+      self.postMessage({
+        type: 'mounted', path: msg.path, kind: 'overlay', id: msg.id
+      })
     } else if (msg.type === 'mount-sysroot') {
       const result = await mountSysroot(msg.tarBytes)
       self.postMessage({
-        type: 'mounted', path: '/usr', kind: 'sysroot-overlay', ...result
+        type: 'mounted', path: '/usr', kind: 'sysroot-overlay',
+        id: msg.id, ...result
       })
-    } else if (msg.type === 'unmount') {
+    } else if (msg.type === 'mount-webaccess') {
+      // /mnt 実フォルダ（第7段階）。同名マウントがあれば差し替える
+      // （リーダー交代時の再生は新デーモンへの初回マウントになる）。
+      // 外部変更は provider のポーリングから watch へ流れる
+      await ensureMountPoint(msg.path)
+      const existing = webaccessProviders.get(msg.path)
+      if (existing != null) {
+        existing.dispose()
+        vfs.unmount(msg.path)
+        webaccessProviders.delete(msg.path)
+      }
+      const provider = new WebAccessProvider(msg.handle)
+      await provider.ensurePermission(false)
+      vfs.mount(msg.path, provider)
+      webaccessProviders.set(msg.path, provider)
+      provider.startPolling()
+      self.postMessage({
+        type: 'mounted', path: msg.path, kind: 'webaccess', id: msg.id
+      })
+    } else if (msg.type === 'unmount-webaccess' || msg.type === 'unmount') {
+      const provider = webaccessProviders.get(msg.path)
+      if (provider != null) {
+        provider.dispose()
+        webaccessProviders.delete(msg.path)
+      }
       vfs.unmount(msg.path)
-      self.postMessage({ type: 'unmounted', path: msg.path })
+      if (msg.type === 'unmount-webaccess') {
+        // マウント用に作った空ディレクトリも消す（/mnt 一覧に残さない）
+        await vfs.rmdir(rootSession, msg.path).catch(() => {})
+      }
+      self.postMessage({ type: 'unmounted', path: msg.path, id: msg.id })
     } else if (msg.type === 'protect') {
       // 実行中ファイル保護（ETXTBSY/EBUSY）。ProcessManager が
       // ELF 実行の開始/終了で送る。paths は別名（/usr/bin/sl と
@@ -392,12 +437,13 @@ self.addEventListener('message', async (event) => {
       for (const path of msg.paths ?? []) vfs.unprotectPath(path)
     } else if (msg.type === 'gc') {
       const removed = await backend.gc?.() ?? 0
-      self.postMessage({ type: 'gc-done', removed })
+      self.postMessage({ type: 'gc-done', removed, id: msg.id })
     }
   } catch (e) {
     self.postMessage({
       type: msg.type === 'init' ? 'init-error' : 'daemon-error',
       for: msg.type,
+      id: msg.id,
       code: e?.code ?? 'EIO',
       message: String(e?.message ?? e)
     })

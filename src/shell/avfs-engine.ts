@@ -25,7 +25,7 @@
 //
 // 切替フラグ（browser-ide.runtime.<runtime>.engine）が 'avfs' の
 // 実行系だけがここを通る。既定は 'legacy'。
-import { ensureAvfsHome } from '../core/avfs-home'
+import { ensureAvfsHome, onHomeLeaderChange } from '../core/avfs-home'
 import { attachDisplay } from '../display/display-tab'
 import { createModuleWorker } from '../core/worker-blob'
 import {
@@ -184,6 +184,14 @@ export interface ClangAssets {
 
 let clangAssetsPromise: Promise<ClangAssets> | null = null
 let clangAssetsInfo: ClangAssets | null = null
+
+// リーダー交代でデーモンが入れ替わると sysroot overlay は消える
+// （tar バッファは転送済みで再生できない）。次回コンパイル時に
+// 資産取得（SWキャッシュ）から再マウントさせる
+onHomeLeaderChange(() => {
+  clangAssetsPromise = null
+  clangAssetsInfo = null
+})
 
 /** 進捗付き fetch（expectedBytes は展開後サイズ。gzip 配信でも
  * 受信バイト列は展開後になるため割合が取れる）。 */

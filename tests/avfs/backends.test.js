@@ -1,6 +1,5 @@
-// backends テストの移管分: overlay（第1段階）＋chunked / opfs（第1.5段階）。
-// webaccess は第7段階のモジュールのため対応テストは移管していない
-// （docs/async-vfs-migration.md §6.1）。
+// backends テストの移管分: overlay（第1段階）＋chunked / opfs
+// （第1.5段階）＋webaccess（第7段階、モックハンドル）。
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { AsyncVFS } from '../../src/avfs/vfs/core.js'
@@ -8,6 +7,7 @@ import { MemoryBackend } from '../../src/avfs/vfs/backend-memory.js'
 import { OverlayProvider, parseTar, staticTree } from '../../src/avfs/vfs/backend-overlay.js'
 import { ChunkedBackend, MemoryChunkStore } from '../../src/avfs/vfs/backend-chunked.js'
 import { OpfsBackend } from '../../src/avfs/vfs/backend-opfs.js'
+import { WebAccessProvider } from '../../src/avfs/vfs/backend-webaccess.js'
 
 const enc = new TextEncoder()
 const dec = new TextDecoder()
@@ -446,4 +446,59 @@ test('opfs: probe は sync handle が無い環境で失敗する（フォール�
   }
   await assert.rejects(opfs.probe(), /sync access handle unavailable/)
   opfs.close()
+})
+
+
+// ---------- WebAccess（第7段階、モックハンドル） ----------
+
+test('webaccess: マウント配下で読み書き・mkdir・rename・削除', async () => {
+  const root = new MockDirHandle('ext')
+  const provider = new WebAccessProvider(root)
+  const { vfs, s } = await makeMounted(provider)
+  const h = await vfs.open(s, '/mnt/ext/hello.txt', { write: true, create: true })
+  await vfs.write(s, h, enc.encode('hello webaccess'))
+  await vfs.close(s, h)
+  const fileHandle = await root.getFileHandle('hello.txt')
+  assert.equal(
+    dec.decode(new Uint8Array(
+      await (await fileHandle.getFile()).arrayBuffer())),
+    'hello webaccess')
+  assert.equal(dec.decode(await vfs.readFile(s, '/mnt/ext/hello.txt')),
+    'hello webaccess')
+  await vfs.mkdir(s, '/mnt/ext/sub')
+  const h2 = await vfs.open(s, '/mnt/ext/sub/a.txt', { write: true, create: true })
+  await vfs.write(s, h2, enc.encode('A'))
+  await vfs.close(s, h2)
+  const { entries } = await vfs.readdir(s, '/mnt/ext')
+  assert.deepEqual(entries.map((e) => e.name), ['hello.txt', 'sub'])
+  await vfs.rename(s, '/mnt/ext/hello.txt', '/mnt/ext/sub/hello.txt')
+  assert.equal(dec.decode(await vfs.readFile(s, '/mnt/ext/sub/hello.txt')),
+    'hello webaccess')
+  await assert.rejects(vfs.symlink(s, 'x', '/mnt/ext/link'),
+    (e) => e.code === 'EPERM')
+  await assert.rejects(vfs.rename(s, '/mnt/ext/sub/a.txt', '/outside.txt'),
+    (e) => e.code === 'EXDEV')
+  await vfs.unlink(s, '/mnt/ext/sub/a.txt')
+  await assert.rejects(vfs.stat(s, '/mnt/ext/sub/a.txt'),
+    (e) => e.code === 'ENOENT')
+})
+
+test('webaccess: 権限が無ければ EACCES、外部変更をポーリング検出', async () => {
+  const root = new MockDirHandle('ext')
+  const provider = new WebAccessProvider(root)
+  const { vfs, s } = await makeMounted(provider)
+  root.permission = 'prompt'
+  await assert.rejects(vfs.stat(s, '/mnt/ext'), (e) => e.code === 'EACCES')
+  root.permission = 'granted'
+  const events = []
+  vfs.watch(s, '/mnt/ext', { recursive: true }, (e) => events.push(e))
+  provider.startPolling(20)
+  await new Promise((r) => setTimeout(r, 60))
+  const fh = await root.getFileHandle('external.txt', { create: true })
+  fh.data = enc.encode('from outside')
+  fh.lastModified = Date.now() + 1000
+  await new Promise((r) => setTimeout(r, 80))
+  provider.dispose()
+  assert.ok(events.some(
+    (e) => e.path === '/mnt/ext/external.txt' && e.type === 'create'))
 })

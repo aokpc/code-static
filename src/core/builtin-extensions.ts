@@ -1997,9 +1997,12 @@ export async function activateBuiltinExtensions(): Promise<void> {
     await activateExtension(state)
   }
   installTestHook()
-  // 検証・デバッグ用: 実行中の有効化/無効化（後始末の確認に使う）
-  const hook = (window as unknown as { __browserIde: Record<string, unknown> })
-    .__browserIde
+  // 検証・デバッグ用: 実行中の有効化/無効化（後始末の確認に使う）。
+  // フックは ?testhook=1 等の明示有効化時のみ存在する（第7段階）
+  const hook = (
+    window as unknown as { __browserIde?: Record<string, unknown> }
+  ).__browserIde
+  if (hook == null) return
   hook.extensions = {
     list: () =>
       [...states.entries()].map(([id, state]) => ({ id, active: state.active })),

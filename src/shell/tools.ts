@@ -1380,14 +1380,15 @@ function avfsBaseSpec(input: {
   }
 }
 
-/** /mnt（実フォルダ）はデーモン FS に無いため avfs 対象外。 */
-function isAvfsPath(path: string): boolean {
-  return path !== '/mnt' && !path.startsWith('/mnt/')
+/** デーモン FS の範囲内か。第7段階で /mnt 実フォルダもデーモン内
+ * WebAccess として見えるため、現状は全パスが対象。 */
+function isAvfsPath(_path: string): boolean {
+  return true
 }
 
 /**
- * avfs Python のマウントは /home と /tmp のみ（Pyodide FS の他領域は
- * MEMFS）。cwd がその外（/mnt・/usr 等）の場合は legacy 経路へ回す。
+ * avfs Python のマウントは /home・/tmp・/mnt（Pyodide FS の他領域は
+ * MEMFS）。cwd がその外（/usr 等）の場合は legacy 経路へ回す。
  */
 function isAvfsPythonPath(path: string): boolean {
   const normalized = normalizeWorkspaceAlias(path)
@@ -1395,7 +1396,9 @@ function isAvfsPythonPath(path: string): boolean {
     normalized === '/home' ||
     normalized.startsWith('/home/') ||
     normalized === '/tmp' ||
-    normalized.startsWith('/tmp/')
+    normalized.startsWith('/tmp/') ||
+    normalized === '/mnt' ||
+    normalized.startsWith('/mnt/')
   )
 }
 
@@ -1955,10 +1958,6 @@ async function runJava(ctx: ExternalContext): Promise<number> {
     ctx.writeErr(t('tools.javaDisabled') + '\n')
     return 1
   }
-  if (!isAvfsPath(ctx.cwd)) {
-    ctx.writeErr(t('tools.javaMntUnsupported') + '\n')
-    return 1
-  }
   if (javaGuiRoute(ctx)) return runJavaGui(ctx)
   let progressShown = false
   const clearProgress = () => {
@@ -2239,8 +2238,8 @@ async function runElf(
     )
     return 126
   }
-  // 新基盤（blink fork + 共有FS）へ切替可能。/mnt（実フォルダ）は
-  // デーモンFSに無いため旧経路（スナップショット）へ回す
+  // 新基盤（blink fork + 共有FS）へ切替可能。/mnt 実フォルダも
+  // デーモン内 WebAccess として見える（第7段階）
   if (
     runtimeEngine('elf') === 'avfs' &&
     avfsSupported() &&
@@ -2433,7 +2432,6 @@ async function runPip(ctx: ExternalContext): Promise<number> {
 
 function runClang(ctx: ExternalContext): Promise<number> {
   // 新基盤（共有FS + sysroot overlay + 同時実行）へ切替可能。
-  // cwd がデーモン FS の外（/mnt 実フォルダ）の場合は legacy へ回す
   if (
     runtimeEngine('clang') === 'avfs' &&
     avfsSupported() &&

@@ -15,8 +15,12 @@
 //                rootfs全体を別経路で供給する（tools.ts/elf.worker）
 //   /workspace.code-workspace
 //                /home/user/workspace.code-workspace へのシンボリックリンク
-//   /tmp         InMemory
-//   /mnt/<name>  File System Access で開いた実フォルダ（WebAccess、直接編集）
+//   /tmp         デーモン所有（第7段階。ゲストと同一実体、
+//                デーモン起動時に空になる）
+//   /mnt         デーモン所有（第7段階）。/mnt/<name> は File System
+//                Access で開いた実フォルダをデーモン内 WebAccess
+//                としてマウントし、実行プロセス・他タブからも見える。
+//                外部変更はデーモン側ポーリング→watch で通知される
 //   /sysroot, /typeshed-fallback
 //                builtinファイル（sysrootヘッダ/typeshedスタブ）の
 //                読み取り専用供給（builtin-files.ts、遅延取得）
@@ -54,8 +58,10 @@ import type { ShellFileSystem } from '../shell/shell'
 import { ROOTFS_DIR } from '../shell/tool-protocol'
 import {
   ensureAvfsHome,
+  mountDaemonWebAccess,
   setHomeBackendPreference,
   setHomeWatchHandler,
+  unmountDaemonWebAccess,
   type HomeBackendInfo,
   type HomeBackendPreference
 } from './avfs-home'
@@ -819,11 +825,12 @@ async function initVfsInner(
       throw e
     })
     homeBackend = home.info
+    daemonHomeActive = true
     await configure({
       mounts: {
         '/home': home.fileSystem,
-        '/tmp': InMemory,
-        '/mnt': InMemory
+        '/tmp': home.tmpFileSystem,
+        '/mnt': home.mntFileSystem
       }
     })
   } else {
@@ -1019,6 +1026,10 @@ export const shellFileSystem: ShellFileSystem = {
 
 // --- 実フォルダのマウント ---
 const mounts = new Map<string, FileSystemDirectoryHandle>()
+/** デーモン実体が有効か（SAB対応時）。/mnt はデーモン内化される */
+let daemonHomeActive = false
+/** デーモンへマウント済みの /mnt/<name>（SAB未対応時は空） */
+const daemonMounts = new Set<string>()
 
 export function mountedFolders(): string[] {
   return [...mounts.keys()]
@@ -1055,6 +1066,19 @@ async function mountDirectoryHandleInner(
   for (let i = 2; mounts.has(mountPoint); i++) {
     mountPoint = `/mnt/${base}-${i}`
   }
+  if (daemonHomeActive) {
+    // 第7段階: デーモン内 WebAccess としてマウントする。
+    // ZenFS /mnt はデーモン実体そのもののため、別途 ZenFS マウントは
+    // 張らない。外部変更ポーリングもデーモン側（watch 経由で通知）。
+    // 他タブが同名でマウント済みの場合はデーモン側で差し替わる
+    // （マウント名のタブ間調停は未対応。同一フォルダ前提では実害なし）
+    await mountDaemonWebAccess(mountPoint, handle)
+    mounts.set(mountPoint, handle)
+    daemonMounts.add(mountPoint)
+    notifyChange(mountPoint, FileChangeType.ADDED)
+    return mountPoint
+  }
+  // SAB未対応（旧版案内対象）: 従来の ZenFS WebAccess マウント
   await pfs.mkdir(mountPoint, { recursive: true })
   const filesystem = await resolveMountConfig({ backend: WebAccess, handle })
   fs.mount(mountPoint, filesystem)
@@ -1077,6 +1101,11 @@ async function unmountDirectoryHandleInner(
 ): Promise<boolean> {
   if (!mounts.has(mountPoint)) return false
   mounts.delete(mountPoint)
+  if (daemonMounts.delete(mountPoint)) {
+    await unmountDaemonWebAccess(mountPoint).catch(() => {})
+    notifyChange(mountPoint, FileChangeType.DELETED)
+    return true
+  }
   if (mounts.size === 0) stopPolling()
   for (const path of [...snapshot.keys()]) {
     if (path === mountPoint || path.startsWith(`${mountPoint}/`)) {

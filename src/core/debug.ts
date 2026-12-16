@@ -609,7 +609,8 @@ async function collectDebugInfo(
         : `HomeBackend: requested=${home.requested} actual=${home.actual} ` +
             `fallbackReason=${home.fallbackReason ?? '-'} ` +
             `persisted=${home.persisted} usage=${home.usage ?? '?'} ` +
-            `quota=${home.quota ?? '?'}`
+            `quota=${home.quota ?? '?'} role=${home.role ?? '-'} ` +
+            `multiTabShared=${home.multiTabShared}`
     )
   } catch (e) {
     push(`Storage: 取得失敗 ${String(e)}`)

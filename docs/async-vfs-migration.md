@@ -1,14 +1,16 @@
-# async-vfs-runtime 移管計画（第0段階〜第6段階）
+# async-vfs-runtime 移管計画（第0段階〜第7段階）
 
 > **状態: 第0段階＋第1段階（移管・接続）＋第1.5段階（OPFS移行）＋
 > 第2段階（ELF / rootfs overlay / apt接続 / パイプライン・jobs）＋
 > 第3段階（Python / Jupyter / warm pool / pip共有FS）＋
 > 第4段階（clang 直接 WASI 実行 / sysroot overlay / -shared→ctypes）＋
-> 第5段階（表示タブ: Wayland/XWayland・Python/C/ELF 表示接続）完了
-> （2026-12-16、既定は legacy・表示無効のまま）**
+> 第5段階（表示タブ: Wayland/XWayland・Python/C/ELF 表示接続）＋
+> 第6段階（Java）＋第7段階（所有権移行・多タブ共有・掃除）完了
+> （2026-12-16〜17、既定は legacy・表示無効のまま。既定変更と
+> legacy 撤去は §8 の判断事項）**
 > 根拠文書は async-vfs-runtime 側 `docs/staticode-integration.md`
 > （統合ステップ確定版、2026-12-16）。矛盾する場合はそちらを正とする。
-> 本書はその第0段階〜第6段階を、このリポジトリ
+> 本書はその第0段階〜第7段階を、このリポジトリ
 > （code-static-migration、ブランチ `async-vfs-migration`）で実施するための
 > 棚卸し・切替フラグ設計・資産配信方針・検証手順を定める。
 > 既存 `docs/async-vfs-adoption.md`（2026-12-15、方針のみ）は前身文書。
@@ -82,8 +84,8 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | 対象 | 扱い |
 |---|---|
 | （移管済み）`src/vfs/backend-opfs.js`、`src/vfs/backend-chunked.js` | 第1.5段階で移管済み。初回 IndexedDB 移行機構は無効化 |
-| `src/vfs/backend-webaccess.js` | 第7段階（`/mnt` のデーモン内化） |
-| `src/vfs/multi-tab.js`、`src/vfs/multi-tab-shared.js` | 第7段階（マルチタブ共有の有効化時） |
+| （移管済み）`src/vfs/backend-webaccess.js` | 第7段階で移管済み（`/mnt` のデーモン内化） |
+| （移管済み）`src/vfs/multi-tab.js`、`src/vfs/multi-tab-shared.js` | 第7段階で移管・適応済み（SAB attach は自タブ中継方式へ変更、§4） |
 | （移管済み）`src/runtimes/elf.js`、forks/blink 資産 subset | 第2段階で移管済み。ISC著作権表示保持（`public/blink-fork/LICENSE.md`）。資産配信は §3 の例外参照 |
 | （移管済み）`src/runtimes/python.js`、threading 系シム | 第3段階で移管済み。python Worker は staticode 機能（pip/Jupyter/REPL）を統合した適応版。表示シム（cv2/tk/PySide6）は第5段階で移管済み |
 | （移管済み）`src/runtimes/clang.js`、clang Worker、`src/guest/` スタブ群 | 第4段階で移管済み。compile() に legacy 互換引数（-E/-S、emscripten target、-fwasm-exceptions 等）を追加 |
@@ -573,6 +575,74 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     （最大約240KB/帯）へ修正した（移管元は小さいウィンドウで
     実測していたため未発現）。
 
+- 第7段階（所有権移行・多タブ共有・掃除）:
+  - 所有権移行: FS の正はデーモンに一本化済み。ZenFS は
+    パス解決と既存 API 互換のための接続層であり、実体・
+    キャッシュを持たない（`src/core/avfs-home.ts` の
+    `AvfsDaemonFileSystem` が `/home`・`/tmp`・`/mnt` を
+    AsyncFsClient 経由で公開する）。エディタ・シェル・git・
+    LSP・プレビュー・共同編集・Arduino は従来どおり ZenFS
+    経由だが、見ている実体はデーモン所有の同一実体であり
+    二重管理は無い。`/tmp` は ZenFS InMemory からデーモン
+    所有へ移し、ゲストと同一実体にした（デーモン起動時に
+    空になる）。watch はデーモン全体（`/` 再帰）を購読し、
+    実行プロセス・他タブ・`/mnt` 外部変更をエディタへ通知する。
+    Arduino の AsyncFsClient 化は行わない（現行経路のまま
+    同一実体を見ており、接続を変える利益が無いため）。
+  - 多タブ共有: `src/avfs/vfs/multi-tab.js`（ホスト）＋
+    `multi-tab-shared.js`（SharedWorker）を移管・適応した。
+    Web Locks でリーダーを選出し、リーダーだけがデーモン
+    Worker を起動する。フォロワーの attach（MessagePort 中継）
+    と daemon メッセージ（mount-sysroot / mount-webaccess /
+    protect 等、応答 id 対応付け付き）は SharedWorker 経由で
+    リーダーへ転送される。第1.5段階の「2タブ目起動エラー」は
+    解消した。リーダーが閉じると待機フォロワーが昇格して
+    デーモンを起動し直し、中継・watch 再購読・protect・
+    `/mnt` マウントを再生する。未応答の非同期要求と SAB
+    同期要求は EIO で失敗させる（再送しない。書き込みが
+    反映済みかは呼び出し側からは分からない）。開いたままの
+    ファイルハンドルはセッションごと失われ EBADF になる。
+    `/tmp` は交代で空になる。clang sysroot overlay は
+    再生できないため交代時に資産キャッシュを無効化し、
+    次回コンパイルで再マウントする。
+    **SAB attach の制限**: SAB を含むメッセージは
+    SharedWorker へ送れない（2026-12-17 実測: Chrome で
+    黙って落ちる）。そのためフォロワータブでは SAB 同期
+    チャネルを自タブのメインスレッドで受け
+    （`serveSyncChannel` の waitAsync ループ）、AsyncFsClient
+    中継経由でリーダーのデーモンへ流す。ACL grants は
+    ゲストのものをそのまま使う。昇格時は自デーモンへ
+    直接 attach し直す。フォロワー実行は中継分だけ遅くなる。
+    SharedWorker / Web Locks が無い環境では単一タブ方式へ
+    落ち、他タブは従来どおり EBUSY 案内になる。
+    バックエンド設定（fs.backend）はリーダータブの値が
+    全タブに効く（フォロワーの設定は次回リーダー時に反映）。
+    マウント名のタブ間調停は未対応（同名 `/mnt/<name>` は
+    後発が差し替える。同一フォルダ前提では実害なし）。
+  - `/mnt` デーモン内化: `backend-webaccess.js` を移管し、
+    デーモンが `mount-webaccess` で実フォルダを
+    `/mnt/<name>` へマウントする。外部変更ポーリングは
+    デーモン側へ移り watch 経由で通知される（メインスレッド
+    ポーリングは SAB未対応時のみ）。新エンジンプロセスからも
+    `/mnt` が見えるようになり、elf/clang/node/wasi/java の
+    `/mnt` 除外と Python のマウント範囲（`/mnt` 追加）を
+    解消した。WebAccess の制限（symlink/chmod/utimes/
+    hardlink は EPERM、書き込みは close 時確定）は従来どおり。
+    シェルの `chmod /mnt/...` は ZenFS touch のメタデータ
+    同期で EPERM を握りつぶすため無効な成功になる
+    （ゲストプロセスの chmod は EPERM のまま）。
+  - 掃除: `window.__browserIde` フックは常時設置をやめ、
+    `?testhook=1` または localStorage
+    `browser-ide.testHook`=`1` のときだけ設置する。
+    SAB attach の detach 対応付けバグ（SAB は clone で
+    同一性が失われ Map キーが一致しなかった）を attachId
+    方式で修正した。スナップショット方式・collect 設定・
+    legacy engine の撤去は §8 の判断事項として残す
+    （撤去すると失われる機能があるため）。
+  - 既定値: engine 既定（legacy）・表示無効・Java 無効は
+    変更していない。判断材料は §8。
+
+
 ## 5. SAB未対応時の案内
 
 - 既存実装 `src/core/legacy-origin.ts` が既にこの案内を持っている:
@@ -782,6 +852,39 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   （協調 close のみ）、apktool 等の大きい jar（移管元で実測済みだが
   本移管では未実施）、同時 Java 実行（pool 既定1）。
 
+### 6.9 第7段階で実施した検証
+
+- `npm run typecheck` / `check-i18n`（996キー、未使用0）/
+  `build` / `test:avfs`（93件中92 pass、実 Pyodide mmap の
+  1件はローカル資産無しで skip。multi-tab テスト2件と
+  webaccess テスト2件を追加）pass。
+- ヘッドレスChrome QA（dist配信、COI有効、localhost
+  proxyなし）20/20: tab1=leader / tab2=follower で同時起動
+  （2タブ目エラー解消）、tab2 書き込み→tab1 可視、エディタ
+  経路（VSCode FS provider）保存→tab2 可視、tab2 で
+  `/mnt/qa-ext` マウント→tab1 一覧・読み取り可視、Node(avfs)
+  をリーダー/フォロワー両タブで実行し書き込みが相互可視、
+  Node cwd=`/mnt/qa-ext` で読み書き、tab1 を閉じて tab2
+  昇格（FS 継続・`/mnt` 再生・Node 実行継続）、
+  `?testhook=1` 無しでは `__browserIde` が存在しないこと、
+  3タブ目を開いてもリーダーが変わらないこと。
+- 追加 QA（relay proxy 経由で実CDN）: フォロワータブから
+  clang 資産取得＋sysroot overlay マウント転送
+  （下層2,486エントリ）、Python(avfs) 実行成功。
+- QA で見つけて修正した不具合: (1) `/mnt` 書き込みが ZenFS
+  touch の chmod EPERM で壊れていた、(2) SAB を含む
+  メッセージが SharedWorker で黙って落ち、フォロワーの
+  ゲスト実行が固まっていた（自タブ中継方式へ変更）、
+  (3) `__browserIde` gating の置換漏れ。
+- 未検証: Safari実機（SharedWorker / Web Locks / SAB）、
+  実フォルダ（showDirectoryPicker）での `/mnt` マウントと
+  権限再付与、リーダー交代中の実行プロセス継続（in-flight
+  EIO の実ブラウザ確認）、3タブ以上の交代連鎖、ELF/clang
+  コンパイル自体のフォロワー実行（資産取得と Node/Python
+  で中継経路は確認済み）、メモリ常駐量の再測定、
+  idle Worker 停止との整合（デーモンは常駐のまま）。
+
+
 ### 6.3 このVMでは実施できない検証
 
 - **Safari実機確認はこのVMでは不可**。SAB同期RPC・デーモンWorker常駐・
@@ -823,3 +926,25 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   ただし **OPFS側で作った新規ワークスペースは自動では戻らない**
   （逆も同様）。旧ストア `browser-ide-home` 自体は無変更のため、
   旧版での利用は常に可能。
+
+- 第7段階: 所有権移行のため原則切り戻し不可。ただし
+  データ形式（OPFS 実体）は第1.5段階から変えていないため、
+  第6段階までのビルドでも同じワークスペースを開ける
+  （2タブ目は EBUSY に戻る、`/mnt` は ZenFS マウントに戻る、
+  `/tmp` はタブ内 InMemory に戻る）。多タブ共有だけを
+  切る設定は無い（SharedWorker が無い環境では自動で
+  単一タブ方式になる）。
+
+## 8. 判断事項（ユーザー最終判断待ち）
+
+第7段階の掃除・既定値のうち、機能喪失や利用者影響を伴う
+ものは既定を変えずにここへ残す。
+
+| # | 事項 | 現状 | 撤去/変更すると失われるもの・影響 | 推奨 |
+|---|---|---|---|---|
+| 1 | legacy engine 撤去（node/wasi/elf/python/clang の旧経路＋collect 設定の完全撤去） | engine 既定 legacy、avfs は設定で切替。collect 設定は legacy 専用として残置 | Node REPL・http 疑似サーバ・child_process ホスト委譲（avfs Node は http/net 明示エラー、REPL 無し）、Python subprocess ホスト委譲（avfs 未設置）、SAB未対応環境での実行。撤去はこれらの機能廃止と同義 | 先に engine 既定を avfs へ寄せて実利用で安定確認し、Node http/REPL・Python subprocess の要否を決めてから撤去 |
+| 2 | engine 既定を avfs へ寄せるか | 既定 legacy（第1〜4段階の検証は avfs 経路で実施済み、多タブ・`/mnt` も avfs 前提で揃った） | 既定変更直後から全利用者が新経路になる。warm pool 常駐（Python 約+130〜150MB）は python engine=avfs 時のみ事前起動するため、既定 avfs 化で常駐メモリが増える | avfs 既定化が移行の本来の到達点。ただしメモリ常駐と Safari 実機未検証を踏まえ、時期はユーザーが決める |
+| 3 | 表示タブ既定（display.enabled） | 既定 false | 有効化すると表示チャネル付き実行で Python 16MB / WASI arena 32MB の SAB を確保する | Java GUI・cv2 等を使う利用者向けに既定 true 化も可能だが、SAB 確保コストと合わせて判断 |
+| 4 | Java 有効化既定（java.enabled） | 既定 false、初回約66.5MB取得 | 既定 true でも取得は初回実行時のみ。java コマンドが常時使えるようになる | 需要次第。資産サイズを README で明示した上で既定 true 化は可能 |
+| 5 | SAB未対応環境の扱い | 旧版案内＋新版内では旧 IndexedDB 実体で継続（互換経路が残っている） | 完全撤去すると SAB未対応環境では新版が起動できなくなる（旧版案内のみ）。2026-12-16 決定は「切り捨て、旧版で対応」だが、現行実装は継続動作している | 決定どおり撤去するなら、案内画面で止める形にするか継続を許すかを再確認してから実施 |
+| 6 | `__browserIde` フック完全削除 | `?testhook=1` 等の明示有効化時のみ設置 | 削除するとヘッドレス QA の入口が無くなる | 当面 gating のまま残し、QA 手順が別入口へ移ったら削除 |

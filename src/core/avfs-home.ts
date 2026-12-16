@@ -1,12 +1,20 @@
-// /home 実体の所有者である VFS デーモン Worker への接続層
-// （移行第1.5段階: OPFS実体）。
+// FS 実体の所有者である VFS デーモン Worker への接続層
+// （移行第1.5段階: OPFS実体、第7段階: 所有権移行・多タブ共有）。
 //
-// 第1段階の中継型（メインスレッド VfsDaemon＋ZenFS 中継）を置き換える。
-// デーモン Worker が OPFS（不可時は IndexedDB）上の /home 全体を所有し、
-// メインスレッドは ZenFS の /home マウントとして AsyncFsClient 経由で
+// デーモン Worker が OPFS（不可時は IndexedDB）上の /home・/tmp・
+// rootfs overlay・/mnt（WebAccess 実フォルダ）全体を所有し、
+// メインスレッドは ZenFS の各マウントとして AsyncFsClient 経由で
 // 同じ実体へ接続する。エディタ・シェル・git・LSP・プレビュー等の既存
-// ZenFS 利用者はそのまま OPFS 実体を見て、Node/WASI 等の新エンジン
-// プロセスも SAB チャネルで同じデーモンへ接続する（FSの正は1つ）。
+// ZenFS 利用者はそのままデーモン実体を見て、Node/WASI 等の新エンジン
+// プロセスも SAB チャネルで同じデーモンへ接続する（FSの正は1つ。
+// ZenFS はパス解決と既存API互換のための接続層であり、実体や
+// キャッシュを持たない）。
+//
+// 多タブ共有（第7段階）: リーダータブだけがデーモン Worker を
+// 起動し、フォロワータブは SharedWorker 経由で同じデーモンへ
+// 接続する（src/avfs/vfs/multi-tab.js）。リーダーが閉じると
+// フォロワーが昇格してデーモンを起動し直す。SharedWorker /
+// Web Locks が無い環境では単一タブ方式（他タブは EBUSY）へ落ちる。
 //
 // 旧 IndexedDB ストア browser-ide-home は開かない（移行しない決定）。
 // VSCode ユーザーデータ・拡張記録・git トークン等は従来どおり
@@ -21,8 +29,10 @@ import {
 import { createModuleWorker } from './worker-blob'
 // 素JSモジュール。型宣言は各モジュール横の .d.ts / src/avfs/index.d.ts
 import { AsyncFsClient } from '../avfs/vfs/clients.js'
+import { MultiTabFsHost } from '../avfs/vfs/multi-tab.js'
 import type { FsStat, WatchEvent } from '../avfs/index.js'
 import daemonWorkerUrl from '../avfs/workers/vfs-daemon.worker.js?worker&url'
+import sharedWorkerUrl from '../avfs/vfs/multi-tab-shared.js?worker&url'
 
 export type HomeBackendPreference = 'opfs' | 'indexeddb'
 export type HomeBackendActual = 'opfs' | 'indexeddb' | 'memory'
@@ -40,14 +50,40 @@ export interface HomeBackendInfo {
   usage: number | null
   /** navigator.storage.estimate() のクォータ上限（オリジン全体） */
   quota: number | null
+  /** 多タブ共有での役割（第7段階） */
+  role: 'leader' | 'follower' | null
+  /** SharedWorker 共有が有効か（false は単一タブ方式） */
+  multiTabShared: boolean
+}
+
+/**
+ * デーモンへのメッセージ送り先（Worker 互換の最小形）。
+ * リーダータブでは自デーモンへ、フォロワータブでは SharedWorker
+ * 経由でリーダーのデーモンへ届く。応答（mounted 等）は
+ * addEventListener('message') へ {data} 形で届く。
+ */
+export interface DaemonPortLike {
+  postMessage(message: unknown, transfer?: unknown[]): void
+  addEventListener(
+    type: 'message',
+    listener: (event: MessageEvent) => void
+  ): void
+  removeEventListener(
+    type: 'message',
+    listener: (event: MessageEvent) => void
+  ): void
 }
 
 export interface AvfsHome {
   info: HomeBackendInfo
   /** ZenFS の /home マウントに使うファイルシステム実体 */
   fileSystem: FileSystem
+  /** ZenFS の /tmp マウント（デーモン所有。ゲストと同一実体） */
+  tmpFileSystem: FileSystem
+  /** ZenFS の /mnt マウント（デーモン所有。WebAccess 実フォルダ） */
+  mntFileSystem: FileSystem
   /** ProcessManager の daemonPort に渡す（attach/detach を送る先） */
-  daemonPort: Worker
+  daemonPort: DaemonPortLike
   client: AsyncFsClient
 }
 
@@ -57,6 +93,21 @@ let preference: HomeBackendPreference = 'opfs'
 let homePromise: Promise<AvfsHome> | null = null
 let currentInfo: HomeBackendInfo | null = null
 let watchHandler: WatchHandler | null = null
+let currentHost: MultiTabFsHost | null = null
+const leaderChangeListeners = new Set<
+  (event: { role: 'leader' | 'follower' }) => void
+>()
+
+/**
+ * リーダー交代（昇格・新リーダー接続）の通知先を登録する。
+ * デーモン側状態のうち再生できないもの（clang sysroot overlay 等）
+ * のキャッシュ無効化に使う。
+ */
+export function onHomeLeaderChange(
+  listener: (event: { role: 'leader' | 'follower' }) => void
+): void {
+  leaderChangeListeners.add(listener)
+}
 
 /**
  * 設定 browser-ide.runtime.fs.backend の反映先。
@@ -103,31 +154,38 @@ interface KnownStat {
 }
 
 /**
- * ZenFS FileSystem としてデーモンの /home を公開する。
- * パスはマウント相対（'/' = /home、'/user/...' = /home/user/...）。
+ * ZenFS FileSystem としてデーモンのサブツリー（/home・/tmp・/mnt）を
+ * 公開する。パスはマウント相対（'/' = rootPath）。
  * 同期APIは持たない（ENOTSUP）。既存利用者は全て非同期経路であり、
  * 同期キャッシュを持つと実行プロセスの書き込みで古くなるため、
- * あえてキャッシュしない。所有権の最終移行（第7段階）で ZenFS 自体を
- * 外すまでの接続層として扱う。
+ * あえてキャッシュしない。実体・所有権はデーモン側にあり、これは
+ * 既存 ZenFS 利用者（エディタ・git・LSP・プレビュー等）向けの
+ * 接続層に過ぎない（第7段階の所有権移行後の最終形）。
  */
-class AvfsHomeFileSystem extends FileSystem {
+class AvfsDaemonFileSystem extends FileSystem {
   #client: AsyncFsClient
   #info: HomeBackendInfo
+  #rootPath: string
   // touch() の差分判定用に最後に見た stat を覚える。ZenFS の vnode は
   // 変更のたびに inode 全体を touch へ渡すため、そのまま適用すると
   // chmod で mtime が巻き戻る・外部プロセスの追記を古い size で
   // 切り捨てる等の事故になる。記録と違う項目だけを実変更として適用する。
   #known = new Map<string, KnownStat>()
 
-  constructor(client: AsyncFsClient, info: HomeBackendInfo) {
-    super(0x61766673, 'avfs-home')
+  constructor(
+    client: AsyncFsClient,
+    info: HomeBackendInfo,
+    rootPath: string
+  ) {
+    super(0x61766673, 'avfs-daemon')
     this.#client = client
     this.#info = info
-    this.label = `avfs-home (${info.actual})`
+    this.#rootPath = rootPath
+    this.label = `avfs-daemon ${rootPath} (${info.actual})`
   }
 
   #daemonPath(path: string): string {
-    return path === '/' ? '/home' : `/home${path}`
+    return path === '/' ? this.#rootPath : `${this.#rootPath}${path}`
   }
 
   #remember(path: string, st: FsStat): void {
@@ -234,7 +292,16 @@ class AvfsHomeFileSystem extends FileSystem {
       (metaMode & 0o7777) !== (current.mode & 0o7777) &&
       (known == null || (metaMode & 0o7777) !== (known.mode & 0o7777))
     ) {
-      await this.#client.chmod(daemonPath, metaMode & 0o7777)
+      // /mnt WebAccess は chmod 不可（EPERM）。touch は ZenFS の
+      // メタデータ同期であり、ここで失敗させると通常の書き込みまで
+      // 壊れるため握りつぶす（ゲストプロセスの chmod はデーモン
+      // 経由で EPERM のまま。シェルの chmod /mnt/... は無効な
+      // 成功として扱われる）
+      await this.#client
+        .chmod(daemonPath, metaMode & 0o7777)
+        .catch((e) => {
+          if ((e as { code?: string })?.code !== 'EPERM') throw e
+        })
     }
     // mtime: 記録と違う場合だけ utimes（明示的な時刻変更）。
     // 書き込み確定の touch は mtime が進んでいるため適用され、
@@ -246,11 +313,15 @@ class AvfsHomeFileSystem extends FileSystem {
         ? metadata.mode == null
         : metadata.mtimeMs !== known.mtimeMs)
     ) {
-      await this.#client.utimes(
-        daemonPath,
-        metadata.atimeMs ?? metadata.mtimeMs,
-        metadata.mtimeMs
-      )
+      await this.#client
+        .utimes(
+          daemonPath,
+          metadata.atimeMs ?? metadata.mtimeMs,
+          metadata.mtimeMs
+        )
+        .catch((e) => {
+          if ((e as { code?: string })?.code !== 'EPERM') throw e
+        })
     }
     const st = await this.#client.lstat(daemonPath).catch(() => current)
     this.#remember(path, st)
@@ -434,54 +505,38 @@ async function refreshStorageInfo(info: HomeBackendInfo): Promise<void> {
   }
 }
 
-interface DaemonReady {
-  type: 'ready'
-  backend: HomeBackendActual
-  requested: HomeBackendPreference
-  fallbackReason: string | null
-}
-
 async function startAvfsHome(): Promise<AvfsHome> {
-  const worker = createModuleWorker(daemonWorkerUrl)
   const requested = preference
-  const ready = await new Promise<DaemonReady>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      cleanup()
-      reject(fsError('ETIMEDOUT', 'home filesystem daemon did not start'))
-    }, 60000)
-    const cleanup = () => {
-      clearTimeout(timer)
-      worker.removeEventListener('message', onMessage)
-      worker.removeEventListener('error', onError)
-    }
-    const onMessage = (event: MessageEvent) => {
-      const msg = event.data as {
-        type?: string
-        code?: string
-        message?: string
+  const host = new MultiTabFsHost({
+    sharedWorkerUrl,
+    createDaemonWorker: () => createModuleWorker(daemonWorkerUrl),
+    backend: requested,
+    onLeaderChange: ({ role, info }) => {
+      if (currentInfo != null) {
+        currentInfo.role = role
+        if (info != null) {
+          currentInfo.actual = info.backend
+          currentInfo.fallbackReason = info.fallbackReason
+        }
       }
-      if (msg.type === 'ready') {
-        cleanup()
-        resolve(msg as DaemonReady)
-      } else if (msg.type === 'init-error') {
-        cleanup()
-        const e = fsError(msg.code ?? 'EIO', msg.message)
-        reject(e)
+      for (const listener of [...leaderChangeListeners]) {
+        try {
+          listener({ role })
+        } catch {
+          // リスナーの失敗で交代処理を止めない
+        }
       }
     }
-    const onError = (event: ErrorEvent) => {
-      cleanup()
-      reject(
-        fsError('EIO', `home filesystem daemon failed: ${event.message}`)
-      )
-    }
-    worker.addEventListener('message', onMessage)
-    worker.addEventListener('error', onError)
-    worker.postMessage({ type: 'init', backend: requested })
-  }).catch((e) => {
-    worker.terminate()
+  })
+  const { role, info: ready } = await host.start().catch((e) => {
+    host.stop()
     throw e
   })
+  if (ready == null) {
+    host.stop()
+    throw fsError('EIO', 'home filesystem daemon did not report backend')
+  }
+  currentHost = host
 
   const info: HomeBackendInfo = {
     requested: ready.requested,
@@ -489,25 +544,25 @@ async function startAvfsHome(): Promise<AvfsHome> {
     fallbackReason: ready.fallbackReason,
     persisted: null,
     usage: null,
-    quota: null
+    quota: null,
+    role,
+    multiTabShared: host.shared
   }
   currentInfo = info
   // persist/estimate は起動を止めずに取得する（表示・デバッグ情報用）
   void refreshStorageInfo(info)
 
   const channel = new MessageChannel()
-  worker.postMessage(
-    {
-      type: 'attach',
-      port: channel.port2,
-      grants: [{ prefix: '/home', read: true, write: true }]
-    },
-    [channel.port2]
-  )
+  // メインスレッドは信頼境界の内側のため全ツリーを許可する
+  // （ゲストプロセスの grants は ProcessManager 側で制限される）
+  host.attachPort(channel.port2, [
+    { prefix: '/', read: true, write: true }
+  ])
   const client = new AsyncFsClient(channel.port1, '/')
-  // 実行プロセス等の書き込みをエディタ・LSPへ通知する
+  // 実行プロセス・他タブ・/mnt 外部変更の書き込みを
+  // エディタ・LSPへ通知する（watch は交代時に中継が再購読する）
   void client
-    .watch('/home', { recursive: true }, (event: WatchEvent) => {
+    .watch('/', { recursive: true }, (event: WatchEvent) => {
       if (watchHandler == null) return
       const type =
         event.type === 'create'
@@ -519,12 +574,105 @@ async function startAvfsHome(): Promise<AvfsHome> {
     })
     .catch((e) => console.warn('home watch の購読に失敗:', e))
 
+  const daemonListeners = new Map<
+    (event: MessageEvent) => void,
+    (msg: Record<string, unknown>) => void
+  >()
+  const daemonPort: DaemonPortLike = {
+    postMessage: (message, transfer) => {
+      host.postDaemonMessage(
+        message as Record<string, unknown>,
+        transfer as unknown[] | undefined
+      )
+    },
+    addEventListener: (_type, listener) => {
+      const wrapped = (msg: Record<string, unknown>) => {
+        listener({ data: msg } as MessageEvent)
+      }
+      daemonListeners.set(listener, wrapped)
+      host.addDaemonListener(wrapped)
+    },
+    removeEventListener: (_type, listener) => {
+      const wrapped = daemonListeners.get(listener)
+      if (wrapped != null) {
+        daemonListeners.delete(listener)
+        host.removeDaemonListener(wrapped)
+      }
+    }
+  }
+
   return {
     info,
-    fileSystem: new AvfsHomeFileSystem(client, info),
-    daemonPort: worker,
+    fileSystem: new AvfsDaemonFileSystem(client, info, '/home'),
+    tmpFileSystem: new AvfsDaemonFileSystem(client, info, '/tmp'),
+    mntFileSystem: new AvfsDaemonFileSystem(client, info, '/mnt'),
+    daemonPort,
     client
   }
+}
+
+/** daemon 応答を待って1件送る（mount-webaccess 等）。 */
+async function requestDaemon(
+  message: Record<string, unknown>,
+  replyType: string
+): Promise<Record<string, unknown>> {
+  const home = await ensureAvfsHome()
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup()
+      reject(fsError('ETIMEDOUT', `daemon ${String(message.type)} timed out`))
+    }, 60000)
+    const cleanup = () => {
+      clearTimeout(timer)
+      home.daemonPort.removeEventListener('message', onMessage)
+    }
+    const onMessage = (event: MessageEvent) => {
+      const msg = event.data as Record<string, unknown>
+      if (msg.type === replyType && msg.path === message.path) {
+        cleanup()
+        resolve(msg)
+      } else if (
+        msg.type === 'daemon-error' &&
+        msg.for === message.type
+      ) {
+        cleanup()
+        reject(
+          fsError(
+            typeof msg.code === 'string' ? msg.code : 'EIO',
+            typeof msg.message === 'string' ? msg.message : undefined
+          )
+        )
+      }
+    }
+    home.daemonPort.addEventListener('message', onMessage)
+    home.daemonPort.postMessage(message)
+  })
+}
+
+/**
+ * 実フォルダ（File System Access ハンドル）をデーモンの
+ * /mnt/<name> へマウントする（第7段階）。以降エディタ・シェル・
+ * 実行プロセス・他タブが同じ実体を見る。リーダー交代時は
+ * ホストが記録から自動で再マウントする。
+ */
+export async function mountDaemonWebAccess(
+  mountPoint: string,
+  handle: FileSystemDirectoryHandle
+): Promise<void> {
+  await requestDaemon(
+    { type: 'mount-webaccess', path: mountPoint, handle },
+    'mounted'
+  )
+}
+
+/** /mnt/<name> のデーモンマウントを解除する。実フォルダには触らない。 */
+export async function unmountDaemonWebAccess(
+  mountPoint: string
+): Promise<void> {
+  await requestDaemon(
+    { type: 'unmount-webaccess', path: mountPoint },
+    'unmounted'
+  )
 }
 
 /**

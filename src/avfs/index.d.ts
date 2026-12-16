@@ -53,6 +53,12 @@ export type VfsDaemonWorkerMessage =
       upperDbName?: string
     }
   | { type: 'mount-sysroot'; tarBytes: ArrayBuffer | Uint8Array }
+  | {
+      type: 'mount-webaccess'
+      path: string
+      handle: FileSystemDirectoryHandle
+    }
+  | { type: 'unmount-webaccess'; path: string }
   | { type: 'unmount'; path: string }
   | { type: 'protect'; paths: string[] }
   | { type: 'unprotect'; paths: string[] }

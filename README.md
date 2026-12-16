@@ -94,10 +94,17 @@ https://aokpc.github.io/code-static/ に残し、起動時に新版への
   空のときだけ初期投入し、既存ワークスペースは上書きしない。
   `~/.bashrc` と `~/.bash_history` もここ
 - `/workspace` … `/home/user/workspace` へのシンボリックリンク
-- `/tmp` … InMemory
+- `/tmp` … VFSデーモン所有（実行プロセスと同一実体。
+  デーモン起動時に空になる）
 - `/mnt/<名前>` … 開いた実フォルダ（直接編集。Chrome/Edgeのみ。
   ハンドルはIndexedDBに保存され再訪時に権限再付与で復元できる。
-  外部変更は3秒間隔ポーリングで検知）
+  VFSデーモン内WebAccessとしてマウントされ、新実行基盤の
+  プロセス・他タブからも同じ実体が見える。
+  外部変更はデーモン側3秒間隔ポーリングで検知）
+- 複数タブ同時利用可（リーダータブがVFSデーモンを所有し、
+  他タブはSharedWorker経由で同じワークスペースを共有する。
+  リーダーを閉じると別タブが引き継ぐ。SharedWorker / Web Locks
+  が無い環境では1タブのみ）
 - フォルダアップロード（webkitdirectory方式。File System Access
   非対応ブラウザでも可。進捗・キャンセル・衝突確認付き）
 
@@ -279,7 +286,7 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   copy/overlayフォールバックも可）、強制終了はできず協調closeのみ。
   GUI経路のファイル入出力はcwdツリーのスナップショット＋終了時
   書き戻し（実行中の編集・範囲外書き込みは反映されない）。
-  stdout/stderrは行単位、`/mnt`配下では実行不可、Safari実機未検証
+  stdout/stderrは行単位、Safari実機未検証
 - **dpkg / apt**: `dpkg -i <file.deb>` でDebian/Ubuntuの.deb
   （amd64/all、xz/zst/gz対応）を永続rootfs（`~/.local/rootfs`）へ展開し、
   nano・jq等がPATHから実行できる（TUIも動作。`/usr/games` の `sl` 等も
@@ -624,7 +631,9 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
 - `public/manifest.webmanifest` / `public/icons/` … PWAマニフェストとアイコン
 - `scripts/` … アイコン生成、カタログ検査
 
-検証用に `window.__browserIde` を公開している（完成時に削除予定）。
+検証用フック `window.__browserIde` は通常設置されず、URLに
+`?testhook=1` を付けるか localStorage `browser-ide.testHook`=`1`
+のときだけ公開される。
 
 ## 制約
 
