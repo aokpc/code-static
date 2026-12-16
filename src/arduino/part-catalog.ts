@@ -22,7 +22,9 @@ let elementsScriptPromise: Promise<string | null> | null = null
  * SWツールチェーンキャッシュ対象のため、2回目以降はオフラインでも
  * 取得できる。
  */
-export function loadElementsScript(): Promise<string | null> {
+export function loadElementsScript(
+  log?: (message: string) => void
+): Promise<string | null> {
   elementsScriptPromise ??= (async () => {
     try {
       const bytes = await fetchBytesCapped(
@@ -32,7 +34,12 @@ export function loadElementsScript(): Promise<string | null> {
       )
       await verifySha256(bytes, WOKWI_ELEMENTS_SHA256, '@wokwi/elements')
       return new TextDecoder().decode(bytes)
-    } catch {
+    } catch (error) {
+      // 無言で自前描画へ落とさず、理由をログへ残す（Safariの
+      // require-corp等で取得が弾かれた場合の切り分け用）
+      const message = error instanceof Error ? error.message : String(error)
+      log?.(`@wokwi/elements取得失敗: ${message}`)
+      console.warn('@wokwi/elements取得失敗', error)
       // 次回開いた時に再試行できるようキャッシュを捨てる
       elementsScriptPromise = null
       return null

@@ -553,6 +553,7 @@ export const en: Messages = {
   'diagram.attrs': 'Attributes',
   'diagram.connectionColor': 'Wire color',
   'diagram.noSelection': 'Select a part or a wire',
+  'diagram.elementsLoadFailed': 'Could not load part images (falling back to simple rendering): {message}',
   'pdf.loading': 'Loading PDF... (pdf.js downloads on first use)',
   'pdf.loadFailed': 'Could not display PDF: {message}',
   'shell.needCommandString': '{cmd}: -c: command string required\n',

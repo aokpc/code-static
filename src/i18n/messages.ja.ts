@@ -552,6 +552,7 @@ export const ja = {
   'diagram.attrs': '属性',
   'diagram.connectionColor': '配線の色',
   'diagram.noSelection': '部品または配線を選択してください',
+  'diagram.elementsLoadFailed': '部品画像を読み込めませんでした（自前描画で表示します）: {message}',
   'pdf.loading': 'PDFを読み込んでいます…（初回のみpdf.jsをダウンロード）',
   'pdf.loadFailed': 'PDFを表示できませんでした: {message}',
   'shell.needCommandString': '{cmd}: -c: コマンド文字列が必要です\n',

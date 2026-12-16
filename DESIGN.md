@@ -2126,7 +2126,10 @@ filenamePattern `diagram.json` 既定）: 部品追加・削除・ドラッグ
 約446KB）の画像: 当初は自前描画（HTML+SVG）だったが、ユーザー指示で
 画像表示へ変更した。エディターを開いた時にホスト側がCDN
 （jsDelivr、バージョン固定）から遅延取得し、SHA-256照合後に
-webviewへ渡してblobスクリプトとして実行する（使わないユーザーには
+webviewへ渡してインラインスクリプトとして実行する（blob URL
+スクリプトはSafari・COEP require-corp下のWebviewで読み込めない
+報告があり回避。取得・実行失敗時は理由をログ/通知へ出す。
+使わないユーザーには
 ダウンロードさせない。SWツールチェーンキャッシュ対象のため2回目
 以降はオフラインでも取得できる）。取得失敗時は自前描画へ
 フォールバックする。部品サイズとピン座標は@wokwi/elementsの
@@ -2210,8 +2213,10 @@ ADC変化・サーボ角度・LCD表示のブラウザ統合（部品要素は
   CircuitJS1由来コードは含まない。対応部品・入力駆動・
   サーボ/LCD/LEDデューティのモデルは従来通り
 - avr8js 0.21.1（MIT）は「エミュレーターで実行」時に
-  jsDelivr +esmバンドルを遅延取得し、SHA-256照合済みバイト列を
-  blob importする（xz-decompressと同じ方式。生成物のため
+  jsDelivr +esmバンドルを遅延取得し、SHA-256照合後に元URLを
+  importする（blob importはSafari・require-corp下Workerで
+  読み込めない報告があり回避。jsDelivr応答はACAO:* /
+  CORP: cross-origin実測済み。生成物のため
   jsDelivr再生成でハッシュが変わったら更新が必要）。
   SWツールチェーンキャッシュ対象にも追加した
 - 実行は専用Worker（src/workers/emulator.worker.ts）で回す

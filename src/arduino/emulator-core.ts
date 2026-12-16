@@ -7,7 +7,10 @@
 //
 // - ATmega328P実行は avr8js（MIT、Uri Shaked and contributors）。
 //   「エミュレーターで実行」時にCDNから遅延取得し、SHA-256照合
-//   済みバイト列をblob importする（使わないユーザーは取得しない）
+//   後に元URLをimportする（使わないユーザーは取得しない）。
+//   blob importはSafari（COEP require-corp下のWorker）で読み込めない
+//   報告があるため避ける。jsDelivr応答はACAO:* / CORP: cross-origin
+//   実測済みで、require-corp下でもCORS importが通る
 // - 部品モデル（DiagramModel）とIntel HEXパーサは、凍結した
 //   avr-circuit-emu側の自前実装（parts.js / hex.js / avr.js）を
 //   TypeScriptへ移したもの。CircuitJS1由来コードは含まない
@@ -191,7 +194,7 @@ function loadAvr8js(): Promise<Avr8jsModule> {
   avr8jsPromise ??= importVerifiedModule<Avr8jsModule>(
     AVR8JS_BUNDLE_URL,
     AVR8JS_SHA256,
-    { blob: true, label: 'avr8js' }
+    { blob: false, label: 'avr8js' }
   ).catch((error: unknown) => {
     avr8jsPromise = null
     throw error

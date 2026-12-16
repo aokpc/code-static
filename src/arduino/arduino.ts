@@ -1280,6 +1280,7 @@ interface EmulatorPanelMessage {
   id?: string
   pressed?: boolean
   ratio?: number
+  message?: string
 }
 
 interface EmulatorWorkerMessage {
@@ -1387,11 +1388,17 @@ function openEmulatorPanel(): EmulatorSession {
       postEmulatorDiagram(session)
       postEmulatorViewState(session, null)
       // 部品画像バンドルを遅延取得して渡す（失敗時は自前描画）
-      void loadElementsScript().then((script) => {
+      void loadElementsScript((message) =>
+        arduinoChannel().appendLine(message)
+      ).then((script) => {
         if (script != null) {
           void panel.webview.postMessage({ type: 'elements', script })
         }
       })
+    } else if (message.type === 'elementsError') {
+      arduinoChannel().appendLine(
+        `@wokwi/elements実行失敗: ${message.message ?? ''}`
+      )
     } else if (message.type === 'control') {
       if (
         message.action === 'run' ||

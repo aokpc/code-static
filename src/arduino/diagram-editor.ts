@@ -519,20 +519,26 @@ window.addEventListener('message', (event) => {
   const msg = event.data;
   if (msg.type === 'elements' && typeof msg.script === 'string') {
     // ホストでSHA-256照合済みの@wokwi/elementsバンドルを実行し、
-    // 部品を画像表示へ切り替える。失敗時は自前描画のまま。
-    const url = URL.createObjectURL(
-      new Blob([msg.script], { type: 'text/javascript' }));
-    const script = document.createElement('script');
-    script.src = url;
-    script.onload = () => {
-      URL.revokeObjectURL(url);
+    // 部品を画像表示へ切り替える。blob URLのscriptはSafari
+    // （COEP require-corp下のWebview）で読み込めない報告があるため、
+    // CSPで許可済みのインラインscriptとして実行する。
+    // 失敗時は自前描画のまま、理由をホストへ送ってログに残す。
+    try {
+      const script = document.createElement('script');
+      script.textContent = msg.script;
+      document.head.appendChild(script);
+      script.remove();
       if (customElements.get('wokwi-led')) {
         elementsReady = true;
         render();
+      } else {
+        vscode.postMessage({ type: 'elementsError',
+          message: 'wokwi-ledが登録されませんでした' });
       }
-    };
-    script.onerror = () => URL.revokeObjectURL(url);
-    document.head.appendChild(script);
+    } catch (err) {
+      vscode.postMessage({ type: 'elementsError',
+        message: String(err && err.message ? err.message : err) });
+    }
     return;
   }
   if (msg.type !== 'update') return;
@@ -577,12 +583,14 @@ export function registerDiagramEditor(api: typeof vscode): vscode.Disposable[] {
       // 適用前の内容が保存される競合を避ける）
       let queue: Promise<void> = Promise.resolve()
       const messageSub = panel.webview.onDidReceiveMessage(
-        (message: { type?: string; text?: string }) => {
+        (message: { type?: string; text?: string; message?: string }) => {
           queue = queue.then(async () => {
             if (message.type === 'ready') {
               postUpdate()
               // 部品画像バンドルを遅延取得して渡す（失敗時は自前描画）
-              void loadElementsScript().then((script) => {
+              void loadElementsScript((message) =>
+                console.warn(message)
+              ).then((script) => {
                 if (script != null) {
                   void panel.webview.postMessage({
                     type: 'elements',
@@ -606,6 +614,15 @@ export function registerDiagramEditor(api: typeof vscode): vscode.Disposable[] {
                 message.text
               )
               await api.workspace.applyEdit(edit)
+            } else if (message.type === 'elementsError') {
+              console.warn(
+                '@wokwi/elements実行失敗: ' + (message.message ?? '')
+              )
+              void api.window.showWarningMessage(
+                t('diagram.elementsLoadFailed', {
+                  message: message.message ?? ''
+                })
+              )
             } else if (message.type === 'save') {
               await document.save()
             }
