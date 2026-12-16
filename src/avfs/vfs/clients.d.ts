@@ -31,6 +31,7 @@ export interface OpenFlags {
   truncate?: boolean
   append?: boolean
   exclusive?: boolean
+  mode?: number
 }
 
 export interface WatchEvent {

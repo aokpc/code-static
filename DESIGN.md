@@ -1384,12 +1384,20 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   大移動はしない）。ダイジェストのWorker移行は未実施
   （分割yieldで代替）。
 
-## OPFS化の方針・設計【凍結 2026-12-15】
+## OPFS化の方針・設計【第1.5段階で実装 2026-12-16】
 
-> **状態: 凍結（2026-12-15 検討のみ）**
-> ユーザー指示により、OPFS化は実装しない。再開はユーザーの
-> 明示指示があった場合のみ。エージェント（AI）は自動で
-> 着手しないこと。
+> **状態: async-vfs統合の第1.5段階として実装済み（2026-12-16）**
+> 2026-12-15の凍結は、統合決定（async-vfs-runtime側
+> docs/staticode-integration.md「opfs移行も含める」）により
+> 本統合の範囲で解除された。実装は当初のマニフェスト案ではなく
+> async-vfsのデーモンWorker＋OPFSバックエンド
+> （sync access handle所有、レコード＋チャンク保存）で、
+> `/home` 全体をOPFS実体とし、IndexedDBからの移行はしない
+> （旧 `browser-ide-home` は旧版側に残す）。OPFS不可時は
+> IndexedDB（`code-static-home-avfs`）へフォールバックし、
+> 設定 `browser-ide.runtime.fs.backend` で切り戻せるが、
+> OPFS側ワークスペースは自動では戻らない。詳細は
+> docs/async-vfs-migration.md。以下は凍結時点の検討記録。
 
 ### 前提と位置づけ
 

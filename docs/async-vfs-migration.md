@@ -1,9 +1,10 @@
-# async-vfs-runtime 移管計画（第0段階・第1段階）
+# async-vfs-runtime 移管計画（第0段階・第1段階・第1.5段階）
 
-> **状態: 第0段階（棚卸し・設計）＋第1段階の移管部分を実施中（2026-12-16）**
+> **状態: 第0段階＋第1段階（移管・接続）＋第1.5段階（OPFS移行）完了
+> （2026-12-16）**
 > 根拠文書は async-vfs-runtime 側 `docs/staticode-integration.md`
 > （統合ステップ確定版、2026-12-16）。矛盾する場合はそちらを正とする。
-> 本書はその第0段階・第1段階を、このリポジトリ
+> 本書はその第0段階・第1段階・第1.5段階を、このリポジトリ
 > （code-static-migration、ブランチ `async-vfs-migration`）で実施するための
 > 棚卸し・切替フラグ設計・資産配信方針・検証手順を定める。
 > 既存 `docs/async-vfs-adoption.md`（2026-12-15、方針のみ）は前身文書。
@@ -15,12 +16,16 @@
   新版に残さない。SAB未対応環境は旧版
   （`https://aokpc.github.io/code-static/`、凍結版）で対応し、新版では
   検出時に旧版への案内通知を出す（§5）。
-- **OPFSは第1.5段階**: 第1段階までのバックエンド実体は現行 IndexedDB。
-  第1.5段階で OPFS へ切り替えるが、**IndexedDB からの移行はしない**
-  （OPFSで新規開始、旧データは旧版側に残す）。async-vfs側に実装済みの
-  初回 IndexedDB 移行機構は統合では使わない（無効化する）。
+- **OPFSは第1.5段階（実装済み）**: `/home` 全体をデーモンWorker所有の
+  OPFS実体（`<OPFS>/code-static-home/{records,chunks}/`）とし、
+  **IndexedDB からの移行はしない**（OPFSで新規開始、旧ストア
+  `browser-ide-home` は削除も変換もせず旧版側に残し、新版では開かない）。
+  async-vfs側の初回 IndexedDB 移行機構は統合では無効化済み
+  （デーモンWorkerに移行コードは無い）。
   OPFS不可環境（実作成テスト失敗）は新版のまま IndexedDB
-  バックエンドへフォールバックして継続し、旧版案内の理由にしない。
+  （`code-static-home-avfs`＋`-chunks`）へフォールバックして継続し、
+  旧版案内の理由にしない。VSCodeユーザーデータ・拡張記録・
+  gitトークン等は従来どおり IndexedDB 側に残る。
 - **Javaは後回し**: 採用可否は第6段階開始前に判断する。本移管には含めない。
 - **x86-64出力なし**: clang は wasm32 出力のみ、ELF は既存バイナリ実行のみ。
   「gcc → ELF → blink 実行」経路は作らない。LLVM 自前ビルド資産は移管対象外。
@@ -48,7 +53,9 @@
 | `src/vfs/clients.js` | `src/avfs/vfs/clients.js` | AsyncFsClient / SyncFsClient |
 | `src/vfs/errors.js` | `src/avfs/vfs/errors.js` | |
 | `src/vfs/paths.js` | `src/avfs/vfs/paths.js` | |
-| `src/vfs/backend-indexeddb.js` | `src/avfs/vfs/backend-indexeddb.js` | 第1段階の永続化実体 |
+| `src/vfs/backend-indexeddb.js` | `src/avfs/vfs/backend-indexeddb.js` | フォールバック/ロールバック実体 |
+| `src/vfs/backend-opfs.js` | `src/avfs/vfs/backend-opfs.js` | 第1.5段階で移管。実作成テスト `probe()` を追加 |
+| `src/vfs/backend-chunked.js` | `src/avfs/vfs/backend-chunked.js` | 第1.5段階で移管 |
 | `src/vfs/backend-overlay.js` | `src/avfs/vfs/backend-overlay.js` | tar下層＋COW |
 | `src/vfs/backend-memory.js` | `src/avfs/vfs/backend-memory.js` | テスト・揮発用 |
 | `src/process/manager.js` | `src/avfs/process/manager.js` | ProcessManager（接続は第2段階だが移管は第1段階で先行） |
@@ -67,7 +74,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 
 | 対象 | 扱い |
 |---|---|
-| `src/vfs/backend-opfs.js`、`src/vfs/backend-chunked.js` | 第1.5段階（OPFS移行）。初回 IndexedDB 移行機構は無効化して取り込む |
+| （移管済み）`src/vfs/backend-opfs.js`、`src/vfs/backend-chunked.js` | 第1.5段階で移管済み。初回 IndexedDB 移行機構は無効化 |
 | `src/vfs/backend-webaccess.js` | 第7段階（`/mnt` のデーモン内化） |
 | `src/vfs/multi-tab.js`、`src/vfs/multi-tab-shared.js` | 第7段階（マルチタブ共有の有効化時） |
 | `src/runtimes/elf.js`、forks/blink 差分・再ビルド済み wasm | 第2段階。ISC著作権表示保持と再ビルド手順を併せて残す |
@@ -92,13 +99,20 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   表示チャネル付き実行は第5段階で有効化する。
   なお `runtimes/wasi.js` 自体は表示 import を持たず、表示は
   オプション注入のため無改変で移管できる。
-- **`workers/vfs-daemon.worker.js`**: OPFS（第1.5段階）・
-  chunked（第1.5段階）・WebAccess（第7段階）への依存を除去し、
-  バックエンド選択を「IndexedDB（あれば）→ memory」の第1段階形にする。
-  overlay マウントの上層も chunked 経由ではなく
-  IndexedDbBackend / MemoryBackend 直結にする。
+- **`workers/vfs-daemon.worker.js`**: 第1段階では OPFS・chunked・
+  WebAccess への依存を除去した形だったが、第1.5段階で
+  OPFS＋chunked を移管し、選択ロジックを「設定 opfs（既定）→
+  実作成テスト失敗時 IndexedDB → memory」「設定 indexeddb →
+  IndexedDB → memory」へ書き換えた。移管元との差分は
+  (1) 初回 IndexedDB→OPFS 移行機構を持たない（移行しない決定）、
+  (2) 名前空間を staticode 用（`code-static-home` /
+  `code-static-home-avfs`）へ読み替え、(3) `{type:'init'}` で
+  希望バックエンドを受け取り ready で実体・フォールバック理由を返す、
+  (4) Web Locks でデーモン所有権を1タブに限定し、他タブは
+  init-error（EBUSY）で起動を止める（実体分裂防止。マルチタブ共有は
+  第7段階）、(5) `/tmp` を起動時に空にする、の5点。
   `mount-webaccess` メッセージは第7段階まで受け付けない。
-  初回 IndexedDB→OPFS 移行機構は、決定通りそもそも使わない。
+  overlay 上層は実体に合わせて OPFS / IndexedDB を選ぶ。
 
 上記以外のファイルは無改変コピーとする。移管後に移管元へ入った修正は
 自動では取り込まれないため、各段階の開始時に差分確認を行う。
@@ -134,13 +148,13 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 ### 2.2 設定キー案
 
 既存の命名（`browser-ide.fs.*`、`browser-ide.memory.*` 等）に合わせ、
-`browser-ide.runtime.*` 名前空間に置く。第1段階の移管時点では
-まだ設定登録（`src/core/builtin-extensions.ts`）は行わず、
-接続段階で登録する。以下は設計案であり、登録時に確定する。
+`browser-ide.runtime.*` 名前空間に置く。`node.engine` / `wasi.engine`
+（第1段階）と `fs.backend`（第1.5段階）は
+`src/core/builtin-extensions.ts` へ登録済み。残りは設計案。
 
 | キー案 | 型 | 既定案 | 意味 |
 |---|---|---|---|
-| `browser-ide.runtime.fs.backend` | `"indexeddb" \| "opfs"` | 第1段階: `"indexeddb"`、第1.5段階完了後: `"opfs"` | デーモンの永続化実体。OPFS不可時は IndexedDB へ自動フォールバック（設定値は変えない） |
+| `browser-ide.runtime.fs.backend` | `"opfs" \| "indexeddb"` | `"opfs"`（第1.5段階で登録済み） | `/home` の永続化実体。OPFS不可時は IndexedDB へ自動フォールバック（設定値は変えない）。変更はリロード後、実体間のファイルは自動では戻らない |
 | `browser-ide.runtime.node.engine` | `"legacy" \| "avfs"` | 接続直後 `"legacy"`、検証後 `"avfs"` | Node実行経路（現行 memfs スナップショット / 共有FS直接） |
 | `browser-ide.runtime.wasi.engine` | `"legacy" \| "avfs"` | 同上 | WASI実行経路 |
 | `browser-ide.runtime.elf.engine` | `"legacy" \| "avfs"` | 同上 | blink 実行経路（第2段階） |
@@ -182,18 +196,31 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 - SHA-256照合に失敗した資産は実行せず、エラー表示して再取得を促す。
   バージョン更新時はURLと照合ハッシュを同時に更新する。
 
-## 4. 第1段階の接続点（移管の次に行う作業、本書の範囲外）
+## 4. 第1段階・第1.5段階の接続点（実施済み）
 
-本作業は「移管コピー＋型宣言＋テスト移管」までであり、既存経路への
-接続は行わない（`src/shell/`、`src/core/` の既存ファイルは触らない）。
-接続は後続作業で以下を行う:
-
-- `src/core/vfs.ts`（ZenFS）の背後にデーモンを立て、バックエンド実体は
-  現行 IndexedDB `browser-ide-home` のまま中継型で開始する。
-  エディタ・git・LSP・プレビューは現行 ZenFS 経路のまま共存する。
-- シェルの node/wasi 実行経路と `src/workers/node-*.ts`・fs-sync・
-  node-lazy-fs を差し替え、SAB遅延FSは本プロトコルへ吸収して撤去する。
-- 切替フラグ（§2.2）を設定登録し、旧経路へ切り戻せる形にする。
+- 第1段階（接続）: メインスレッド VfsDaemon＋ZenFS 中継型で
+  Node/WASI の切替フラグ（既定 legacy）を接続した。
+- 第1.5段階: 中継型を撤去し、デーモンWorker＋OPFS実体へ切り替えた。
+  - `src/core/avfs-home.ts`: デーモン起動（init/ready ハンドシェイク）、
+    AsyncFsClient、ZenFS `/home` マウント用 FileSystem 実装
+    （同期APIは ENOTSUP。キャッシュを持たず実行プロセスの書き込みで
+    古くならない）、watch 中継、persist/estimate 取得。
+  - `src/core/vfs.ts`: SAB対応時は `/home` をデーモン実体へマウント。
+    SAB未対応時は従来の `browser-ide-home` で継続（旧版案内）。
+    実行プロセスの変更は watch 経由でエディタ・LSPへ通知する。
+  - `src/core/setup.ts`: settings.json（IndexedDBユーザーデータ）から
+    `browser-ide.runtime.fs.backend` をワークスペース初期化前に読む。
+  - `src/shell/avfs-engine.ts`: ProcessManager をデーモンWorkerへ接続。
+  - 起動時案内（`src/core/legacy-origin.ts`）: 新規実体開始
+    （旧データ未移行・持ち込み方法）、OPFSフォールバック／メモリ実体
+    警告、クォータ使用量目安。デバッグ情報にも実体・persist・
+    usage/quota を出す。クォータ超過は ENOSPC として保存エラーになる。
+  - `public/recovery.html`: OPFS実体・IndexedDBフォールバック実体・
+    旧実体を別項目として消去できる。
+  - 残る共存: エディタ・git・LSP・プレビュー・共同編集・Arduino等は
+    ZenFS 経由で同じ `/home` 実体を見る（所有権の最終移行は第7段階）。
+    `/mnt` 実フォルダは現行マウントのまま（第7段階でデーモン内化）。
+    旧 Node/WASI スナップショット経路も ZenFS 経由で OPFS 実体を見る。
 
 ## 5. SAB未対応時の案内
 
@@ -202,10 +229,9 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   旧版（`aokpc.github.io/code-static/`）へのリンク付き警告を
   非モーダル通知で出す。SAB判定は実測プローブ
   （`sharedMemoryProbe`、`src/shell/stdin-channel`）を再利用する。
-- 新実行基盤の接続時もこの仕組みをそのまま使う。案内文面は
-  「制限される」から「新実行基盤は利用できないため旧版へ」へ、
-  接続段階で実態に合わせて更新する（i18n キー
-  `sabUnsupported.warning` / `sabUnsupported.openLegacy`）。
+- 案内文面は「新実行基盤は利用できないため旧版へ」へ更新済み
+  （i18n キー `sabUnsupported.warning` / `sabUnsupported.openLegacy`）。
+  SAB未対応時は `/home` も旧 IndexedDB 実体のまま継続する。
 - OPFS不可は旧版案内の理由にしない（IndexedDB フォールバックで継続）。
   旧版案内の対象は SAB 未対応環境のみ。
 
@@ -228,13 +254,29 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 
 - core / clients / node / wasi / process は無改変移管（import パスのみ
   `src/avfs/` へ向け直す）。
-- backends は overlay 部分のみ移管する。chunked / opfs / webaccess の
-  テストは対応モジュールが第1.5・第7段階のため移管しない
-  （移管ファイル冒頭にその旨を明記する）。
+- backends は overlay（第1段階）＋chunked / opfs（第1.5段階、モック
+  ハンドル＋probe 判定）を移管済み。webaccess は第7段階のため未移管。
 - spawn / stdin-pipeline は ProcessManager の重い統合テストのため
   第1段階では移管せず、第2段階（ProcessManager接続）で判断する。
 
-### 6.2 接続段階で実施する検証（後続作業）
+### 6.2 接続段階の検証（第1.5段階で実施したもの）
+
+- `npm run typecheck` / `check-i18n` / `build` / `test:avfs`
+  （53件）pass。
+- ヘッドレスChrome QA（dist配信、COI有効、localhost proxyなし）:
+  OPFS実体で起動（`actual=opfs`、records/chunks 作成、旧
+  `browser-ide-home` は作られない）、エディタ経路
+  （VSCode FSプロバイダ）保存、symlink・chmod・300KBファイル
+  （チャンク化）往復、Node 2プロセス同時append 100行欠落なし、
+  再読み込み後の保持を確認。
+- OPFS入口を潰した状態で IndexedDB フォールバック
+  （`code-static-home-avfs`、理由通知、再読み込み保持、旧ストアは
+  開かない）を確認。設定 `fs.backend=indexeddb` への切替・再訪・
+  opfs へ戻す往復で、実体間のファイルが混ざらないことを確認。
+- 2タブ目はデーモン所有ロックで起動エラー（案内文表示）になること、
+  recovery.html に OPFS／フォールバック／旧実体が表示されることを確認。
+
+後続段階で実施する検証:
 
 - FS適合テスト、2プロセス同時append、範囲外アクセス、
   append/rename/flock/watch、大きいファイルのストリーミング。
@@ -260,4 +302,8 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 - 第1段階の移管部分: 既存経路に接続していないため、移管コミットを
   revert すれば元に戻る。ワークスペースデータには影響しない。
 - 第1段階の接続後: フラグ（§2.2）で旧 Node/WASI 経路へ戻せる。
-  データ形式は変えていないためワークスペースはそのまま。
+- 第1.5段階: 設定 `browser-ide.runtime.fs.backend=indexeddb`＋
+  リロードで IndexedDB 実体（`code-static-home-avfs`）へ戻せる。
+  ただし **OPFS側で作った新規ワークスペースは自動では戻らない**
+  （逆も同様）。旧ストア `browser-ide-home` 自体は無変更のため、
+  旧版での利用は常に可能。

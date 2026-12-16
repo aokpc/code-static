@@ -77,6 +77,8 @@ import {
   validateInitGitRepoUrl
 } from './init-git-repo'
 import { loadInstalledVsixExtensions } from './vsix'
+import { sabSupported } from './legacy-origin'
+import type { HomeBackendPreference } from './avfs-home'
 import {
   HOME_DIR,
   REAL_WORKSPACE_DIR,
@@ -114,16 +116,44 @@ window.MonacoEnvironment = {
   getWorkerOptions: () => ({ type: 'module' }) as WorkerOptions
 }
 
+// ユーザーデータ（settings.json / インストール済み拡張のextensions.json等）を
+// IndexedDBへ永続化する。これを呼ばないとvscode-userdata:がInMemoryのままで、
+// 設定変更もギャラリーから入れた拡張もリロードで消える。
+// /home実体（OPFS）の選択はワークスペース初期化前に決める必要があるため、
+// settings.jsonの読み取りもここで先に行う（ユーザーデータ自体は
+// 従来どおりIndexedDB側に残る）。
+const userDataProvider = await createIndexedDBProviders()
+const existingSettings = await userDataProvider
+  .readFile(
+    vscode.Uri.from({ scheme: 'vscode-userdata', path: '/User/settings.json' })
+  )
+  .then((bytes) => new TextDecoder().decode(bytes))
+  .catch(() => '')
+// settings.jsonはJSONC（コメント可）のため、正規表現で明示値を拾う
+const homeBackendPreference: HomeBackendPreference =
+  /"browser-ide\.runtime\.fs\.backend"\s*:\s*"(opfs|indexeddb)"/.exec(
+    existingSettings
+  )?.[1] === 'indexeddb'
+    ? 'indexeddb'
+    : 'opfs'
+
 // --- ワークスペース（ZenFS + オーバーレイFSプロバイダ） ---
 // ?initgitrepo= は初回起動ならcloneしてから、起動済みなら起動後の
 // ダイアログ確認でcloneする（init-git-repo.ts）。パラメーターは
 // ここでURLから除去され、再読み込みで繰り返さない
 const initGitRepoRaw = takeInitGitRepoParam()
-const { firstLaunch } = await initWorkspace({
+const { firstLaunch, homeBackend } = await initWorkspace({
   skipSeedIfFirstLaunch:
     initGitRepoRaw != null && validateInitGitRepoUrl(initGitRepoRaw) != null,
-  knownInitialized: knownInitialized()
+  knownInitialized: knownInitialized(),
+  homeBackendPreference,
+  // SAB未対応環境は新実行基盤を使わず旧IndexedDB実体で継続し、
+  // 旧版案内を出す（OPFS不可はデーモン側でIndexedDBへフォールバック）
+  useAvfsHome: sabSupported()
 })
+/** 起動時の/home実体情報（案内通知用。旧経路ではnull） */
+export const startupHomeBackend = homeBackend
+export const startupFirstLaunch = firstLaunch
 markInitialized()
 await prepareInitGitRepo(initGitRepoRaw, firstLaunch)
 
@@ -164,10 +194,6 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   // インストール済み拡張が黙って置き換わるのを防ぐ。更新は手動で）
   'extensions.autoUpdate': false
 }
-// ユーザーデータ（settings.json / インストール済み拡張のextensions.json等）を
-// IndexedDBへ永続化する。これを呼ばないとvscode-userdata:がInMemoryのままで、
-// 設定変更もギャラリーから入れた拡張もリロードで消える
-const userDataProvider = await createIndexedDBProviders()
 // ?lang= の初回適用と既存設定の整合: settings.jsonに明示された
 // browser-ide.locale がある既存ユーザーはそちらを優先し、仮適用した
 // 言語を戻してリロードする（上書きしない）。明示設定が無ければ
@@ -175,17 +201,8 @@ const userDataProvider = await createIndexedDBProviders()
 const urlLocale = urlAppliedLocale()
 let seedSettings: Record<string, unknown> = DEFAULT_SETTINGS
 if (urlLocale != null) {
-  // getUserConfigurationはサービス初期化待ちでデッドロックするため、
-  // IndexedDBプロバイダからsettings.jsonを直接読む
-  const existing = await userDataProvider
-    .readFile(
-      vscode.Uri.from({ scheme: 'vscode-userdata', path: '/User/settings.json' })
-    )
-    .then((bytes) => new TextDecoder().decode(bytes))
-    .catch(() => '')
-  // settings.jsonはJSONC（コメント可）のため、正規表現で明示値を拾う
   const explicitLocale =
-    /"browser-ide\.locale"\s*:\s*"(ja|en)"/.exec(existing)?.[1]
+    /"browser-ide\.locale"\s*:\s*"(ja|en)"/.exec(existingSettings)?.[1]
   if (
     (explicitLocale === 'ja' || explicitLocale === 'en') &&
     explicitLocale !== urlLocale

@@ -6,6 +6,11 @@ import * as vscode from 'vscode'
 import { uploadFolderFiles } from './upload'
 import { getAvfsManager, setRuntimeEngine } from '../shell/avfs-engine'
 import {
+  ensureAvfsHome,
+  homeBackendInfo,
+  refreshHomeBackendInfo
+} from './avfs-home'
+import {
   mountDirectoryHandle,
   mountedFolders,
   unmountDirectoryHandle,
@@ -241,6 +246,9 @@ export function installTestHook(): void {
     // async-vfs移行の検証用（第7段階でフックごと削除判断）
     getAvfsManager,
     setRuntimeEngine,
+    ensureAvfsHome,
+    homeBackendInfo,
+    refreshHomeBackendInfo,
     fs: zenfsPromises,
     vscode,
     uploadFolderFiles: (

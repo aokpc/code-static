@@ -28,12 +28,15 @@ import type { FsGrant } from './vfs/clients.js'
 
 /**
  * VFS デーモン Worker（workers/vfs-daemon.worker.js）への
- * メッセージ規約。第1段階形（OPFS/WebAccess は後段）。
+ * メッセージ規約。第1.5段階形（OPFS実体、WebAccess は第7段階）。
  * 起動手順: new Worker(daemonWorkerUrl, {type:'module'}) し、
- * {type:'ready', backend} を待ってから attach を送る。
+ * {type:'init', backend} を送って {type:'ready', ...} を待ってから
+ * attach を送る。OPFS不可時は IndexedDB へフォールバックし、
+ * ready.backend / fallbackReason で通知する（移行はしない）。
  * ProcessManager は daemonPort 経由で attach/detach を送る。
  */
 export type VfsDaemonWorkerMessage =
+  | { type: 'init'; backend: 'opfs' | 'indexeddb' }
   | {
       type: 'attach'
       sab?: SharedArrayBuffer
@@ -52,7 +55,13 @@ export type VfsDaemonWorkerMessage =
   | { type: 'gc' }
 
 export type VfsDaemonWorkerEvent =
-  | { type: 'ready'; backend: 'indexeddb' | 'memory' }
+  | {
+      type: 'ready'
+      backend: 'opfs' | 'indexeddb' | 'memory'
+      requested: 'opfs' | 'indexeddb'
+      fallbackReason: string | null
+    }
+  | { type: 'init-error'; for: string; code: string; message: string }
   | { type: 'mounted'; path: string; kind: 'overlay' }
   | { type: 'unmounted'; path: string }
   | { type: 'gc-done'; removed: number }

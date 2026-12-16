@@ -1237,7 +1237,7 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
   )
 }
 
-/** 新基盤（async-vfs）でWASIを実行する。FSは中継型でZenFSと同一実体。 */
+/** 新基盤（async-vfs）でWASIを実行する。FSはデーモン所有でZenFSと同一実体。 */
 async function runAvfsWasi(
   ctx: ExternalContext,
   path: string,

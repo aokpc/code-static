@@ -194,6 +194,12 @@ export class AsyncVFS {
     if (e != null && typeof e.code === 'string' && /^[A-Z][A-Z0-9]+$/.test(e.code)) {
       return e
     }
+    if (e?.name === 'QuotaExceededError') {
+      const quota = fsError('ENOSPC')
+      quota.message = `ENOSPC: storage quota exceeded: ${e.message ?? e}`
+      quota.cause = e
+      return quota
+    }
     const wrapped = fsError('EIO')
     wrapped.message = `EIO: backend write failed: ${e?.name ?? ''} ${e?.message ?? e}`.trim()
     wrapped.cause = e

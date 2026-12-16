@@ -1,60 +1,255 @@
-// VFS デーモン Worker。マウントを所有し、全プロセスへ FS を提供する。
+// VFS デーモン Worker（移行第1.5段階: OPFS実体）。
 //
-// 移管時差分（docs/async-vfs-migration.md §1.3）: 第1段階形。
-// 移管元は OPFS（第1.5段階）＋チャンク化保存＋WebAccess（第7段階）を
-// 含むが、それらは対象外のため依存を除去した。永続化バックエンドの選択:
-// 1. IndexedDB があれば IndexedDbBackend（inode レコード単位 write-through）
-// 2. 無ければメモリ（揮発）
-// OPFS 移行（第1.5段階）では backend-opfs / backend-chunked を移管して
-// 選択ロジックを移管元の形へ戻す。ただし初回 IndexedDB→OPFS 移行機構は
-// 使わない（移行せず OPFS で新規開始する決定のため）。
+// /home 全体（ワークスペース・rootfs・site-packages・node_modules等）の
+// 正をこの Worker が所有する。メインスレッド（エディタ・シェル・git等）は
+// ZenFS の /home マウント経由で AsyncFsClient として接続し、Node/WASI等の
+// 実行プロセスは SAB 同期チャネルで接続する。どちらも同じ実体を見る。
+//
+// 永続化バックエンドの選択:
+// 1. 設定が opfs（既定）: OPFS（sync access handle をこの Worker が所有）
+//    ＋チャンク化保存。実作成テスト（probe）に失敗したら IndexedDB へ
+//    フォールバックして新版のまま継続する（旧版案内はしない）。
+// 2. 設定が indexeddb（ロールバック用フラグ）: IndexedDB＋チャンク化保存。
+// 3. IndexedDB も使えなければメモリ（揮発。ready の fallbackReason で通知）。
+//
+// IndexedDB からの移行はしない（2026-12-16決定）。旧ストア
+// browser-ide-home は削除も変換もせず旧版側に残し、ここでは一切開かない。
+// async-vfs-runtime 側の初回 IndexedDB→OPFS 移行機構は統合では無効化済み
+// （このファイルに移行コードは無い）。
+// OPFS 配置は <OPFS>/code-static-home/{records,chunks}/、IndexedDB
+// フォールバック／ロールバック先は code-static-home-avfs（＋-chunks）。
+// どちらも旧 browser-ide-home とは別実体であり、フラグを戻しても
+// OPFS 側で作ったワークスペースは自動では戻らない。
+//
+// 他タブとの競合: Web Locks でデーモン所有権を1タブに限定する。
+// 取得できないタブは init-error（locked）で起動を止める。OPFS の
+// sync handle 排他だけでは未オープンのレコードへ書けてしまい、
+// タブごとに実体が分裂するため、黙って IndexedDB へ落とすことはしない。
+// マルチタブ共有（SharedWorker＋リーダー再選出）は第7段階。
 // mount-webaccess メッセージは第7段階まで受け付けない。
 import { AsyncVFS } from '../vfs/core.js'
 import { VfsDaemon } from '../vfs/daemon.js'
 import { IndexedDbBackend } from '../vfs/backend-indexeddb.js'
 import { MemoryBackend } from '../vfs/backend-memory.js'
+import {
+  ChunkedBackend, IndexedDbChunkStore, MemoryChunkStore
+} from '../vfs/backend-chunked.js'
+import { OpfsBackend } from '../vfs/backend-opfs.js'
 import { OverlayProvider, parseTar, staticTree } from '../vfs/backend-overlay.js'
 
-function selectBackend(dbName = 'async-vfs-runtime') {
-  if (typeof indexedDB !== 'undefined') {
-    return { backend: new IndexedDbBackend(dbName), name: 'indexeddb' }
-  }
-  return { backend: new MemoryBackend(), name: 'memory' }
+const OPFS_NAME = 'code-static-home'
+const IDB_NAME = 'code-static-home-avfs'
+const LOCK_NAME = 'code-static-home-daemon'
+
+let vfs = null
+let daemon = null
+let backend = null
+let backendName = null
+let rootSession = null
+const detachBySab = new Map()
+
+function indexedDbBackend(dbName = IDB_NAME) {
+  return new ChunkedBackend({
+    meta: new IndexedDbBackend(dbName),
+    chunks: new IndexedDbChunkStore(`${dbName}-chunks`)
+  })
 }
 
-const { backend, name: backendName } = selectBackend()
-const vfs = new AsyncVFS({ backend })
-await vfs.init()
+function memoryBackend() {
+  return new ChunkedBackend({
+    meta: new MemoryBackend(),
+    chunks: new MemoryChunkStore()
+  })
+}
 
-// 初期ディレクトリ
-const root = vfs.createSession()
-for (const dir of ['/home', '/home/user', '/home/user/workspace', '/tmp', '/mnt']) {
-  try { await vfs.mkdir(root, dir) } catch (e) {
+/** デーモン所有ロックを取る。取得できたら true（Worker存続中保持）。 */
+function acquireDaemonLock() {
+  const locks = globalThis.navigator?.locks
+  if (locks?.request == null) return Promise.resolve(true)
+  return new Promise((resolve) => {
+    let settled = false
+    locks.request(LOCK_NAME, { mode: 'exclusive', ifAvailable: true },
+      async (lock) => {
+        if (lock == null) {
+          if (!settled) { settled = true; resolve(false) }
+          return
+        }
+        if (!settled) { settled = true; resolve(true) }
+        // Worker が生きている間ロックを保持し続ける
+        await new Promise(() => {})
+      }).catch(() => {
+        if (!settled) { settled = true; resolve(true) }
+      })
+  })
+}
+
+async function createVfs(candidate) {
+  const instance = new AsyncVFS({ backend: candidate })
+  await instance.init()
+  return instance
+}
+
+/**
+ * バックエンドを選択して VFS を作る。
+ * 戻り値 {vfs, backend, name, fallbackReason}
+ */
+async function selectBackend(requested) {
+  if (requested === 'opfs') {
+    const { backend: opfs, reason } = await OpfsBackend.openWithReason({
+      name: OPFS_NAME
+    })
+    if (opfs == null) {
+      return selectIndexedDbOrMemory(
+        `OPFS unavailable: ${reason ?? 'unknown'}`)
+    }
+    const chunked = new ChunkedBackend({
+      meta: opfs, chunks: opfs.chunkStore
+    })
+    try {
+      // API有無ではなく実作成で判定する（Safariプライベート等対策）
+      await opfs.probe()
+      const instance = await createVfs(chunked)
+      if (opfs.lockedByOtherTab) {
+        const e = new Error(
+          'OPFS home is locked by another tab (daemon already running)')
+        e.name = 'NoModificationAllowedError'
+        e.code = 'EBUSY'
+        throw e
+      }
+      return { vfs: instance, backend: chunked, name: 'opfs', fallbackReason: null }
+    } catch (e) {
+      opfs.close()
+      if (e?.code === 'EBUSY' || e?.name === 'NoModificationAllowedError') {
+        throw e
+      }
+      console.warn(`OPFS probe/init failed (${e?.message ?? e}); ` +
+        'falling back to IndexedDB')
+      return selectIndexedDbOrMemory(
+        `OPFS probe/init failed: ${e?.message ?? e}`)
+    }
+  }
+  return selectIndexedDbOrMemory(null)
+}
+
+async function selectIndexedDbOrMemory(fallbackReason) {
+  if (typeof indexedDB !== 'undefined') {
+    const candidate = indexedDbBackend()
+    try {
+      const instance = await createVfs(candidate)
+      return {
+        vfs: instance, backend: candidate,
+        name: 'indexeddb', fallbackReason
+      }
+    } catch (e) {
+      console.warn(`IndexedDB backend failed (${e?.message ?? e}); ` +
+        'falling back to memory (volatile)')
+      fallbackReason = [fallbackReason,
+        `IndexedDB failed: ${e?.message ?? e}`].filter(Boolean).join('; ')
+    }
+  } else {
+    fallbackReason = [fallbackReason, 'IndexedDB unavailable']
+      .filter(Boolean).join('; ')
+  }
+  const candidate = memoryBackend()
+  const instance = await createVfs(candidate)
+  return { vfs: instance, backend: candidate, name: 'memory', fallbackReason }
+}
+
+async function ensureDir(path) {
+  try {
+    await vfs.mkdir(rootSession, path)
+  } catch (e) {
     if (e.code !== 'EEXIST') throw e
   }
 }
-
-const daemon = new VfsDaemon(vfs)
-const detachBySab = new Map()
 
 async function ensureMountPoint(path) {
   const parts = path.split('/').filter(Boolean)
   let cur = ''
   for (const part of parts) {
     cur += '/' + part
-    try { await vfs.mkdir(root, cur) } catch (e) {
-      if (e.code !== 'EEXIST') throw e
+    await ensureDir(cur)
+  }
+}
+
+/** /tmp は揮発領域として扱う（再訪時に前回の内容を残さない）。 */
+async function clearTmp() {
+  const removeTree = async (path) => {
+    const st = await vfs.lstat(rootSession, path).catch(() => null)
+    if (st == null) return
+    if (st.kind === 'directory') {
+      const { entries } = await vfs.readdir(rootSession, path, 0, 100000)
+      for (const entry of entries) await removeTree(`${path}/${entry.name}`)
+      if (path !== '/tmp') await vfs.rmdir(rootSession, path)
+    } else {
+      await vfs.unlink(rootSession, path)
     }
   }
+  await removeTree('/tmp')
+}
+
+async function init(requested) {
+  if (daemon != null) return
+  const locked = !(await acquireDaemonLock())
+  if (locked) {
+    const e = new Error(
+      'another tab already owns the home filesystem daemon')
+    e.code = 'EBUSY'
+    throw e
+  }
+  const selected = await selectBackend(
+    requested === 'indexeddb' ? 'indexeddb' : 'opfs')
+  vfs = selected.vfs
+  backend = selected.backend
+  backendName = selected.name
+  rootSession = vfs.createSession()
+  for (const dir of [
+    '/home', '/home/user', '/home/user/workspace', '/tmp', '/mnt'
+  ]) {
+    await ensureDir(dir)
+  }
+  await clearTmp()
+  daemon = new VfsDaemon(vfs)
+  self.postMessage({
+    type: 'ready',
+    backend: backendName,
+    requested: requested === 'indexeddb' ? 'indexeddb' : 'opfs',
+    fallbackReason: selected.fallbackReason
+  })
+}
+
+async function overlayUpperBackend(upperDbName) {
+  if (backendName === 'opfs') {
+    const { backend: opfs } = await OpfsBackend.openWithReason({
+      name: `${OPFS_NAME}-overlay-upper`
+    })
+    if (opfs != null) {
+      return new ChunkedBackend({ meta: opfs, chunks: opfs.chunkStore })
+    }
+  }
+  if (typeof indexedDB !== 'undefined') {
+    return indexedDbBackend(upperDbName ?? 'async-vfs-overlay-upper')
+  }
+  return new MemoryBackend()
 }
 
 self.addEventListener('message', async (event) => {
   const msg = event.data
   try {
-    if (msg.type === 'attach') {
+    if (msg.type === 'init') {
+      await init(msg.backend)
+    } else if (daemon == null) {
+      throw Object.assign(new Error('daemon not initialized'), {
+        code: 'EAGAIN'
+      })
+    } else if (msg.type === 'attach') {
       const detachers = []
-      if (msg.sab != null) detachers.push(daemon.attachSyncChannel(msg.sab, msg.grants))
-      if (msg.port != null) detachers.push(daemon.attachPort(msg.port, msg.grants))
+      if (msg.sab != null) {
+        detachers.push(daemon.attachSyncChannel(msg.sab, msg.grants))
+      }
+      if (msg.port != null) {
+        detachers.push(daemon.attachPort(msg.port, msg.grants))
+      }
       if (msg.sab != null) detachBySab.set(msg.sab, detachers)
     } else if (msg.type === 'detach') {
       const detachers = detachBySab.get(msg.sab) ?? []
@@ -66,7 +261,7 @@ self.addEventListener('message', async (event) => {
         ? parseTar(new Uint8Array(msg.tarBytes))
         : staticTree(msg.tree ?? {})
       const upper = new AsyncVFS({
-        backend: selectBackend(msg.upperDbName ?? 'async-vfs-overlay-upper').backend
+        backend: await overlayUpperBackend(msg.upperDbName)
       })
       const provider = new OverlayProvider({ lower, upper })
       await provider.init()
@@ -81,10 +276,10 @@ self.addEventListener('message', async (event) => {
     }
   } catch (e) {
     self.postMessage({
-      type: 'daemon-error', for: msg.type,
-      code: e?.code ?? 'EIO', message: String(e?.message ?? e)
+      type: msg.type === 'init' ? 'init-error' : 'daemon-error',
+      for: msg.type,
+      code: e?.code ?? 'EIO',
+      message: String(e?.message ?? e)
     })
   }
 })
-
-self.postMessage({ type: 'ready', backend: backendName })

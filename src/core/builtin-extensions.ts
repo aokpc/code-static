@@ -98,6 +98,12 @@ import {
 } from '../arduino/arduino'
 import { clearCacheAndReloadCommand, openRecoveryPageCommand } from './cache'
 import {
+  homeBackendInfo,
+  refreshHomeBackendInfo,
+  setHomeBackendPreference,
+  type HomeBackendPreference
+} from './avfs-home'
+import {
   applyLightweightPresetCommand,
   restoreLightweightPresetCommand
 } from './lightweight'
@@ -298,6 +304,13 @@ const coreExtension: BuiltinExtension = {
             default: 'legacy',
             description:
               t('config.runtimeWasiEngine')
+          },
+          'browser-ide.runtime.fs.backend': {
+            type: 'string',
+            enum: ['opfs', 'indexeddb'],
+            default: 'opfs',
+            description:
+              t('config.runtimeFsBackend')
           }
         }
       }
@@ -424,10 +437,32 @@ const coreExtension: BuiltinExtension = {
       }
     }
     applyRuntimeEngines()
+    // /home保存実体の切替はデーモン起動時に決まるためリロード後に効く。
+    // 起動時の希望値と違う値へ変えたらリロードを案内する
+    // （実体を戻してもファイルは自動では戻らない旨も文面に含む）
+    const startupBackend = homeBackendInfo()?.requested
+    const applyHomeBackend = async (): Promise<void> => {
+      const backend = api.workspace
+        .getConfiguration('browser-ide.runtime.fs')
+        .get<string>('backend', 'opfs')
+      const preference: HomeBackendPreference =
+        backend === 'indexeddb' ? 'indexeddb' : 'opfs'
+      setHomeBackendPreference(preference)
+      if (startupBackend != null && preference !== startupBackend) {
+        const action = await api.window.showInformationMessage(
+          t('homeBackend.reloadPrompt'),
+          t('common.reloadNow')
+        )
+        if (action === t('common.reloadNow')) window.location.reload()
+      }
+    }
     disposables.push(
       api.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration('browser-ide.runtime')) {
           applyRuntimeEngines()
+        }
+        if (event.affectsConfiguration('browser-ide.runtime.fs.backend')) {
+          void applyHomeBackend()
         }
       })
     )
@@ -445,8 +480,21 @@ const coreExtension: BuiltinExtension = {
     void syncExtensionBackup(api).catch((e) =>
       debugLog(`拡張機能: バックアップ同期に失敗: ${String(e)}`)
     )
-    // IndexedDB eviction対策（ワークスペース・設定・拡張記録の保護）
+    // eviction対策（/home実体・設定・拡張記録の保護）
     void requestStoragePersistence()
+    // /home実体とクォータ目安をデバッグログへ出す（表示用）
+    void refreshHomeBackendInfo().then((home) => {
+      if (home != null) {
+        debugLog(
+          `/home実体: requested=${home.requested} actual=${home.actual}` +
+            (home.fallbackReason != null
+              ? ` fallbackReason=${home.fallbackReason}`
+              : '') +
+            ` persisted=${home.persisted} usage=${home.usage ?? '?'} ` +
+            `quota=${home.quota ?? '?'}`
+        )
+      }
+    })
     // 拡張機能ビュー内の「インストール済み（内蔵含む）」一覧
     disposables.push(
       ...registerInstalledExtensionsView(api, () =>

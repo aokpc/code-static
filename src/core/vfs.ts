@@ -2,8 +2,11 @@
 //
 // マウント構成:
 //   /            InMemory（ルート。/workspace 等のシンボリックリンク置き場）
-//   /home        IndexedDB（永続化。実体は /home/user/workspace、
-//                /home/user/.bashrc・.bash_history もここ）
+//   /home        VFSデーモンWorker所有の実体（第1.5段階: OPFS、
+//                不可時はIndexedDBフォールバック。avfs-home.ts参照。
+//                実体は /home/user/workspace、.bashrc・.bash_historyもここ。
+//                旧IndexedDBストアbrowser-ide-homeは移行せず旧版側に残す。
+//                SAB未対応環境では従来どおりbrowser-ide-homeを使う）
 //   /workspace   /home/user/workspace へのシンボリックリンク
 //   /usr, /etc等 rootfs（/home/user/.local/rootfs）のトップレベルを
 //                / へシンボリック展開したもの（refreshRootfsLinks）。
@@ -49,6 +52,13 @@ import {
 import { EXCLUDE_DIRS_KEEP_PYCACHE } from './limits'
 import type { ShellFileSystem } from '../shell/shell'
 import { ROOTFS_DIR } from '../shell/tool-protocol'
+import {
+  ensureAvfsHome,
+  setHomeBackendPreference,
+  setHomeWatchHandler,
+  type HomeBackendInfo,
+  type HomeBackendPreference
+} from './avfs-home'
 
 export const WORKSPACE_DIR = '/workspace'
 export const WORKSPACE_FILE = vscode.Uri.file('/workspace.code-workspace')
@@ -311,8 +321,21 @@ export function onVfsChange(
   return { dispose: () => changeListeners.delete(wrapped) }
 }
 
+const recentNotifications = new Map<string, number>()
+
 /** 変更を通知する。親ディレクトリの更新も併せて通知してエクスプローラを再描画させる。 */
 export function notifyChange(path: string, type: FileChangeType): void {
+  // 自分の書き込みは操作側とデーモンwatchの両方から通知されるため、
+  // 短時間の同一通知は1回にまとめる（最終状態は読み直される）
+  const now = Date.now()
+  const key = `${type}:${path}`
+  if (now - (recentNotifications.get(key) ?? 0) < 50) return
+  recentNotifications.set(key, now)
+  if (recentNotifications.size > 4096) {
+    for (const [k, at] of recentNotifications) {
+      if (now - at > 1000) recentNotifications.delete(k)
+    }
+  }
   const changes: IFileChange[] = []
   for (const alias of aliasPaths(path)) {
     markOwnWrite(alias)
@@ -711,11 +734,24 @@ export interface InitVfsOptions {
   skipSeedIfFirstLaunch?: boolean
   /** 起動済みマーカー（localStorage）があるか。初回判定に使う */
   knownInitialized?: boolean
+  /**
+   * /home実体の希望（設定browser-ide.runtime.fs.backend）。
+   * 既定opfs。indexeddbはロールバック用で、OPFS側ワークスペースは
+   * 自動では戻らない。変更はリロード後に効く。
+   */
+  homeBackendPreference?: HomeBackendPreference
+  /**
+   * デーモンWorker実体を使うか。SAB未対応環境ではfalseにして
+   * 従来のIndexedDB（browser-ide-home）で継続し、旧版案内を出す。
+   */
+  useAvfsHome?: boolean
 }
 
 export interface InitVfsResult {
   /** ワークスペース未作成の初回起動か */
   firstLaunch: boolean
+  /** /home実体の情報。SAB未対応で旧経路の場合はnull */
+  homeBackend: HomeBackendInfo | null
 }
 
 let initPromise: Promise<InitVfsResult> | null = null
@@ -762,13 +798,45 @@ async function initVfsInner(
   sampleFiles: Record<string, string>,
   options: InitVfsOptions
 ): Promise<InitVfsResult> {
-  await configure({
-    mounts: {
-      '/home': { backend: IndexedDB, storeName: 'browser-ide-home' },
-      '/tmp': InMemory,
-      '/mnt': InMemory
-    }
-  })
+  let homeBackend: HomeBackendInfo | null = null
+  if (options.useAvfsHome !== false) {
+    setHomeBackendPreference(options.homeBackendPreference ?? 'opfs')
+    // 実行プロセス等の書き込みをエディタ・LSPへ通知する
+    setHomeWatchHandler((path, type) => {
+      notifyChange(
+        path,
+        type === 'create'
+          ? FileChangeType.ADDED
+          : type === 'delete'
+            ? FileChangeType.DELETED
+            : FileChangeType.UPDATED
+      )
+    })
+    const home = await ensureAvfsHome().catch((e) => {
+      if ((e as { code?: string })?.code === 'EBUSY') {
+        throw new Error(t('homeBackend.locked'))
+      }
+      throw e
+    })
+    homeBackend = home.info
+    await configure({
+      mounts: {
+        '/home': home.fileSystem,
+        '/tmp': InMemory,
+        '/mnt': InMemory
+      }
+    })
+  } else {
+    // SAB未対応: 新実行基盤は使わず、旧IndexedDB実体のまま継続する
+    // （旧版案内はlegacy-origin.ts。OPFS不可はここには来ない）
+    await configure({
+      mounts: {
+        '/home': { backend: IndexedDB, storeName: 'browser-ide-home' },
+        '/tmp': InMemory,
+        '/mnt': InMemory
+      }
+    })
+  }
   // 初回判定はseed・.bashrc投入の前に行う。ワークスペースが空で、
   // .bashrcも無く、起動済みマーカーも無い場合だけ初回とみなす
   // （全ファイル削除後の再訪を初回扱いしてcloneで上書きしないため）
@@ -816,7 +884,7 @@ async function initVfsInner(
     1,
     new ZenFSProvider() as Parameters<typeof registerFileSystemOverlay>[1]
   )
-  return { firstLaunch }
+  return { firstLaunch, homeBackend }
 }
 
 // --- シェル用FSアダプタ（同じZenFSを共有） ---
@@ -911,8 +979,8 @@ export const shellFileSystem: ShellFileSystem = {
     }
   },
   async chmod(path, mode) {
-    // ZenFSのinodeがmodeを保持する（/homeはIndexedDBへ永続化される。
-    // /mntの実フォルダはWebAccess側の扱いに従う）
+    // modeは/home実体（デーモン側inode）に保持され永続化される。
+    // /mntの実フォルダはWebAccess側の扱いに従う
     await pfs.chmod(path, mode)
     notifyChange(path, FileChangeType.UPDATED)
   },

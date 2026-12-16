@@ -77,8 +77,18 @@ https://aokpc.github.io/code-static/ に残し、起動時に新版への
 
 仮想FSはZenFS（@zenfs/core + @zenfs/dom）が中核で、
 エディタ保存・シェル操作のどちらも同じFSに直結する。
+`/home` の実体はVFSデーモンWorkerが所有し、エディタ・シェル・
+新実行基盤（async-vfs）のプロセスが同じ実体を共有する。
 
-- `/home` … IndexedDBで永続化。ワークスペース実体は
+- `/home` … OPFSで永続化（既定。OPFS不可時はIndexedDBへ自動
+  フォールバックし、その旨を起動時に通知）。旧ワークスペース
+  （IndexedDB `browser-ide-home`）は移行されず旧版側に残るため、
+  新版は新規ワークスペースで開始する。必要なファイルは旧版で
+  開くかzipエクスポート/インポート・git cloneし直しで持ち込む。
+  設定 `browser-ide.runtime.fs.backend`（opfs / indexeddb）で
+  実体を切り替えられるが、もう一方の実体のファイルは自動では
+  戻らない（変更はリロード後）。VSCodeユーザーデータ・拡張記録・
+  gitトークンは従来どおりIndexedDB側。ワークスペース実体は
   `/home/user/workspace`（`~/workspace`）。サンプル
   （README.md / main.c / main.py / main.js / main.mjs / site/）は
   空のときだけ初期投入し、既存ワークスペースは上書きしない。
@@ -98,7 +108,7 @@ pwd / cd / mkdir / touch / rm / cp / mv / ln / tree / grep / wc / head /
 tail / env / export / alias / source / bash / sh（スクリプト・-c・
 パイプ入力・サブシェル分離）/ which / chmod / test / clear / whoami /
 date 等。`chmod [-R] <mode> <path>` は8進数（755等）とシンボリック形式
-（u+x等）に対応し、権限ビットはZenFSのinodeに保持され永続化される
+（u+x等）に対応し、権限ビットは/home実体のinodeに保持され永続化される
 （`ls -l` に `-rwxr-xr-x` 形式で表示）。shebang付きスクリプトは
 `./script.sh` で直接実行できる（実行権限が必要。無い場合は126で
 Permission denied相当のエラー。`#!/usr/bin/env python3` 等は
@@ -375,7 +385,7 @@ CDNから取得するJSは既知のSHA-256と照合してから実行する
 ハッシュ資産の404等を検知するとキャッシュを掃除して一度だけ
 自動再読み込みする自己修復があり、手動復旧用に
 「Browser IDE: キャッシュを全て削除して再読み込み」もある
-（ワークスペース等のIndexedDBデータは消えない）。
+（ワークスペース等のOPFS/IndexedDBデータは消えない）。
 IDE自体が起動しない場合は、Service Workerを通らない復旧ページ
 `recovery.html`（起動失敗画面のリンク、または
 「Browser IDE: 復旧ページを開く（ストレージ消去）」コマンド）から、
@@ -406,7 +416,7 @@ Pythonのimport済みモジュール・REPL変数は失われる）。
   GIGAスクール端末やiPadでも同じ教材・同じ手順で授業できる。
   Arduino実機書き込み（WebSerial）はChrome / Edgeのみ
 - **アカウント不要・無料**: 登録やログインなしで使える。
-  データは原則ブラウザ内（IndexedDB）に保存され、
+  データは原則ブラウザ内（OPFS/IndexedDB）に保存され、
   ワークスペース内容がサーバーへ送られることはない
   （共同編集・プレビュー配信・git push等、明示的に使う機能を除く）
 - **オフライン再訪可能**: 初回取得後はService Workerに
@@ -599,9 +609,12 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
   fork・シグナル）、Remote SSH / Dev Containers、Jupyter、
   Settings Sync等のVSCode機能はない。Node.js互換・シェル互換には
   天井があり、実物との完全互換ではない
-- OPFS化（大規模ワークスペース向けの上限撤廃・開始高速化）は
-  設計を [DESIGN.md](DESIGN.md) に記録して凍結中。
-  現行IndexedDB方式で通常用途は十分使える
+- `/home` はOPFS実体（不可時はIndexedDBフォールバック）で、
+  旧ワークスペースは移行されない（上記「ファイルシステム」参照）。
+  同じオリジンで複数タブを同時に開くことは未対応
+  （後から開いたタブは起動エラーになる）。
+  SharedArrayBuffer未対応ブラウザでは新実行基盤を使えず、
+  旧版（aokpc.github.io/code-static）への案内が出る
 
 ## 使用ライブラリ
 
