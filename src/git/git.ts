@@ -468,6 +468,110 @@ export function commitRepo(
   return withRepoLock(root, true, () => commitRepoInner(root, message, author, amend))
 }
 
+// --- 同期（SCMアクションボタン用。シェルのpull/pushと同じ経路） ---
+
+export interface RepoSyncState {
+  branch: string | null
+  /** 追跡リモート名（branch.<name>.remote、無ければ最初のリモート） */
+  remote: string | null
+  /** リモート追跡ブランチより先行しているコミット数（上限1000で打ち切り） */
+  ahead: number
+  /** リモート追跡ブランチより遅れているコミット数（同上） */
+  behind: number
+}
+
+async function repoRemote(
+  git: GitModule,
+  root: string,
+  branch: string | null
+): Promise<string | null> {
+  if (branch != null) {
+    const configured = await git
+      .getConfig({ fs: zenfsFs, dir: root, path: `branch.${branch}.remote` })
+      .catch(() => undefined)
+    if (configured) return configured
+  }
+  const remotes = await git.listRemotes({ fs: zenfsFs, dir: root }).catch(() => [])
+  return remotes.find((r) => r.remote === 'origin')?.remote ?? remotes[0]?.remote ?? null
+}
+
+async function getRepoSyncStateInner(root: string): Promise<RepoSyncState> {
+  const { git } = await loadGit()
+  const branch = await currentBranchInner(root)
+  const remote = await repoRemote(git, root, branch)
+  let ahead = 0
+  let behind = 0
+  if (branch != null && remote != null) {
+    const localOids = new Set(
+      (await git.log({ fs: zenfsFs, dir: root, ref: branch, depth: 1000 }).catch(() => []))
+        .map((entry) => entry.oid)
+    )
+    const remoteOids = new Set(
+      (await git
+        .log({ fs: zenfsFs, dir: root, ref: `refs/remotes/${remote}/${branch}`, depth: 1000 })
+        .catch(() => []))
+        .map((entry) => entry.oid)
+    )
+    ahead = [...localOids].filter((oid) => !remoteOids.has(oid)).length
+    behind = [...remoteOids].filter((oid) => !localOids.has(oid)).length
+  }
+  return { branch, remote, ahead, behind }
+}
+
+export function getRepoSyncState(root: string): Promise<RepoSyncState> {
+  return withRepoLock(root, false, () => getRepoSyncStateInner(root))
+}
+
+/**
+ * SCMボタン用のpull / push / 同期（pull→push）。
+ * 認証・CORSプロキシ・ツリー変更通知はシェルコマンドと同じ経路。
+ * リモート未設定・detached HEAD・push拒否は例外で返す。
+ */
+export function syncRepository(
+  root: string,
+  author: Author,
+  mode: 'sync' | 'pull' | 'push'
+): Promise<{ remote: string; branch: string }> {
+  return withRepoLock(root, true, async () => {
+    const { git, http } = await loadGit()
+    const branch = await currentBranchInner(root)
+    if (branch == null) throw new Error(t('git.pushDetached'))
+    const remote = await repoRemote(git, root, branch)
+    if (remote == null) throw new Error(t('scm.noRemote'))
+    if (mode !== 'push') {
+      const before = await listTree(root)
+      await git.pull({
+        fs: zenfsFs,
+        http,
+        dir: root,
+        remote,
+        ref: branch,
+        corsProxy: CORS_PROXY,
+        author,
+        ...makeAuth({})
+      })
+      await notifyTreeDiff(root, before)
+    }
+    if (mode !== 'pull') {
+      const result = await git.push({
+        fs: zenfsFs,
+        http,
+        dir: root,
+        remote,
+        ref: branch,
+        remoteRef: branch,
+        corsProxy: CORS_PROXY,
+        ...makeAuth({})
+      })
+      if (!result.ok) {
+        throw new Error(t('git.pushResult', { result: JSON.stringify(result) }))
+      }
+    }
+    notifyGitChange(root)
+    return { remote, branch }
+  })
+}
+
 // --- 作業ツリー全体が変わる操作の後の通知 ---
 async function listTree(root: string): Promise<Set<string>> {
   const out = new Set<string>()

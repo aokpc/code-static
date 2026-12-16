@@ -10,6 +10,9 @@ import * as vscode from 'vscode'
 import {
   commitRepo,
   currentBranch,
+  getRepoSyncState,
+  syncRepository,
+  type RepoSyncState,
   getAuthor,
   getStatuses,
   isRepoRoot,
@@ -37,6 +40,8 @@ interface RepoState {
 }
 
 const repos = new Map<string, RepoState>()
+/** 同期実行中のリポジトリ（アクションボタンを無効化する） */
+const syncingRoots = new Set<string>()
 
 /** エクスプローラのバッジ（A/M/D/U）用。パス -> 装飾。 */
 const fileDecorations = new Map<string, vscode.FileDecoration>()
@@ -159,6 +164,82 @@ function createRepoState(root: string): RepoState {
   return { root, sc, staged, changes, untracked }
 }
 
+/**
+ * 本家VSCode gitと同じ大きなアクションボタン（提案API
+ * scmActionButton。manifestのenabledApiProposalsで有効化）。
+ * 変更があれば「コミット」、クリーンなら「同期」を主ボタンにし、
+ * ドロップダウン（secondaryCommands）に同期／pull／push等を出す。
+ */
+function updateActionButton(
+  state: RepoState,
+  counts: { staged: number; changes: number; untracked: number },
+  sync: RepoSyncState | null
+): void {
+  const root = state.root
+  const busy = syncingRoots.has(root)
+  const hasChanges = counts.staged + counts.changes + counts.untracked > 0
+  const syncCommand: vscode.Command = {
+    command: 'browser-ide.git.sync',
+    title: t('scm.sync'),
+    arguments: [root]
+  }
+  const pullCommand: vscode.Command = {
+    command: 'browser-ide.git.pull',
+    title: t('scm.pull'),
+    arguments: [root]
+  }
+  const pushCommand: vscode.Command = {
+    command: 'browser-ide.git.push',
+    title: t('scm.push'),
+    arguments: [root]
+  }
+  const stageAllCommand: vscode.Command = {
+    command: 'browser-ide.git.stageAll',
+    title: t('cmd.gitStageAll')
+  }
+  const refreshCommand: vscode.Command = {
+    command: 'browser-ide.git.refresh',
+    title: t('cmd.gitRefresh')
+  }
+  if (busy) {
+    state.sc.actionButton = {
+      command: { ...syncCommand, title: `$(sync~spin) ${t('scm.syncing')}` },
+      enabled: false
+    }
+    return
+  }
+  if (hasChanges) {
+    state.sc.actionButton = {
+      command: {
+        command: 'browser-ide.git.commit',
+        title: `$(check) ${t('scm.commit')}`,
+        arguments: [root]
+      },
+      secondaryCommands: [
+        [syncCommand, pullCommand, pushCommand],
+        [stageAllCommand, refreshCommand]
+      ],
+      // ステージ済みが無い間は押せない（本家はスマートコミットだが、
+      // ここでは明示ステージの既存仕様を維持する）
+      enabled: counts.staged > 0
+    }
+    return
+  }
+  const hasRemote = sync?.remote != null
+  const countsLabel =
+    sync != null && (sync.ahead > 0 || sync.behind > 0)
+      ? t('scm.syncCounts', { ahead: sync.ahead, behind: sync.behind })
+      : t('scm.sync')
+  state.sc.actionButton = {
+    command: {
+      ...syncCommand,
+      title: hasRemote ? `$(sync) ${countsLabel}` : t('scm.noRemote')
+    },
+    secondaryCommands: [[pullCommand, pushCommand], [refreshCommand]],
+    enabled: hasRemote
+  }
+}
+
 async function refreshRepo(state: RepoState): Promise<void> {
   const generation = scmGeneration
   const statuses = await getStatuses(state.root)
@@ -201,7 +282,14 @@ async function refreshRepo(state: RepoState): Promise<void> {
   state.changes.resourceStates = changes
   state.untracked.resourceStates = untracked
   state.sc.count = staged.length + changes.length + untracked.length
-  const branch = await currentBranch(state.root)
+  const syncState = await getRepoSyncState(state.root).catch(() => null)
+  if (!scmActive || generation !== scmGeneration) return
+  updateActionButton(
+    state,
+    { staged: staged.length, changes: changes.length, untracked: untracked.length },
+    syncState
+  )
+  const branch = syncState?.branch ?? (await currentBranch(state.root))
   if (!scmActive || generation !== scmGeneration) return
   state.sc.statusBarCommands = [
     {
@@ -428,6 +516,43 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
     }
     scheduleRefresh({ roots: [root] })
   }))
+
+  for (const mode of ['sync', 'pull', 'push'] as const) {
+    disposables.push(api.commands.registerCommand(
+      `browser-ide.git.${mode}`,
+      async (rootArg?: string) => {
+        const root = rootArg ?? [...repos.keys()][0]
+        const state = root != null ? repos.get(root) : undefined
+        if (root == null || state == null || syncingRoots.has(root)) return
+        const author = await ensureAuthor(root)
+        if (author == null) return
+        syncingRoots.add(root)
+        scheduleRefresh({ roots: [root] })
+        try {
+          const { remote, branch } = await syncRepository(root, author, mode)
+          void vscode.window.showInformationMessage(
+            t(
+              mode === 'sync'
+                ? 'scm.syncDone'
+                : mode === 'pull'
+                  ? 'scm.pullDone'
+                  : 'scm.pushDone',
+              { remote, branch }
+            )
+          )
+        } catch (e) {
+          void vscode.window.showErrorMessage(
+            t('scm.syncFailed', {
+              detail: e instanceof Error ? e.message : String(e)
+            })
+          )
+        } finally {
+          syncingRoots.delete(root)
+          scheduleRefresh({ roots: [root] })
+        }
+      }
+    ))
+  }
 
   disposables.push(api.commands.registerCommand(
     'browser-ide.git.checkoutBranch',
