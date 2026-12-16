@@ -1374,6 +1374,7 @@ interface Revision {
   size?: string
   mimeType?: string
   keepForever?: boolean
+  md5Checksum?: string
   lastModifyingUser?: { displayName?: string }
 }
 
@@ -1383,7 +1384,7 @@ async function listRevisions(fileId: string): Promise<Revision[]> {
   do {
     const url =
       `${DRIVE_API}/files/${fileId}/revisions?pageSize=100` +
-      '&fields=nextPageToken,revisions(id,modifiedTime,size,mimeType,keepForever,lastModifyingUser)' +
+      '&fields=nextPageToken,revisions(id,modifiedTime,size,mimeType,keepForever,md5Checksum,lastModifyingUser)' +
       (pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '')
     const page = await driveJson<{
       revisions: Revision[]
@@ -1612,6 +1613,9 @@ const revisionTargets = new Map<
   string,
   { target: HistoryTarget; revision: Revision }
 >()
+
+/** マージエディタのinput1用ローカル内容スナップショット（id -> 本文） */
+const localSnapshots = new Map<string, string>()
 
 function contentUri(
   file: { id: string; mimeType: string },
@@ -1912,14 +1916,21 @@ function scheduleScmRefresh(fetchRemote: boolean): void {
 
 // --- 競合マージ ---
 //
-// VSCode標準の3-wayマージエディタは、monaco-vscode-api 41の
-// パッケージにcontribution（mergeEditor.contribution）が含まれず
-// （input/modelのみ）、_openMergeEditorコマンドも登録されないため
-// 内蔵拡張からは開けない（実測）。代替として、Drive側⇔ローカルの
-// 差分エディタを開き、通知のボタン／コンテキストメニューで
-// 採用側を選ぶ。ローカルを手でマージ編集してから「ローカルを
-// 採用」すれば、その内容が次回アップロードで反映される。
-// 基準内容（共通祖先）は保持していないため3者表示はできない。
+// VSCode標準の3-wayマージエディタは使える。monaco-vscode-api 41の
+// apiパッケージ単体にはinput/modelしか無いが、workbench overrideが
+// 依存するview-commonパッケージにmergeEditor.contribution（ビュー・
+// コマンド・resolver）が含まれ、既に読み込まれている（実測）。
+// 開くコマンドは `_open.mergeEditor` で、引数は
+// { base, input1: {uri,title}, input2: {uri,title}, output }。
+// 基準（共通祖先）は保持していないが、基準状態のremoteMd5と一致する
+// Drive revisionを特定して取得できるため、保存追加なしで3者表示
+// できる。基準revisionが見つからない場合（保持期間切れ・基準なし）
+// は従来の差分エディタ＋採用ボタンへフォールバックする。
+// input1は結果ファイルと同一URIにするとモデルを共有してしまうため、
+// ローカル内容のスナップショットを仮想ドキュメントで渡す。
+// vscode.merge-conflict拡張（競合マーカー用CodeLens）も検討したが、
+// マーカー入り一時ファイルの生成・書き戻しが必要で、標準マージ
+// エディタが使える以上そちらが劣るため採用しない。
 
 async function resolveConflict(
   rel: string,
@@ -1965,7 +1976,7 @@ async function resolveConflict(
   scheduleScmRefresh(false)
 }
 
-async function openMergeCommand(rel: string): Promise<void> {
+async function openMergeFallback(rel: string): Promise<void> {
   await openDiffCommand(rel)
   const choice = await vscode.window.showInformationMessage(
     t('drive.mergePrompt', { name: rel }),
@@ -1973,6 +1984,69 @@ async function openMergeCommand(rel: string): Promise<void> {
     t('drive.mergeKeepRemote')
   )
   if (choice === t('drive.mergeKeepLocal')) {
+    await resolveConflict(rel, 'local')
+  } else if (choice === t('drive.mergeKeepRemote')) {
+    await resolveConflict(rel, 'remote')
+  }
+}
+
+async function openMergeCommand(rel: string): Promise<void> {
+  if (!rel || !tokenValid()) return
+  const rootId = await ensureFolder()
+  if (!cachedRemote) cachedRemote = await listRemoteTree(rootId)
+  const remoteFile = cachedRemote.files.get(rel)
+  const baseline = loadBaseline(rootId)
+  const baseMd5 = baseline.entries[rel]?.remoteMd5
+  if (!remoteFile || !baseMd5) {
+    await openMergeFallback(rel)
+    return
+  }
+  const revisions = await listRevisions(remoteFile.id)
+  const baseRevision = [...revisions]
+    .reverse()
+    .find((r) => r.md5Checksum && r.md5Checksum === baseMd5)
+  if (!baseRevision) {
+    log(`基準revisionが見つからないため差分表示へ: ${rel}`)
+    await openMergeFallback(rel)
+    return
+  }
+  // バイナリはマージエディタ対象外
+  let localText: string
+  try {
+    localText = new TextDecoder('utf-8', { fatal: true }).decode(
+      await readLocal(rel)
+    )
+  } catch {
+    await openMergeFallback(rel)
+    return
+  }
+  const snapshotId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+  localSnapshots.set(snapshotId, localText)
+  const localSnapshotUri = vscode.Uri.from({
+    scheme: CONTENT_SCHEME,
+    path: `/${rel}`,
+    query: new URLSearchParams({ snapshotId }).toString()
+  })
+  const name = rel.split('/').pop() ?? rel
+  await vscode.commands.executeCommand('_open.mergeEditor', {
+    base: contentUri(remoteFile, rel, baseRevision.id).toString(),
+    input1: {
+      uri: localSnapshotUri.toString(),
+      title: t('drive.mergeInputLocal', { name })
+    },
+    input2: {
+      uri: contentUri(remoteFile, rel).toString(),
+      title: t('drive.mergeInputRemote', { name })
+    },
+    output: vscode.Uri.file(`${REAL_WORKSPACE_DIR}/${rel}`).toString()
+  })
+  log(`マージエディタを開きました: ${rel}`)
+  const choice = await vscode.window.showInformationMessage(
+    t('drive.mergeEditorPrompt', { name: rel }),
+    t('drive.mergeEditorDone'),
+    t('drive.mergeKeepRemote')
+  )
+  if (choice === t('drive.mergeEditorDone')) {
     await resolveConflict(rel, 'local')
   } else if (choice === t('drive.mergeKeepRemote')) {
     await resolveConflict(rel, 'remote')
@@ -2221,6 +2295,8 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
           id: params.get('fileId') ?? '',
           mimeType: params.get('mimeType') ?? ''
         }
+        const snapshotId = params.get('snapshotId')
+        if (snapshotId) return localSnapshots.get(snapshotId) ?? ''
         const revisionId = params.get('revisionId')
         // fileId空は「Driveに無いファイル」の空基準（quickDiff用）
         if (!file.id) return ''
