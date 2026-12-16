@@ -53,6 +53,10 @@ import {
 } from '../core/vfs'
 import { walkZenfs } from '../core/walk'
 import { merge3 } from './merge'
+import {
+  withNotificationProgress,
+  type ProgressReporter
+} from '../core/progress'
 
 // ブラウザ用公開識別子（リファラー制限前提）。public/drive-auth.htmlと
 // 同値に保つこと。ログ・デバッグ出力へ全文を出さない。
@@ -992,7 +996,11 @@ interface SyncResult {
   remoteTree: RemoteTree
 }
 
-async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
+async function syncNow(
+  mode: 'sync' | 'save' = 'sync',
+  progress?: ProgressReporter
+): Promise<SyncResult> {
+  progress?.report({ message: t('drive.progressListing') })
   const rootId = await ensureFolder()
   const baseline = loadBaseline(rootId)
   const [local, remote] = await Promise.all([
@@ -1062,7 +1070,16 @@ async function syncNow(mode: 'sync' | 'save' = 'sync'): Promise<SyncResult> {
     await adopt(rel, uploaded, bytes)
   }
 
-  for (const rel of [...rels].sort()) {
+  const sortedRels = [...rels].sort()
+  for (const [index, rel] of sortedRels.entries()) {
+    progress?.report({
+      message: t('drive.progressFile', {
+        done: index + 1,
+        total: sortedRels.length,
+        name: rel
+      }),
+      increment: sortedRels.length > 0 ? 100 / sortedRels.length : undefined
+    })
     const l = local.get(rel)
     const r = remote.files.get(rel)
     const b = baseline.entries[rel]
@@ -1168,7 +1185,14 @@ async function runSync(
   updateDriveActionButton()
   let syncedTree: RemoteTree | null = null
   try {
-    const result = await syncNow(mode)
+    // 手動操作（ボタン／コマンド）だけ進捗通知を出す。自動保存・
+    // 定期同期はバックグラウンドのため通知を出さない
+    const result = showDone
+      ? await withNotificationProgress(
+          t(mode === 'save' ? 'drive.progressSave' : 'drive.progressSync'),
+          (progress) => syncNow(mode, progress)
+        )
+      : await syncNow(mode)
     syncedTree = result.remoteTree
     conflictCount = result.conflicts.length
     if (result.skippedNative.length > 0) {
@@ -1280,6 +1304,12 @@ function restartAutoTimer(): void {
  * 認証専用ページのポップアップで行う（COOP/COEP回避）。
  */
 async function signIn(): Promise<vscode.AuthenticationSession> {
+  return withNotificationProgress(t('drive.progressConnect'), () =>
+    signInInner()
+  )
+}
+
+async function signInInner(): Promise<vscode.AuthenticationSession> {
   const result = await openAuthPage('auth')
   await setToken(result.token)
   await ensureFolder()
@@ -1297,10 +1327,12 @@ async function signIn(): Promise<vscode.AuthenticationSession> {
 async function connectCommand(): Promise<void> {
   try {
     if (tokenValid()) {
-      await ensureFolder()
-      await ensureGdignore()
-      await refreshScm(true)
-      refreshTimeline()
+      await withNotificationProgress(t('drive.progressConnect'), async () => {
+        await ensureFolder()
+        await ensureGdignore()
+        await refreshScm(true)
+        refreshTimeline()
+      })
     } else if (vscodeApi) {
       // 認証プロバイダ経由でセッションを作成する（アカウント
       // メニューのサインイン要求もこれで解消される）
@@ -1331,6 +1363,12 @@ async function connectCommand(): Promise<void> {
  * 失敗してもローカル側のセッションは消す。
  */
 async function signOut(): Promise<void> {
+  return withNotificationProgress(t('drive.progressDisconnect'), () =>
+    signOutInner()
+  )
+}
+
+async function signOutInner(): Promise<void> {
   const accessToken = token?.accessToken
   // ローカルセッションの消去を先に行う（失効fetchの遅延・失敗で
   // サインアウト自体が止まらないようにする）
@@ -1401,6 +1439,8 @@ async function importCommand(): Promise<void> {
   let imported = 0
   const skippedNative: string[] = []
   try {
+    // 上書き確認を先に済ませ、ダウンロードだけを進捗通知で包む
+    const targets: Array<{ doc: (typeof result.docs)[number]; name: string; dest: string }> = []
     for (const doc of result.docs) {
       if (isNativeMime(doc.mimeType)) {
         skippedNative.push(doc.name)
@@ -1421,10 +1461,28 @@ async function importCommand(): Promise<void> {
         )
         if (choice !== t('drive.overwrite')) continue
       }
-      const bytes = await downloadFile(doc)
-      await writeBytes(dest, bytes)
-      imported++
-      log(`取り込み: ${name}`)
+      targets.push({ doc, name, dest })
+    }
+    if (targets.length > 0) {
+      await withNotificationProgress(
+        t('drive.progressImport'),
+        async (progress) => {
+          for (const [index, target] of targets.entries()) {
+            progress.report({
+              message: t('drive.progressFile', {
+                done: index + 1,
+                total: targets.length,
+                name: target.name
+              }),
+              increment: 100 / targets.length
+            })
+            const bytes = await downloadFile(target.doc)
+            await writeBytes(target.dest, bytes)
+            imported++
+            log(`取り込み: ${target.name}`)
+          }
+        }
+      )
     }
     if (skippedNative.length > 0) {
       void vscode.window.showWarningMessage(
@@ -1453,7 +1511,10 @@ async function openFolderCommand(): Promise<void> {
     return
   }
   try {
-    const id = await ensureFolder()
+    const id = await withNotificationProgress(
+      t('drive.progressOpenFolder'),
+      () => ensureFolder()
+    )
     window.open(
       `https://drive.google.com/drive/folders/${id}`,
       '_blank',
@@ -1549,22 +1610,29 @@ async function historyCommand(presetRel?: string): Promise<void> {
   try {
     let target: HistoryTarget | null = null
     if (presetRel && tokenValid()) {
-      const rootId = await ensureFolder()
-      const remote = cachedRemote ?? (await listRemoteTree(rootId))
-      cachedRemote = remote
-      const file = remote.files.get(presetRel)
-      if (file) {
-        target = {
-          id: file.id,
-          name: file.name,
-          mimeType: file.mimeType,
-          rel: presetRel
+      target = await withNotificationProgress(
+        t('drive.progressHistory'),
+        async () => {
+          const rootId = await ensureFolder()
+          const remote = cachedRemote ?? (await listRemoteTree(rootId))
+          cachedRemote = remote
+          const file = remote.files.get(presetRel)
+          return file
+            ? {
+                id: file.id,
+                name: file.name,
+                mimeType: file.mimeType,
+                rel: presetRel
+              }
+            : null
         }
-      }
+      )
     }
     if (!target && tokenValid()) {
-      const rootId = await ensureFolder()
-      const remote = await listRemoteTree(rootId)
+      const remote = await withNotificationProgress(
+        t('drive.progressHistory'),
+        async () => listRemoteTree(await ensureFolder())
+      )
       const items: Array<vscode.QuickPickItem & { target?: HistoryTarget }> =
         [...remote.files.entries()]
           .sort(([a], [b]) => a.localeCompare(b))
@@ -1593,7 +1661,10 @@ async function historyCommand(presetRel?: string): Promise<void> {
       )
       return
     }
-    const revisions = await listRevisions(target.id)
+    const revisions = await withNotificationProgress(
+      t('drive.progressHistory'),
+      () => listRevisions(target.id)
+    )
     if (revisions.length === 0) {
       void vscode.window.showInformationMessage(t('drive.historyNone'))
       return
@@ -1633,14 +1704,19 @@ async function historyCommand(presetRel?: string): Promise<void> {
 
     if (pickedAction.action === 'pin' || pickedAction.action === 'unpin') {
       const keep = pickedAction.action === 'pin'
-      await setKeepForever(target.id, revision.id, keep)
+      await withNotificationProgress(t('drive.progressHistoryUpdate'), () =>
+        setKeepForever(target.id, revision.id, keep)
+      )
       void vscode.window.showInformationMessage(
         keep ? t('drive.historyPinned') : t('drive.historyUnpinned')
       )
       return
     }
 
-    const bytes = await downloadRevision(target, revision)
+    const bytes = await withNotificationProgress(
+      t('drive.progressHistoryDownload', { name: target.name }),
+      () => downloadRevision(target, revision)
+    )
     const baseName = target.rel ?? target.name.split('/').pop() ?? target.name
     if (pickedAction.action === 'restore') {
       const choice = await vscode.window.showWarningMessage(
@@ -1874,11 +1950,15 @@ function updateDriveActionButton(): void {
 }
 let scmRefreshRunning = false
 let scmRefreshPending: boolean | null = null
+/** 手動更新の進捗通知を、キューされた更新の完了まで保つための待ち手 */
+let scmRefreshWaiters: Array<() => void> = []
 
 async function refreshScm(fetchRemote: boolean): Promise<void> {
   if (syncing || scmRefreshRunning) {
     scmRefreshPending = (scmRefreshPending ?? false) || fetchRemote
-    return
+    return new Promise<void>((resolve) => {
+      scmRefreshWaiters.push(resolve)
+    })
   }
   const pending = scmRefreshPending
   scmRefreshPending = null
@@ -1891,7 +1971,12 @@ async function refreshScm(fetchRemote: boolean): Promise<void> {
       const next = scmRefreshPending
       scmRefreshPending = null
       void refreshScm(next)
+    } else if (!syncing) {
+      const waiters = scmRefreshWaiters
+      scmRefreshWaiters = []
+      for (const resolve of waiters) resolve()
     }
+    // syncing中は同期完了後のscheduleScmRefreshで待ち手を解消する
   }
 }
 
@@ -2093,6 +2178,16 @@ async function resolveConflict(
   choice: 'local' | 'remote'
 ): Promise<void> {
   if (!tokenValid()) return
+  return withNotificationProgress(
+    t('drive.progressResolve', { name: rel }),
+    () => resolveConflictInner(rel, choice)
+  )
+}
+
+async function resolveConflictInner(
+  rel: string,
+  choice: 'local' | 'remote'
+): Promise<void> {
   const rootId = await ensureFolder()
   if (!cachedRemote) cachedRemote = await listRemoteTree(rootId)
   const remoteFile = cachedRemote.files.get(rel)
@@ -2148,34 +2243,42 @@ async function openMergeFallback(rel: string): Promise<void> {
 
 async function openMergeCommand(rel: string): Promise<void> {
   if (!rel || !tokenValid()) return
-  const rootId = await ensureFolder()
-  if (!cachedRemote) cachedRemote = await listRemoteTree(rootId)
-  const remoteFile = cachedRemote.files.get(rel)
-  const baseline = loadBaseline(rootId)
-  const baseMd5 = baseline.entries[rel]?.remoteMd5
-  if (!remoteFile || !baseMd5) {
+  // 基準revision特定までのHTTP取得は進捗通知で包む
+  // （マージエディタ表示後の採用確認プロンプトは含めない）
+  const prepared = await withNotificationProgress(
+    t('drive.progressMerge'),
+    async () => {
+      const rootId = await ensureFolder()
+      if (!cachedRemote) cachedRemote = await listRemoteTree(rootId)
+      const remoteFile = cachedRemote.files.get(rel)
+      const baseline = loadBaseline(rootId)
+      const baseMd5 = baseline.entries[rel]?.remoteMd5
+      if (!remoteFile || !baseMd5) return null
+      const revisions = await listRevisions(remoteFile.id)
+      const baseRevision = [...revisions]
+        .reverse()
+        .find((r) => r.md5Checksum && r.md5Checksum === baseMd5)
+      if (!baseRevision) {
+        log(`基準revisionが見つからないため差分表示へ: ${rel}`)
+        return null
+      }
+      // バイナリはマージエディタ対象外
+      let localText: string
+      try {
+        localText = new TextDecoder('utf-8', { fatal: true }).decode(
+          await readLocal(rel)
+        )
+      } catch {
+        return null
+      }
+      return { remoteFile, baseRevision, localText }
+    }
+  )
+  if (!prepared) {
     await openMergeFallback(rel)
     return
   }
-  const revisions = await listRevisions(remoteFile.id)
-  const baseRevision = [...revisions]
-    .reverse()
-    .find((r) => r.md5Checksum && r.md5Checksum === baseMd5)
-  if (!baseRevision) {
-    log(`基準revisionが見つからないため差分表示へ: ${rel}`)
-    await openMergeFallback(rel)
-    return
-  }
-  // バイナリはマージエディタ対象外
-  let localText: string
-  try {
-    localText = new TextDecoder('utf-8', { fatal: true }).decode(
-      await readLocal(rel)
-    )
-  } catch {
-    await openMergeFallback(rel)
-    return
-  }
+  const { remoteFile, baseRevision, localText } = prepared
   const snapshotId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
   localSnapshots.set(snapshotId, localText)
   const localSnapshotUri = vscode.Uri.from({
@@ -2254,7 +2357,10 @@ async function restoreRevisionTarget(
     )
     return
   }
-  const bytes = await downloadRevision(target, revision)
+  const bytes = await withNotificationProgress(
+    t('drive.progressHistoryDownload', { name: target.name }),
+    () => downloadRevision(target, revision)
+  )
   const baseName = target.rel ?? target.name.split('/').pop() ?? target.name
   if (!asCopy) {
     const choice = await vscode.window.showWarningMessage(
@@ -2550,7 +2656,9 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
       runSave(true)
     ),
     api.commands.registerCommand('browser-ide.drive.refreshScm', () =>
-      refreshScm(true)
+      withNotificationProgress(t('drive.progressRefresh'), () =>
+        refreshScm(true)
+      )
     ),
     api.window.registerTreeDataProvider(
       'browser-ide.driveTimeline',
@@ -2641,7 +2749,18 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
         const entry = revisionEntryFromItem(item)
         if (!entry) return
         const keep = !entry.revision.keepForever
-        await setKeepForever(entry.target.id, entry.revision.id, keep)
+        try {
+          await withNotificationProgress(
+            t('drive.progressHistoryUpdate'),
+            () => setKeepForever(entry.target.id, entry.revision.id, keep)
+          )
+        } catch (e) {
+          const detail = e instanceof Error ? e.message : String(e)
+          void api.window.showErrorMessage(
+            t('drive.historyFailed', { detail })
+          )
+          return
+        }
         entry.revision.keepForever = keep
         timelineEmitter.fire(undefined)
         refreshTimeline()

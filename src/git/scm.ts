@@ -28,6 +28,7 @@ import {
   type FileStatus
 } from './git'
 import { onVfsChange, zenfsFs, zenfsPromises } from '../core/vfs'
+import { withNotificationProgress } from '../core/progress'
 
 const CONTENT_SCHEME = 'browser-ide-git'
 
@@ -529,7 +530,19 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
         syncingRoots.add(root)
         scheduleRefresh({ roots: [root] })
         try {
-          const { remote, branch } = await syncRepository(root, author, mode)
+          const { remote, branch } = await withNotificationProgress(
+            t(
+              mode === 'sync'
+                ? 'scm.progressSync'
+                : mode === 'pull'
+                  ? 'scm.progressPull'
+                  : 'scm.progressPush'
+            ),
+            (progress) =>
+              syncRepository(root, author, mode, (message) => {
+                if (message) progress.report({ message })
+              })
+          )
           void vscode.window.showInformationMessage(
             t(
               mode === 'sync'

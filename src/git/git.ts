@@ -530,7 +530,8 @@ export function getRepoSyncState(root: string): Promise<RepoSyncState> {
 export function syncRepository(
   root: string,
   author: Author,
-  mode: 'sync' | 'pull' | 'push'
+  mode: 'sync' | 'pull' | 'push',
+  onProgress?: (message: string) => void
 ): Promise<{ remote: string; branch: string }> {
   return withRepoLock(root, true, async () => {
     const { git, http } = await loadGit()
@@ -538,7 +539,21 @@ export function syncRepository(
     if (branch == null) throw new Error(t('git.pushDetached'))
     const remote = await repoRemote(git, root, branch)
     if (remote == null) throw new Error(t('scm.noRemote'))
+    const reportPhase = ({
+      phase,
+      loaded,
+      total
+    }: {
+      phase: string
+      loaded: number
+      total: number
+    }) => {
+      const percent =
+        total > 0 ? ` ${Math.floor((loaded / total) * 100)}%` : ''
+      onProgress?.(`${phase}...${percent}`)
+    }
     if (mode !== 'push') {
+      onProgress?.(t('scm.progressPulling'))
       const before = await listTree(root)
       await git.pull({
         fs: zenfsFs,
@@ -548,11 +563,14 @@ export function syncRepository(
         ref: branch,
         corsProxy: CORS_PROXY,
         author,
+        onProgress: reportPhase,
+        onMessage: (message) => onProgress?.(message.trim()),
         ...makeAuth({})
       })
       await notifyTreeDiff(root, before)
     }
     if (mode !== 'pull') {
+      onProgress?.(t('scm.progressPushing'))
       const result = await git.push({
         fs: zenfsFs,
         http,
@@ -561,6 +579,8 @@ export function syncRepository(
         ref: branch,
         remoteRef: branch,
         corsProxy: CORS_PROXY,
+        onProgress: reportPhase,
+        onMessage: (message) => onProgress?.(message.trim()),
         ...makeAuth({})
       })
       if (!result.ok) {
