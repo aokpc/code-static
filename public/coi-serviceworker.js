@@ -839,11 +839,17 @@ if (typeof window === 'undefined') {
     const url = new URL(request.url)
     // 復旧ページはSWを通さない（respondWithしない＝ネットワーク直行）。
     // SWやキャッシュが壊れてIDEが起動しない状態でも開けることが目的で、
-    // navigate() のindex.htmlキャッシュ汚染も防ぐ
+    // navigate() のindex.htmlキャッシュ汚染も防ぐ。
+    // Google Drive認証ページも同様に素通しする: COOP/COEPを付けると
+    // GISポップアップのopener連携が切れ、Picker iframeがSafariの
+    // require-corpでブロックされるため、認証・PickerはCOOP/COEPなしの
+    // 専用ページで行う（public/drive-auth.html）
     if (
       url.origin === swSelf.location.origin &&
-      url.pathname ===
-        new URL(swSelf.registration.scope).pathname + 'recovery.html'
+      (url.pathname ===
+        new URL(swSelf.registration.scope).pathname + 'recovery.html' ||
+        url.pathname ===
+          new URL(swSelf.registration.scope).pathname + 'drive-auth.html')
     ) {
       return
     }

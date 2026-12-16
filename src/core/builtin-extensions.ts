@@ -52,6 +52,7 @@ import {
   setRootfsCommandPathFinder
 } from '../shell/shell'
 import { registerPdfViewer } from '../pdf/pdf-viewer'
+import { registerDrive } from '../drive/drive'
 import { registerJupyter } from '../jupyter/notebook'
 import { uploadFolderCommand } from './upload'
 import {
@@ -1399,6 +1400,52 @@ const jupyterExtension: BuiltinExtension = {
   activate: (api) => registerJupyter(api)
 }
 
+const driveExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'drive',
+    displayName: 'Browser IDE Google Drive',
+    description: t('ext.drive.description'),
+    contributes: {
+      commands: [
+        {
+          command: 'browser-ide.drive.connect',
+          title: t('cmd.driveConnect')
+        },
+        {
+          command: 'browser-ide.drive.disconnect',
+          title: t('cmd.driveDisconnect')
+        },
+        { command: 'browser-ide.drive.sync', title: t('cmd.driveSync') },
+        {
+          command: 'browser-ide.drive.import',
+          title: t('cmd.driveImport')
+        },
+        {
+          command: 'browser-ide.drive.openFolder',
+          title: t('cmd.driveOpenFolder')
+        }
+      ],
+      configuration: {
+        title: 'Browser IDE Google Drive',
+        properties: {
+          'browser-ide.drive.folderName': {
+            type: 'string',
+            default: 'browser-ide',
+            description: t('config.driveFolderName')
+          },
+          'browser-ide.drive.syncIntervalMinutes': {
+            type: 'number',
+            default: 0,
+            minimum: 0,
+            description: t('config.driveSyncInterval')
+          }
+        }
+      }
+    }
+  }),
+  activate: (api) => registerDrive(api)
+}
+
 const builtinExtensions: BuiltinExtension[] = [
   coreExtension,
   shellExtension,
@@ -1415,7 +1462,8 @@ const builtinExtensions: BuiltinExtension[] = [
   previewUiExtension,
   workspaceExtension,
   collabExtension,
-  arduinoExtension
+  arduinoExtension,
+  driveExtension
 ]
 
 interface ExtensionState {

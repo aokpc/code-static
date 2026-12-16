@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>browser-ide Google Drive 認証</title>
+    <!--
+      Google Drive連携の認証・Picker専用ページ。
+      IDE本体はcross-origin isolationのためCOOP same-origin + COEP
+      （credentialless / Safariはrequire-corp）で配信されており、
+      GISトークン取得ポップアップのopener連携が切れ、Picker iframe
+      （docs.google.com、CORP: same-site）もSafariでブロックされる。
+      そのため認証とPickerは、Service Workerを素通ししてCOOP/COEP
+      なしで開くこのページで行い、結果は同一オリジンの
+      BroadcastChannel（nonce付きチャンネル名）でIDEへ渡す。
+      recovery.htmlと同じくSW除外対象（public/coi-serviceworker.js）。
+
+      クライアントID・APIキー・プロジェクト番号はブラウザ用公開識別子
+      （リファラー制限前提）で、src/drive/drive.tsと同値に保つこと。
+      クライアントシークレットは使わない。
+    -->
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0; padding: 32px 16px; background: #1e1e1e; color: #d4d4d4;
+        font-family: -apple-system, "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif;
+        line-height: 1.6;
+      }
+      main { max-width: 560px; margin: 0 auto; }
+      h1 { font-size: 20px; margin: 0 0 8px; }
+      .lead { color: #9d9d9d; font-size: 14px; }
+      button {
+        background: #0e639c; color: #fff; border: 0; border-radius: 4px;
+        padding: 8px 18px; font-size: 15px; cursor: pointer; margin-top: 16px;
+      }
+      button:hover { background: #1177bb; }
+      button:disabled { background: #3c3c3c; color: #808080; cursor: default; }
+      #status { font-size: 14px; margin-top: 16px; white-space: pre-wrap; }
+      #status.ng { color: #f48771; }
+    </style>
+    <script src="https://accounts.google.com/gsi/client" async></script>
+    <script src="https://apis.google.com/js/api.js" async></script>
+  </head>
+  <body>
+    <main>
+      <h1 id="title">Google Drive 認証</h1>
+      <p class="lead" id="lead">
+        browser-ideが作成した専用フォルダと、あなたが選択したファイルだけに
+        アクセスします（drive.fileスコープ）。
+      </p>
+      <button id="start" disabled>読み込み中…</button>
+      <p id="status"></p>
+    </main>
+    <script>
+      'use strict'
+      const CLIENT_ID =
+        '146441366658-2bf30je43qoa96fgao70qk0u2bcbc044.apps.googleusercontent.com'
+      const API_KEY = 'AIzaSyA5oOTwj5qJl-UCMVhVATxDhXCSKP4Z290'
+      const APP_ID = '146441366658'
+      const SCOPE = 'https://www.googleapis.com/auth/drive.file'
+
+      const params = new URLSearchParams(location.search)
+      const mode = params.get('mode') === 'picker' ? 'picker' : 'auth'
+      const nonce = params.get('nonce') || ''
+      const lang = params.get('lang') === 'en' ? 'en' : 'ja'
+      const texts = {
+        ja: {
+          titleAuth: 'Google Drive 認証',
+          titlePicker: 'Google Drive から取り込み',
+          lead: 'browser-ideが作成した専用フォルダと、あなたが選択したファイルだけにアクセスします（drive.fileスコープ）。',
+          loading: '読み込み中…',
+          startAuth: 'Googleで認証する',
+          startPicker: '認証してファイルを選ぶ',
+          working: '認証中…',
+          picking: 'ファイル選択中…',
+          done: '完了しました。このタブは閉じて大丈夫です。',
+          cancelled: 'キャンセルされました。このタブは閉じて大丈夫です。',
+          failed: '失敗しました: ',
+          noNonce: '不正な開き方です。IDEのコマンドから開いてください。'
+        },
+        en: {
+          titleAuth: 'Google Drive sign-in',
+          titlePicker: 'Import from Google Drive',
+          lead: 'Access is limited to the dedicated folder browser-ide created and files you pick (drive.file scope).',
+          loading: 'Loading...',
+          startAuth: 'Sign in with Google',
+          startPicker: 'Sign in and pick files',
+          working: 'Signing in...',
+          picking: 'Picking files...',
+          done: 'Done. You can close this tab.',
+          cancelled: 'Cancelled. You can close this tab.',
+          failed: 'Failed: ',
+          noNonce: 'Invalid entry. Open this page from the IDE command.'
+        }
+      }[lang]
+      document.documentElement.lang = lang
+      document.title = 'browser-ide ' + (mode === 'picker' ? texts.titlePicker : texts.titleAuth)
+      document.getElementById('title').textContent =
+        mode === 'picker' ? texts.titlePicker : texts.titleAuth
+      document.getElementById('lead').textContent = texts.lead
+
+      const startBtn = document.getElementById('start')
+      const statusEl = document.getElementById('status')
+      startBtn.textContent = texts.loading
+
+      let channel = null
+      let finished = false
+      function send(message) {
+        if (channel) channel.postMessage(message)
+      }
+      function finish(message, statusText, isError) {
+        if (finished) return
+        finished = true
+        send(message)
+        statusEl.textContent = statusText
+        statusEl.className = isError ? 'ng' : ''
+        startBtn.disabled = true
+        if (!isError) setTimeout(() => window.close(), 600)
+      }
+      function fail(detail) {
+        finish({ type: 'error', detail: String(detail) }, texts.failed + detail, true)
+      }
+
+      if (!nonce) {
+        statusEl.textContent = texts.noNonce
+        statusEl.className = 'ng'
+      } else {
+        channel = new BroadcastChannel('browser-ide-drive-' + nonce)
+        send({ type: 'ready' })
+        window.addEventListener('beforeunload', () => {
+          if (!finished) send({ type: 'closed' })
+        })
+        waitForLibraries()
+      }
+
+      function waitForLibraries() {
+        const deadline = Date.now() + 30000
+        const timer = setInterval(() => {
+          const gisReady =
+            window.google && google.accounts && google.accounts.oauth2
+          const pickerReady = mode !== 'picker' || window.gapi
+          if (gisReady && pickerReady) {
+            clearInterval(timer)
+            startBtn.disabled = false
+            startBtn.textContent =
+              mode === 'picker' ? texts.startPicker : texts.startAuth
+          } else if (Date.now() > deadline) {
+            clearInterval(timer)
+            fail('Google libraries did not load')
+          }
+        }, 100)
+      }
+
+      startBtn.addEventListener('click', () => {
+        startBtn.disabled = true
+        statusEl.textContent = texts.working
+        statusEl.className = ''
+        let tokenClient
+        try {
+          tokenClient = google.accounts.oauth2.initTokenClient({
+            client_id: CLIENT_ID,
+            scope: SCOPE,
+            callback: (response) => {
+              if (response.error) {
+                fail(response.error_description || response.error)
+                return
+              }
+              const token = {
+                accessToken: response.access_token,
+                expiresIn: Number(response.expires_in) || 3600,
+                scope: response.scope || SCOPE
+              }
+              if (mode === 'auth') {
+                finish({ type: 'token', token }, texts.done, false)
+              } else {
+                openPicker(token)
+              }
+            },
+            error_callback: (error) => {
+              fail((error && (error.message || error.type)) || 'auth error')
+            }
+          })
+        } catch (e) {
+          fail(e && e.message ? e.message : e)
+          return
+        }
+        // 空prompt: 同意済みならアカウント選択を最小化する。
+        // 初回は同意画面が出る。
+        tokenClient.requestAccessToken({ prompt: '' })
+      })
+
+      function openPicker(token) {
+        statusEl.textContent = texts.picking
+        gapi.load('picker', () => {
+          try {
+            const view = new google.picker.DocsView()
+              .setIncludeFolders(false)
+              .setSelectFolderEnabled(false)
+            const picker = new google.picker.PickerBuilder()
+              .setAppId(APP_ID)
+              .setDeveloperKey(API_KEY)
+              .setOAuthToken(token.accessToken)
+              .addView(view)
+              .enableFeature(google.picker.Feature.MULTISELECT_ENABLED)
+              .setCallback((data) => {
+                if (data.action === google.picker.Action.PICKED) {
+                  const docs = (data.docs || []).map((doc) => ({
+                    id: doc.id,
+                    name: doc.name,
+                    mimeType: doc.mimeType
+                  }))
+                  finish({ type: 'picked', token, docs }, texts.done, false)
+                } else if (data.action === google.picker.Action.CANCEL) {
+                  finish(
+                    { type: 'cancelled', token },
+                    texts.cancelled,
+                    false
+                  )
+                }
+              })
+              .build()
+            picker.setVisible(true)
+          } catch (e) {
+            fail(e && e.message ? e.message : e)
+          }
+        })
+      }
+    </script>
+  </body>
+</html>

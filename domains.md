@@ -105,6 +105,16 @@ gitの通信先ホストはcloneするリポジトリのURL次第で変わる
 | `y-webrtc-eu.fly.dev`（wss） | 任意（共同編集開始時） | y-webrtc既定の公開シグナリングサーバ。設定 `browser-ide.collab.signalingUrls` で差し替え可能 | ○（接続試行を実測。実測時はサーバが503を返し接続成立せず） |
 | 参加者同士のWebRTC DataChannel（P2P、UDP） | 任意 | ファイル同期・チャット本体 | 未実測（シグナリングサーバ503のため接続成立せず） |
 
+## Google Drive連携
+
+| ドメイン／パス | 必須/任意 | 用途 | 実測 |
+|---|---|---|---|
+| `accounts.google.com/gsi/client` | 任意（Drive接続時） | Google Identity Services（認証専用ページdrive-auth.htmlから読み込み） | ○（ローカル配信で読み込み確認。本番未実測） |
+| `apis.google.com/js/api.js` | 任意（Drive取り込み時） | Google Picker読み込み | ○（同上） |
+| `docs.google.com/*` | 任意（Drive取り込み時） | Picker iframe | 未実測（実アカウントログインが必要） |
+| `www.googleapis.com/drive/v3/*`、`www.googleapis.com/upload/drive/v3/*` | 任意（Drive同期時） | Drive REST API（専用フォルダ同期） | 未実測（同上） |
+| `oauth2.googleapis.com/revoke` | 任意（Drive切断時） | トークン失効 | 未実測（同上） |
+
 ## まとめ（最小構成）
 
 - IDE本体だけ使う場合: `code-static.pages.dev` のみ必須

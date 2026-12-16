@@ -2640,7 +2640,8 @@ Jupyter関連の既存部品を実物で確認した（2026-12-15、Open VSX / n
 
 ## Google Drive連携【pages.dev移行後タスク 2026-12-15、両オリジン検討 2026-12-16】
 
-Google Drive連携はpages.dev移行完了後の後続タスク（実装未開始）。
+Google Drive連携はpages.dev移行完了後の後続タスクとして実装済み
+（2026-12-16、下記「実装」参照）。
 code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
 結論は「可能。ただし認証・Pickerの表示経路にCOOP/COEP対策が要る」。
 
@@ -2718,6 +2719,44 @@ code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
 
 認証情報が揃うまでは実装に着手しない（ダミーのクライアントIDを
 埋め込まない）。
+
+実装（2026-12-16、ユーザーがGCP設定と認証情報を用意した上で実施）:
+
+- 内蔵拡張 `browser-ide.drive`（`src/drive/drive.ts`）。コマンドは
+  接続／切断／今すぐ同期／Picker取り込み／専用フォルダを開く。
+  設定は `browser-ide.drive.folderName`（既定 `browser-ide`）と
+  `browser-ide.drive.syncIntervalMinutes`（既定0=手動のみ）。
+  ステータスバーに接続状態・競合件数を表示
+- 認証・Pickerは認証専用ページ方式を採用。SWを素通しする
+  `public/drive-auth.html`（COOP/COEPなし、recovery.htmlと同じ除外）を
+  ポップアップで開き、GISトークン取得とPicker表示をそちらで行い、
+  結果を同一オリジンのBroadcastChannel（nonce付きチャンネル名）で
+  IDEへ渡す。リダイレクト方式は承認済みリダイレクトURIの追加登録と
+  IDE再読み込み（作業状態喪失）を伴うため採らなかった。
+  GIS/PickerスクリプトのCORP: cross-originとPicker文書の
+  CORP: same-siteは2026-12-16に再実測済み
+- 同期対象はワークスペース（/home/user/workspace）配下とDrive専用
+  フォルダ配下。`.git` / `node_modules` / `__pycache__` は除外し、
+  空フォルダは同期しない。基準状態（前回同期時のローカルSHA-256と
+  Drive側md5Checksum）をlocalStorageへ保持し、両側変更は上書きせず
+  競合として提示する。削除は反対側が基準から変わっていない場合のみ
+  伝播し、Drive側削除はゴミ箱移動（完全削除しない）。
+  アップロードは4MB以下multipart、超えたらresumable
+- 既存ファイルはPicker個別選択でワークスペース直下へ取り込む
+  （同名は上書き確認）。Googleネイティブ形式はエクスポート変換:
+  ドキュメント→.txt、スプレッドシート→.csv、
+  プレゼンテーション→.pdf、図形描画→.png。逆変換はしない
+- トークンはメモリ保持のみで約1時間で失効。失効時は自動同期を止めて
+  通知し、再接続で取り直す。切断時はrevokeをベストエフォートで呼ぶ
+- クライアントID・APIキー・プロジェクト番号はブラウザ用公開識別子
+  （リファラー制限前提）としてコードへ埋め込み、ログへ全文を出さない。
+  `src/drive/drive.ts` と `public/drive-auth.html` の両方に同値を持つ
+- 検証: typecheck / check-i18n / build通過。ヘッドレスChrome
+  （ローカル配信）でIDE起動、drive拡張active、ステータスバー表示、
+  接続クリック→認証ポップアップ表示（IDEはcrossOriginIsolated、
+  ポップアップは非isolation）、GIS・gapi読み込みとボタン有効化まで
+  確認。実アカウントでのログイン・同意・Picker選択・実同期は
+  未検証（ユーザー実機確認待ち）。Safari実機も未検証
 
 ## Arduinoコンパイル詳細ログとSafari停止対策【2026-12-16】
 
