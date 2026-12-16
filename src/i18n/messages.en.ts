@@ -25,6 +25,8 @@ export const en: Messages = {
   'config.collectMaxTotalMB': 'Maximum total size (MB) collected under the collection scope before running clang / Python / ELF, etc. Larger values increase startup copying and memory use. Values below 1 fall back to the default',
   'config.nodeCollectMaxFiles': 'Maximum number of files collected under the collection scope (including node_modules) before running Node. Values below 1 fall back to the default',
   'config.nodeCollectMaxTotalMB': 'Maximum total size (MB) collected under the collection scope (including node_modules) before running Node. Values below 1 fall back to the default',
+  'config.runtimeNodeEngine': 'Node execution engine. legacy: current snapshot method (default). avfs: new runtime (async-vfs, shared FS, concurrent). Default stays legacy during migration',
+  'config.runtimeWasiEngine': 'WASI (wasm such as ./a.out) execution engine. legacy: current snapshot method (default). avfs: new runtime (async-vfs, shared FS, concurrent). Default stays legacy during migration',
   'locale.reloadPrompt': 'The display language change will take effect after reload.',
   'ext.shell.description': 'Virtual shell (pseudoterminal). External commands are registered by each extension',
   'cmd.openShell': 'Browser IDE: Open Shell',

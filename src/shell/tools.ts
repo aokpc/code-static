@@ -33,6 +33,13 @@ import pythonWorkerUrl from '../workers/python.worker?worker&url'
 import nodeWorkerUrl from '../workers/node.worker?worker&url'
 import wasmWorkerUrl from '../workers/wasm.worker?worker&url'
 import { createModuleWorker } from '../core/worker-blob'
+import {
+  avfsSupported,
+  getAvfsManager,
+  runtimeEngine
+} from './avfs-engine'
+
+export { setRuntimeEngine } from './avfs-engine'
 
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 
@@ -1222,9 +1229,105 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
     ctx.writeErr(t('tools.notWasm', { command: ctx.command }))
     return 126
   }
+  if (runtimeEngine('wasi') === 'avfs' && avfsSupported()) {
+    return runAvfsWasi(ctx, path, wasm)
+  }
   return withToolLock(wasmWorker, ctx, () => 130, (lockedCtx) =>
     runWasmExec(lockedCtx, path, wasm)
   )
+}
+
+/** 新基盤（async-vfs）でWASIを実行する。FSは中継型でZenFSと同一実体。 */
+async function runAvfsWasi(
+  ctx: ExternalContext,
+  path: string,
+  wasm: Uint8Array
+): Promise<number> {
+  const manager = await getAvfsManager()
+  const handle = await manager.spawn({
+    runtime: 'wasi',
+    wasmBytes: wasm,
+    argv: [ctx.command, ...ctx.args],
+    cwd: normalizeWorkspaceAlias(ctx.cwd),
+    env: ctx.env,
+    stdinPipe: ctx.stdin.kind === 'terminal',
+    stdinData: ctx.stdin.kind === 'bytes' ? ctx.stdin.data : undefined,
+    stdinIsTty: ctx.stdin.kind === 'terminal',
+    terminalSize: ctx.terminalSize?.() ?? undefined,
+    onStdout: (text) => ctx.write(String(text)),
+    onStderr: (text) => ctx.writeErr(String(text))
+  })
+  ctx.attachProcess({
+    writeStdin: (data) => handle.writeStdin(data),
+    closeStdin: () => handle.closeStdin(),
+    interrupt: () => handle.kill()
+  })
+  try {
+    const result = await handle.exit
+    return result.code
+  } finally {
+    ctx.attachProcess(null)
+  }
+}
+
+/**
+ * 新基盤（async-vfs）でNodeを実行する。
+ * 対応形式: node <file> [args] / node -e <code> [args]。
+ * REPL（引数なし）等はnullを返し旧経路へ回す。
+ */
+async function runAvfsNode(
+  ctx: ExternalContext,
+  args: string[]
+): Promise<number | null> {
+  let code: string
+  let filename: string
+  let scriptArgs: string[]
+  if (args[0] === '-e' || args[0] === '--eval') {
+    if (args[1] == null) return null
+    code = args[1]
+    filename = `${normalizeWorkspaceAlias(ctx.cwd)}/[eval]`
+    scriptArgs = args.slice(2)
+  } else if (args[0] != null && !args[0].startsWith('-')) {
+    const path = args[0].startsWith('/')
+      ? args[0]
+      : `${ctx.cwd}/${args[0].replace(/^\.\//, '')}`
+    try {
+      code = await zenfsPromises.readFile(path, 'utf8')
+    } catch {
+      ctx.writeErr(t('tools.fileNotExist', { command: args[0] }))
+      return 127
+    }
+    filename = normalizeWorkspaceAlias(path)
+    scriptArgs = args.slice(1)
+  } else {
+    return null
+  }
+  const manager = await getAvfsManager()
+  const handle = await manager.spawn({
+    runtime: 'node',
+    code,
+    filename,
+    argv: [filename, ...scriptArgs],
+    cwd: normalizeWorkspaceAlias(ctx.cwd),
+    env: ctx.env,
+    stdinPipe: ctx.stdin.kind === 'terminal',
+    stdinData: ctx.stdin.kind === 'bytes' ? ctx.stdin.data : undefined,
+    stdinIsTty: ctx.stdin.kind === 'terminal',
+    terminalSize: ctx.terminalSize?.() ?? undefined,
+    onStdout: (text) => ctx.write(String(text)),
+    onStderr: (text) => ctx.writeErr(String(text))
+  })
+  ctx.attachProcess({
+    writeStdin: (data) => handle.writeStdin(data),
+    closeStdin: () => handle.closeStdin(),
+    interrupt: () => handle.kill()
+  })
+  try {
+    const result = await handle.exit
+    return result.code
+  } finally {
+    ctx.attachProcess(null)
+  }
 }
 
 async function runWasmExec(
@@ -1708,6 +1811,10 @@ async function runNode(
   ctx: ExternalContext,
   args: string[] = ctx.args
 ): Promise<number> {
+  if (runtimeEngine('node') === 'avfs' && avfsSupported()) {
+    const code = await runAvfsNode(ctx, args)
+    if (code != null) return code
+  }
   if (activeNodeRuns > 0) {
     const worker = new ToolWorker(() => createModuleWorker(nodeWorkerUrl))
     ephemeralNodeWorkers.add(worker)

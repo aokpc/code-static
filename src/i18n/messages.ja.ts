@@ -24,6 +24,8 @@ export const ja = {
   'config.collectMaxTotalMB': 'clang / Python / ELF等の実行前に収集範囲配下から収集する合計サイズの上限（MB）。大きくすると開始時のコピーとメモリ使用量が増えます。1未満の値は既定値に戻ります',
   'config.nodeCollectMaxFiles': 'Node実行前に収集範囲配下（node_modules含む）から収集するファイル数の上限。1未満の値は既定値に戻ります',
   'config.nodeCollectMaxTotalMB': 'Node実行前に収集範囲配下（node_modules含む）から収集する合計サイズの上限（MB）。1未満の値は既定値に戻ります',
+  'config.runtimeNodeEngine': 'Node実行エンジン。legacy: 現行スナップショット方式（既定）。avfs: 新実行基盤（async-vfs、共有FS直接・同時実行可）。移行中のため既定はlegacy',
+  'config.runtimeWasiEngine': 'WASI（./a.out等のwasm）実行エンジン。legacy: 現行スナップショット方式（既定）。avfs: 新実行基盤（async-vfs、共有FS直接・同時実行可）。移行中のため既定はlegacy',
   'locale.reloadPrompt': '表示言語の変更はリロード後に反映されます。',
   'ext.shell.description': '仮想シェル（疑似ターミナル）。外部コマンドは各拡張が登録する',
   'cmd.openShell': 'Browser IDE: シェルを開く',

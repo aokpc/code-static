@@ -118,6 +118,7 @@ import {
   rootfsPathHandler,
   setCollectLimits,
   setIdleShutdownMinutes,
+  setRuntimeEngine,
   terminateClangWorkers,
   terminateElfWorker,
   terminateNodeWorker,
@@ -283,6 +284,20 @@ const coreExtension: BuiltinExtension = {
             minimum: 1,
             description:
               t('config.nodeCollectMaxTotalMB')
+          },
+          'browser-ide.runtime.node.engine': {
+            type: 'string',
+            enum: ['legacy', 'avfs'],
+            default: 'legacy',
+            description:
+              t('config.runtimeNodeEngine')
+          },
+          'browser-ide.runtime.wasi.engine': {
+            type: 'string',
+            enum: ['legacy', 'avfs'],
+            default: 'legacy',
+            description:
+              t('config.runtimeWasiEngine')
           }
         }
       }
@@ -396,6 +411,23 @@ const coreExtension: BuiltinExtension = {
       api.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration('browser-ide.fs')) {
           applyCollectLimits()
+        }
+      })
+    )
+    // 新実行基盤（async-vfs）への切替フラグをtools側へ反映する
+    const applyRuntimeEngines = (): void => {
+      for (const runtime of ['node', 'wasi']) {
+        const engine = api.workspace
+          .getConfiguration(`browser-ide.runtime.${runtime}`)
+          .get<string>('engine', 'legacy')
+        setRuntimeEngine(runtime, engine === 'avfs' ? 'avfs' : 'legacy')
+      }
+    }
+    applyRuntimeEngines()
+    disposables.push(
+      api.workspace.onDidChangeConfiguration((event) => {
+        if (event.affectsConfiguration('browser-ide.runtime')) {
+          applyRuntimeEngines()
         }
       })
     )
