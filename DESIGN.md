@@ -3009,7 +3009,14 @@ Emscripten factory（wasm取得・インスタンス化）には無く、無応�
 - 両ブランチ反映の実施（2026-12-16）: Google Driveアカウント
   機能（main `66b702b`）と全操作テストのバグ修正
   （main `237e8bc`）を旧版ブランチへcherry-pick済み
-  （旧版 `615e9f4`、`aff1734`）。
+  （旧版 `615e9f4`、`aff1734`）。続いて全操作テストで入った
+  Webview空白のSW修正（main `888bca7`〜`c809a86`）と
+  DESIGN記録（main `a7b6dd9`）も旧版へcherry-pick済み
+  （旧版 `836c109`〜`cf0ce38`）。
+- 旧版凍結確定（2026-12-16）: 上記の両ブランチ反映をもって
+  旧版（`legacy/github-io`）は凍結確定とする。以後の
+  新実行基盤（async-vfs-runtime）導入はmainのみ更新し、
+  旧版へは取り込まない。
 
 ## 全操作テスト（実施 2026-12-16、本番code-static.pages.dev）
 
