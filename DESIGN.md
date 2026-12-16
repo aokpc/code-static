@@ -2707,3 +2707,21 @@ Emscripten factory（wasm取得・インスタンス化）には無く、無応�
 - 解消（2026-12-16、ユーザー報告）: Safariの2回目実行問題は
   解消された。Arduinoコンパイル・clang実行の同一ページ2回目
   ハングが直ったものとして記録する
+
+## 今後の順序（決定 2026-12-16）
+
+ユーザーの決定により、今後の実施順序を次のとおりとする。
+本節は順序の記録のみで、実装はまだ開始しない。
+
+1. Google Drive連携（上記「Google Drive連携」節の方式）と、
+   バグ確認・修正を先に終える。
+2. それらが終わったら、github.io
+   （`aokpc.github.io/code-static/`）の更新を切る。
+   上記「旧版凍結（決定 2026-12-16）」のとおり旧バージョン
+   として凍結し、以後はmainへのpushで更新されない形にする。
+   具体策（GitHub Actionsの停止、gh-pagesブランチ等への
+   固定配信、タグ付け等）は実施時に決める。
+3. その後、別で進めている新実行基盤（async-vfs-runtime）の
+   導入を開始する。導入の進め方は
+   [docs/async-vfs-adoption.md](docs/async-vfs-adoption.md) の
+   方針（上記「async-vfs-runtime取り込み方針」節）に従う。
