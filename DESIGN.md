@@ -3164,3 +3164,31 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 - ここまでの変更（大きなボタン・ガター・.gdignore・マージ代替）は
   旧版ブランチ（legacy/github-io）へ取り込み済み。これをもって
   旧版凍結を確定し、以後の新実行基盤導入はmainのみ更新する
+
+## 標準3-wayマージエディタ組み込み（2026-12-16）
+
+- 前節の「開けない」は誤りだった。monaco-vscode-api 41の
+  apiパッケージ単体にはinput/modelしか無いが、workbench overrideが
+  依存するview-commonパッケージにmergeEditor.contribution
+  （ビュー・コマンド・resolver）が含まれ、既に読み込まれている。
+  開くコマンドは `_open.mergeEditor`（引数は
+  { base, input1: {uri,title}, input2: {uri,title}, output }）
+- Drive競合は標準マージエディタで開く。基準（共通祖先）は
+  基準状態のremoteMd5と一致するDrive revisionを特定して取得する
+  ため、基準内容の保存追加は不要で過去の競合にも効く。
+  input1は結果ファイルとモデルを共有しないよう、ローカル内容の
+  スナップショットを仮想ドキュメントで渡す。結果を保存して
+  「マージ完了」を押すとローカル採用として競合解消し、次回
+  アップロードで反映される
+- 基準revisionが見つからない場合（保持期間切れ・基準なし）と
+  バイナリは、従来の差分エディタ＋採用ボタンへフォールバックする
+- vscode.merge-conflict拡張（Open VSX 1.95.3、競合マーカー用
+  CodeLens。@codingame/monaco-vscode-merge-conflict-default-extension
+  41.0.0、MIT、展開約2.4MB）も検討したが、マーカー入り一時
+  ファイルの生成・書き戻しが必要で、標準マージエディタが使える
+  以上そちらが劣るため採用しない
+- 検証: ヘッドレスChrome（ローカル配信、Drive APIモック＋
+  保存済みトークン注入）で、競合ファイルからマージエディタが
+  開き、ローカル／Google Drive／結果の3ペインと適用操作、
+  「マージ完了」通知が表示されることを確認。pageerrorなし
+- mainと旧版ブランチ（legacy/github-io）の両方へ反映する
