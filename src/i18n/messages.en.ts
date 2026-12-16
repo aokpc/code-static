@@ -457,7 +457,6 @@ export const en: Messages = {
   'arduino.emulator.reset': 'Reset',
   'arduino.emulator.reload': 'Recompile and Load',
   'arduino.emulator.waiting': 'Preparing emulator…',
-  'arduino.emulator.readyTimeout': 'Emulator not responding',
   'arduino.emulator.running': 'Running (serial output relayed to monitor/plotter)',
   'arduino.emulator.stopped': 'Stopped',
   'arduino.emulator.started': 'Loaded into the built-in emulator',

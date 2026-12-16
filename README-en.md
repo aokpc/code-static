@@ -9,8 +9,11 @@ server of its own. See [DESIGN.md](DESIGN.md) for design details and
 history (Japanese).
 
 The editor is built on @codingame/monaco-vscode-api (the real VSCode
-workbench, embedded). Static hosting is all it needs
-(currently GitHub Pages at https://aokpc.github.io/code-static/ ).
+workbench, embedded). Static hosting is all it needs (currently Cloudflare Pages at
+https://code-static.pages.dev/ ; the former version remains on
+GitHub Pages at https://aokpc.github.io/code-static/ and shows a
+notice linking to the current version, and the former domain
+staticode.f5.si redirects to the current URL).
 
 ## Features
 
@@ -427,23 +430,27 @@ Notes for adoption:
   whether each feature's endpoints pass. **Verify on actual school
   devices and the school network before adopting it** (category
   decisions vary by product and configuration; nothing here is
-  guaranteed). Current domains are the IDE at `aokpc.github.io`,
-  preview at `code-static-prev-host.pages.dev`, and apt proxy at
+  guaranteed). Current domains are the IDE at
+  `code-static.pages.dev`, preview at
+  `code-static-prev-host.pages.dev`, and apt proxy at
   `code-static-apt-cors.aokpcgithub.workers.dev` (the emulator is
-  built in and has no dedicated domain).
-  A migration procedure to a
-  pages.dev / workers.dev-only setup is documented in the
+  built in and has no dedicated domain; the former version at
+  `aokpc.github.io` and the former domain `staticode.f5.si`,
+  which redirects to the current URL, also remain).
+  There is no guarantee pages.dev / workers.dev passes either, so
+  confirm on real devices first and, if needed, ask the
+  administrator about categorization or whitelisting. See the
   "教育機関フィルタリング対策" (educational filtering) section of
-  [DESIGN.md](DESIGN.md), but there is no guarantee that passes
-  either, so confirm on real devices first and, if needed, ask the
-  administrator about categorization or whitelisting
+  [DESIGN.md](DESIGN.md) for the migration history
 - Endpoints (contacted only when the feature is used; most are cached
   after first fetch): toolchain CDNs (cdn.jsdelivr.net, unpkg.com),
   package fetching (registry.npmjs.org, PyPI, downloads.arduino.cc,
   open-vsx.org), git remotes (through cors.isomorphic-git.org), apt
   (through the proxy to Debian mirrors), and collaborative editing
   (y-webrtc public signaling + WebRTC P2P, which may fail where UDP
-  is blocked)
+  is blocked). See [domains.md](domains.md) for the measured
+  per-feature domain/path list (required/optional, for whitelist
+  applications)
 - Do not persist git tokens on shared machines. Changing the origin
   (domain) does not carry IndexedDB data over, so back up via zip
   export or git push before migrating
@@ -470,24 +477,33 @@ check versions and SHA-256 values in `src/core/toolchain.ts` together.
 
 ## Deployment
 
-### IDE itself (GitHub Pages)
+### IDE itself (Cloudflare Pages / GitHub Pages)
 
-1. Create a GitHub repository and push
-   (`base: './'`, so project-site subpaths work too.
-   For a custom domain, write it in `public/CNAME`)
-2. Set Settings → Pages → Source to "GitHub Actions"
-3. Pushing to main builds and deploys via `.github/workflows/pages.yml`
+The current deployment is Cloudflare Pages at
+`code-static.pages.dev`; the former version is on GitHub Pages at
+`aokpc.github.io/code-static/`. Both deploy on pushes to main.
 
-COOP/COEP headers cannot be set on Pages, so the service worker adds
-them. The first visit reloads once automatically to enable isolation.
-Submodule contents are not needed to build or deploy the IDE.
+- Cloudflare Pages: Workers & Pages → Pages → Connect to Git,
+  production branch `main`, build command
+  `npm run typecheck && npm run build`, output directory `dist`,
+  environment variable `NODE_VERSION=24`
+- GitHub Pages: Settings → Pages → Source "GitHub Actions";
+  `.github/workflows/pages.yml` builds and deploys
+  (`base: './'`, so project-site subpaths work too)
+
+COOP/COEP are not fixed to a single static header value; the
+service worker adds them per browser (credentialless for
+Chromium/Firefox, require-corp for WebKit). The first visit
+reloads once automatically to enable isolation. Submodule
+contents are not needed to build or deploy the IDE. The former
+domain `staticode.f5.si` redirects to the current URL via a
+Cloudflare redirect rule.
 
 ### Preview host / apt proxy (submodules)
 
-- `preview-host/` (aokpc/code-static-prev-host): that repository is
-  served as-is by Pages, CNAME included. COEP/CORP headers for Safari
-  are added by a Cloudflare Worker in front (DNS proxying and Worker
-  deployment are operator tasks). See
+- `preview-host/` (aokpc/code-static-prev-host): served by
+  Cloudflare Pages at `code-static-prev-host.pages.dev`, with
+  COEP/CORP headers for Safari set via `_headers`. See
   [preview-host/README.md](preview-host/README.md)
 - `apt-proxy-worker/` (aokpc/code-static-apt-cors): a single-file
   Cloudflare Worker relaying only allowlisted official mirrors.
@@ -498,8 +514,8 @@ Submodule contents are not needed to build or deploy the IDE.
 To update a submodule, commit and push in the submodule repository
 first, then commit the new reference in this repository.
 
-For migration to a pages.dev / workers.dev-only setup, see the
-educational-filtering section of [DESIGN.md](DESIGN.md).
+For the migration history to the pages.dev / workers.dev setup,
+see the educational-filtering section of [DESIGN.md](DESIGN.md).
 
 ## Layout
 

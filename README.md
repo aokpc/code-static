@@ -8,8 +8,11 @@ Linux ELF / Arduino / git / 共同編集までを、サーバーなしで実現�
 設計の詳細と経緯は [DESIGN.md](DESIGN.md) を参照。
 
 エディタ基盤は @codingame/monaco-vscode-api（本物のVSCode workbench埋め込み）。
-配信は静的ホスティングのみで足りる（現行: GitHub Pages
-https://aokpc.github.io/code-static/ ）。
+配信は静的ホスティングのみで足りる（現行: Cloudflare Pages
+https://code-static.pages.dev/ 。旧版はGitHub Pages
+https://aokpc.github.io/code-static/ に残し、起動時に新版への
+案内を出す。旧ドメイン staticode.f5.si は現行URLへ
+リダイレクトする）。
 
 ## できること
 
@@ -425,15 +428,16 @@ Pythonのimport済みモジュール・REPL変数は失われる）。
   配信ドメインのカテゴリ判定と機能ごとの通信先が通るかに依存する。
   **導入前に、実際の学校端末・学校ネットワークでの確認が必須**
   （カテゴリ判定は製品・設定ごとに異なり、ここでは保証できない）。
-  現行ドメインはIDE `aokpc.github.io`、プレビュー
+  現行ドメインはIDE `code-static.pages.dev`、プレビュー
   `code-static-prev-host.pages.dev`、aptプロキシ
-  `code-static-apt-cors.aokpcgithub.workers.dev`、
-  エミュレーター `avr-circuit-emu.pages.dev` である。
-  pages.dev / workers.dev のみのURLを用いた構成への移行手順を
-  [DESIGN.md](DESIGN.md) の「教育機関フィルタリング対策」節に
-  まとめてあるが、そちらが通る保証もないため、
-  移行前に実機確認と、必要に応じて管理者へのカテゴリ照会・
-  ホワイトリスト申請を行うこと
+  `code-static-apt-cors.aokpcgithub.workers.dev` である
+  （エミュレーターはIDE内蔵で専用ドメインはない。
+  旧版 `aokpc.github.io` と旧ドメイン `staticode.f5.si`
+  （現行URLへリダイレクト）も残る）。
+  pages.dev / workers.dev が通る保証もないため、導入前に
+  実機確認と、必要に応じて管理者へのカテゴリ照会・
+  ホワイトリスト申請を行うこと。経緯は [DESIGN.md](DESIGN.md)
+  の「教育機関フィルタリング対策」節を参照
 - 通信先の概要（機能を使うときだけ発生し、多くは初回取得後
   キャッシュされる）: ツールチェーンCDN（cdn.jsdelivr.net、
   unpkg.com）、パッケージ取得（registry.npmjs.org、PyPI、
@@ -480,25 +484,33 @@ SHA-256照合値を合わせて確認する。
 
 ## デプロイ
 
-### IDE本体（GitHub Pages）
+### IDE本体（Cloudflare Pages / GitHub Pages）
 
-1. GitHubにリポジトリを作成してpushする
-   （`base: './'` のためプロジェクトサイトのサブパス配信でも動く。
-   独自ドメインを使う場合は `public/CNAME` に書く）
-2. リポジトリの Settings → Pages → Source を「GitHub Actions」にする
-3. mainへpushすると `.github/workflows/pages.yml` がbuildして
-   Pagesへデプロイする
+現行配信はCloudflare Pages `code-static.pages.dev`、旧版は
+GitHub Pages `aokpc.github.io/code-static/` である。どちらも
+mainへのpushでデプロイされる。
 
-COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付けする。
-初回訪問時はisolation有効化のため一度だけ自動リロードされる。
-本体のビルド・デプロイにサブモジュール内容は不要。
+- Cloudflare Pages: Workers & Pages → Pages → Connect to Gitで
+  リポジトリを接続し、本番ブランチ `main`、ビルドコマンド
+  `npm run typecheck && npm run build`、出力ディレクトリ `dist`、
+  環境変数 `NODE_VERSION=24` とする
+- GitHub Pages: Settings → Pages → Source を「GitHub Actions」にし、
+  `.github/workflows/pages.yml` がbuildしてデプロイする
+  （`base: './'` のためプロジェクトサイトのサブパス配信でも動く）
+
+COOP/COEPは静的ヘッダで単一値に固定せず、Service Workerが
+ブラウザ別に後付けする（Chromium/Firefoxはcredentialless、
+WebKitはrequire-corp）。初回訪問時はisolation有効化のため
+一度だけ自動リロードされる。本体のビルド・デプロイに
+サブモジュール内容は不要。旧ドメイン `staticode.f5.si` は
+Cloudflareのリダイレクトルールで現行URLへ転送する。
 
 ### プレビューホスト / aptプロキシ（サブモジュール）
 
-- `preview-host/`（aokpc/code-static-prev-host）: そのリポジトリが
-  そのままPages配信され、CNAME同梱。Safari対応のCOEP/CORPヘッダは
-  前段Cloudflare Workerが付ける（DNSプロキシ有効化とWorkerデプロイは
-  運用者作業）。手順は [preview-host/README.md](preview-host/README.md)
+- `preview-host/`（aokpc/code-static-prev-host）: Cloudflare Pages
+  `code-static-prev-host.pages.dev` で配信され、Safari対応の
+  COEP/CORPヘッダは `_headers` で付ける。手順は
+  [preview-host/README.md](preview-host/README.md)
 - `apt-proxy-worker/`（aokpc/code-static-apt-cors）:
   Cloudflare Worker単一ファイル。許可リスト方式で公式ミラーのみ中継。
   デプロイは運用者が行う（ダッシュボードのGitHub連携で
@@ -508,7 +520,7 @@ COOP/COEPヘッダはPagesで設定できないため、Service Workerが後付�
 サブモジュールを更新する場合は、先にサブモジュール側リポジトリへ
 commit・pushし、次に本体で参照コミットをcommitする。
 
-pages.dev / workers.dev のみ構成への移行は
+pages.dev / workers.dev 構成への移行経緯は
 [DESIGN.md](DESIGN.md) の「教育機関フィルタリング対策」節を参照。
 
 ## 構成

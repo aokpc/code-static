@@ -2231,9 +2231,9 @@ IDE内蔵化後に表示確認済み（2026-12-16、ユーザー報告）。
   その旨を出して既定図で続行する。設定
   `browser-ide.arduino.emulatorUrl` は廃止（既存設定は無視）。
   コマンドIDは維持。シリアル中継は従来通り共有リスナ経由
-- 旧パネル実装 `src/arduino/arduino-emulator-ui.ts` は並行作業分
-  （hello再送）を含むため削除せず残置した。未使用であり、
-  並行作業のcommit後に削除すること
+- 旧パネル実装 `src/arduino/arduino-emulator-ui.ts` は未参照
+  （外部iframe埋め込み方式。未commit変更はready待ち回避の
+  hello再送のみ）だったため、内蔵化後に削除した
 - avr-circuit-emu.pages.dev等の旧配信は凍結リポジトリ側の
   残置物で、IDEからは参照しない。allowedParents等の整理は
   staticode.f5.siゾーン廃止と合わせて別途判断する
@@ -2241,6 +2241,11 @@ IDE内蔵化後に表示確認済み（2026-12-16、ユーザー報告）。
   Arduinoエミュレーター等も正しく表示された。diagram.json
   エディター／エミュレーターがSafariで読み込まれない問題は
   解消として扱う
+- LCD1602画像表示はヘッドレスChrome＋実CDNで確認済み
+  （2026-12-16）。HD44780を4bit接続で直接駆動するスケッチで
+  wokwi-lcd1602要素の表示、文字反映（2行）、バックライトを
+  確認した。LiquidCrystalライブラリ自体は同梱外で、
+  ライブラリマネージャーからのインストールが必要
 
 ## 復旧ページ recovery.html【2026-12-15】
 
@@ -2633,11 +2638,11 @@ Jupyter関連の既存部品を実物で確認した（2026-12-15、Open VSX / n
 移管統合を実施は部分採用の順序で行う形。OPFS化凍結はこの
 取り込みでは解除せず、Java・LLVM自前ビルドは判断事項として分離する。
 
-## Google Drive連携【pages.dev移行後タスク 2026-12-15】
+## Google Drive連携【pages.dev移行後タスク 2026-12-15、両オリジン検討 2026-12-16】
 
-Google Drive連携は、pages.dev移行完了後に実施する後続タスクとする
-（実装未開始）。OAuth承認済みオリジンが移行後のpages.devドメインに
-依存するためで、domains.md作成と同じく移行後タスクとして扱う。
+Google Drive連携はpages.dev移行完了後の後続タスク（実装未開始）。
+code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
+結論は「可能。ただし認証・Pickerの表示経路にCOOP/COEP対策が要る」。
 
 - 方式A（推奨）: `drive.file` スコープ＋Google Picker。静的ページから
   Google Identity ServicesでOAuthトークンを取得し、Drive REST APIを
@@ -2651,16 +2656,68 @@ Google Drive連携は、pages.dev移行完了後に実施する後続タスク�
   マウントも可能だが、制限付きスコープのため公開にはOAuth検証＋
   CASA年次セキュリティ評価が必要で、対象アプリ種別も限定される。
   非推奨。Testing状態ならテストユーザーのみ利用可
-- 注意点: アクセストークンは約1時間で失効し、ブラウザ単体では
-  リフレッシュトークンを持てないため定期的な再認証が必要（トークンは
-  メモリ保持のみ）。同期はポーリング＋変更検出で競合処理が要る。
-  Googleドキュメント等のネイティブ形式はエクスポート変換が必要。
-  Safariのrequire-corp下でPicker/GISのスクリプト・iframeが読めるかは
-  要実測
-- アカウント側作業: Google Cloudプロジェクト作成、Drive API＋
-  Picker API有効化、OAuthクライアント（Web、承認済みオリジンは
-  移行後のpages.devドメイン）、APIキー、同意画面設定
-- 実施条件: pages.dev移行完了後。それまでは着手しない
+
+両オリジン対応の検討結果（2026-12-16）:
+
+- 同一OAuthクライアント（Web）に、承認済みJavaScript生成元として
+  `https://code-static.pages.dev` と `https://aokpc.github.io` の
+  両方を登録できる（生成元はパスなし、複数登録可）。開発用に
+  `http://localhost:5173` も追加できる。APIキーのHTTPリファラー制限にも
+  両オリジン（`https://code-static.pages.dev/*`、
+  `https://aokpc.github.io/*`）と、Picker iframe用に
+  `https://docs.google.com/*` を入れる
+- スクリプト読み込みは両オリジンとも通る見込み。実測（2026-12-16）:
+  GIS `accounts.google.com/gsi/client` と Picker用
+  `apis.google.com/js/api.js` はどちらも
+  `Cross-Origin-Resource-Policy: cross-origin` 付きで、
+  require-corp（Safari）でもcredentialless（Chromium/Firefox）でも
+  読み込める。Drive REST APIはCORS fetchのためCOEPの影響を受けない
+- 問題は2点。1つ目はGISトークン取得ポップアップ: IDEは
+  cross-origin isolationのためCOOP `same-origin` で、ポップアップとの
+  opener連携（postMessage）が切れるため、標準のポップアップ方式は
+  そのままでは使えない可能性が高い。対策は、COOPを付けない
+  認証専用ページ（SWで除外した静的ページ）を別タブ/ポップアップで
+  開いてトークンを取得し、BroadcastChannel等でIDEへ渡す形か、
+  リダイレクト方式（承認済みリダイレクトURIに両オリジンの
+  コールバックを登録し、フラグメントでトークンを受け取る）。
+  COOPを `same-origin-allow-popups` に緩めるとcross-origin
+  isolationが成立せずSAB/clangdが壊れるため採らない
+- 2つ目はPicker iframe: Picker文書（docs.google.com）は
+  `Cross-Origin-Resource-Policy: same-site` 実測のため、
+  require-corp下（Safari）ではiframe埋め込みがブロックされる
+  見込み。credentialless下（Chromium/Firefox）では通る可能性が
+  あるが未実測。対策はPickerも認証専用ページ側で開く形に寄せること。
+  どちらも実機・実クライアントでの確認が必須
+- 専用フォルダの共有: `drive.file` の権限はアプリ（OAuthクライアント）
+  単位のため、同一クライアントを使う両オリジンでは、片方で作成した
+  専用フォルダをもう片方からも読み書きできる。フォルダIDは
+  オリジンごとにIndexedDBへ保持するか、名前検索で再発見する。
+  アクセストークンはオリジンごとに取得が必要で、約1時間で失効し
+  ブラウザ単体ではリフレッシュトークンを持てないため定期的な
+  再認証が要る（トークンはメモリ保持のみ）
+- 競合: 両オリジン（および複数タブ）から同時同期すると競合する。
+  同期はポーリング＋変更検出とし、Drive側の更新時刻/リビジョンと
+  ローカルの基準状態を比べて、両方変更されたファイルは上書きせず
+  競合として提示する（自動マージしない）。Googleドキュメント等の
+  ネイティブ形式はエクスポート変換が必要
+
+アカウント側作業（両オリジン分を含む）:
+
+1. Google Cloudプロジェクト作成
+2. Google Drive APIとGoogle Picker APIを有効化
+3. OAuth同意画面設定（アプリ名、サポートメール、スコープ
+   `drive.file`。公開する場合は基本確認、Testingならテストユーザー登録）
+4. OAuthクライアント（Web）作成。承認済みJavaScript生成元に
+   `https://code-static.pages.dev`、`https://aokpc.github.io`
+   （開発用に `http://localhost:5173`）。リダイレクト方式を採る場合は
+   承認済みリダイレクトURIに両オリジンのコールバックURLも登録
+5. APIキー作成。HTTPリファラー制限に両オリジンと
+   `https://docs.google.com/*`、API制限はPicker API（とDrive API）
+6. クライアントID、APIキー、プロジェクト番号（PickerのappId用）を
+   開発側へ渡す。クライアントシークレットはブラウザ方式では不要
+
+認証情報が揃うまでは実装に着手しない（ダミーのクライアントIDを
+埋め込まない）。
 
 ## Arduinoコンパイル詳細ログとSafari停止対策【2026-12-16】
 

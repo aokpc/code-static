@@ -456,7 +456,6 @@ export const ja = {
   'arduino.emulator.reset': 'リセット',
   'arduino.emulator.reload': '再コンパイルして投入',
   'arduino.emulator.waiting': 'エミュレーター準備中…',
-  'arduino.emulator.readyTimeout': 'エミュレーターから応答がありません',
   'arduino.emulator.running': '実行中（シリアル出力はモニタ／プロッタへ中継）',
   'arduino.emulator.stopped': '停止中',
   'arduino.emulator.started': '内蔵エミュレーターへ投入',
