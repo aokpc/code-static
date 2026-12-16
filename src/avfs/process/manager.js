@@ -153,6 +153,8 @@ export class PoolLimiter {
   constructor(limits = {}, memoryBudgets = {}) {
     this.#limits = {
       node: 8, wasi: 8, elf: 4, python: computePythonLimit(), clang: 2,
+      // Java は1プロセス約464MB級のため既定1（設定 pool.java）
+      java: 1,
       ...limits
     }
     this.#memoryBudgets = { python: 512 * MB, ...memoryBudgets }
@@ -275,7 +277,8 @@ export class PoolLimiter {
 }
 
 const DEFAULT_ESTIMATED_MEMORY = {
-  python: 64 * MB, clang: 256 * MB, elf: 64 * MB, node: 32 * MB, wasi: 32 * MB
+  python: 64 * MB, clang: 256 * MB, elf: 64 * MB, node: 32 * MB, wasi: 32 * MB,
+  java: 464 * MB
 }
 
 /**

@@ -1,4 +1,4 @@
-# async-vfs-runtime 移管計画（第0段階〜第5段階）
+# async-vfs-runtime 移管計画（第0段階〜第6段階）
 
 > **状態: 第0段階＋第1段階（移管・接続）＋第1.5段階（OPFS移行）＋
 > 第2段階（ELF / rootfs overlay / apt接続 / パイプライン・jobs）＋
@@ -8,7 +8,7 @@
 > （2026-12-16、既定は legacy・表示無効のまま）**
 > 根拠文書は async-vfs-runtime 側 `docs/staticode-integration.md`
 > （統合ステップ確定版、2026-12-16）。矛盾する場合はそちらを正とする。
-> 本書はその第0段階〜第5段階を、このリポジトリ
+> 本書はその第0段階〜第6段階を、このリポジトリ
 > （code-static-migration、ブランチ `async-vfs-migration`）で実施するための
 > 棚卸し・切替フラグ設計・資産配信方針・検証手順を定める。
 > 既存 `docs/async-vfs-adoption.md`（2026-12-15、方針のみ）は前身文書。
@@ -30,7 +30,10 @@
   （`code-static-home-avfs`＋`-chunks`）へフォールバックして継続し、
   旧版案内の理由にしない。VSCodeユーザーデータ・拡張記録・
   gitトークン等は従来どおり IndexedDB 側に残る。
-- **Javaは後回し**: 採用可否は第6段階開始前に判断する。本移管には含めない。
+- **Javaは第6段階（実装済み）**: 既存 staticode に Java 実行経路は
+  無かったため engine 切替ではなく新規追加とし、設定
+  `browser-ide.runtime.java.enabled`（既定 false）で有効化する。
+  GUI は XWayland 経由既定、copy/overlay はフォールバック。
 - **x86-64出力なし**: clang は wasm32 出力のみ、ELF は既存バイナリ実行のみ。
   「gcc → ELF → blink 実行」経路は作らない。LLVM 自前ビルド資産は移管対象外。
 - **取り込み方式**: IDEリポジトリへ移管統合し、段階ごとに出荷・切り戻しする
@@ -84,8 +87,8 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | （移管済み）`src/runtimes/elf.js`、forks/blink 資産 subset | 第2段階で移管済み。ISC著作権表示保持（`public/blink-fork/LICENSE.md`）。資産配信は §3 の例外参照 |
 | （移管済み）`src/runtimes/python.js`、threading 系シム | 第3段階で移管済み。python Worker は staticode 機能（pip/Jupyter/REPL）を統合した適応版。表示シム（cv2/tk/PySide6）は第5段階で移管済み |
 | （移管済み）`src/runtimes/clang.js`、clang Worker、`src/guest/` スタブ群 | 第4段階で移管済み。compile() に legacy 互換引数（-E/-S、emscripten target、-fwasm-exceptions 等）を追加 |
-| （移管済み）`src/display/`（compositor・protocol・wire・transport・client・xwayland-shim）、Python表示シム | 第5段階で移管済み（Java XWayland backend と `gen_jp_glyphs.py` は第6段階判断のため未移管）。表示タブ本体は `src/display/display-tab.ts` |
-| `src/runtimes/java.js`、java Worker、forks/openjdk | 第6段階の判断事項。**本移管には含めない** |
+| （移管済み）`src/display/`（compositor・protocol・wire・transport・client・xwayland-shim・java-xwayland-backend）、Python表示シム | 第5段階で表示基盤、第6段階で Java XWayland backend を移管済み（`gen_jp_glyphs.py` は未移管）。表示タブ本体は `src/display/display-tab.ts`、Java GUI 統合は `src/avfs/display/java-gui.js`（demo の適応版） |
+| （移管済み）`src/runtimes/java.js`、java Worker、forks/openjdk 資産 subset | 第6段階で移管済み。資産は `public/openjdk21/`（§3 の例外参照）。JRE overlay ヘルパ（`mountJreOverlay` 等）は既定にしないため移管せず削除 |
 | LLVM 自前ビルド資産（x86-64ターゲット） | **移管しない**（不採用確定） |
 | `src/demo/` | 移管しない（検証用デモ） |
 | 重いテスト（clang / python / java / elf / display / wayland / xwayland / webaccess-browser / multi-tab / spawn / stdin-pipeline） | 第1段階では移管しない。各段階で対応モジュールと一緒に移管を判断する |
@@ -203,13 +206,16 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | `browser-ide.runtime.pool.<runtime>` | number | elf 4 / node 8 / wasi 8（第2段階で登録済み）、python 0=自動（第3段階で登録済み。動的上限 2〜6）、clang 2（第4段階で登録済み） | ProcessManager pool 上限（同時実行数）。変更はリロード後。IDE実測での再決定は未実施で、async-vfs-runtime の既定を踏襲 |
 | `browser-ide.runtime.python.warmPool` | number | `2`（`0` で無効、第3段階で登録済み） | Python warm pool 個数。常駐RSS約+130〜150MB。変更はリロード後 |
 | `browser-ide.runtime.memoryBudgetMB` | number | `512`（Python分、第3段階で登録済み） | メモリ予算 admission control。変更はリロード後 |
+| `browser-ide.runtime.java.enabled` | boolean | `false`（第6段階で登録済み） | Java実行の有効化。既存経路が無いため engine 切替ではなく有効化フラグ。初回のみ約66.5MB取得 |
+| `browser-ide.runtime.java.guiMode` | `"xwayland" \| "copy" \| "overlay"` | `"xwayland"`（第6段階で登録済み） | Java GUI 表示方式。xwayland/copy は表示タブ有効時のみ、overlay は表示タブ不要 |
+| `browser-ide.runtime.pool.java` | number | `1`（第6段階で登録済み） | 同時実行できる Java Worker 数（1プロセス約464MB級）。変更はリロード後 |
 
 補足:
 
 - `engine` 系は移行期のみのキーであり、対応段階の完了＋安定確認後に
   旧経路ごと撤去する。`pool` / `warmPool` / `memoryBudgetMB` は恒常設定。
-- Java（第6段階）は採用判断後に `browser-ide.runtime.java.enabled` 等を
-  別途設計する。現時点ではキーを予約しない。
+- Java（第6段階）は既存経路が無いため `java.enabled`（既定 false）＋
+  `java.guiMode`＋`pool.java` を登録した。無効化がロールバック手段。
 - FS所有権の最終移行（第7段階）は原則切り戻し不可のため、
   フラグではなく段階実施そのもので切り替える。
 
@@ -245,15 +251,29 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     Module を各 clang Worker へ渡す（Worker ごとの再取得・
     再コンパイル回避）。sysroot tar はデーモンへ渡して overlay
     下層へマージする（展開・永続化なし）。
-  - Pyodide（約12MB）・Java JRE（58.5MB、第6段階で採用した場合）も
-    各初回使用時に遅延取得。warm pool は Python のみ既定2個。
+  - Pyodide（約12MB）は初回使用時に遅延取得。warm pool は Python のみ既定2個。
+  - Java 資産: **例外として同一オリジン同梱**（第6段階で実施）。
+    emscripten-forge openjdk21 21.0.10 build1 の prelinked runtime
+    4ファイル（`openjdk21.js` 428,166 B＋`openjdk21.wasm` 7,519,238 B＋
+    `openjdk21-jre.json` 6,211 B＋`openjdk21-jre.data.gz` 58,528,229 B、
+    計約66.5MB）を `public/openjdk21/` へ置く。個別ファイルの CDN
+    配信が無く、conda パッケージ（125MB、再リンク用静的ライブラリ
+    込み）から取得するしかないため。Java 初回実行時にメイン側が
+    4ファイル全て遅延取得＋SHA-256 照合し（定義は `toolchain.ts` の
+    `JAVA_ASSETS`）、実行側は同じ URL から読み直す（SW
+    stale-while-revalidate＋HTTP キャッシュ。`openjdk21.js` は
+    実行側でも照合）。出所・ライセンス（GPL-2.0＋Classpath例外他）は
+    `public/openjdk21/README.md` と `licenses/`。CDN 配信へ移す場合の
+    差し替え点は `src/shell/avfs-engine.ts` の `javaAssetUrl()`。
+    JRE 展開回避（overlay マウント）は成立済みだが実行全体が
+    通常経路より遅いため既定にせず、接続もしていない。
 - デーモンWorker・ProcessManager核は小さいため起動時ロード可。
   実行系アダプタ・Worker は初回実行時、表示基盤は表示初回使用時に
   動的importする（コード分割は移管時に実施）。
 - SHA-256照合に失敗した資産は実行せず、エラー表示して再取得を促す。
   バージョン更新時はURLと照合ハッシュを同時に更新する。
 
-## 4. 第1段階・第1.5段階・第2段階・第3段階・第4段階・第5段階の接続点（実施済み）
+## 4. 第1段階・第1.5段階・第2段階・第3段階・第4段階・第5段階・第6段階の接続点（実施済み）
 
 - 第1段階（接続）: メインスレッド VfsDaemon＋ZenFS 中継型で
   Node/WASI の切替フラグ（既定 legacy）を接続した。
@@ -516,6 +536,43 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     有効化しないと表示チャネルは付かない（Python 16MB /
     WASI arena 32MB の SAB 確保を無効時は避けるため）。
 
+- 第6段階（Java）: 設定 `browser-ide.runtime.java.enabled=true`
+  （既定 false）でシェルの `java` / `javac` を有効化する。
+  既存 staticode に Java 経路は無かったため新規追加
+  （内蔵拡張 `browser-ide.java`）。
+  - 振り分け規則: `javac` / `-version` / `-help` /
+    `-Djava.awt.headless=true` / `DISPLAY=''` 指定は常に Worker
+    （headless、ProcessManager pool 既定1、kill 可能、共有 FS
+    （`/home`・`/tmp`）直接、`-Xmx256m` 既定）。表示タブ有効時の
+    それ以外の `java` は GUI 経路（ページ main thread、強制終了
+    不可・協調 close のみ、Ctrl+C は close 要求）。GUI かどうかは
+    事前判定できないため、表示有効時はコンソールプログラムも
+    GUI 経路になる（stdin/stdout は接続）。`guiMode=overlay` は
+    表示タブ不要のため表示無効でも GUI 経路。表示無効
+    （xwayland/copy）では Worker headless になりウィンドウは出ない。
+    パイプライン段の java/javac は常に Worker。
+  - GUI 表示: 既定 xwayland（`java-xwayland-backend.js` が
+    x11-wasm バックエンドを差し替え、XWayland シム経由で第5段階の
+    単一表示タブへ。MapWindow 検知でタブが開く）。copy は
+    window canvas の適応ポーリング＋差分検出コピー＋入力逆配送
+    （FocusProxy/textarea フォーカス修正込み）、overlay は
+    x11 root をページ上に重ねる（常に最前面、表示タブとは別系統）。
+    いずれも 1ページ同時1JVM（終了後は再起動可）。
+  - GUI の FS: main thread では `Atomics.wait` が使えず共有 FS へ
+    同期接続できないため、収集ルート配下を MEMFS へスナップショット
+    配置し、終了時に変更分を書き戻す（削除も伝播）。実行中の
+    エディタ編集・収集ルート外への書き込みは反映されない。
+    Worker 経路は共有 FS 直接でこの制限は無い。
+  - `javac` は `-m jdk.compiler/com.sun.tools.javac.Main` へ変換する
+    （`bin/javac` 相当ランチャがイメージに無いため）。
+    stdout/stderr は行単位（バイナリ出力は不可）。`/mnt` 配下では
+    実行できない。1プロセス約464MB級（`-Xmx256m` 時）。
+  - QA で見つけて修正した不具合: XWayland backend の PutImage は
+    X リクエスト長（u16、4バイト単位）が 420x300 全面 damage で
+    溢れてストリームが壊れ MapWindow が失われていた。水平帯分割
+    （最大約240KB/帯）へ修正した（移管元は小さいウィンドウで
+    実測していたため未発現）。
+
 ## 5. SAB未対応時の案内
 
 - 既存実装 `src/core/legacy-origin.ts` が既にこの案内を持っている:
@@ -699,6 +756,32 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   `MAP_SHARED` mmap 描画、実機ブラウザでの目視・
   VSCode キーバインド競合の体感。
 
+### 6.8 第6段階で実施した検証
+
+- `npm run typecheck` / `check-i18n`（997キー、未使用0）/
+  `build` / `test:avfs`（89件中88 pass、実 Pyodide mmap の1件は
+  ローカル資産無しで skip。Java テスト5件を移管追加）pass。
+- ヘッドレスChrome QA（dist配信、COI有効、localhost proxyなし。
+  資産は同一オリジンのため実CDN不要）:
+  - source-file: `Hello.java` が共有 FS の `input.txt` を読み
+    `output.txt` を書き、終了コード7・引数・`user.dir` を確認
+    （初回資産取得＋照合込み約25〜38秒）。
+  - jar: `hello.jar` 実行（終了コード0、共有 FS 書き込み確認）。
+  - `javac Hello.java` で `.class` が共有 FS へ書かれること、
+    stdin（パイプ入力）で `Scanner.nextLine()` が読めること。
+  - GUI xwayland: Swing JFrame が表示タブへ開き（MapWindow 検知）、
+    JTextField クリック＋キー `hi` 配送、JButton クリックで
+    `CLICKED hi`、装飾 close ボタンで終了コード0、終了時書き戻しで
+    `clicked.txt=clicked:hi` を確認。
+  - GUI copy / overlay: 同じ Swing プログラムでクリック・キー・
+    close（copy は装飾ボタン、overlay は Ctrl+C 相当の協調 close）・
+    書き戻しを確認。
+- 未検証: Safari実機、実機ブラウザでの資産取得・SWキャッシュ・
+  オフライン再訪、AWT（Swing 以外）・複数ウィンドウ・ドラッグ
+  リサイズの実ブラウザ確認、GUI 実行中の強制終了不可の体感
+  （協調 close のみ）、apktool 等の大きい jar（移管元で実測済みだが
+  本移管では未実施）、同時 Java 実行（pool 既定1）。
+
 ### 6.3 このVMでは実施できない検証
 
 - **Safari実機確認はこのVMでは不可**。SAB同期RPC・デーモンWorker常駐・
@@ -728,6 +811,9 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   のためデータ移行は不要。sysroot overlay 下層は永続化しておらず、
   legacy 経路は bundle 内蔵 sysroot を使うため影響しない
   （`/usr` から sysroot ヘッダが見える状態は次回リロードまで残る）。
+- 第6段階: 設定 `browser-ide.runtime.java.enabled=false`
+  （既定）で java/javac を無効化する。内蔵拡張の無効化でも撤去可能。
+  ワークスペースデータには影響しない（GUI 書き戻し済みファイルは残る）。
 - 第5段階: 設定 `browser-ide.runtime.display.enabled=false`
   （既定）で表示チャネル発行とタブ自動オープンを止める。
   実行中プロセス・既存タブには遡及せず、次回実行から効く。

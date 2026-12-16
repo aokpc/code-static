@@ -57,6 +57,49 @@ export const ELF_CDN_BASE = 'https://cdn.jsdelivr.net/npm/@specy/x86@7.0.0/'
 export const ELF_BUNDLE_URL = `${ELF_CDN_BASE}dist/index.mjs`
 export const ELF_DIST_BASE = `${ELF_CDN_BASE}dist/`
 
+/**
+ * Java（移行第6段階）: emscripten-forge openjdk21 21.0.10 build1 の
+ * prelinked runtime（約66.5MB）。個別ファイルのCDN配信が無く
+ * （conda パッケージ tar.bz2 のみ、125MB＋再リンク用静的ライブラリ
+ * 込み）、blink fork と同じ例外として同一オリジン
+ * public/openjdk21/ へ置き、Java 初回実行時に遅延取得＋
+ * SHA-256 照合する（SW の stale-while-revalidate で2回目以降は
+ * キャッシュ）。出所・ライセンスは public/openjdk21/README.md。
+ * JRE 展開回避（overlay）は全体が遅くなるため既定にしない。
+ */
+export const JAVA_ASSET_DIR = 'openjdk21/'
+export const JAVA_ASSETS: ReadonlyArray<{
+  name: string
+  bytes: number
+  sha256: string
+}> = [
+  {
+    name: 'openjdk21.js',
+    bytes: 428_166,
+    sha256:
+      '090a5e0803a894ca2b4b931d26210338ed5f29c5d436d18cd34fefd1727937e7'
+  },
+  {
+    name: 'openjdk21.wasm',
+    bytes: 7_519_238,
+    sha256:
+      '4f04798fab702a6429d930ca5db5e748d92c59ced30085068cb2233774c5c6e9'
+  },
+  {
+    name: 'openjdk21-jre.json',
+    bytes: 6_211,
+    sha256:
+      '65ccb3aed8ca03bc6168d4ac12fb4d29cc847c6d84c0111e7cb803d16a1c95da'
+  },
+  {
+    name: 'openjdk21-jre.data.gz',
+    bytes: 58_528_229,
+    sha256:
+      '5609c3a0727911630315326bc227b5f2cb141a209bb8f2affe112b5c4fcaa555'
+  }
+]
+export const JAVA_SCRIPT_SHA256 = JAVA_ASSETS[0].sha256
+
 /** .deb展開（data.tar.xz / .zst）。 */
 export const XZ_DECOMPRESS_URL =
   'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/+esm'

@@ -10,6 +10,14 @@ export interface DisplaySurface {
   width: number
   height: number
   destroyed: boolean
+  // copy 方式（Java GUI フォールバック）が使う内部 surface 項目
+  pixels?: Uint8ClampedArray | null
+  damageRects?: unknown
+  inputHandler?: unknown
+  onCloseRequest?: (() => void) | null
+  onResizeRequest?: unknown
+  maximized?: boolean
+  fullscreen?: boolean
 }
 
 export declare class Compositor {
@@ -23,6 +31,7 @@ export declare class Compositor {
   })
   width: number
   height: number
+  decorations: boolean
   surfaces: DisplaySurface[]
   clients: Set<unknown>
   canvas: HTMLCanvasElement | null
@@ -44,6 +53,9 @@ export declare class Compositor {
     onServerBuffer: ((handle: number, buffer: Uint8Array) => void) | null
   }
   raiseSurface(surface: DisplaySurface): void
+  createInternalSurface(): DisplaySurface & Record<string, unknown>
+  removeSurface(surface: DisplaySurface): void
+  requestPresent(): void
   present(): void
   render(): void
   pointerMotion(x: number, y: number): void

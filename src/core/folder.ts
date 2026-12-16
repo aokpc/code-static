@@ -13,9 +13,13 @@ import {
 } from '../display/display-tab'
 import {
   ensureClangAssets,
+  ensureJavaAssets,
   getAvfsManager,
   peekClangAssets,
+  peekJavaAssetsReady,
   pythonWorkerOptions,
+  setJavaEnabled,
+  setJavaGuiMode,
   setMemoryBudgetMB,
   setPythonWarmPool,
   setRuntimeEngine,
@@ -24,6 +28,7 @@ import {
 import {
   avfsPipelineHandler,
   clangCommandHandler,
+  javaCommandHandler,
   pipCommandHandler,
   pythonCommandHandler,
   runNotebookCell
@@ -271,6 +276,11 @@ export function installTestHook(): void {
     ensureClangAssets,
     peekClangAssets,
     clangCommandHandler,
+    javaCommandHandler,
+    ensureJavaAssets,
+    peekJavaAssetsReady,
+    setJavaEnabled,
+    setJavaGuiMode,
     setRuntimeEngine,
     setRuntimePool,
     setPythonWarmPool,

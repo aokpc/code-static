@@ -12,6 +12,11 @@
 // マウントし、warm pool（既定2 prewarm）で再利用する。
 // 表示（第5段階）は src/display/display-tab.ts が単一タブの
 // コンポジタを持ち、ここでは委譲子向け displayFactory だけ渡す。
+// Java（第6段階）は emscripten-forge openjdk21 を Worker で
+// headless 実行し（共有 FS 直接・kill 可能）、GUI はページ
+// main thread（src/display/java-gui.ts 経由、協調 close のみ）。
+// 資産約66.5MBは同一オリジン public/openjdk21/ から初回実行時に
+// 遅延取得＋SHA-256 照合する（toolchain.ts が単一定義）。
 // clang は YoWASP llvm.core.wasm を直接 WASI 実行し、sysroot
 // （llvm-resources.tar）を /usr overlay の下層へマウントして
 // 共有 FS 上でコンパイルする（wasm32 のみ、-shared は
@@ -26,6 +31,9 @@ import { createModuleWorker } from '../core/worker-blob'
 import {
   CLANG_CORE_WASM_SHA256,
   CLANG_CORE_WASM_URL,
+  JAVA_ASSET_DIR,
+  JAVA_ASSETS,
+  JAVA_SCRIPT_SHA256,
   PYODIDE_CDN_BASE,
   PYODIDE_MJS_SHA256,
   SYSROOT_TAR_SHA256,
@@ -42,6 +50,7 @@ import wasiWorkerUrl from '../avfs/workers/wasi.worker.js?worker&url'
 import elfWorkerUrl from '../avfs/workers/elf.worker.js?worker&url'
 import pythonWorkerUrl from '../avfs/workers/python.worker.js?worker&url'
 import clangWorkerUrl from '../avfs/workers/clang.worker.js?worker&url'
+import javaWorkerUrl from '../avfs/workers/java.worker.js?worker&url'
 
 export type RuntimeEngine = 'legacy' | 'avfs'
 
@@ -54,6 +63,31 @@ export function setRuntimeEngine(runtime: string, engine: RuntimeEngine): void {
 
 export function runtimeEngine(runtime: string): RuntimeEngine {
   return engines[runtime] ?? 'legacy'
+}
+
+// --- Java（第6段階） ---
+// 既存 staticode に Java 実行経路は無いため engine 切替ではなく
+// 有効化フラグ（browser-ide.runtime.java.enabled、既定 false）。
+// guiMode は GUI 表示方式（xwayland 既定 / copy / overlay）。
+export type JavaGuiMode = 'xwayland' | 'copy' | 'overlay'
+let javaEnabled = false
+let javaGuiMode: JavaGuiMode = 'xwayland'
+
+export function setJavaEnabled(value: boolean): void {
+  javaEnabled = value
+}
+
+export function isJavaEnabled(): boolean {
+  return javaEnabled
+}
+
+export function setJavaGuiMode(mode: string): void {
+  javaGuiMode =
+    mode === 'copy' || mode === 'overlay' ? mode : 'xwayland'
+}
+
+export function getJavaGuiMode(): JavaGuiMode {
+  return javaGuiMode
 }
 
 /** SAB 同期RPCが使えるか。新エンジンは SAB 必須（未対応は旧版案内）。 */
@@ -157,9 +191,13 @@ async function fetchAsset(
   url: string,
   expectedBytes: number,
   label: string,
-  onProgress?: (message: string) => void
+  onProgress?: (message: string) => void,
+  timeoutMs = 60_000,
+  progressKey:
+    | 'worker.clang.avfsDownloading'
+    | 'worker.java.downloading' = 'worker.clang.avfsDownloading'
 ): Promise<Uint8Array> {
-  const response = await fetchWithTimeout(url, {}, 60_000)
+  const response = await fetchWithTimeout(url, {}, timeoutMs)
   if (!response.ok) {
     throw new Error(`${label}: fetch failed (${response.status}) ${url}`)
   }
@@ -183,7 +221,7 @@ async function fetchAsset(
       100, Math.floor((received / expectedBytes) * 100))
     if (percent !== lastPercent) {
       lastPercent = percent
-      onProgress?.(t('worker.clang.avfsDownloading', { percent }))
+      onProgress?.(t(progressKey, { percent }))
     }
   }
   const out = new Uint8Array(received)
@@ -292,6 +330,67 @@ export function clangWorkerOptions(
   }
 }
 
+// --- Java 資産（openjdk21 prelinked runtime、約66.5MB） ---
+//
+// 初回 Java 実行時に同一オリジンから遅延取得し、4ファイル全て
+// SHA-256 照合してから使う。照合済みバイト列自体は保持せず、
+// 実行側（Worker / ページ）が同じ URL から読み直す
+// （SW stale-while-revalidate＋HTTP キャッシュで2回目以降は
+// キャッシュから読む）。openjdk21.js だけは実行側でも照合する。
+
+export function javaAssetUrl(name: string): string {
+  return new URL(`${JAVA_ASSET_DIR}${name}`, document.baseURI).href
+}
+
+export function javaScriptUrl(): string {
+  return javaAssetUrl('openjdk21.js')
+}
+
+let javaAssetsPromise: Promise<void> | null = null
+let javaAssetsReady = false
+
+export function ensureJavaAssets(
+  onProgress?: (message: string) => void
+): Promise<void> {
+  javaAssetsPromise ??= (async () => {
+    await Promise.all(
+      JAVA_ASSETS.map(async (asset) => {
+        const bytes = await fetchAsset(
+          javaAssetUrl(asset.name),
+          asset.bytes,
+          `java ${asset.name}`,
+          // 進捗は最大の jre.data.gz だけ出す
+          asset.name.endsWith('.data.gz') ? onProgress : undefined,
+          300_000,
+          'worker.java.downloading'
+        )
+        await verifySha256(bytes, asset.sha256, `java ${asset.name}`)
+      })
+    )
+    javaAssetsReady = true
+    console.info('[browser-ide] java assets ready (sha256 verified)')
+  })().catch((e) => {
+    javaAssetsPromise = null
+    throw e
+  })
+  return javaAssetsPromise
+}
+
+/** 資産照合済みか（検証・デバッグ用）。 */
+export function peekJavaAssetsReady(): boolean {
+  return javaAssetsReady
+}
+
+/** avfs Java Worker へ渡すオプション。 */
+export function javaWorkerOptions(): Record<string, unknown> {
+  return {
+    javaScriptUrl: javaScriptUrl(),
+    javaScriptSha256: JAVA_SCRIPT_SHA256,
+    progressMessage: t('worker.java.starting'),
+    locale: currentLocale()
+  }
+}
+
 // --- ProcessManager（遅延初期化シングルトン） ---
 
 let managerPromise: Promise<ProcessManagerType> | null = null
@@ -308,7 +407,8 @@ export function getAvfsManager(): Promise<ProcessManagerType> {
         wasi: wasiWorkerUrl,
         elf: elfWorkerUrl,
         python: pythonWorkerUrl,
-        clang: clangWorkerUrl
+        clang: clangWorkerUrl,
+        java: javaWorkerUrl
       },
       workerFactory: (url: string | URL) =>
         createModuleWorker(url.toString()),

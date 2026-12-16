@@ -45,12 +45,22 @@ import {
   createAvfsPythonWorker,
   elfModuleUrl,
   ensureClangAssets,
+  ensureJavaAssets,
   getAvfsManager,
+  getJavaGuiMode,
+  isJavaEnabled,
+  javaScriptUrl,
+  javaWorkerOptions,
   pythonWorkerOptions,
   runtimeEngine
 } from './avfs-engine'
+import { JAVA_SCRIPT_SHA256 } from '../core/toolchain'
 import { ensureAvfsHome } from '../core/avfs-home'
-import { attachDisplay } from '../display/display-tab'
+import {
+  attachDisplay,
+  displayEnabled,
+  ensureDisplayCompositor
+} from '../display/display-tab'
 // 素JSモジュール。型宣言は src/avfs/vfs/protocol.d.ts
 import {
   createStdinChannel,
@@ -59,6 +69,8 @@ import {
 } from '../avfs/vfs/protocol.js'
 
 export {
+  setJavaEnabled,
+  setJavaGuiMode,
   setMemoryBudgetMB,
   setPythonWarmPool,
   setRuntimeEngine,
@@ -1760,6 +1772,215 @@ async function runAvfsClang(ctx: ExternalContext): Promise<number> {
   }
 }
 
+// --- Java（移行第6段階） ---
+//
+// 振り分け規則（docs/async-vfs-migration.md 第6段階）:
+// - javac / -version / -help / -Djava.awt.headless=true /
+//   DISPLAY='' 指定は常に Worker（headless、kill 可能、共有 FS 直接）。
+// - 表示タブ有効（browser-ide.runtime.display.enabled）時の
+//   それ以外の java は GUI 経路（ページ main thread、協調 close
+//   のみで強制終了不可、cwd ツリーのスナップショット入出力）。
+//   GUI プログラムかどうかは事前に判定できないため、表示有効時は
+//   コンソールプログラムも GUI 経路になる（stdin/stdout は接続する）。
+// - guiMode=overlay は表示タブ不要のフォールバックのため、
+//   表示無効でも GUI 経路になる。
+// - 表示無効（xwayland/copy）では Worker headless 実行になり、
+//   AWT/Swing ウィンドウは表示されない（headless 例外になる場合がある）。
+
+function javaGuiRoute(ctx: ExternalContext): boolean {
+  if (ctx.command === 'javac') return false
+  if (
+    ctx.args.some(
+      (a) =>
+        a === '-version' ||
+        a === '--version' ||
+        a === '-help' ||
+        a === '--help' ||
+        a === '-Djava.awt.headless=true'
+    )
+  ) {
+    return false
+  }
+  if (ctx.env.DISPLAY === '') return false
+  if (getJavaGuiMode() === 'overlay') return true
+  return displayEnabled()
+}
+
+function normalizeJavaArgs(args: string[]): string[] {
+  return args.map((a) =>
+    a === '/workspace' || a.startsWith('/workspace/')
+      ? normalizeWorkspaceAlias(a)
+      : a
+  )
+}
+
+async function buildAvfsJavaSpec(
+  input: {
+    command: string
+    args: string[]
+    cwd: string
+    env: Record<string, string>
+    stdin: ExternalContext['stdin']
+    terminalSize?: ExternalContext['terminalSize']
+  },
+  onProgress?: (message: string) => void
+): Promise<SpawnSpec> {
+  await ensureJavaAssets(onProgress)
+  const args =
+    input.command === 'javac'
+      ? ['-m', 'jdk.compiler/com.sun.tools.javac.Main', ...input.args]
+      : input.args
+  const env = { ...input.env }
+  env.HOME ??= HOME_DIR
+  env.PWD = normalizeWorkspaceAlias(input.cwd)
+  env.DISPLAY = ''
+  return {
+    runtime: 'java',
+    argv: normalizeJavaArgs(args),
+    ...avfsBaseSpec(input),
+    env,
+    estimatedMemoryBytes: 464 * 1024 * 1024,
+    options: javaWorkerOptions()
+  }
+}
+
+async function runJavaGui(ctx: ExternalContext): Promise<number> {
+  const mode = getJavaGuiMode()
+  let progressShown = false
+  const clearProgress = () => {
+    if (progressShown) {
+      ctx.writeErr('\r\x1b[K')
+      progressShown = false
+    }
+  }
+  try {
+    await ensureJavaAssets((message) => {
+      ctx.writeErr(`\r\x1b[K${message}`)
+      progressShown = true
+    })
+    clearProgress()
+    const compositor =
+      mode === 'overlay' ? undefined : await ensureDisplayCompositor()
+    if (mode !== 'overlay' && compositor == null) {
+      ctx.writeErr(t('tools.javaGuiNoDisplay') + '\n')
+      return 1
+    }
+    // main thread では共有 FS へ同期接続できないため、収集ルート
+    // 配下を MEMFS へスナップショット配置し、終了時に書き戻す
+    const { root, cwd } = resolveCollect(ctx.cwd)
+    const guestRoot = normalizeWorkspaceAlias(root)
+    const guestCwd = normalizeWorkspaceAlias(cwd)
+    const tree = await collectTree(root)
+    const before = await digestTree(tree)
+    const files = new Map<string, Uint8Array>(
+      Object.entries(tree).map(([rel, data]) => [
+        `${guestRoot}/${rel}`,
+        data
+      ])
+    )
+    const rootEl = document.createElement('div')
+    rootEl.dataset.browserIdeJavaRoot = mode
+    if (mode === 'overlay') {
+      rootEl.style.cssText =
+        'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);' +
+        'width:min(1280px,95vw);height:min(800px,90vh);background:#fff;' +
+        'z-index:10000;box-shadow:0 8px 40px rgba(0,0,0,.5);overflow:hidden'
+    } else {
+      rootEl.style.cssText =
+        'position:fixed;left:0;top:0;width:1280px;height:800px;' +
+        'opacity:0;pointer-events:none;z-index:-1;overflow:hidden'
+    }
+    document.body.appendChild(rootEl)
+    try {
+      const { startJavaGui } = await import(
+        '../avfs/display/java-gui.js'
+      )
+      const env = { ...ctx.env }
+      env.HOME ??= HOME_DIR
+      env.PWD = guestCwd
+      const handle = await startJavaGui({
+        root: rootEl,
+        scriptUrl: javaScriptUrl(),
+        scriptSha256: JAVA_SCRIPT_SHA256,
+        args: normalizeJavaArgs(ctx.args),
+        files,
+        cwd: guestCwd,
+        collectRoot: guestRoot,
+        env,
+        mode,
+        compositor: compositor ?? undefined,
+        onStdout: (line) => ctx.write(line + '\n'),
+        onStderr: (line) => ctx.writeErr(line + '\n'),
+        log: (message) => console.info(`[browser-ide] ${message}`)
+      })
+      if (handle == null) {
+        ctx.writeErr(t('tools.javaGuiAlreadyRunning') + '\n')
+        return 1
+      }
+      if (ctx.stdin.kind === 'bytes') {
+        handle.writeStdin(ctx.stdin.data)
+        handle.closeStdin()
+      }
+      ctx.attachProcess({
+        writeStdin: (data) => handle.writeStdin(data),
+        closeStdin: () => handle.closeStdin(),
+        interrupt: () => {
+          // ページ内 JVM は強制終了できない。close 要求のみ送る
+          handle.requestClose()
+          ctx.writeErr(t('tools.javaGuiCloseRequested') + '\n')
+        }
+      })
+      try {
+        const result = await handle.exit
+        await writeBackTree(
+          root,
+          before,
+          Object.fromEntries(result.files),
+          true
+        )
+        return result.code
+      } finally {
+        ctx.attachProcess(null)
+      }
+    } finally {
+      rootEl.remove()
+    }
+  } finally {
+    clearProgress()
+  }
+}
+
+async function runJava(ctx: ExternalContext): Promise<number> {
+  if (!isJavaEnabled() || !avfsSupported()) {
+    ctx.writeErr(t('tools.javaDisabled') + '\n')
+    return 1
+  }
+  if (!isAvfsPath(ctx.cwd)) {
+    ctx.writeErr(t('tools.javaMntUnsupported') + '\n')
+    return 1
+  }
+  if (javaGuiRoute(ctx)) return runJavaGui(ctx)
+  let progressShown = false
+  const clearProgress = () => {
+    if (progressShown) {
+      ctx.writeErr('\r\x1b[K')
+      progressShown = false
+    }
+  }
+  try {
+    const spec = await buildAvfsJavaSpec(ctx, (message) => {
+      ctx.writeErr(`\r\x1b[K${message}`)
+      progressShown = true
+    })
+    clearProgress()
+    return await runAvfsSpec(ctx, spec)
+  } finally {
+    clearProgress()
+  }
+}
+
+export const javaCommandHandler = (ctx: ExternalContext) => runJava(ctx)
+
 /**
  * パイプライン1段分の avfs spec を解決する。
  * 全段が解決できた場合だけ ProcessManager.pipeline で同時実行し、
@@ -1792,6 +2013,10 @@ async function buildAvfsStageSpec(
       command === 'wasm-ld') {
     if (runtimeEngine('clang') !== 'avfs') return null
     return buildAvfsClangSpec(input)
+  }
+  if (command === 'java' || command === 'javac') {
+    if (!isJavaEnabled()) return null
+    return buildAvfsJavaSpec(input)
   }
   if (command === 'elf') {
     if (runtimeEngine('elf') !== 'avfs' || args.length === 0) return null
@@ -1876,6 +2101,8 @@ export const avfsPipelineHandler: PipelineHandler = {
           ((command === 'clang' || command === 'clang++' ||
             command === 'wasm-ld') &&
             runtimeEngine('clang') === 'avfs') ||
+          ((command === 'java' || command === 'javac') &&
+            isJavaEnabled()) ||
           command.includes('/') ||
           runtimeEngine('elf') === 'avfs')
     )

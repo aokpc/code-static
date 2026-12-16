@@ -267,6 +267,19 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   キー・マウスが全てゲストへ配送されVSCodeキーバインドは
   効かないため、タブ操作はタブバークリック等でフォーカスを
   移してから行う。GL描画・GLX/DRI3は未対応、Safari実機未検証
+- **Java**: 設定 `browser-ide.runtime.java.enabled=true`（既定false）で
+  `java Main.java` / `java -jar app.jar` / `java -cp classes Main` /
+  `javac Main.java` が使える（OpenJDK 21 Zero/Emscripten、
+  emscripten-forge prelinked runtime。初回のみ同一オリジンから
+  約66.5MB取得＋SHA-256照合、以後キャッシュ）。
+  headless実行（javac・`-version`・headless指定含む）はWorkerで
+  共有FS直接・Ctrl+Cでkill可能（1プロセス約464MB級、同時実行既定1）。
+  表示タブ有効時のGUI（AWT/Swing）はページ内実行でXWayland経由
+  表示タブへ表示され（設定 `browser-ide.runtime.java.guiMode` で
+  copy/overlayフォールバックも可）、強制終了はできず協調closeのみ。
+  GUI経路のファイル入出力はcwdツリーのスナップショット＋終了時
+  書き戻し（実行中の編集・範囲外書き込みは反映されない）。
+  stdout/stderrは行単位、`/mnt`配下では実行不可、Safari実機未検証
 - **dpkg / apt**: `dpkg -i <file.deb>` でDebian/Ubuntuの.deb
   （amd64/all、xz/zst/gz対応）を永続rootfs（`~/.local/rootfs`）へ展開し、
   nano・jq等がPATHから実行できる（TUIも動作。`/usr/games` の `sl` 等も
@@ -432,7 +445,8 @@ Service Worker登録等を項目ごとに、または全て消去できる。
 初回ダウンロード量の目安（gzip換算）: アプリ本体約3.6MB
 （遅延チャンク含む全体で約13.5MB）、HTML/CSS/JS/TS言語資産約5MB、
 clang約27MB（avfs経路は約30MB、展開後約104MB）、Pyodide約6.4MB、clangd約21.6MB（clang取得済みなら
-約17.3MB）、Pyright約3.2MB。すべて使うと合計約65MB前後。
+約17.3MB）、Pyright約3.2MB、Java約66.5MB（有効化して初回実行した場合のみ）。
+Java以外すべて使うと合計約65MB前後。
 
 大型Worker（clangd / Pyright / TS・HTML言語サーバ / clang / Pyodide）は
 常駐しwasmメモリは縮まないため、全部使うとChrome全体で1GB超になる。

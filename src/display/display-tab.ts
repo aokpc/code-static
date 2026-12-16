@@ -80,6 +80,19 @@ export function displayEnabled(): boolean {
   return enabled
 }
 
+/**
+ * Java GUI（第6段階）用にコンポジタを用意する。表示設定が無効なら
+ * null。タブはここでは開かず、ウィンドウ生成検知
+ * （XWayland MapWindow / copy surface 生成）で開く。
+ */
+export async function ensureDisplayCompositor(): Promise<Compositor | null> {
+  if (!enabled) return null
+  if (typeof SharedArrayBuffer === 'undefined' || !crossOriginIsolated) {
+    return null
+  }
+  return ensureCompositor()
+}
+
 function displayEnv(): Record<string, string> {
   return {
     DISPLAY: ':0',

@@ -118,6 +118,7 @@ import {
   dpkgCommandHandler,
   elfCommandHandler,
   elfPathHandler,
+  javaCommandHandler,
   nodeBinHandler,
   nodeCommandHandler,
   nodePathHandler,
@@ -127,6 +128,8 @@ import {
   rootfsPathHandler,
   setCollectLimits,
   setIdleShutdownMinutes,
+  setJavaEnabled,
+  setJavaGuiMode,
   setMemoryBudgetMB,
   setPythonWarmPool,
   setRuntimeEngine,
@@ -397,6 +400,26 @@ const coreExtension: BuiltinExtension = {
             default: false,
             description:
               t('config.runtimeDisplayEnabled')
+          },
+          'browser-ide.runtime.java.enabled': {
+            type: 'boolean',
+            default: false,
+            description:
+              t('config.runtimeJavaEnabled')
+          },
+          'browser-ide.runtime.java.guiMode': {
+            type: 'string',
+            enum: ['xwayland', 'copy', 'overlay'],
+            default: 'xwayland',
+            description:
+              t('config.runtimeJavaGuiMode')
+          },
+          'browser-ide.runtime.pool.java': {
+            type: 'number',
+            default: 1,
+            minimum: 1,
+            description:
+              t('config.runtimePoolJava')
           }
         }
       }
@@ -545,6 +568,12 @@ const coreExtension: BuiltinExtension = {
           .getConfiguration('browser-ide.runtime.display')
           .get<boolean>('enabled', false)
       )
+      setRuntimePool('java', pool.get<number>('java', 1))
+      const javaConfig = api.workspace.getConfiguration(
+        'browser-ide.runtime.java'
+      )
+      setJavaEnabled(javaConfig.get<boolean>('enabled', false))
+      setJavaGuiMode(javaConfig.get<string>('guiMode', 'xwayland'))
     }
     applyRuntimeEngines()
     // /home保存実体の切替はデーモン起動時に決まるためリロード後に効く。
@@ -910,6 +939,21 @@ const nodeExtension: BuiltinExtension = {
       handler: nodeBinHandler
     }),
     { dispose: terminateNodeWorker }
+  ]
+}
+
+const javaExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'java',
+    displayName: 'Browser IDE Java (OpenJDK 21)',
+    description: t('ext.java.description')
+  }),
+  activate: () => [
+    registerExternalCommand({
+      names: ['java', 'javac'],
+      helpLines: [t('help.java')],
+      handler: javaCommandHandler
+    })
   ]
 }
 
@@ -1769,6 +1813,7 @@ const builtinExtensions: BuiltinExtension[] = [
   elfExtension,
   pythonExtension,
   nodeExtension,
+  javaExtension,
   clangdExtension,
   pyrightExtension,
   gitExtension,
