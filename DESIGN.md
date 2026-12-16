@@ -3006,3 +3006,7 @@ Emscripten factory（wasm取得・インスタンス化）には無く、無応�
   旧版へcherry-pick等で取り込む）。その後の新実行基盤
   （async-vfs-runtime）導入からはmainのみ更新し、旧版は
   凍結する。両作業の完了を確認してから凍結確定とする。
+- 両ブランチ反映の実施（2026-12-16）: Google Driveアカウント
+  機能（main `66b702b`）と全操作テストのバグ修正
+  （main `237e8bc`）を旧版ブランチへcherry-pick済み
+  （旧版 `615e9f4`、`aff1734`）。
