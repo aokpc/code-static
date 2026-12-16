@@ -1697,9 +1697,9 @@ pageerrorなし。なおVMのヘッドレスChromeではSWスクリプト
 取得にignoreHTTPSErrorsが効かずSSLエラーになるため、QAでは
 `--ignore-certificate-errors` 起動引数も併用する。
 
-移行後タスクとして残るもの: staticode.f5.siから
-新環境へのリダイレクト設定、domains.md作成、
-Google Drive連携。
+移行後タスクとして残るもの: domains.md作成、
+Google Drive連携。staticode.f5.siから新環境への
+リダイレクト設定は完了済み（下記決定）。
 
 2026-12-16にユーザーが前段Worker（preview-host-headers、
 avr-circuit-emu、apt-proxy）を削除した。これに伴い
@@ -1845,8 +1845,8 @@ sw.js自体の応答にCORP/COEPが付くことが必須条件で、
 `https://aokpc.github.io` は残す）。
 4. preview-hostの `CNAME`（swprev.staticode.f5.si）は
 残置物であり実害はない。前段Worker
-（preview-host-headers）は削除済みで、swprevは
-リダイレクト対象とする（下記決定）。
+（preview-host-headers）は削除済み。swprevの
+リダイレクトは設定しない（下記決定）。
 5. IDE既定値 `browser-ide.preview.hostUrl` の既定を
 `https://<preview-project>.pages.dev/` に変更する
 （変更箇所: src/preview/preview-server.ts の
@@ -1870,8 +1870,8 @@ workers.devを有効化する。
 `https://<worker>.<account-subdomain>.workers.dev/deb.debian.org/debian`
 に変更する（変更箇所: src/core/builtin-extensions.ts の
 設定定義defaultと取得時フォールバック）。
-4. カスタムドメイン apt-proxy.staticode.f5.si は
-リダイレクト対象とする（下記決定）。
+4. カスタムドメイン apt-proxy.staticode.f5.si の
+リダイレクトは設定しない（下記決定）。
 
 ### 手順4: エミュレーター（avr-circuit-emu）のPages化
 
@@ -1972,19 +1972,19 @@ allowedParents）に `aokpc.github.io` を残す必要がある。
 
 - `staticode.f5.si` ドメインは保持し、Cloudflareゾーンの
 廃止はしない。DDNS Now側のNS委任も維持する。
-- staticode.f5.siへのアクセスは新環境へリダイレクトさせる。
+- リダイレクト設定は本体 `staticode.f5.si` のみでよい
+（ユーザー決定 2026-12-16）。サブドメイン
+（`swprev` / `circuit` / `apt-proxy`）には設定しない。
 対応は本体 `staticode.f5.si` →
-`https://code-static.pages.dev/`、サブドメインは
-対応する移行先へ: `swprev` →
-`code-static-prev-host.pages.dev`、`apt-proxy` →
-`code-static-apt-cors.aokpcgithub.workers.dev`、
-`circuit` → `avr-circuit-emu.pages.dev`。
+`https://code-static.pages.dev/` のみ。
+- 設定完了・実測済み（2026-12-16）:
+`https://staticode.f5.si/` → 301 →
+`https://code-static.pages.dev/`。クエリも保持される
+（`?initgitrepo=test` で確認）。
 - 前段Worker（preview-host-headers、avr-circuit-emu、
 apt-proxy）は削除済みで、allowedParentsからも
-staticode.f5.siは除去済みのため、リダイレクトは
-Cloudflareのリダイレクトルール等で行う想定である
-（アカウント側設定。パス・クエリの保持範囲と
-ステータスコードは設定時に決める）。
+staticode.f5.siは除去済み。リダイレクトは
+Cloudflare側のアカウント設定で行われている。
 - 旧版は `aokpc.github.io/code-static/` のみとし、
 staticode.f5.siには旧版を置かない（上記「旧版凍結」）。
 staticode.f5.siオリジンのIndexedDBデータは
