@@ -4002,3 +4002,82 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   試すこと（未実施）。SDL2経由のTk（AndroWish/undroidwish系）
   をEmscriptenへ移植する案も理論上はあるが、既存の公開
   wasmビルドは見つからず、同程度の移植工数になる
+
+## 本物のQt（PySide6）利用可否の調査（2026-12-17）
+
+- 結論: Pythonから本物のQt（PySide6）を使う経路は現状成立しない。
+  自前PySide6シム（約8400行）は維持する。C++ Qt自体は
+  Qt for WebAssemblyとして公式対応だが、code-static内で
+  ユーザーのC++ Qtコードをビルド・実行する経路も現状は無い。
+  実装はしていない（調査のみ）
+- PySide6 wasm wheelは存在しない（実測）:
+  - PyPI PySide6-Essentials 6.12.1のwheelはwin_amd64 /
+    win_arm64 / manylinux x86_64・aarch64 / macosx universal2
+    のみ（59〜111MB）。pyemscripten向けは無い
+  - Pyodide 314.0.8のpyodide-lock（357パッケージ）に
+    Qt/PySide6/Shiboken系は無い。pip/micropipで後付けできる
+    公式・第三者のwasm wheelも見つからなかった
+  - Qt公式課題PYSIDE-962（Support Qt for Python on
+    WebAssembly）は長年open。2023年のPySide MLでは
+    「support librariesのビルド方法が見えないためbackburner」
+    と明言されている。2025-11のshiboken generator分離など
+    前準備的コミットはあるが、リリース物は無い
+- 自前ビルドする場合の壁:
+  - 必要物は、host側shiboken generator、Qt wasm静的ライブラリ、
+    libshiboken/libpyside等のsupport libraries、QtCore/Gui/
+    Widgets等のPythonモジュールをPyodideのEmscripten ABI
+    （現行emscripten_5_0_3）に合わせたside module化すること。
+    Qt 6.12.1の対応Emscriptenは5.0.5で、ABI一致は保証されない
+  - Qt for WebAssemblyは静的リンクが既定で、共有ライブラリ／
+    動的リンクは6.12でもTechnology Preview（本番利用不可、
+    マルチスレッド・Asyncify不可と明記）。Pyodideの
+    side module方式と噛み合わない
+  - 実行環境: Qt wasmのplatform pluginはDOMのcontainer要素へ
+    描画しqtloader経由で起動する前提で、現行Pythonは
+    Worker内Pyodide＋Wayland表示タブ構成のため、そのままでは
+    接続できない。QApplication::execのブロッキング前提、
+    ネストしたイベントループ（QDialog::exec等）には
+    Asyncify/JSPIが要る点も統合作業になる
+  - フォントはBitstream Vera Sans / DejaVu Sans / DejaVu Sans
+    Monoの埋め込みのみで、日本語フォントは別途供給が要る。
+    プラグイン（imageformats等）は静的リンク前提
+  - 工数感: Qt/Shibokenのクロスビルド基盤構築＋ABI追従の
+    継続保守を含む移植プロジェクト級で、シム維持より
+    明らかに重い。PYSIDE-962が公式に解けるか、PEP 783の
+    pyemscripten wheelが公式配布されるまで待つのが妥当
+- C++ Qt（Python経由でない）経路:
+  - Qt for WebAssembly自体は公式対応プラットフォームで、
+    QtCore/Gui/Widgets/Qml/Quick等が対象。公式の目安サイズは
+    Widgets例（wiggly）でgzip 4.3MB / brotli 3.2MB、
+    Quick+Charts例でgzip 8.6MB。単体アプリの配布物としては
+    現実的な大きさ
+  - ただしcode-staticのclangはYoWASPのwasm32-wasip1で
+    Emscriptenではなく、moc/uic/rcc・CMake・Qtヘッダ／
+    ライブラリも無い。ユーザーのC++ QtコードをIDE内で
+    ビルドするにはEmscriptenツールチェーン自体のブラウザ内
+    供給か、Qt静的ライブラリ＋moc wasm＋Emscripten ABIでの
+    リンク基盤が要り、現行clang実行系とは別物になる
+  - ビルド済みQt wasmアプリの実行だけなら、qtloader＋
+    container要素を持つ別タブ／iframeで動かす形は成立しうる。
+    emscripten-forgeにはqt6パッケージとQtアプリ
+    （qt-calculator、sqlitebrowser等、JSPI版）の配布実績が
+    ある。ただし表示はWayland表示タブではなくDOM canvasで、
+    FSもEmscripten MEMFS側になり共有VFSとは分離する。
+    PythonのPySide6置換にはならない
+  - ELF経路（aptでQt6ライブラリ＋blink＋XWaylandシム）は
+    実Tkのwishと同型で理論上はあるが未検証。依存closureが
+    大きく（Essentials wheel実測80MB級）、blink実行速度と
+    xcbソフトウェア描画が論点になる。成立しても得られるのは
+    C++ Qtアプリであり、Pyodideの`import PySide6`が
+    本物になるわけではない
+- ライセンス: PySide6/Shiboken自体はLGPLv3/GPLv2/GPLv3または
+  商用。ただしQt for WebAssembly（wasm platform適応）は
+  公式文書上GPLv3または商用で、LGPL選択肢が無い。静的リンク
+  配布と合わせると、IDEへ同梱する場合はGPLv3義務の検討が
+  必須になる。emscripten-forgeのqt6はLGPLv3表記だが、
+  platform plugin部分の扱いは別途確認が要る
+- 判断: 自前シムを維持する。実Qtが欲しい場合の次の一手は
+  (1) ビルド済みC++ Qt wasmアプリ（emscripten-forge配布物等）を
+  別タブで実行する経路の試作、または(2) ELF経路でaptの
+  QtWidgetsアプリをXWaylandシムで試すこと。Python経路は
+  PYSIDE-962／公式pyemscripten wheelの出現を待つ
