@@ -135,7 +135,9 @@ export async function launchQaBrowser(options = {}) {
   const { chromium } = await loadPlaywright()
   const browser = await chromium.launch({
     executablePath: resolveChromePath(),
-    proxy: proxyUrl ? { server: proxyUrl } : undefined,
+    proxy: proxyUrl
+      ? { server: proxyUrl, bypass: '127.0.0.1,localhost' }
+      : undefined,
     args: options.args,
   })
   const context = await browser.newContext({

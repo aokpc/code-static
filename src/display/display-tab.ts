@@ -246,8 +246,12 @@ export async function attachDisplay(
   attachmentCount++
   try {
     if (runtime === 'python') {
-      // Python ブリッジは単一 pool SAB を全ウィンドウで切り分ける
-      const poolSab = new SharedArrayBuffer(16 * 1024 * 1024)
+      // Python ブリッジは単一 pool SAB を全ウィンドウで切り分ける。
+      // ダブルバッファのため 1 ウィンドウで寸法×8 バイト要る。
+      // 640×400 で約2MB、1920×1080 で約16MB。拡大リサイズ時の
+      // 新旧バッファ併存も見て 64MB 確保する（未使用ページは
+      // 実メモリを消費しない）。
+      const poolSab = new SharedArrayBuffer(64 * 1024 * 1024)
       const buffers = [{ handle: 1, sab: poolSab }]
       const channel = trans.createSabChannel({ buffers })
       const attached = trans.attachSabChannel(comp, channel)

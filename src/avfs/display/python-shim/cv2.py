@@ -145,7 +145,7 @@ def _redraw(winname):
                 out[j:j + 4] = src[i:i + 4]
         img = out
     if not win["trackbars"]:
-        _disp.draw_window(win["win_id"], img)
+        _disp.draw_window(win["win_id"], img, dw, total_h)
         return
     frame = bytearray(dw * total_h * 4)
     frame[:len(img)] = img
@@ -172,7 +172,7 @@ def _redraw(winname):
         frame[len(img):] = raster.buf
     except Exception:
         pass
-    _disp.draw_window(win["win_id"], frame)
+    _disp.draw_window(win["win_id"], frame, dw, total_h)
 
 
 def createTrackbar(trackbarname, winname, value, count, onChange=None):

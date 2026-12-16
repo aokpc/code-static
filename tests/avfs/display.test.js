@@ -8,8 +8,10 @@ import { WaylandClient, loopbackEndpoint } from '../../src/avfs/display/client.j
 import {
   createSabChannel,
   attachSabChannel,
-  sabClientEndpoint
+  sabClientEndpoint,
+  createSabRing
 } from '../../src/avfs/display/transport.js'
+import { DisplayBridge } from '../../src/avfs/display/python-shim/bridge.js'
 import { XWaylandShim } from '../../src/avfs/display/xwayland-shim.js'
 
 function stubCtx() {
@@ -296,4 +298,60 @@ test('display: canvas 描画領域の背景は青 #00f', () => {
   compositor._renderRect(ctx, { x: 0, y: 0, width: 640, height: 400 })
   assert.deepEqual(ctx.fills[0], [0, 0, 640, 400, '#00f'],
     'ウィンドウが無い領域は青で塗る')
+})
+
+function makeBridge(poolBytes) {
+  const bridge = new DisplayBridge({
+    c2s: createSabRing(),
+    s2c: createSabRing(),
+    poolSab: new SharedArrayBuffer(poolBytes)
+  })
+  bridge.objects.set(900, { interface: 'wl_shm_pool', version: 1 })
+  bridge.poolId = 900
+  bridge.objects.set(901, { interface: 'wl_surface', version: 1 })
+  const win = {
+    winId: 1, surfaceId: 901, xdgSurfaceId: 902, toplevelId: 903,
+    width: 300, height: 150, configured: true
+  }
+  bridge.windows.set(1, win)
+  bridge._makeBuffers(win)
+  return { bridge, win }
+}
+
+test('display bridge: 拡大リサイズを繰り返しても pool が枯渇しない', () => {
+  const { bridge, win } = makeBridge(16 * 1024 * 1024)
+  // ドラッグで少しずつ横に広げる再現。旧アロケータは旧領域を
+  // 再利用できず bump が進み続け、途中で exhausted になっていた。
+  for (let width = 305; width <= 1600; width += 5) {
+    assert.equal(bridge.resizeWindow(1, width, 600), true,
+      `width=${width} でリサイズできる`)
+    bridge.drawWindow(1, new Uint8Array(width * 600 * 4), width, 600)
+  }
+  assert.deepEqual([win.width, win.height], [1600, 600])
+})
+
+test('display bridge: 寸法不一致の描画でも例外にせず追随する', () => {
+  const { bridge, win } = makeBridge(4 * 1024 * 1024)
+  // Qt の configure 経路相当: バッファ 300x150 のまま
+  // 320x200 のラスタを描く（旧: size mismatch でクラッシュ）
+  bridge.drawWindow(1, new Uint8Array(320 * 200 * 4).fill(7), 320, 200)
+  assert.deepEqual([win.width, win.height], [320, 200])
+  assert.equal(bridge.pool[win.region.offset], 7)
+  // 寸法未指定の不一致も切り捨てて描く
+  bridge.drawWindow(1, new Uint8Array(1000).fill(9))
+  assert.equal(bridge.pool[win.region.offset + win.frameSize], 9,
+    '2回目はダブルバッファの反対側へ書く')
+})
+
+test('display bridge: pool 不足のリサイズは旧寸法を保って false', () => {
+  const { bridge, win } = makeBridge(1024 * 1024)
+  assert.equal(bridge.resizeWindow(1, 4000, 3000), false)
+  assert.deepEqual([win.width, win.height], [300, 150],
+    '失敗してもウィンドウは使える状態')
+  // 旧寸法のまま描画継続できる
+  bridge.drawWindow(1, new Uint8Array(300 * 150 * 4).fill(3), 300, 150)
+  assert.equal(bridge.pool[win.region.offset], 3)
+  // 大きすぎる描画要求も切り捨てて落ちない
+  bridge.drawWindow(1, new Uint8Array(4000 * 3000 * 4).fill(5), 4000, 3000)
+  assert.deepEqual([win.width, win.height], [300, 150])
 })

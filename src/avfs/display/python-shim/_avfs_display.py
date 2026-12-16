@@ -33,7 +33,7 @@ def create_window(width, height, title=""):
 _to_js = None
 
 
-def draw_window(win_id, bgra_bytes):
+def draw_window(win_id, bgra_bytes, width=0, height=0):
     # bytes/bytearray をそのまま JS メソッドへ渡すと PyProxy のまま届き、
     # bridge.js の new Uint8Array(proxy) が要素単位変換になる
     # （320x240 で約170ms 実測）。to_js() はバッファプロトコル経由の
@@ -44,11 +44,13 @@ def draw_window(win_id, bgra_bytes):
             from pyodide.ffi import to_js
             _to_js = to_js
         bgra_bytes = _to_js(bgra_bytes)
-    bridge().drawWindow(int(win_id), bgra_bytes)
+    bridge().drawWindow(int(win_id), bgra_bytes,
+                        int(width), int(height))
 
 
 def resize_window(win_id, width, height):
-    bridge().resizeWindow(int(win_id), int(width), int(height))
+    return bool(bridge().resizeWindow(
+        int(win_id), int(width), int(height)))
 
 
 def set_title(win_id, title):

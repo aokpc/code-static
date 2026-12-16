@@ -910,7 +910,8 @@ class QApplication(QObject):
             raster = _tk_shim._Raster(widget._width, widget._height)
             raster.clear(_BG)
             widget._paint(raster, 0, 0)
-            _disp.draw_window(widget._win_id, raster.buf)
+            _disp.draw_window(widget._win_id, raster.buf,
+                              widget._width, widget._height)
 
     def processEvents(self):
         self._pump(0)
@@ -952,6 +953,9 @@ class QApplication(QObject):
             if win is not None:
                 win._width = max(1, int(event["width"]))
                 win._height = max(1, int(event["height"]))
+                # ブリッジ側バッファ寸法を描画寸法に合わせる。
+                # これが無いと次回描画でサイズ不一致になる。
+                _disp.resize_window(win._win_id, win._width, win._height)
                 win._apply_layout()
                 win._dirty = True
             return

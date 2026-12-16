@@ -10,7 +10,7 @@
 // （poolSab、ハンドル poolHandle）を全ウィンドウで切り分けて使う
 // （fd 受け渡しの置換方式上、後からバッファを登録できないため）。
 // ホスト側の用意:
-//   const poolSab = new SharedArrayBuffer(16 * 1024 * 1024)
+//   const poolSab = new SharedArrayBuffer(64 * 1024 * 1024)
 //   const channel = createSabChannel({ buffers: [{ handle: 1, sab: poolSab }] })
 //   attachSabChannel(compositor, channel)
 //   init メッセージに display: { c2s: channel.c2s, s2c: channel.s2c,
@@ -286,11 +286,20 @@ export class DisplayBridge {
 
   _alloc(size) {
     const aligned = (size + 63) & ~63
-    const freeIndex = this.poolFree.findIndex((b) => b.size >= aligned)
+    // best-fit: 拡大リサイズの繰り返しで小さい空きを先に消費して
+    // 大きい空きを残す。空きは _free で隣接結合済み。
+    let freeIndex = -1
+    for (let i = 0; i < this.poolFree.length; i++) {
+      const b = this.poolFree[i]
+      if (b.size >= aligned &&
+          (freeIndex < 0 || b.size < this.poolFree[freeIndex].size)) {
+        freeIndex = i
+      }
+    }
     if (freeIndex >= 0) {
       const block = this.poolFree.splice(freeIndex, 1)[0]
       if (block.size > aligned + 4096) {
-        this.poolFree.push(
+        this._free(
           { offset: block.offset + aligned, size: block.size - aligned })
         return { offset: block.offset, size: aligned }
       }
@@ -307,27 +316,61 @@ export class DisplayBridge {
   }
 
   _free(block) {
-    if (block != null) this.poolFree.push(block)
+    if (block == null) return
+    // offset 順に挿入し、隣接ブロックを結合する。結合しないと
+    // 拡大リサイズのたびに旧領域（新寸法より小さい）だけが空きに
+    // 溜まり、再利用できないまま bump が進んで pool を枯渇させる。
+    let { offset, size } = block
+    let i = 0
+    while (i < this.poolFree.length &&
+           this.poolFree[i].offset < offset) i++
+    const prev = this.poolFree[i - 1]
+    if (prev != null && prev.offset + prev.size === offset) {
+      offset = prev.offset
+      size += prev.size
+      this.poolFree.splice(i - 1, 1)
+      i--
+    }
+    const next = this.poolFree[i]
+    if (next != null && offset + size === next.offset) {
+      size += next.size
+      this.poolFree.splice(i, 1)
+    }
+    if (offset + size === this.poolBump) {
+      // 末尾まで空いた分は bump を戻して再利用可能にする
+      this.poolBump = offset
+      return
+    }
+    this.poolFree.splice(i, 0, { offset, size })
+  }
+
+  _createBufferObjects(width, height, region) {
+    const stride = width * 4
+    const frameSize = stride * height
+    return [0, 1].map((i) => this._request(
+      this.poolId, 'create_buffer',
+      [region.offset + i * frameSize, width, height,
+        stride, SHM_FORMAT.ARGB8888]))
   }
 
   _makeBuffers(win) {
-    const stride = win.width * 4
-    const frameSize = stride * win.height
+    const frameSize = win.width * 4 * win.height
     win.region = this._alloc(frameSize * 2)
-    win.bufferIds = [0, 1].map((i) => this._request(
-      this.poolId, 'create_buffer',
-      [win.region.offset + i * frameSize, win.width, win.height,
-        stride, SHM_FORMAT.ARGB8888]))
+    win.bufferIds = this._createBufferObjects(win.width, win.height, win.region)
     win.released = [true, true]
     win.current = 0
     win.frameSize = frameSize
   }
 
-  _dropBuffers(win) {
-    for (const bufferId of win.bufferIds ?? []) {
+  _destroyBufferObjects(bufferIds) {
+    for (const bufferId of bufferIds ?? []) {
       this._request(bufferId, 'destroy')
       this.objects.delete(bufferId)
     }
+  }
+
+  _dropBuffers(win) {
+    this._destroyBufferObjects(win.bufferIds)
     this._free(win.region)
     win.bufferIds = []
     win.region = null
@@ -349,7 +392,13 @@ export class DisplayBridge {
     }
     this.windows.set(winId, win)
     this.surfaceToWin.set(surfaceId, winId)
-    this._makeBuffers(win)
+    try {
+      this._makeBuffers(win)
+    } catch (e) {
+      this.windows.delete(winId)
+      this.surfaceToWin.delete(surfaceId)
+      throw e
+    }
     // 初期 configure を ack するまで commit は map されない
     const deadline = Date.now() + 5000
     while (!win.configured && Date.now() < deadline) {
@@ -359,34 +408,130 @@ export class DisplayBridge {
     return winId
   }
 
-  /** BGRA8888（ARGB8888 のメモリ順）ピクセル列を描いて commit する。 */
-  drawWindow(winId, bgra) {
+  /**
+   * BGRA8888（ARGB8888 のメモリ順）ピクセル列を描いて commit する。
+   * width/height が渡されバッファ寸法と違う場合は先にリサイズを
+   * 試みる。リサイズできなくても（pool 不足等）例外にせず、
+   * 行単位で切り捨て／余白埋めして現寸法で描く。configure 通知と
+   * 描画寸法のずれでプロセスを落とさないため。
+   */
+  drawWindow(winId, bgra, width = 0, height = 0) {
     const win = this.windows.get(winId)
     if (win == null) throw new Error(`unknown window ${winId}`)
     const bytes = bgra instanceof Uint8Array ? bgra
       : new Uint8Array(bgra)
-    if (bytes.length !== win.frameSize) {
-      throw new Error(
-        `drawWindow size mismatch: got ${bytes.length}, want ${win.frameSize}`)
+    if (width > 0 && height > 0 &&
+        (width !== win.width || height !== win.height)) {
+      this.resizeWindow(winId, width, height)
     }
     this._pump(0)
     const i = win.released[win.current] ? win.current : 1 - win.current
     win.current = 1 - i
     win.released[i] = false
-    this.pool.set(bytes, win.region.offset + i * win.frameSize)
+    const base = win.region.offset + i * win.frameSize
+    if (bytes.length === win.frameSize) {
+      this.pool.set(bytes, base)
+    } else if (width > 0 && height > 0) {
+      const srcStride = width * 4
+      const dstStride = win.width * 4
+      const copyW = Math.min(srcStride, dstStride)
+      const copyH = Math.min(height, win.height)
+      this.pool.fill(0, base, base + win.frameSize)
+      for (let y = 0; y < copyH; y++) {
+        const src = bytes.subarray(y * srcStride, y * srcStride + copyW)
+        this.pool.set(src, base + y * dstStride)
+      }
+    } else {
+      const n = Math.min(bytes.length, win.frameSize)
+      this.pool.fill(0, base, base + win.frameSize)
+      this.pool.set(bytes.subarray(0, n), base)
+    }
     this._request(win.surfaceId, 'attach', [win.bufferIds[i], 0, 0])
     this._request(win.surfaceId, 'damage', [0, 0, win.width, win.height])
     this._request(win.surfaceId, 'commit')
   }
 
+  /**
+   * バッファ寸法を変更する。確保できなければ旧寸法のまま false を
+   * 返し、ウィンドウを使える状態に保つ（例外で落とさない）。
+   */
   resizeWindow(winId, width, height) {
     const win = this.windows.get(winId)
     if (win == null) throw new Error(`unknown window ${winId}`)
-    if (win.width === width && win.height === height) return
-    this._dropBuffers(win)
+    width = Math.max(1, Math.floor(width))
+    height = Math.max(1, Math.floor(height))
+    if (win.width === width && win.height === height) return true
+    const frameSize = width * 4 * height
+    const needed = (frameSize * 2 + 63) & ~63
+    if (win.region != null && needed > win.region.size) {
+      // 領域の直後が空き／未使用ならその場で拡張する。拡大を
+      // 繰り返すと空きと現領域が交互に並んで断片化し、合計では
+      // 足りても連続確保できないため。
+      const deficit = needed - win.region.size
+      const end = win.region.offset + win.region.size
+      const nextIndex = this.poolFree.findIndex((b) => b.offset === end)
+      if (nextIndex >= 0 && this.poolFree[nextIndex].size >= deficit) {
+        const next = this.poolFree.splice(nextIndex, 1)[0]
+        win.region = { offset: win.region.offset, size: needed }
+        if (next.size > deficit) {
+          this._free({ offset: end + deficit, size: next.size - deficit })
+        }
+      } else if (end === this.poolBump &&
+                 this.pool.length - this.poolBump >= deficit) {
+        this.poolBump += deficit
+        win.region = { offset: win.region.offset, size: needed }
+      }
+    }
+    if (win.region != null && needed <= win.region.size) {
+      // 既存領域に収まる場合は領域を再利用する
+      const oldIds = win.bufferIds
+      win.bufferIds = this._createBufferObjects(width, height, win.region)
+      this._destroyBufferObjects(oldIds)
+    } else {
+      let region = null
+      try {
+        region = this._alloc(frameSize * 2)
+      } catch {
+        // 断片化で連続確保できない場合は旧領域を先に解放して
+        // 再試行する。解放で隣接空きと結合すれば確保できることが
+        // 多い。それでも駄目なら旧寸法で作り直して false。
+        const oldIds = win.bufferIds
+        const oldRegion = win.region
+        const oldFrameSize = win.frameSize
+        this._destroyBufferObjects(oldIds)
+        this._free(oldRegion)
+        try {
+          region = this._alloc(frameSize * 2)
+        } catch {
+          win.region = this._alloc(oldFrameSize * 2)
+          win.bufferIds = this._createBufferObjects(
+            win.width, win.height, win.region)
+          win.released = [true, true]
+          win.current = 0
+          return false
+        }
+        win.bufferIds = this._createBufferObjects(width, height, region)
+        win.region = region
+        win.width = width
+        win.height = height
+        win.frameSize = frameSize
+        win.released = [true, true]
+        win.current = 0
+        return true
+      }
+      const oldIds = win.bufferIds
+      const oldRegion = win.region
+      win.bufferIds = this._createBufferObjects(width, height, region)
+      win.region = region
+      this._destroyBufferObjects(oldIds)
+      this._free(oldRegion)
+    }
     win.width = width
     win.height = height
-    this._makeBuffers(win)
+    win.frameSize = frameSize
+    win.released = [true, true]
+    win.current = 0
+    return true
   }
 
   setTitle(winId, title) {
