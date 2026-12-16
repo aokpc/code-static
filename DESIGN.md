@@ -3360,3 +3360,18 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   エラー表示＋再試行ボタン→手動再試行成功、を確認。
   Safari実機での504再現・解消は未確認
 - この変更も旧版ブランチ（legacy/github-io）へ取り込む
+- 原因調査（2026-12-17、VMから実測）: `gsi/client` は
+  Chrome／Safari macOS／iOS UAいずれも全回200（約250〜900ms、
+  約285KB、`Cache-Control: private, max-age=1800`、
+  `Cross-Origin-Resource-Policy: cross-origin`）。UAなしのみ403。
+  Picker用api.jsも全UAで200。したがってUAによる出し分けや
+  require-corpブロック（CORP cross-originのため仮にCOEP下でも
+  通る）は原因でない。既知事例でもGIS読み込み失敗はCSP・
+  コンテンツブロッカー・origin不一致（400）が主で、504の
+  Safari固有事例は見つからなかった。ITPはOne Tapフローに
+  影響するがscript読み込み自体は止めない。504はGoogle
+  エッジか経路中継（フィルタ／プロキシ、Safariのみなら
+  iCloudプライベートリレー経路）の一時障害が最有力で、
+  自動再試行＋キャッシュバスターがそのまま効く。
+  Safari実機で再発する場合は、プライベートリレーを切る／
+  「IPアドレスを表示して再読み込み」で切り分ける
