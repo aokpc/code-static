@@ -1962,8 +1962,14 @@ Python/clang/ELF/Node等の実行系自体は動作する。
 allowedParents）に `aokpc.github.io` を残す必要がある。
 - オリジンが変わるため、IndexedDBデータは旧版・新版間で
 引き継がれない（上記「データ移行の注意」のとおり）。
-- 旧版への新版案内表示の有無は、移行着手時に確認する
-未決事項。
+- 旧版への新版案内表示は実装済み（2026-12-16、
+`src/core/legacy-origin.ts`）: 起動時にオリジンが
+`https://aokpc.github.io` なら旧バージョン警告＋
+`https://code-static.pages.dev/` へのリンク付き非モーダル通知を
+出す。逆に `https://code-static.pages.dev` でSAB未対応
+（既存の共有メモリ実測プローブで判定）の場合は、clangd・
+対話stdin等の制限と `https://aokpc.github.io/code-static/`
+への案内通知を出す。
 
 ### staticode.f5.siドメイン保持・リダイレクト（決定 2026-12-16）
 

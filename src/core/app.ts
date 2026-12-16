@@ -4,6 +4,7 @@ import { initialize } from '@codingame/monaco-vscode-api'
 import { activateBuiltinExtensions } from './builtin-extensions'
 import { constructOptions, envOptions, services } from './setup'
 import { promptPendingInitGitRepo } from './init-git-repo'
+import { notifyOriginGuidance } from './legacy-origin'
 import './style.css'
 
 const container = document.createElement('div')
@@ -28,4 +29,10 @@ if (loading) {
 // workbench初期化後でないと出せないためここで行う）
 void promptPendingInitGitRepo().catch((e) =>
   console.warn('initgitrepoの処理に失敗:', e)
+)
+
+// オリジンに応じた起動時案内（旧バージョン警告／SAB未対応時の
+// github.io版案内）。リンク付き非モーダル通知を出す
+void notifyOriginGuidance().catch((e) =>
+  console.warn('オリジン案内通知の表示に失敗:', e)
 )
