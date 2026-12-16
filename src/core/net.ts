@@ -27,14 +27,15 @@ export async function fetchWithTimeout(
   const arm = () => {
     if (timer != null) clearTimeout(timer)
     timer = setTimeout(() => {
-      controller.abort(
-        new Error(
-          t('net.stallTimeout', {
-            seconds: Math.round(stallTimeoutMs / 1000),
-            input: String(input)
-          })
-        )
+      const error = new Error(
+        t('net.stallTimeout', {
+          seconds: Math.round(stallTimeoutMs / 1000),
+          input: String(input)
+        })
       )
+      // 再試行側が通常のネットワークエラーと区別できるようにする
+      error.name = 'StallTimeoutError'
+      controller.abort(error)
     }, stallTimeoutMs)
   }
   const disarm = () => {

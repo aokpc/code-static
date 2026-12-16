@@ -46,7 +46,9 @@ export async function readStreamCapped(
     total += value.length
     if (total > maxBytes) {
       await reader.cancel().catch(() => {})
-      throw new Error(t('integrity.tooLarge', { label, maxBytes }))
+      const error = new Error(t('integrity.tooLarge', { label, maxBytes }))
+      error.name = 'TooLargeError'
+      throw error
     }
     chunks.push(value)
   }
@@ -59,27 +61,118 @@ export async function readStreamCapped(
   return out
 }
 
-/** fetchして上限付きで読む。HTTPエラーは例外。 */
+const MAX_FETCH_ATTEMPTS = 5
+
+function sleep(ms: number, signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason)
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(signal?.reason)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** Retry-After（秒指定のみ）を尊重する。上限10秒。 */
+function retryDelayMs(response: Response | null, attempt: number): number {
+  const backoff = 1000 * 2 ** attempt // 1s, 2s, 4s, 8s
+  const retryAfter = response?.headers.get('Retry-After')
+  if (retryAfter != null && /^\d+$/.test(retryAfter.trim())) {
+    return Math.min(Math.max(backoff, Number(retryAfter) * 1000), 10_000)
+  }
+  return backoff
+}
+
+/**
+ * fetchして上限付きで読む。HTTPエラーは例外。
+ *
+ * CDNや経路中継の一時障害（5xx・ネットワークエラー。coi-serviceworkerが
+ * fetch失敗時に返す合成504を含む）に備え、最大5回まで1/2/4/8秒の
+ * バックオフで自動再試行する。4xxは再試行しない。2回目以降は
+ * cache: 'reload' でHTTPキャッシュ（エラー応答含む）を迂回する。
+ * キャッシュバスターのクエリ追加と違い、署名付きURLを壊さない。
+ * ストールタイムアウト（60秒無応答）は粘っても改善しにくいため
+ * 再試行は1回だけ。呼び出し側signalの中断は即座に伝播する。
+ * 再試行はconsole.warnに出し、出力チャンネル「console」でも見える。
+ */
 export async function fetchBytesCapped(
   url: string,
   maxBytes: number,
   label: string,
   init?: RequestInit
 ): Promise<Uint8Array> {
-  const response = await fetchWithTimeout(url, init ?? {}, 60_000)
-  if (!response.ok) {
-    throw new Error(
-      t('integrity.fetchFailed', { label, status: response.status, url })
-    )
-  }
-  if (response.body == null) {
-    const bytes = new Uint8Array(await response.arrayBuffer())
-    if (bytes.length > maxBytes) {
-      throw new Error(t('integrity.tooLarge', { label, maxBytes }))
+  let lastError: unknown = null
+  for (let attempt = 0; attempt < MAX_FETCH_ATTEMPTS; attempt++) {
+    if (attempt > 0) {
+      console.warn(
+        t('integrity.retrying', {
+          label,
+          attempt: attempt + 1,
+          max: MAX_FETCH_ATTEMPTS,
+          url
+        })
+      )
     }
-    return bytes
+    let response: Response | null = null
+    try {
+      response = await fetchWithTimeout(
+        url,
+        attempt === 0 ? (init ?? {}) : { ...init, cache: 'reload' },
+        60_000
+      )
+      if (!response.ok) {
+        const error = new Error(
+          t('integrity.fetchFailed', { label, status: response.status, url })
+        )
+        // 5xxのみ再試行。4xx（404・403等）は即例外
+        error.name = 'HttpError'
+        if (response.status < 500 || attempt === MAX_FETCH_ATTEMPTS - 1) {
+          throw error
+        }
+        lastError = error
+        await response.body?.cancel().catch(() => {})
+        await sleep(retryDelayMs(response, attempt), init?.signal)
+        continue
+      }
+      if (response.body == null) {
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        if (bytes.length > maxBytes) {
+          const error = new Error(
+            t('integrity.tooLarge', { label, maxBytes })
+          )
+          error.name = 'TooLargeError'
+          throw error
+        }
+        return bytes
+      }
+      return await readStreamCapped(response.body, maxBytes, label)
+    } catch (e) {
+      if (init?.signal?.aborted) throw e
+      const name = e instanceof Error ? e.name : ''
+      // 上限超過・4xx・最終試行は再試行しない
+      if (
+        name === 'TooLargeError' ||
+        name === 'HttpError' ||
+        attempt === MAX_FETCH_ATTEMPTS - 1
+      ) {
+        throw e
+      }
+      // HTTP 5xxの例外は上でsleep済みのためここには来ない。
+      // ここはネットワークエラー・ボディ読み取り途中エラー・ストール
+      if (name === 'StallTimeoutError' && attempt >= 1) throw e
+      lastError = e
+      await sleep(retryDelayMs(null, attempt), init?.signal)
+    }
   }
-  return readStreamCapped(response.body, maxBytes, label)
+  throw lastError ?? new Error(t('integrity.fetchFailed', { label, status: 0, url }))
 }
 
 /** gzip/deflate-raw展開を展開後サイズ上限付きで行う。 */

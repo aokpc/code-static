@@ -940,6 +940,7 @@ export const ja = {
   'integrity.hashMismatch': '{label} のSHA-256が期待値と一致しません（取得物が差し替えられた可能性があります）',
   'integrity.tooLarge': '{label} が上限（{maxBytes}バイト）を超えています',
   'integrity.fetchFailed': '{label} の取得に失敗: HTTP {status} {url}',
+  'integrity.retrying': '{label} の取得を再試行中（{attempt}/{max}）: {url}',
   'vfs.builtinReadonly': '{path} はbuiltinファイルのため読み取り専用です',
   'vfs.storageError': 'ストレージ（IndexedDB）の読み書きに失敗しました。ページを再読み込みしても直らない場合は、復旧ページ（recovery.html）で状態を確認してください',
   'vfs.cpTooDeep': 'cp: ディレクトリが深すぎます（上限{max}）: {src}',
