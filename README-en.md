@@ -258,7 +258,8 @@ input becomes EOF while piped/redirected input still works).
   compilation and in clangd completion / go-to-definition
 - "Run in emulator": runs the compiled .hex in the built-in emulator
   (avr8js, fetched lazily from a CDN when first used). The display is
-  a parts view plus wiring only; wires glow according to the connected
+  a parts view (@wokwi/elements images, falling back to built-in
+  drawing if unavailable) plus wiring only; wires glow according to the connected
   pin's H/L level (average level for PWM). Circuit data prefers
   `diagram.json` in the sketch folder (Wokwi-format part diagram;
   LED / button / potentiometer / LCD1602 / servo parts react to the

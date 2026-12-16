@@ -2200,7 +2200,12 @@ ADC変化・サーボ角度・LCD表示のブラウザ統合（部品要素は
 - 構成: 実行核 `src/arduino/emulator-core.ts`（Intel HEX、
   avr8js実行、部品モデルDiagramModel/HD44780）と表示
   `src/arduino/emulator-view.ts`（部品ビュー＋配線発光、
-  ボタン／ポテンショメータ入力）。部品モデルは凍結側の自前実装
+  ボタン／ポテンショメータ入力）。部品表示はdiagram.json
+  エディターと同じ@wokwi/elements画像（遅延取得＋SHA-256照合、
+  失敗時は自前描画フォールバック）で、部品カタログと取得処理は
+  `src/arduino/part-catalog.ts` で共有する。状態反映
+  （LED点灯・サーボ角度・LCD表示・ボタン・ポテンショメータ）と
+  配線発光は画像表示でも維持する。部品モデルは凍結側の自前実装
   （parts.js/hex.js/avr.js）をTypeScriptへ移したもので、
   CircuitJS1由来コードは含まない。対応部品・入力駆動・
   サーボ/LCD/LEDデューティのモデルは従来通り

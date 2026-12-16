@@ -4,10 +4,13 @@
 // 配線は接続先ピンのH/L（PWMは平均レベル）に応じて光る。
 // 実行（avr8js）と部品モデルは拡張本体側（emulator-core.ts）が持ち、
 // ここは状態スナップショットの描画とボタン／ポテンショメータ入力の
-// 送信だけを行う。部品ジオメトリはdiagram.jsonエディター
-// （diagram-editor.ts）のカタログと一致させること。
+// 送信だけを行う。部品表示は@wokwi/elements画像（diagram.json
+// エディターと同じ遅延取得＋SHA-256照合、part-catalog.tsで共有）
+// を使い、取得失敗時は自前描画へフォールバックする。部品サイズ・
+// ピン座標は共有カタログの単一定義から使う。
 
 import { currentLocale, t } from '../i18n'
+import { PART_CATALOG_JS } from './part-catalog'
 
 export function emulatorPanelHtml(): string {
   const strings = {
@@ -46,6 +49,11 @@ export function emulatorPanelHtml(): string {
   .part { position: absolute; border: 1.5px solid #888888; border-radius: 6px;
     background: #f5f5f5; box-sizing: border-box; color: #1e1e1e; user-select: none; }
   .part.unsupported { border-style: dashed; opacity: .8; }
+  .part.image { border-color: transparent; background: transparent; }
+  .part-img { position: absolute; }
+  .idchip { position: absolute; left: 2px; top: 2px; z-index: 4;
+    background: rgba(255,255,255,.85); border: 1px solid #bbbbbb;
+    border-radius: 3px; padding: 0 4px; font-size: 10px; }
   .part .title { font-size: 12px; font-weight: bold; padding: 4px 6px 0;
     white-space: nowrap; overflow: hidden; }
   .part .subtitle { font-size: 10px; opacity: .7; padding: 0 6px;
@@ -55,7 +63,7 @@ export function emulatorPanelHtml(): string {
     border-radius: 50%; background: #c8a415; border: 1.5px solid #333; z-index: 3; }
   .pin-label { position: absolute; font-size: 9px; transform: translate(-50%, 0);
     white-space: nowrap; opacity: .85; pointer-events: none; z-index: 3; }
-  .led-bulb { width: 34px; height: 34px; border-radius: 50%; margin: 8px auto 0;
+  .led-bulb { width: 26px; height: 26px; border-radius: 50%; margin: 8px auto 0;
     border: 2px solid rgba(0,0,0,.35); }
   .board-led13 { position: absolute; width: 12px; height: 12px; border-radius: 50%;
     background: #552200; border: 1px solid rgba(0,0,0,.4); }
@@ -70,7 +78,7 @@ export function emulatorPanelHtml(): string {
     background: #9db38a; color: #16210f; font-family: monospace; font-size: 15px;
     line-height: 1.35; white-space: pre; overflow: hidden; min-height: 40px; }
   .lcd-screen.dark { background: #5c6656; color: #222; }
-  .part button.push { display: block; margin: 10px auto 0; width: 44px; height: 44px;
+  .part button.push { display: block; margin: 4px auto 0; width: 36px; height: 36px;
     border-radius: 50%; border: 2px solid rgba(0,0,0,.4); cursor: pointer;
     font-size: 10px; color: #fff; }
   .part button.push.pressed { filter: brightness(1.5); transform: scale(.94); }
@@ -106,34 +114,7 @@ for (const action of ['run', 'stop', 'reset', 'reload', 'openMonitor', 'openPlot
   });
 }
 
-// 部品カタログ（diagram-editor.tsとジオメトリを一致させる）
-function boardPins(w, h) {
-  const pins = {};
-  const digital = ['13','12','11','10','9','8','7','6','5','4','3','2','1','0'];
-  digital.forEach((name, i) => { pins[name] = [30 + i * ((w - 60) / 13), 0]; });
-  const bottom = ['A0','A1','A2','A3','A4','A5','5V','3.3V','GND','GND.1','GND.2','GND.3','VIN'];
-  bottom.forEach((name, i) => { pins[name] = [30 + i * ((w - 60) / 12), h]; });
-  pins['SDA'] = [w - 14, 0];
-  pins['SCL'] = [w - 14, 22];
-  return pins;
-}
-function rowPins(names, w, h) {
-  const pins = {};
-  names.forEach((name, i) => {
-    pins[name] = [names.length === 1 ? w / 2 : 16 + i * ((w - 32) / (names.length - 1)), h];
-  });
-  return pins;
-}
-const CATALOG = {
-  'wokwi-arduino-uno': { label: 'Arduino Uno', kind: 'board', w: 320, h: 200, pins: boardPins(320, 200) },
-  'wokwi-arduino-nano': { label: 'Arduino Nano', kind: 'board', w: 300, h: 150, pins: boardPins(300, 150) },
-  'wokwi-led': { label: 'LED', kind: 'led', w: 64, h: 84, pins: { A: [18, 84], C: [46, 84] } },
-  'wokwi-pushbutton': { label: 'Push Button', kind: 'pushbutton', w: 76, h: 84, pins: { '1.l': [12, 84], '2.l': [64, 84], '1.r': [12, 0], '2.r': [64, 0] } },
-  'wokwi-potentiometer': { label: 'Potentiometer', kind: 'potentiometer', w: 88, h: 92, pins: rowPins(['GND', 'SIG', 'VCC'], 88, 92) },
-  'wokwi-lcd1602': { label: 'LCD 1602', kind: 'lcd1602', w: 300, h: 120, pins: rowPins(['VSS','VDD','VO','RS','RW','E','D0','D1','D2','D3','D4','D5','D6','D7','A','K'], 300, 120) },
-  'wokwi-servo': { label: 'Servo', kind: 'servo', w: 96, h: 96, pins: rowPins(['PWM', 'V+', 'GND'], 96, 96) },
-  'wokwi-resistor': { label: 'Resistor', kind: 'resistor', w: 100, h: 36, pins: { '1': [0, 18], '2': [100, 18] } }
-};
+${PART_CATALOG_JS}
 const COLOR_HEX = {
   red: '#e53935', green: '#43a047', blue: '#1e88e5', yellow: '#fdd835',
   orange: '#fb8c00', purple: '#8e24aa', black: '#212121', white: '#f5f5f5',
@@ -156,6 +137,8 @@ let partEls = new Map(); // id -> { part, el, visual }
 let wireEls = [];
 let offsetX = 20;
 let offsetY = 20;
+let elementsReady = false;
+let lastSnapshot = null;
 
 function defOf(part) {
   return CATALOG[part.type] ||
@@ -184,6 +167,60 @@ function pinPoint(endpoint) {
   if (!pin) return null;
   return [offsetX + (Number(part.left) || 0) + pin[0],
           offsetY + (Number(part.top) || 0) + pin[1]];
+}
+
+// 属性を@wokwi/elements要素へ反映する（diagram.jsonエディターと同等）
+function applyPartAttrs(part, el) {
+  const attrs = part.attrs && typeof part.attrs === 'object' ? part.attrs : {};
+  const set = (name, value) => {
+    if (value == null || value === '') return;
+    try { el[name] = value; } catch (err) { /* 型不一致は無視 */ }
+    el.setAttribute(name, String(value));
+  };
+  const kind = defOf(part).kind;
+  if (kind === 'board') {
+    el.ledPower = true;
+  } else if (kind === 'led') {
+    set('color', attrs.color);
+    set('label', attrs.label);
+    el.value = false;
+    el.brightness = 0;
+  } else if (kind === 'pushbutton') {
+    set('color', attrs.color);
+    set('label', attrs.label);
+  } else if (kind === 'potentiometer') {
+    el.min = 0;
+    el.max = 100;
+    const value = Number(attrs.value);
+    el.value = isFinite(value) ? Math.max(0, Math.min(100, value)) : 50;
+  } else if (kind === 'resistor') {
+    set('value', attrs.value);
+  } else if (kind === 'servo') {
+    set('horn', attrs.horn);
+    el.angle = 90;
+  } else if (kind === 'lcd1602') {
+    set('color', attrs.color);
+    set('background', attrs.background);
+    el.backlight = true;
+  }
+}
+
+function wireImageEvents(part, img) {
+  const kind = defOf(part).kind;
+  if (kind === 'pushbutton') {
+    img.addEventListener('button-press', () =>
+      vscode.postMessage({ type: 'button', id: part.id, pressed: true }));
+    img.addEventListener('button-release', () =>
+      vscode.postMessage({ type: 'button', id: part.id, pressed: false }));
+  } else if (kind === 'potentiometer') {
+    img.addEventListener('input', (event) => {
+      const value = typeof event.detail === 'number' ? event.detail : img.value;
+      vscode.postMessage({ type: 'pot', id: part.id, ratio: value / 100 });
+    });
+  } else if (kind === 'board') {
+    img.addEventListener('button-press', () =>
+      vscode.postMessage({ type: 'control', action: 'reset' }));
+  }
 }
 
 function renderDiagram() {
@@ -235,12 +272,30 @@ function renderDiagram() {
   applyWireLevels([]);
   for (const part of diagram.parts) {
     const def = defOf(part);
+    const useImage = elementsReady && !!CATALOG[part.type];
     const el = document.createElement('div');
-    el.className = 'part' + (def.kind === 'unsupported' ? ' unsupported' : '');
+    el.className = 'part' + (def.kind === 'unsupported' ? ' unsupported' : '') +
+      (useImage ? ' image' : '');
     el.style.left = offsetX + (Number(part.left) || 0) + 'px';
     el.style.top = offsetY + (Number(part.top) || 0) + 'px';
     el.style.width = def.w + 'px';
     el.style.height = def.h + 'px';
+    const visual = {};
+    const attrs = part.attrs || {};
+    if (useImage) {
+      const img = document.createElement(part.type);
+      img.className = 'part-img';
+      const imgOffset = def.imgOffset || [0, 0];
+      img.style.left = imgOffset[0] + 'px';
+      img.style.top = imgOffset[1] + 'px';
+      applyPartAttrs(part, img);
+      wireImageEvents(part, img);
+      const chip = document.createElement('div');
+      chip.className = 'idchip';
+      chip.textContent = part.id;
+      el.append(img, chip);
+      visual.img = img;
+    } else {
     const title = document.createElement('div');
     title.className = 'title';
     title.textContent = def.label;
@@ -249,8 +304,6 @@ function renderDiagram() {
     subtitle.className = 'subtitle';
     subtitle.textContent = part.id;
     el.appendChild(subtitle);
-    const visual = {};
-    const attrs = part.attrs || {};
     if (def.kind === 'unsupported') {
       const warn = document.createElement('div');
       warn.className = 'warn';
@@ -326,6 +379,7 @@ function renderDiagram() {
       body.textContent = attrs.value != null ? String(attrs.value) + 'Ω' : '';
       el.appendChild(body);
     }
+    }
     // ピン
     const pins = pinsOf(part);
     for (const [name, pos] of Object.entries(pins)) {
@@ -334,7 +388,10 @@ function renderDiagram() {
       dot.style.left = pos[0] + 'px';
       dot.style.top = pos[1] + 'px';
       el.appendChild(dot);
-      if (def.kind !== 'board' || ['13', '5V', 'GND.1', 'A0'].includes(name)) {
+      const endpoint = part.id + ':' + name;
+      const connected = diagram.connections.some((conn) =>
+        conn[0] === endpoint || conn[1] === endpoint);
+      if (connected) {
         const label = document.createElement('div');
         label.className = 'pin-label';
         label.style.left = pos[0] + 'px';
@@ -370,10 +427,40 @@ function applyWireLevels(levels) {
 
 function applySnapshot(snapshot) {
   if (!snapshot) return;
+  lastSnapshot = snapshot;
   applyWireLevels(snapshot.wires || []);
   for (const { part, visual } of partEls.values()) {
     const def = defOf(part);
-    if (def.kind === 'led' && visual.bulb) {
+    if (visual.img) {
+      // @wokwi/elements要素へ状態を反映する
+      const img = visual.img;
+      if (def.kind === 'led') {
+        const brightness = snapshot.leds?.[part.id] ?? 0;
+        img.brightness = brightness;
+        img.value = brightness > 0.05;
+        img.dataset.brightness = brightness.toFixed(2);
+      } else if (def.kind === 'servo') {
+        const angle = snapshot.servos?.[part.id];
+        if (typeof angle === 'number') img.angle = angle;
+      } else if (def.kind === 'lcd1602') {
+        const lcd = snapshot.lcds?.[part.id];
+        if (lcd) {
+          const lines = lcd.text.split('\\n');
+          const chars = new Uint8Array(32).fill(0x20);
+          for (let row = 0; row < 2; row++) {
+            const line = lines[row] || '';
+            for (let i = 0; i < Math.min(16, line.length); i++) {
+              chars[row * 16 + i] = line.charCodeAt(i) & 0xff;
+            }
+          }
+          img.characters = chars;
+          img.backlight = lcd.backlight;
+        }
+      } else if (def.kind === 'board') {
+        img.led13 = !!snapshot.boardLed13;
+        img.ledPower = true;
+      }
+    } else if (def.kind === 'led' && visual.bulb) {
       const brightness = snapshot.leds?.[part.id] ?? 0;
       visual.bulb.style.opacity = String(0.25 + brightness * 0.75);
       visual.bulb.style.boxShadow = brightness > 0.02
@@ -401,6 +488,31 @@ window.addEventListener('resize', () => renderDiagram());
 window.addEventListener('message', (event) => {
   const msg = event.data;
   if (!msg) return;
+  if (msg.type === 'elements' && typeof msg.script === 'string') {
+    // ホストでSHA-256照合済みの@wokwi/elementsバンドルを実行し、
+    // 部品を画像表示へ切り替える。blob URLのscriptはSafari
+    // （COEP require-corp下のWebview）で読み込めない報告があるため、
+    // CSPで許可済みのインラインscriptとして実行する。
+    // 失敗時は自前描画のまま、理由をホストへ送ってログに残す。
+    try {
+      const script = document.createElement('script');
+      script.textContent = msg.script;
+      document.head.appendChild(script);
+      script.remove();
+      if (customElements.get('wokwi-led')) {
+        elementsReady = true;
+        renderDiagram();
+        if (lastSnapshot) applySnapshot(lastSnapshot);
+      } else {
+        vscode.postMessage({ type: 'elementsError',
+          message: 'wokwi-ledが登録されませんでした' });
+      }
+    } catch (err) {
+      vscode.postMessage({ type: 'elementsError',
+        message: String(err && err.message ? err.message : err) });
+    }
+    return;
+  }
   if (msg.type === 'diagram') {
     diagram = msg.diagram;
     renderDiagram();
