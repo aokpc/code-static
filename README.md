@@ -256,6 +256,17 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   （blink fork、共有FS直接・rootfs overlay・同時実行・
   パイプライン同時実行・ジョブ制御）へ切り替えられる
   （既定は従来方式。初回のみ同一オリジンから約8MB取得）
+- **表示タブ（Wayland / XWayland）**: 設定
+  `browser-ide.runtime.display.enabled=true`（既定false）で、
+  新実行基盤（avfs）のPython（`cv2.imshow` / `tkinter` /
+  PySide6シム）・C/WASI（guestスタブ `wayland-client.c` リンク）・
+  ELF（AF_UNIXのWayland/X11接続）がウィンドウを開くと、
+  全プロセス共有の単一エディタタブとして表示される。
+  接続だけでは開かず、タブを閉じてもプロセスは継続する
+  （再び新規ウィンドウを開くと再表示）。canvasフォーカス中は
+  キー・マウスが全てゲストへ配送されVSCodeキーバインドは
+  効かないため、タブ操作はタブバークリック等でフォーカスを
+  移してから行う。GL描画・GLX/DRI3は未対応、Safari実機未検証
 - **dpkg / apt**: `dpkg -i <file.deb>` でDebian/Ubuntuの.deb
   （amd64/all、xz/zst/gz対応）を永続rootfs（`~/.local/rootfs`）へ展開し、
   nano・jq等がPATHから実行できる（TUIも動作。`/usr/games` の `sl` 等も

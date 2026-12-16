@@ -7,7 +7,89 @@
 // 実行ファイルは protectedPath で自プロセスからの上書きを止め、
 // 他プロセスからの上書きはデーモン側保護（ETXTBSY/EBUSY）が止める。
 import { runElf } from '../runtimes/elf.js'
+import { SabRingReader, SabRingWriter } from '../display/transport.js'
 import { onInit } from './guest.js'
+
+// 表示チャネル（移行第5段階）: ゲストの AF_UNIX connect
+// （Wayland: /run/user/1000/wayland-0、X11: /tmp/.X11-unix/X0）を
+// SAB リングでメインスレッドのコンポジタ / XWayland シムへ橋渡しする。
+// SCM_RIGHTS で渡された memfd は、内容を SAB へコピーして制御ポート
+// 経由でメイン側へ登録し、ack を待ってからワイヤバイト列を流す
+// （create_pool より登録が先に届くことを保証するため）。
+// memfd への描画は pwrite 経路前提（MAP_SHARED mmap の copy-back は
+// 未対応。docs/async-vfs-migration.md 第5段階節）。
+function createDisplayHosts(guest, getEmulator) {
+  const display = guest.display
+  if (display == null) return null
+  const ackSab = new SharedArrayBuffer(4)
+  const ackView = new Int32Array(ackSab)
+  let ackSeq = 0
+  const buffers = new Map() // `${kind}:${fd}` -> {sab, view}
+  const memfds = { wayland: new Set(), x: new Set() }
+  const syncBuffers = (kind) => {
+    const emulator = getEmulator()
+    if (emulator?.memfdView == null || display.port == null) return
+    for (const fd of memfds[kind]) {
+      const view = emulator.memfdView(fd)
+      if (view == null || view.length === 0) continue
+      const key = `${kind}:${fd}`
+      let entry = buffers.get(key)
+      if (entry == null || entry.sab.byteLength < view.length) {
+        entry = {
+          sab: new SharedArrayBuffer(view.length),
+          view: null
+        }
+        entry.view = new Uint8Array(entry.sab)
+        buffers.set(key, entry)
+      }
+      entry.view.set(view)
+      const seq = ++ackSeq
+      display.port.postMessage({
+        type: 'register-buffer', kind, handle: fd,
+        sab: entry.sab, ackSab, seq
+      })
+      // メイン側の登録完了を待つ（タイムアウト時はそのまま流す）
+      const deadline = Date.now() + 2000
+      while (Atomics.load(ackView, 0) < seq && Date.now() < deadline) {
+        Atomics.wait(ackView, 0, Atomics.load(ackView, 0),
+          Math.max(1, deadline - Date.now()))
+      }
+    }
+  }
+  const host = (kind, channel) => ({
+    path: kind === 'wayland'
+      ? '/run/user/1000/wayland-0'
+      : '/tmp/.X11-unix/X0',
+    onConnect: ({ endpoint }) => {
+      const writer = new SabRingWriter(channel.c2s)
+      const reader = new SabRingReader(channel.s2c)
+      let closed = false
+      ;(async () => {
+        while (!closed) {
+          await reader.waitReadable()
+          const chunk = reader.readAvailable()
+          if (chunk.length > 0) endpoint.send(chunk)
+          if (reader.closed && reader.available === 0) break
+        }
+      })()
+      endpoint.onAncillary((fds) => {
+        for (const fd of fds) memfds[kind].add(fd)
+        syncBuffers(kind)
+      })
+      endpoint.onData((bytes) => {
+        syncBuffers(kind)
+        writer.write(bytes)
+      })
+      endpoint.onClose(() => {
+        closed = true
+        writer.close()
+      })
+    }
+  })
+  const hosts = [host('wayland', display.channel)]
+  if (display.xChannel != null) hosts.push(host('x', display.xChannel))
+  return hosts
+}
 
 function concatBytes(a, b) {
   const out = new Uint8Array(a.length + b.length)
@@ -113,6 +195,7 @@ onInit(async (guest) => {
     // overlay 下層が持つため、ここでは systemFiles を追加しない。
     // 同梱 glibc は fork 側が bundledSystemFiles として配置する。
     protectedPath: guest.options.protectedPath ?? null,
+    unixSocketHosts: createDisplayHosts(guest, () => emulator),
     onEmulator: (emu) => {
       emulator = emu
     },

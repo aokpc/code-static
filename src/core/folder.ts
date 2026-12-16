@@ -5,6 +5,13 @@ import { t } from '../i18n'
 import * as vscode from 'vscode'
 import { uploadFolderFiles } from './upload'
 import {
+  closeDisplayPanel,
+  displaySamplePixel,
+  displayState,
+  openDisplayPanel,
+  setDisplayEnabled
+} from '../display/display-tab'
+import {
   ensureClangAssets,
   getAvfsManager,
   peekClangAssets,
@@ -274,6 +281,11 @@ export function installTestHook(): void {
     pipCommandHandler,
     avfsPipelineHandler,
     ensureAvfsHome,
+    displayState,
+    setDisplayEnabled,
+    openDisplayPanel,
+    closeDisplayPanel,
+    displaySamplePixel,
     homeBackendInfo,
     refreshHomeBackendInfo,
     fs: zenfsPromises,

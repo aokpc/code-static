@@ -1,0 +1,499 @@
+// 表示タブ（移行第5段階）: Wayland コンポジタ＋XWayland シムを
+// VSCode エディタタブ（WebviewPanel）として組み込む。
+//
+// ライフサイクル（2026-12-16 ユーザー決定、
+// docs/async-vfs-migration.md 第5段階節）:
+// - タブは常駐させない。クライアント接続だけでは開かず、
+//   ウィンドウ生成（xdg_toplevel/popup の map・初回 commit、
+//   XWayland のトップレベル MapWindow）を検知して開く。
+//   全プロセス・全ウィンドウ共有の単一タブ。
+// - タブを閉じても接続・プロセスは止めず、close 要求も送らない。
+//   コンポジタのレンダリングだけ止める（commit は damage 蓄積のみ・
+//   バッファ即 release、frame callback 即時完了、入力は送らず
+//   フォーカス leave、wl_output enter/leave 維持）。
+// - 閉じている間の既存ウィンドウ commit では開き直さない。
+//   新規 window で再立ち上げし、既存ウィンドウも再描画する。
+//   ウィンドウが無くなってもタブは自動で閉じない。
+//
+// 描画経路: コンポジタはメインスレッドで動き、Webview 内 canvas へ
+// 直接描く。monaco-vscode の Webview は同一オリジン iframe
+// （sandbox allow-same-origin）のため、Webview スクリプトが
+// top のホスト口（window.__browserIdeDisplayHost）へ canvas を
+// 渡せる。渡せない環境（上流変更等）では postMessage 経由の
+// フレーム転送（dataURL・10fps）＋入力転送へフォールバックする。
+// vscode Webview の postMessage は JSON 直列化のためバイナリは
+// 送れない（実測）ことが、この二経路の理由。
+//
+// 入力競合の扱い: canvas フォーカス中はキー・マウスを全てゲストへ
+// 配送し、VSCode キーバインドは効かない（Webview iframe が
+// フォーカスを持つため workbench へ届かない）。タブを閉じる等の
+// VSCode 操作はタブバーのクリックか、エディタ/ターミナルを
+// クリックしてフォーカスを移してから行う。ブラウザ自体の
+// ショートカット（Ctrl+W 等）はブラウザ側が優先する場合がある。
+import * as vscode from 'vscode'
+import { currentLocale, t } from '../i18n'
+import type { Compositor, DisplaySurface } from '../avfs/display/compositor.js'
+import type {
+  SabChannel,
+  SabRingReader as SabRingReaderType
+} from '../avfs/display/transport.js'
+import type { XConnection, XWaylandShim } from '../avfs/display/xwayland-shim.js'
+
+export const DISPLAY_WIDTH = 1280
+export const DISPLAY_HEIGHT = 800
+export const WAYLAND_SOCKET_PATH = '/run/user/1000/wayland-0'
+export const X11_SOCKET_PATH = '/tmp/.X11-unix/X0'
+
+type TransportModule = typeof import('../avfs/display/transport.js')
+type CompositorModule = typeof import('../avfs/display/compositor.js')
+
+export interface DisplayAttachment {
+  /** ProcessManager spec.display へ渡す値 */
+  display: {
+    channel: SabChannel
+    buffers: Array<{ handle: number; sab: SharedArrayBuffer }>
+    xChannel?: SabChannel
+    port?: MessagePort
+  }
+  /** ゲスト環境変数へ足す値 */
+  env: Record<string, string>
+  dispose: () => void
+}
+
+let enabled = false
+let api: typeof vscode | null = null
+let compositor: Compositor | null = null
+let compositorPromise: Promise<Compositor> | null = null
+let transport: TransportModule | null = null
+let compositorModule: CompositorModule | null = null
+let shim: XWaylandShim | null = null
+let panel: vscode.WebviewPanel | null = null
+let fallbackCanvas: HTMLCanvasElement | null = null
+let fallbackTimer: ReturnType<typeof setInterval> | null = null
+let attachmentCount = 0
+
+export function setDisplayEnabled(value: boolean): void {
+  enabled = value
+}
+
+export function displayEnabled(): boolean {
+  return enabled
+}
+
+function displayEnv(): Record<string, string> {
+  return {
+    DISPLAY: ':0',
+    WAYLAND_DISPLAY: WAYLAND_SOCKET_PATH,
+    XDG_RUNTIME_DIR: '/run/user/1000'
+  }
+}
+
+async function ensureCompositor(): Promise<Compositor> {
+  compositorPromise ??= (async () => {
+    // 表示基盤は初回使用時に動的 import する（コード分割）。
+    // XWayland シムは ELF の X 接続時に別途読み込む。
+    const [compMod, transMod] = await Promise.all([
+      import('../avfs/display/compositor.js'),
+      import('../avfs/display/transport.js')
+    ])
+    compositorModule = compMod
+    transport = transMod
+    const comp = new compMod.Compositor({
+      width: DISPLAY_WIDTH,
+      height: DISPLAY_HEIGHT
+    })
+    comp.onWindowMapped = (surface) => {
+      if (!enabled) return
+      openDisplayPanel()
+      comp.raiseSurface(surface)
+    }
+    // タブが開くまではレンダリングしない（接続だけでは開かない）
+    comp.setRenderingEnabled(false)
+    compositor = comp
+    return comp
+  })().catch((e) => {
+    compositorPromise = null
+    throw e
+  })
+  return compositorPromise
+}
+
+async function ensureShim(comp: Compositor): Promise<XWaylandShim> {
+  if (shim == null) {
+    const mod = await import('../avfs/display/xwayland-shim.js')
+    shim = new mod.XWaylandShim(comp)
+  }
+  return shim
+}
+
+/**
+ * プロセスへ表示チャネルを発行する。設定
+ * browser-ide.runtime.display.enabled が有効で、実行系が
+ * python / wasi / elf の場合のみ。無効・対象外は null
+ * （表示なしでプロセス継続。wl_display_connect は NULL 等の
+ * 既存挙動になる）。
+ */
+export async function attachDisplay(
+  runtime: string
+): Promise<DisplayAttachment | null> {
+  if (!enabled) return null
+  if (runtime !== 'python' && runtime !== 'wasi' && runtime !== 'elf') {
+    return null
+  }
+  if (typeof SharedArrayBuffer === 'undefined' || !crossOriginIsolated) {
+    return null
+  }
+  const comp = await ensureCompositor()
+  const trans = transport as TransportModule
+  const disposers: Array<() => void> = []
+  let disposed = false
+  const dispose = (): void => {
+    if (disposed) return
+    disposed = true
+    attachmentCount--
+    for (const fn of disposers.reverse()) {
+      try {
+        fn()
+      } catch {
+        // 無視
+      }
+    }
+  }
+  attachmentCount++
+  try {
+    if (runtime === 'python') {
+      // Python ブリッジは単一 pool SAB を全ウィンドウで切り分ける
+      const poolSab = new SharedArrayBuffer(16 * 1024 * 1024)
+      const buffers = [{ handle: 1, sab: poolSab }]
+      const channel = trans.createSabChannel({ buffers })
+      const attached = trans.attachSabChannel(comp, channel)
+      disposers.push(() => attached.close())
+      return {
+        display: { channel, buffers },
+        env: displayEnv(),
+        dispose
+      }
+    }
+    if (runtime === 'wasi') {
+      // C/WASI スタブは arena から wl_shm pool を切り出す
+      const arenas = trans.createDisplayArenaSet([
+        16 * 1024 * 1024,
+        16 * 1024 * 1024
+      ])
+      const channel = trans.createSabChannel({ arenas })
+      const attached = trans.attachSabChannel(comp, channel)
+      disposers.push(() => attached.close())
+      return {
+        display: { channel, buffers: [] },
+        env: displayEnv(),
+        dispose
+      }
+    }
+    // elf: Wayland + X11 の2チャネルと memfd 登録用ポート
+    const channel = trans.createSabChannel({ buffers: [] })
+    const xChannel = trans.createSabChannel({
+      buffers: [],
+      serverBuffers: []
+    })
+    const attached = trans.attachSabChannel(comp, channel)
+    disposers.push(() => attached.close())
+    const xShim = await ensureShim(comp)
+    const xWriter = new trans.SabRingWriter(xChannel.s2c)
+    const xSender = trans.createRingSender(xWriter)
+    const xConn: XConnection = xShim.connect((bytes) => xSender.send(bytes))
+    const xReader: SabRingReaderType = new trans.SabRingReader(xChannel.c2s)
+    let xClosed = false
+    void (async () => {
+      while (!xClosed) {
+        await xReader.waitReadable()
+        const chunk = xReader.readAvailable()
+        if (chunk.length > 0) xConn.receive(chunk)
+        if (xReader.closed && xReader.available === 0) break
+      }
+      xConn.close()
+    })()
+    disposers.push(() => {
+      xClosed = true
+      xWriter.close()
+      xConn.close()
+    })
+    const portChannel = new MessageChannel()
+    portChannel.port1.addEventListener('message', (event) => {
+      const msg = event.data as {
+        type?: string
+        kind?: string
+        handle?: number
+        sab?: SharedArrayBuffer
+        ackSab?: SharedArrayBuffer
+        seq?: number
+      }
+      if (msg.type !== 'register-buffer' || msg.sab == null) return
+      const view = new Uint8Array(msg.sab)
+      if (msg.kind === 'x') xConn.registerBuffer(msg.handle ?? 0, view)
+      else attached.connection.registerBuffer(msg.handle ?? 0, view)
+      if (msg.ackSab != null && msg.seq != null) {
+        const ack = new Int32Array(msg.ackSab)
+        Atomics.store(ack, 0, msg.seq)
+        Atomics.notify(ack, 0)
+      }
+    })
+    portChannel.port1.start()
+    disposers.push(() => portChannel.port1.close())
+    return {
+      display: { channel, buffers: [], xChannel, port: portChannel.port2 },
+      env: displayEnv(),
+      dispose
+    }
+  } catch (e) {
+    dispose()
+    throw e
+  }
+}
+
+// --- タブ（WebviewPanel） ---
+
+interface DisplayPanelMessage {
+  type?: string
+  kind?: string
+  x?: number
+  y?: number
+  button?: number
+  pressed?: boolean
+  code?: string
+  deltaY?: number
+  id?: number
+}
+
+function displayPanelHtml(): string {
+  return `<!DOCTYPE html>
+<html lang="${currentLocale()}">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<style>
+  html, body { margin: 0; height: 100%; background: #202830;
+    display: flex; align-items: center; justify-content: center; }
+  canvas { width: 100%; height: 100%; object-fit: contain;
+    outline: none; background: #202830; }
+</style>
+</head>
+<body>
+<canvas id="display" width="${DISPLAY_WIDTH}" height="${DISPLAY_HEIGHT}" tabindex="0"></canvas>
+<script>
+  const vscode = acquireVsCodeApi()
+  const canvas = document.getElementById('display')
+  let direct = false
+  try {
+    const host = window.top.__browserIdeDisplayHost
+    if (host && host.attach(canvas)) direct = true
+  } catch (err) { /* フォールバックへ */ }
+  if (!direct) {
+    // フォールバック: 入力を postMessage で送り、フレームを
+    // dataURL で受け取る（直接 canvas を渡せない環境用）
+    const pos = (event) => {
+      const rect = canvas.getBoundingClientRect()
+      const scale = Math.min(rect.width / canvas.width, rect.height / canvas.height)
+      const ox = rect.left + (rect.width - canvas.width * scale) / 2
+      const oy = rect.top + (rect.height - canvas.height * scale) / 2
+      return [(event.clientX - ox) / scale, (event.clientY - oy) / scale]
+    }
+    canvas.addEventListener('mousemove', (e) => {
+      const [x, y] = pos(e)
+      vscode.postMessage({ type: 'input', kind: 'motion', x, y })
+    })
+    canvas.addEventListener('mousedown', (e) => {
+      canvas.focus()
+      const [x, y] = pos(e)
+      vscode.postMessage({ type: 'input', kind: 'motion', x, y })
+      vscode.postMessage({ type: 'input', kind: 'button', button: e.button, pressed: true })
+    })
+    canvas.addEventListener('mouseup', (e) => {
+      const [x, y] = pos(e)
+      vscode.postMessage({ type: 'input', kind: 'motion', x, y })
+      vscode.postMessage({ type: 'input', kind: 'button', button: e.button, pressed: false })
+    })
+    canvas.addEventListener('mouseleave', () =>
+      vscode.postMessage({ type: 'input', kind: 'leave' }))
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault()
+      vscode.postMessage({ type: 'input', kind: 'axis', deltaY: e.deltaY })
+    }, { passive: false })
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault())
+    canvas.addEventListener('keydown', (e) => {
+      e.preventDefault()
+      vscode.postMessage({ type: 'input', kind: 'key', code: e.code, pressed: true })
+    })
+    canvas.addEventListener('keyup', (e) =>
+      vscode.postMessage({ type: 'input', kind: 'key', code: e.code, pressed: false }))
+    window.addEventListener('message', (event) => {
+      const msg = event.data
+      if (msg && msg.type === 'frame' && typeof msg.dataUrl === 'string') {
+        const img = new Image()
+        img.onload = () => canvas.getContext('2d').drawImage(img, 0, 0)
+        img.src = msg.dataUrl
+      }
+    })
+    vscode.postMessage({ type: 'ready-fallback' })
+  }
+  canvas.focus()
+</script>
+</body>
+</html>`
+}
+
+function stopFallback(): void {
+  if (fallbackTimer != null) clearInterval(fallbackTimer)
+  fallbackTimer = null
+  fallbackCanvas = null
+}
+
+function startFallback(): void {
+  if (compositor == null || panel == null) return
+  fallbackCanvas = document.createElement('canvas')
+  fallbackCanvas.width = DISPLAY_WIDTH
+  fallbackCanvas.height = DISPLAY_HEIGHT
+  compositor.attachCanvas(fallbackCanvas)
+  compositor.setRenderingEnabled(true)
+  const sendFrame = (): void => {
+    if (panel == null || fallbackCanvas == null) return
+    void panel.webview.postMessage({
+      type: 'frame',
+      dataUrl: fallbackCanvas.toDataURL('image/png')
+    })
+  }
+  sendFrame()
+  fallbackTimer = setInterval(sendFrame, 100)
+}
+
+function handlePanelMessage(msg: DisplayPanelMessage): void {
+  if (compositor == null) return
+  if (msg.type === 'ready-fallback') {
+    startFallback()
+    return
+  }
+  if (msg.type !== 'input') return
+  const comp = compositor
+  switch (msg.kind) {
+    case 'motion':
+      comp.pointerMotion(msg.x ?? 0, msg.y ?? 0)
+      break
+    case 'button':
+      comp.pointerButton([0x110, 0x112, 0x111][msg.button ?? 0] ?? 0x110,
+        msg.pressed === true)
+      break
+    case 'axis':
+      comp.pointerAxis(0, msg.deltaY ?? 0)
+      break
+    case 'leave':
+      comp.pointerLeave()
+      break
+    case 'key': {
+      const code = compositorModule?.EVDEV_KEYS[msg.code ?? '']
+      if (code != null) comp.key(code, msg.pressed === true)
+      break
+    }
+  }
+}
+
+/** 表示タブを開く（既に開いていれば前面化する単一タブ）。 */
+export function openDisplayPanel(): void {
+  if (api == null) return
+  if (panel != null) {
+    panel.reveal(api.ViewColumn.Beside)
+    return
+  }
+  void ensureCompositor().then(() => {
+    if (api == null || panel != null) return
+    const created = api.window.createWebviewPanel(
+      'browser-ide.display',
+      t('display.tabTitle'),
+      api.ViewColumn.Beside,
+      { enableScripts: true, retainContextWhenHidden: true }
+    )
+    panel = created
+    // 初期メッセージ（ready-fallback）を取りこぼさないよう
+    // HTML 設定より前に受信登録する
+    created.webview.onDidReceiveMessage(handlePanelMessage)
+    created.webview.html = displayPanelHtml()
+    created.onDidDispose(() => {
+      if (panel === created) panel = null
+      stopFallback()
+      // タブ閉鎖: レンダリングだけ止める。接続・プロセスは継続し、
+      // close 要求は送らない。新規 window で再立ち上げする
+      compositor?.detachCanvas()
+      compositor?.setRenderingEnabled(false)
+    })
+  })
+}
+
+/** 表示タブを閉じる（検証用。ユーザー操作の閉鎖と同等）。 */
+export function closeDisplayPanel(): void {
+  panel?.dispose()
+}
+
+/** 内蔵拡張から登録する（コマンド＋Webview 連携口）。 */
+export function registerDisplay(
+  vscodeApi: typeof vscode
+): vscode.Disposable[] {
+  api = vscodeApi
+  const host = {
+    attach(canvas: HTMLCanvasElement): boolean {
+      if (compositor == null) return false
+      compositor.attachCanvas(canvas)
+      compositor.setRenderingEnabled(true)
+      return true
+    }
+  }
+  ;(window as unknown as Record<string, unknown>).__browserIdeDisplayHost =
+    host
+  return [
+    vscodeApi.commands.registerCommand('browser-ide.display.open', () => {
+      openDisplayPanel()
+    })
+  ]
+}
+
+/** 検証・デバッグ用状態。 */
+export function displayState(): {
+  enabled: boolean
+  panelOpen: boolean
+  renderingEnabled: boolean
+  attachments: number
+  surfaces: Array<{
+    title: string
+    role: string | null
+    mapped: boolean
+    x: number
+    y: number
+    width: number
+    height: number
+  }>
+} {
+  return {
+    enabled,
+    panelOpen: panel != null,
+    renderingEnabled: compositor?.renderingEnabled ?? false,
+    attachments: attachmentCount,
+    surfaces: (compositor?.surfaces ?? [])
+      .filter((s: DisplaySurface) => !s.destroyed)
+      .map((s) => ({
+        title: s.title,
+        role: s.role,
+        mapped: s.mapped,
+        x: s.x,
+        y: s.y,
+        width: s.width,
+        height: s.height
+      }))
+  }
+}
+
+/** 検証用: コンポジタ canvas のピクセルを読む。 */
+export function displaySamplePixel(
+  x: number,
+  y: number
+): number[] | null {
+  const ctx = compositor?.ctx
+  if (ctx == null) return null
+  return [...ctx.getImageData(x, y, 1, 1).data]
+}

@@ -1,8 +1,6 @@
 // C/WASI 実行 Worker。wasm バイナリを共有 VFS 上で実行する。
-// 移管時差分（docs/async-vfs-migration.md §1.3）: 表示基盤は第5段階のため
-// display/transport.js への依存を除去し display: null で起動する。
-// 表示チャネル付き実行は第5段階で有効化する。
 import { createWasiImports, WasiExit } from '../runtimes/wasi.js'
+import { sabClientEndpoint } from '../display/transport.js'
 import { onInit } from './guest.js'
 
 onInit(async (guest) => {
@@ -25,8 +23,14 @@ onInit(async (guest) => {
         rows: guest.terminalSize?.rows,
         onTermiosChange: (state) => guest.postTermios(state)
       },
-      // 表示は第5段階まで無効（移管時差分、上記参照）
-      display: null
+      display: guest.display != null
+        ? {
+            endpoint: sabClientEndpoint(guest.display.channel),
+            buffers: guest.display.buffers,
+            arena: guest.display.channel.arena ?? null,
+            arenas: guest.display.channel.arenas ?? null
+          }
+        : null
     })
   guest.onTerminalResize(setTerminalSize)
   // shared imported memory でリンクされたゲスト（ゼロコピー pool 用）

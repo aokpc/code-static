@@ -58,7 +58,12 @@ export function onInit(handler) {
       stdinIsTty: msg.stdinIsTty ?? false,
       terminalSize: msg.terminalSize ?? null,
       display: msg.displayChannel != null
-        ? { channel: msg.displayChannel, buffers: msg.displayBuffers ?? [] }
+        ? {
+            channel: msg.displayChannel,
+            buffers: msg.displayBuffers ?? [],
+            xChannel: msg.displayXChannel ?? null,
+            port: msg.displayPort ?? null
+          }
         : null,
       onTerminalResize(fn) { resizeHandler = fn },
       postTermios(state) { self.postMessage(state) },

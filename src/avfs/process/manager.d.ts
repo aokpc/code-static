@@ -19,6 +19,15 @@ export interface ProcessManagerOptions {
   maxDelegatedChildren?: number
   spawnPipeCount?: number
   spawnPipeCapacity?: number
+  /** exec/posix_spawn 委譲子へ表示チャネルを新規発行する（第5段階） */
+  displayFactory?: (
+    runtime: AvfsRuntime,
+    env: Record<string, string>
+  ) => Promise<{
+    display: SpawnSpec['display']
+    env?: Record<string, string>
+    dispose?: () => void
+  } | null>
 }
 
 export interface SpawnSpec {
@@ -58,6 +67,15 @@ export interface SpawnSpec {
     [key: string]: unknown
   }) => void
   options?: Record<string, unknown>
+  /** 表示チャネル（第5段階）。コンポジタ側 attach は呼び出し側 */
+  display?: {
+    channel: unknown
+    buffers: Array<{ handle: number; sab: SharedArrayBuffer }>
+    xChannel?: unknown
+    port?: MessagePort
+  } | null
+  /** プロセス終了時に呼ばれる後始末（表示チャネル解放等） */
+  _displayDispose?: (() => void) | null
   [key: string]: unknown
 }
 

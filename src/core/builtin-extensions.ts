@@ -53,6 +53,7 @@ import {
   setRootfsCommandPathFinder
 } from '../shell/shell'
 import { registerPdfViewer } from '../pdf/pdf-viewer'
+import { registerDisplay, setDisplayEnabled } from '../display/display-tab'
 import { registerDrive } from '../drive/drive'
 import { registerJupyter } from '../jupyter/notebook'
 import { uploadFolderCommand } from './upload'
@@ -186,6 +187,10 @@ const coreExtension: BuiltinExtension = {
         {
           command: 'browser-ide.debug.showInfo',
           title: t('cmd.debugShowInfo')
+        },
+        {
+          command: 'browser-ide.display.open',
+          title: t('cmd.displayOpen')
         },
         {
           command: 'browser-ide.clearCacheAndReload',
@@ -386,6 +391,12 @@ const coreExtension: BuiltinExtension = {
             default: 'opfs',
             description:
               t('config.runtimeFsBackend')
+          },
+          'browser-ide.runtime.display.enabled': {
+            type: 'boolean',
+            default: false,
+            description:
+              t('config.runtimeDisplayEnabled')
           }
         }
       }
@@ -421,6 +432,7 @@ const coreExtension: BuiltinExtension = {
       }
     }
     const disposables: vscode.Disposable[] = [
+      ...registerDisplay(api),
       api.commands.registerCommand('browser-ide.installVsix', () =>
         installVsixCommand(api)
       ),
@@ -527,6 +539,11 @@ const coreExtension: BuiltinExtension = {
         api.workspace
           .getConfiguration('browser-ide.runtime')
           .get<number>('memoryBudgetMB', 512)
+      )
+      setDisplayEnabled(
+        api.workspace
+          .getConfiguration('browser-ide.runtime.display')
+          .get<boolean>('enabled', false)
       )
     }
     applyRuntimeEngines()

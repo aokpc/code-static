@@ -324,6 +324,7 @@ export class ProcessManager {
   #maxDelegatedChildren
   #spawnPipeCount
   #spawnPipeCapacity
+  #displayFactory
   #delegatedRunning = 0
   #autoFsByGrants = new Map()
   #nextPid = 1
@@ -354,7 +355,8 @@ export class ProcessManager {
     readFile = null,
     maxDelegatedChildren = 32,
     spawnPipeCount = undefined,
-    spawnPipeCapacity = undefined
+    spawnPipeCapacity = undefined,
+    displayFactory = null
   }) {
     this.#daemonPort = daemonPort
     this.#workerUrls = workerUrls
@@ -370,6 +372,7 @@ export class ProcessManager {
     this.#maxDelegatedChildren = maxDelegatedChildren
     this.#spawnPipeCount = spawnPipeCount
     this.#spawnPipeCapacity = spawnPipeCapacity
+    this.#displayFactory = displayFactory
   }
 
   /** ジョブ一覧。終了済みは wait(pid) で回収するまで残る。 */
@@ -499,8 +502,10 @@ export class ProcessManager {
    *   onStderrBytes を指定すると全出力をバイト列で受け取る
    *   （テキストは UTF-8 エンコード）。stdoutBinary: true でも
    *   onStdout へ常に Uint8Array が渡る。
-   * - display: {channel, buffers} Wayland SAB チャネル対と
-   *   wl_shm pool 用事前登録バッファ（C/WASI クライアント用）。
+   * - display: {channel, buffers, xChannel?, port?} Wayland SAB
+   *   チャネル対と wl_shm pool 用事前登録バッファ。xChannel は
+   *   X11（XWayland シム）用 SAB チャネル対、port は ELF の
+   *   memfd 動的登録用 MessagePort（移行第5段階）。
    *   コンポジタ側への attach は呼び出し側が行う。
    * - session=true はセッション固定（再利用プールへ戻さない）。
    * - spawn: exec / posix_spawn 委譲チャネルを発行するか。既定は
@@ -681,6 +686,7 @@ export class ProcessManager {
       // 委譲した子は親と運命を共にする（孤児化させない）。
       // exec 近似では親が wait 済みなので通常ここには残らない。
       stopSpawnChannel?.()
+      try { spec._displayDispose?.() } catch { /* 無視 */ }
       for (const child of delegatedChildren.values()) {
         if (child.result == null) child.handle.kill()
       }
@@ -757,8 +763,12 @@ export class ProcessManager {
       terminalSize: spec.terminalSize ?? null,
       displayChannel: spec.display?.channel ?? null,
       displayBuffers: spec.display?.buffers ?? null,
+      displayXChannel: spec.display?.xChannel ?? null,
+      displayPort: spec.display?.port ?? null,
       options: spec.options ?? {}
-    }, [channel.port1])
+    }, spec.display?.port != null
+      ? [channel.port1, spec.display.port]
+      : [channel.port1])
     if (spec.stdinData != null) {
       writeStdin(spec.stdinData)
       closeStdin()
@@ -893,6 +903,8 @@ export class ProcessManager {
   }
 
   async #delegatedSpawn(parentSpec, parentStdinSab, channel, children, request) {
+    // 表示チャネルは委譲子にも新規発行する（displayFactory が
+    // 設定され親が表示付きの場合のみ。移行第5段階）
     const fail = (code, message) => {
       const e = new Error(message ?? code)
       e.code = code
@@ -941,6 +953,17 @@ export class ProcessManager {
       protectedPaths: exe.runtime === 'elf' ? [exe.path] : undefined,
       terminalSize: parentSpec.terminalSize,
       stdinIsTty: parentSpec.stdinIsTty
+    }
+    if (parentSpec.display != null &&
+        typeof this.#displayFactory === 'function') {
+      try {
+        const attached = await this.#displayFactory(exe.runtime, env)
+        if (attached?.display != null) {
+          childSpec.display = attached.display
+          Object.assign(env, attached.env ?? {})
+          childSpec._displayDispose = attached.dispose ?? null
+        }
+      } catch { /* 表示なしで続行 */ }
     }
     if (exe.runtime === 'elf') {
       childSpec.elfBytes = exe.bytes

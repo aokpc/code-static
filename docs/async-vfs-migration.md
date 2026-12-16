@@ -1,13 +1,14 @@
-# async-vfs-runtime 移管計画（第0段階〜第4段階）
+# async-vfs-runtime 移管計画（第0段階〜第5段階）
 
 > **状態: 第0段階＋第1段階（移管・接続）＋第1.5段階（OPFS移行）＋
 > 第2段階（ELF / rootfs overlay / apt接続 / パイプライン・jobs）＋
 > 第3段階（Python / Jupyter / warm pool / pip共有FS）＋
-> 第4段階（clang 直接 WASI 実行 / sysroot overlay / -shared→ctypes）完了
-> （2026-12-16、既定は legacy のまま）**
+> 第4段階（clang 直接 WASI 実行 / sysroot overlay / -shared→ctypes）＋
+> 第5段階（表示タブ: Wayland/XWayland・Python/C/ELF 表示接続）完了
+> （2026-12-16、既定は legacy・表示無効のまま）**
 > 根拠文書は async-vfs-runtime 側 `docs/staticode-integration.md`
 > （統合ステップ確定版、2026-12-16）。矛盾する場合はそちらを正とする。
-> 本書はその第0段階〜第4段階を、このリポジトリ
+> 本書はその第0段階〜第5段階を、このリポジトリ
 > （code-static-migration、ブランチ `async-vfs-migration`）で実施するための
 > 棚卸し・切替フラグ設計・資産配信方針・検証手順を定める。
 > 既存 `docs/async-vfs-adoption.md`（2026-12-15、方針のみ）は前身文書。
@@ -67,7 +68,7 @@
 | `src/runtimes/wasi.js` | `src/avfs/runtimes/wasi.js` | WASI preview1 |
 | `src/workers/guest.js` | `src/avfs/workers/guest.js` | ゲスト共通入口 |
 | `src/workers/node.worker.js` | `src/avfs/workers/node.worker.js` | |
-| `src/workers/wasi.worker.js` | `src/avfs/workers/wasi.worker.js` | 表示依存を除去（§1.3） |
+| `src/workers/wasi.worker.js` | `src/avfs/workers/wasi.worker.js` | 第1段階では表示依存を除去、第5段階で移管元の形へ復元（§1.3） |
 | `src/workers/vfs-daemon.worker.js` | `src/avfs/workers/vfs-daemon.worker.js` | OPFS/WebAccess/chunked 依存を除去（§1.3） |
 
 テストは `test/` のうち core / clients / backends（overlay部分）/ node /
@@ -81,9 +82,9 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | `src/vfs/backend-webaccess.js` | 第7段階（`/mnt` のデーモン内化） |
 | `src/vfs/multi-tab.js`、`src/vfs/multi-tab-shared.js` | 第7段階（マルチタブ共有の有効化時） |
 | （移管済み）`src/runtimes/elf.js`、forks/blink 資産 subset | 第2段階で移管済み。ISC著作権表示保持（`public/blink-fork/LICENSE.md`）。資産配信は §3 の例外参照 |
-| （移管済み）`src/runtimes/python.js`、threading 系シム | 第3段階で移管済み。python Worker は staticode 機能（pip/Jupyter/REPL）を統合した適応版。表示シム（cv2/tk/PySide6）は第5段階 |
+| （移管済み）`src/runtimes/python.js`、threading 系シム | 第3段階で移管済み。python Worker は staticode 機能（pip/Jupyter/REPL）を統合した適応版。表示シム（cv2/tk/PySide6）は第5段階で移管済み |
 | （移管済み）`src/runtimes/clang.js`、clang Worker、`src/guest/` スタブ群 | 第4段階で移管済み。compile() に legacy 互換引数（-E/-S、emscripten target、-fwasm-exceptions 等）を追加 |
-| `src/display/`（compositor・protocol・wire・transport・client・xwayland-shim）、Python表示シム | 第5段階 |
+| （移管済み）`src/display/`（compositor・protocol・wire・transport・client・xwayland-shim）、Python表示シム | 第5段階で移管済み（Java XWayland backend と `gen_jp_glyphs.py` は第6段階判断のため未移管）。表示タブ本体は `src/display/display-tab.ts` |
 | `src/runtimes/java.js`、java Worker、forks/openjdk | 第6段階の判断事項。**本移管には含めない** |
 | LLVM 自前ビルド資産（x86-64ターゲット） | **移管しない**（不採用確定） |
 | `src/demo/` | 移管しない（検証用デモ） |
@@ -96,12 +97,11 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 以下の2ファイルだけ依存を切り離して移管する。後段の段階で対象モジュールを
 移管する際に移管元の形へ戻す。
 
-- **`workers/wasi.worker.js`**: `../display/transport.js` の
-  `sabClientEndpoint`（第5段階・表示）への依存を除去し、
-  `createWasiImports` へは `display: null` を渡す。
-  表示チャネル付き実行は第5段階で有効化する。
-  なお `runtimes/wasi.js` 自体は表示 import を持たず、表示は
-  オプション注入のため無改変で移管できる。
+- **`workers/wasi.worker.js`**: 第1段階では `../display/transport.js`
+  の `sabClientEndpoint`（表示）への依存を除去し
+  `createWasiImports` へ `display: null` を渡していたが、
+  第5段階で移管元の形へ復元した（差分解消）。
+  `runtimes/wasi.js` 自体は表示 import を持たず無改変。
 - **`workers/vfs-daemon.worker.js`**: 第1段階では OPFS・chunked・
   WebAccess への依存を除去した形だったが、第1.5段階で
   OPFS＋chunked を移管し、選択ロジックを「設定 opfs（既定）→
@@ -116,6 +116,42 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   第7段階）、(5) `/tmp` を起動時に空にする、の5点。
   `mount-webaccess` メッセージは第7段階まで受け付けない。
   overlay 上層は実体に合わせて OPFS / IndexedDB を選ぶ。
+
+第5段階で表示基盤へ加えた意図的な差分（タブライフサイクル対応。
+移管元は常駐 canvas 前提のため）:
+
+- **`display/compositor.js`**: `renderingEnabled` と
+  `onWindowMapped` / `notifyWindowMapped`（Wayland は初回 map のみ、
+  XWayland は MapWindow ごと）を追加。レンダリング無効時は
+  canvas 描画だけを省き、snapshot 取り込み・バッファ即 release・
+  frame callback 即時完了は行う（クライアントを固めない）。
+  入力は配送せずフォーカス leave、mapped と `wl_output` enter は
+  維持する（最小化相当、close 要求は送らない）。再有効化で全面
+  再描画＋フォーカス復帰。`detachCanvas()` と入力リスナー解除
+  （`attachCanvasInput` が detach 関数を返す）も追加。
+  入力座標は `object-fit: contain` のレターボックスを差し引く。
+- **`display/transport.js`**: コンポジタがメインスレッドで動くため
+  `Atomics.wait` でブロックできない。`SabRingWriter.writeAvailable` /
+  `waitWritable`（`Atomics.waitAsync`）と順序保証付き送信キュー
+  `createRingSender` を追加し、コンポジタ→クライアント送信を
+  非ブロック化した。
+- **`display/xwayland-shim.js`**: トップレベル `MapWindow` で
+  ウィンドウ生成を通知（接続・CreateWindow では通知しない。
+  Unmap 後の再 Map でも通知）。接続 `close()`（所有ウィンドウ破棄）
+  を追加。
+- **`display/python-shim/bridge.js`**: `destroyAllWindows()`
+  （接続を保ったまま全ウィンドウ破棄。Jupyter カーネル再起動用）
+  を追加。
+- **`process/manager.js`**: `spec.display` に `xChannel` / `port`
+  を追加し Worker init へ渡す。終了時に `spec._displayDispose` を
+  呼ぶ。委譲子（exec/posix_spawn）へは `displayFactory` 経由で
+  新規表示チャネルを発行する（親が表示付きの場合のみ）。
+- **`workers/elf.worker.js`**: AF_UNIX（Wayland
+  `/run/user/1000/wayland-0`、X11 `/tmp/.X11-unix/X0`）と SAB
+  リングのブリッジを追加。SCM_RIGHTS の memfd は内容を SAB へ
+  コピーし、制御 MessagePort で登録して ack を待ってから
+  ワイヤバイト列を流す（`wl_shm.create_pool` より前に登録が届く）。
+  `MAP_SHARED` mmap の copy-back は未対応（pwrite 経路前提）。
 
 上記以外のファイルは無改変コピーとする。移管後に移管元へ入った修正は
 自動では取り込まれないため、各段階の開始時に差分確認を行う。
@@ -163,7 +199,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | `browser-ide.runtime.elf.engine` | `"legacy" \| "avfs"` | `"legacy"`（第2段階で登録済み） | blink 実行経路。avfs は blink fork＋共有FS直接（rootfs overlay・同時実行・実行中保護） |
 | `browser-ide.runtime.python.engine` | `"legacy" \| "avfs"` | `"legacy"`（第3段階で登録済み） | Python/Jupyter実行経路。avfs は共有FS直接・同時実行・warm pool |
 | `browser-ide.runtime.clang.engine` | `"legacy" \| "avfs"` | `"legacy"`（第4段階で登録済み） | clang/clang++/wasm-ld実行経路。avfs は llvm.core.wasm 直接 WASI 実行＋sysroot overlay・共有FS直接・同時実行 |
-| `browser-ide.runtime.display.enabled` | boolean | `false` → 検証後 `true` | 表示タブ（第5段階）。無効時は表示なしでプロセス継続 |
+| `browser-ide.runtime.display.enabled` | boolean | `false`（第5段階で登録済み。検証後に `true` 化を判断） | 表示タブ（第5段階）。無効時は表示チャネルを発行せず、プロセスは表示なしで継続する。有効化は次回実行から効き、実行中プロセス・既存タブには遡及しない |
 | `browser-ide.runtime.pool.<runtime>` | number | elf 4 / node 8 / wasi 8（第2段階で登録済み）、python 0=自動（第3段階で登録済み。動的上限 2〜6）、clang 2（第4段階で登録済み） | ProcessManager pool 上限（同時実行数）。変更はリロード後。IDE実測での再決定は未実施で、async-vfs-runtime の既定を踏襲 |
 | `browser-ide.runtime.python.warmPool` | number | `2`（`0` で無効、第3段階で登録済み） | Python warm pool 個数。常駐RSS約+130〜150MB。変更はリロード後 |
 | `browser-ide.runtime.memoryBudgetMB` | number | `512`（Python分、第3段階で登録済み） | メモリ予算 admission control。変更はリロード後 |
@@ -217,7 +253,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 - SHA-256照合に失敗した資産は実行せず、エラー表示して再取得を促す。
   バージョン更新時はURLと照合ハッシュを同時に更新する。
 
-## 4. 第1段階・第1.5段階・第2段階・第3段階・第4段階の接続点（実施済み）
+## 4. 第1段階・第1.5段階・第2段階・第3段階・第4段階・第5段階の接続点（実施済み）
 
 - 第1段階（接続）: メインスレッド VfsDaemon＋ZenFS 中継型で
   Node/WASI の切替フラグ（既定 legacy）を接続した。
@@ -416,6 +452,70 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     stdin 入力（`clang -`）は未対応。avr-gcc（Arduino）は
     現行経路のまま共存する。
 
+- 第5段階（表示タブ）: 設定 `browser-ide.runtime.display.enabled`
+  （既定 `false`）を有効にすると、avfs 実行（Python / WASI / ELF、
+  Jupyter、パイプライン各段、委譲子）へ表示チャネルを発行する。
+  legacy 実行には付けない。表示基盤（`src/avfs/display/`）は
+  初回使用時に動的 import し、XWayland シムは ELF の X 接続時に
+  別途読み込む（Python/WASI のみなら読み込まない）。
+  - タブライフサイクル（2026-12-16 ユーザー決定）: 表示タブは
+    常駐させない。接続・registry だけでは開かず、ウィンドウ生成
+    （Wayland は `xdg_toplevel` / popup の初回 map・commit、
+    XWayland はトップレベル `MapWindow`）を検知して VSCode
+    エディタタブ（WebviewPanel、全プロセス・全ウィンドウ共有の
+    単一タブ）として開く。タブ閉鎖時はレンダリングだけ止め、
+    接続・プロセスは継続し `xdg_toplevel close` /
+    `WM_DELETE_WINDOW` は送らない。閉鎖中の commit は damage
+    蓄積のみでバッファ即 release、frame callback は即時完了
+    通知、入力は送らずフォーカス leave、`wl_output` enter/leave
+    は維持する（最小化相当）。既存ウィンドウの commit/damage
+    だけでは開き直さず、新規 window で再立ち上げして既存
+    ウィンドウも再描画する。ウィンドウが無くなってもタブは
+    自動で閉じない。コマンド「表示タブを開く」
+    （`browser-ide.display.open`）で手動でも開ける。
+  - 描画経路: Webview へは `postMessage` で `ImageBitmap` /
+    `Uint8Array` / `SharedArrayBuffer` を渡せない（JSON 直列化
+    される。実測済み）ため、主経路は Webview 内 canvas を
+    `window.top.__browserIdeDisplayHost.attach(canvas)` で
+    メインスレッドのコンポジタへ直接渡し、コンポジタが直接
+    描く（monaco-vscode の同一オリジン Webview iframe 前提）。
+    直接渡せない環境では入力を postMessage で送り、フレームを
+    PNG dataURL で 10fps 転送するフォールバックへ落ちる。
+    canvas は論理 1280x800、`object-fit: contain` 表示。
+  - 入力競合の扱い: canvas フォーカス中はキー・マウスを全て
+    ゲストへ配送する。Webview iframe がフォーカスを持つため
+    VSCode キーバインドは効かない。タブを閉じる等の VSCode
+    操作はタブバークリック、またはエディタ／ターミナルを
+    クリックしてフォーカスを移してから行う。`Ctrl+W` 等の
+    ブラウザ自体ショートカットはブラウザ側が優先する場合がある。
+  - Python: 表示シム（`cv2` / `tkinter` / `PySide6` /
+    `_avfs_display`）を threading シムと同じ `/avfs-shims` へ
+    設置する。ブリッジは表示チャネル付き実行の間だけ
+    `builtins.__avfs_display_bridge__` へ差し込み、終了時に
+    外す（warm 再利用で漏らさない）。表示なし実行でシムを
+    import すると `DisplayUnavailable`。Jupyter はカーネル
+    単位でチャネルを持ち、再起動時はウィンドウだけ破棄して
+    接続を保つ。プールは単一 16MB SAB を全ウィンドウで切り分ける。
+  - C/WASI: guest スタブ `wayland-client.c` をリンクした
+    プログラムが `avfs_display` 拡張（SAB リング＋arena
+    16MB×2）で接続する。`clang main.c
+    /usr/share/avfs-guest/wayland-client.c -o main.wasm` の形。
+  - ELF: blink fork の AF_UNIX endpoint を SAB リングへ
+    ブリッジし、Wayland ソケットと X11 ソケット
+    （XWayland シム）の両方を受ける。環境変数は
+    `DISPLAY=:0`、`WAYLAND_DISPLAY=/run/user/1000/wayland-0`、
+    `XDG_RUNTIME_DIR=/run/user/1000` を全実行系へ渡す。
+  - 残制限: Safari 実機未検証。直接 canvas 経路は上流
+    monaco-vscode の iframe 構成変更でフォールバックへ落ちる
+    （フォールバックは 10fps PNG で重く、実ブラウザ未検証）。
+    ELF memfd は内容コピー方式で `MAP_SHARED` mmap 描画の
+    copy-back 未対応。ELF 表示は 1 プロセスにつき Wayland
+    接続 1 本・X11 接続 1 本を前提とし、再接続・複数同時接続は
+    未検証。GL 描画・GLX/DRI3 は対象外。PySide6/QThread は
+    移管済みだが実ブラウザ QA 未実施。表示設定は既定無効で、
+    有効化しないと表示チャネルは付かない（Python 16MB /
+    WASI arena 32MB の SAB 確保を無効時は避けるため）。
+
 ## 5. SAB未対応時の案内
 
 - 既存実装 `src/core/legacy-origin.ts` が既にこの案内を持っている:
@@ -552,6 +652,53 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   再マウントする設計だが実機未確認）、同時コンパイル中の
   ソース編集競合、apt 導入ヘッダと sysroot の同名競合。
 
+
+### 6.7 第5段階で実施した検証
+
+- `npm run typecheck` / `check-i18n`（985キー、未使用0）/
+  `build` / `test:avfs`（84件中83 pass、実 Pyodide mmap の
+  1件はローカル資産無しで skip。表示テスト5件を追加:
+  接続のみで開かない・初回 map 検知、閉鎖中の即時 release /
+  frame callback・入力停止・再表示、SAB チャネル経由、
+  XWayland MapWindow 検知と再 Map、canvas 入力リスナー
+  登録・座標変換・detach）pass。表示基盤はコード分割され
+  compositor 約46KB / xwayland-shim 約85KB の別チャンク。
+- Webview 実測: `postMessage` は JSON 直列化され
+  `ImageBitmap` / `Uint8Array` / `SharedArrayBuffer` は
+  描画可能な値として渡せないこと、Webview 内は
+  `crossOriginIsolated === true` で外側 iframe は同一
+  オリジンであることを確認し、直接 canvas 経路＋
+  dataURL フォールバックの二段構えにした。
+- ヘッドレスChrome QA（dist配信、COI有効、relay proxy経由。
+  SW経由 jsDelivr fetch 504 の既知 QA 環境問題のため同一
+  バージョン資産をツールチェーンキャッシュへ事前投入。
+  メモリ制約のため Python 部と C/ELF 部に分けて実施）
+  Python部 14/14・C/ELF部 10/10:
+  - Python: `import cv2`（接続のみ）ではタブが開かず、
+    `imshow` で開いて赤描画、キー `q` 配送（`waitKey` 113）、
+    タブ閉鎖後もプロセス継続し既存ウィンドウ commit では
+    開き直さず、新規ウィンドウで再立ち上げ（単一タブ共有・
+    青描画）、tkinter ウィンドウ表示・Canvas 赤矩形・
+    ボタンクリック配送、終了コード0、ウィンドウ消滅後も
+    タブが閉じないこと。
+  - C/WASI: IDE 内 clang（avfs）で guest スタブをリンクして
+    コンパイル、ウィンドウ表示、ボタン・キー配送、終了コード0。
+  - ELF Wayland: AF_UNIX 接続・registry・memfd pool
+    （SCM_RIGHTS）・2フレーム commit・frame callback・
+    pointer/keyboard 入力・終了コード0。
+  - ELF X11: XWayland シム経由で MapWindow 表示・青描画・
+    ButtonPress/KeyPress 配送・終了コード0。
+- QA で見つけて修正した不具合: `attachCanvasInput` の
+  リスナー登録ヘルパが自己再帰して表示タブが描画有効化
+  できなかった（回帰テスト追加）。入力座標の
+  レターボックス補正も追加した。
+- 未検証: Safari実機、dataURL フォールバック経路、
+  PySide6/QThread の実ブラウザ表示、Jupyterセルからの
+  表示、パイプライン段・委譲子の表示、warm 再利用後の
+  ブリッジ漏れ、ELF の再接続・複数同時接続、
+  `MAP_SHARED` mmap 描画、実機ブラウザでの目視・
+  VSCode キーバインド競合の体感。
+
 ### 6.3 このVMでは実施できない検証
 
 - **Safari実機確認はこのVMでは不可**。SAB同期RPC・デーモンWorker常駐・
@@ -581,6 +728,10 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   のためデータ移行は不要。sysroot overlay 下層は永続化しておらず、
   legacy 経路は bundle 内蔵 sysroot を使うため影響しない
   （`/usr` から sysroot ヘッダが見える状態は次回リロードまで残る）。
+- 第5段階: 設定 `browser-ide.runtime.display.enabled=false`
+  （既定）で表示チャネル発行とタブ自動オープンを止める。
+  実行中プロセス・既存タブには遡及せず、次回実行から効く。
+  ワークスペースデータには影響しない。
 - 第1.5段階: 設定 `browser-ide.runtime.fs.backend=indexeddb`＋
   リロードで IndexedDB 実体（`code-static-home-avfs`）へ戻せる。
   ただし **OPFS側で作った新規ワークスペースは自動では戻らない**

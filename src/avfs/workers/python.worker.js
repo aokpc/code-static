@@ -20,11 +20,15 @@
 //   セッションを保持する（変数はセル間で保持、restart でリセット）。
 //   ProcessManager の pool には入れず、tools.ts が専用 Worker として
 //   管理する（manager の spawn は 1 init = 1 プロセスのため）。
-// - threading シム（display/python-shim/ の threading 系のみ移管）は
+// - threading シム（display/python-shim/ の threading 系）は
 //   表示チャネルの有無によらず常時設置する。JSPI 前提で、JSPI 無し
 //   環境ではブロッキング操作・Thread.start が RuntimeError になる。
-//   cv2 / tkinter / PySide6（QThread 含む）等の表示シムは第5段階で
-//   表示チャネル付き実行時のみ有効化する（本段階では設置しない）。
+// - 表示シム（cv2 / tkinter / PySide6（QThread 含む）/
+//   opencv_imshow、第5段階）は表示チャネル付き実行でのみ有効化する。
+//   設置先は /avfs-shims（threading と同居）。ブリッジ
+//   （builtins.__avfs_display_bridge__）は表示実行の間だけ差し込み
+//   終了時に外すため、表示なし実行でシムを import しても
+//   DisplayUnavailable になる（warm 再利用でも漏れない）。
 // - subprocess のホスト委譲シムは未設置（legacy 経路のみ）。
 //   avfs 経路では標準 subprocess は実プロセスを作れず失敗する。
 import { AsyncFsClient, SyncFsClient } from '../vfs/clients.js'
@@ -33,10 +37,21 @@ import { mountPyodideFs, probePyodideFs } from '../runtimes/python.js'
 import { importVerifiedModule } from '../../core/integrity.ts'
 import { setLocaleOverride, t } from '../../i18n/index.ts'
 import { waitNotebookInput } from '../../shell/stdin-channel.ts'
+import { DisplayBridge } from '../display/python-shim/bridge.js'
 import threadingShimPy from '../display/python-shim/_avfs_threading.py?raw'
 import threadingPy from '../display/python-shim/threading.py?raw'
 import lowThreadPy from '../display/python-shim/_thread.py?raw'
 import queuePy from '../display/python-shim/queue.py?raw'
+import avfsDisplayPy from '../display/python-shim/_avfs_display.py?raw'
+import cv2Py from '../display/python-shim/cv2.py?raw'
+import tkinterPy from '../display/python-shim/tkinter.py?raw'
+import opencvImshowPy from '../display/python-shim/opencv_imshow.py?raw'
+import pysideInitPy from '../display/python-shim/PySide6/__init__.py?raw'
+import pysideQtCorePy from '../display/python-shim/PySide6/QtCore.py?raw'
+import pysideQtGuiPy from '../display/python-shim/PySide6/QtGui.py?raw'
+import pysideQtWidgetsPy from '../display/python-shim/PySide6/QtWidgets.py?raw'
+import pysideQtQmlPy from '../display/python-shim/PySide6/QtQml.py?raw'
+import pysideQtQuickPy from '../display/python-shim/PySide6/QtQuick.py?raw'
 
 const SITE_PACKAGES_DIR = '/home/user/.local/lib/python3.14/site-packages'
 
@@ -305,6 +320,75 @@ function activateThreadingShim(guest) {
     'del _ilu, _spec, _low\n' +
     'builtins.__avfs_threading_module__ = _avfs_threading_module\n' +
     'del _avfs_threading_module, _name')
+}
+
+// 表示シム設置（初回のみファイル配置。有効化は実行ごとに sys.path 操作）
+let displayShimsInstalled = false
+function installDisplayShims() {
+  if (displayShimsInstalled || pyodide == null) return true
+  try {
+    pyodide.FS.mkdirTree('/avfs-shims/PySide6')
+    const files = {
+      '_avfs_display.py': avfsDisplayPy,
+      'cv2.py': cv2Py,
+      'tkinter.py': tkinterPy,
+      'opencv_imshow.py': opencvImshowPy,
+      'PySide6/__init__.py': pysideInitPy,
+      'PySide6/QtCore.py': pysideQtCorePy,
+      'PySide6/QtGui.py': pysideQtGuiPy,
+      'PySide6/QtWidgets.py': pysideQtWidgetsPy,
+      'PySide6/QtQml.py': pysideQtQmlPy,
+      'PySide6/QtQuick.py': pysideQtQuickPy
+    }
+    for (const [name, text] of Object.entries(files)) {
+      pyodide.FS.writeFile(`/avfs-shims/${name}`, text)
+    }
+  } catch (e) {
+    currentGuest?.emitStderr(new TextEncoder().encode(
+      `warning: display shim unavailable (${e})\n`))
+    return false
+  }
+  displayShimsInstalled = true
+  return true
+}
+
+/**
+ * 表示チャネル付き実行でブリッジと表示シムを有効化する。
+ * display は {channel, buffers}（manager 経由）か
+ * {c2s, s2c, poolSab, poolHandle}（Jupyter セッション経由）。
+ */
+function activateDisplay(guest, display) {
+  if (display == null || guest.displayBridge != null) return
+  if (!installDisplayShims()) return
+  const channel = display.channel ?? display
+  const pool = display.buffers?.[0] ??
+    { handle: display.poolHandle ?? 1, sab: display.poolSab }
+  guest.displayBridge = new DisplayBridge({
+    c2s: channel.c2s,
+    s2c: channel.s2c,
+    poolSab: pool.sab,
+    poolHandle: pool.handle
+  })
+  pyodide.globals.set('__avfs_display_bridge__', guest.displayBridge)
+  pyodide.runPython(
+    'import builtins, sys\n' +
+    "if '/avfs-shims' not in sys.path:\n" +
+    "    sys.path.insert(0, '/avfs-shims')\n" +
+    'builtins.__avfs_display_bridge__ = __avfs_display_bridge__\n' +
+    'del __avfs_display_bridge__')
+}
+
+function deactivateDisplay(guest, { closeBridge = true } = {}) {
+  if (guest.displayBridge == null) return
+  try {
+    pyodide?.runPython(
+      'import builtins\nbuiltins.__avfs_display_bridge__ = None')
+  } catch { /* 無視 */ }
+  try {
+    if (closeBridge) guest.displayBridge.close()
+    else guest.displayBridge.destroyAllWindows()
+  } catch { /* 無視 */ }
+  if (closeBridge) guest.displayBridge = null
 }
 
 function abortThreads(guest) {
@@ -1021,6 +1105,7 @@ function makeGuest(msg, session) {
     terminalSize: msg.terminalSize ?? null,
     termiosState: null,
     threadingShim: false,
+    displayBridge: null,
     suppressStdout: false,
     fsSync: new SyncFsClient(msg.sab, msg.cwd ?? '/home/user/workspace'),
     fsAsync: msg.fsPort != null
@@ -1095,6 +1180,9 @@ async function finishGuest(guest) {
   try {
     pyodide?.runPython('import sys; sys.stdout.flush(); sys.stderr.flush()')
   } catch { /* 無視 */ }
+  // 表示ブリッジは通常実行では終了時に閉じる。Jupyter セッションは
+  // セル間で保持し、カーネル再起動時にウィンドウだけ畳む
+  if (!guest.session) deactivateDisplay(guest)
   abortThreads(guest)
   // abort 例外で各スタックが巻き戻る猶予
   await new Promise((resolve) => setTimeout(resolve, 0))
@@ -1128,6 +1216,7 @@ self.addEventListener('message', async (event) => {
       sessionGuest = makeGuest(msg, true)
       await prepareGuest(sessionGuest, msg)
       activateThreadingShim(sessionGuest)
+      activateDisplay(sessionGuest, msg.display ?? null)
       self.postMessage({ type: 'session-ready', heapBytes: heapBytes() })
     } catch (e) {
       self.postMessage({
@@ -1163,7 +1252,20 @@ self.addEventListener('message', async (event) => {
       // セル間では変数・モジュール・threading 世代を保持する
       // （resetInterpreter しない）。カーネル再起動時だけ世代を進めて
       // 前世代の daemon スレッドを畳む
-      if (msg.restart === true) activateThreadingShim(guest)
+      if (msg.restart === true) {
+        activateThreadingShim(guest)
+        deactivateDisplay(guest, { closeBridge: false })
+        // 再起動後も表示シムを使えるようブリッジを張り直す
+        if (guest.displayBridge != null) {
+          pyodide.globals.set(
+            '__avfs_display_bridge__', guest.displayBridge)
+          pyodide.runPython(
+            'import builtins\n' +
+            'builtins.__avfs_display_bridge__ = ' +
+            '__avfs_display_bridge__\n' +
+            'del __avfs_display_bridge__')
+        }
+      }
       result = await runNotebookCell(guest, msg)
       if (guest.threadingShim) {
         await pyodide.runPythonAsync(
@@ -1194,6 +1296,12 @@ self.addEventListener('message', async (event) => {
     await prepareGuest(guest, msg)
     resetInterpreter()
     activateThreadingShim(guest)
+    if (msg.displayChannel != null) {
+      activateDisplay(guest, {
+        channel: msg.displayChannel,
+        buffers: msg.displayBuffers ?? []
+      })
+    }
     const cwd = msg.cwd ?? '/home/user/workspace'
     const env = { HOME: '/home/user', ...(msg.env ?? {}) }
     const job = parseArgs(msg.argv ?? [])

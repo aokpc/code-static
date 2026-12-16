@@ -10,6 +10,8 @@
 // rootfs overlay（apt/dpkg 導入先ツリーが上層）経由で見える。
 // Python はカスタム Emscripten FS で /home・/tmp を共有 FS へ直接
 // マウントし、warm pool（既定2 prewarm）で再利用する。
+// 表示（第5段階）は src/display/display-tab.ts が単一タブの
+// コンポジタを持ち、ここでは委譲子向け displayFactory だけ渡す。
 // clang は YoWASP llvm.core.wasm を直接 WASI 実行し、sysroot
 // （llvm-resources.tar）を /usr overlay の下層へマウントして
 // 共有 FS 上でコンパイルする（wasm32 のみ、-shared は
@@ -19,6 +21,7 @@
 // 切替フラグ（browser-ide.runtime.<runtime>.engine）が 'avfs' の
 // 実行系だけがここを通る。既定は 'legacy'。
 import { ensureAvfsHome } from '../core/avfs-home'
+import { attachDisplay } from '../display/display-tab'
 import { createModuleWorker } from '../core/worker-blob'
 import {
   CLANG_CORE_WASM_SHA256,
@@ -309,6 +312,8 @@ export function getAvfsManager(): Promise<ProcessManagerType> {
       },
       workerFactory: (url: string | URL) =>
         createModuleWorker(url.toString()),
+      // exec/posix_spawn 委譲子にも表示チャネルを発行する（第5段階）
+      displayFactory: (runtime: string) => attachDisplay(runtime),
       limits: { ...poolLimits },
       memoryBudgets: { python: memoryBudgetMB * 1024 * 1024 },
       warmPool: { python: pythonWarmPool }

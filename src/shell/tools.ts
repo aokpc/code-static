@@ -50,6 +50,7 @@ import {
   runtimeEngine
 } from './avfs-engine'
 import { ensureAvfsHome } from '../core/avfs-home'
+import { attachDisplay } from '../display/display-tab'
 // 素JSモジュール。型宣言は src/avfs/vfs/protocol.d.ts
 import {
   createStdinChannel,
@@ -1477,6 +1478,23 @@ async function buildAvfsNodeSpec(input: {
   }
 }
 
+/**
+ * 表示チャネル（第5段階）を spec へ付ける。設定有効時のみ
+ * python/wasi/elf へ発行され、解放は manager の終了処理
+ * （_displayDispose）が行う。発行失敗時は表示なしで続行する。
+ */
+async function attachDisplayToSpec(spec: SpawnSpec): Promise<void> {
+  try {
+    const attached = await attachDisplay(spec.runtime)
+    if (attached == null) return
+    spec.display = attached.display
+    spec.env = { ...(spec.env ?? {}), ...attached.env }
+    spec._displayDispose = attached.dispose
+  } catch (e) {
+    console.warn('[browser-ide] display attach failed:', e)
+  }
+}
+
 /** spec を1プロセス実行し、ターミナルへ接続する共通部。 */
 async function runAvfsSpec(
   ctx: ExternalContext,
@@ -1488,6 +1506,7 @@ async function runAvfsSpec(
   spec.onStderr = (data) => writer.writeStderr(data)
   spec.onTermiosChange = (state) => writer.onTermios(state)
   spec.onProgress ??= (message) => ctx.writeErr(`\r\x1b[K${message}`)
+  await attachDisplayToSpec(spec)
   const handle = await manager.spawn(spec)
   let interrupted = false
   ctx.attachProcess({
@@ -1604,6 +1623,7 @@ async function runAvfsPython(ctx: ExternalContext): Promise<number> {
     ctx.writeErr(`\r\x1b[K${message}`)
     progressShown = true
   }
+  await attachDisplayToSpec(spec)
   const handle = await manager.spawn(spec)
   const isRepl = ctx.args.length === 0
   let interrupted = false
@@ -1889,6 +1909,7 @@ export const avfsPipelineHandler: PipelineHandler = {
             : new TextDecoder().decode(data)
         )
     })
+    for (const spec of specs) await attachDisplayToSpec(spec)
     const pipeline = await manager.pipeline(specs)
     let interrupted = false
     ctx.attachProcess({
@@ -2256,6 +2277,7 @@ interface AvfsNotebookKernel {
   ready: Promise<void>
   chain: Promise<unknown>
   nextId: number
+  displayDispose: (() => void) | null
 }
 
 let avfsKernel: AvfsNotebookKernel | null = null
@@ -2265,6 +2287,7 @@ function shutdownAvfsKernel(): void {
   const kernel = avfsKernel
   avfsKernel = null
   kernel.stdinWriter.close()
+  kernel.displayDispose?.()
   kernel.worker.terminate()
   void ensureAvfsHome()
     .then((home) =>
@@ -2283,13 +2306,17 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
     { type: 'attach', sab, port: channel.port2 },
     [channel.port2]
   )
+  // 表示チャネル（第5段階）はカーネル存続期間で保持し、
+  // セル間でウィンドウを共有する。再起動時はウィンドウだけ畳む
+  const displayAttached = await attachDisplay('python').catch(() => null)
   const kernel: AvfsNotebookKernel = {
     worker,
     sab,
     stdinWriter: new AvfsStdinWriter(stdinSab),
     ready: Promise.resolve(),
     chain: Promise.resolve(),
-    nextId: 1
+    nextId: 1,
+    displayDispose: displayAttached?.dispose ?? null
   }
   kernel.ready = new Promise<void>((resolve, reject) => {
     const onMessage = (event: MessageEvent) => {
@@ -2310,6 +2337,14 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
         fsPort: channel.port1,
         stdinSab,
         cwd: normalizeWorkspaceAlias(cwd),
+        display: displayAttached != null
+          ? {
+              c2s: displayAttached.display.channel.c2s,
+              s2c: displayAttached.display.channel.s2c,
+              poolSab: displayAttached.display.buffers[0]?.sab,
+              poolHandle: displayAttached.display.buffers[0]?.handle ?? 1
+            }
+          : null,
         options: pythonWorkerOptions()
       },
       [channel.port1]
