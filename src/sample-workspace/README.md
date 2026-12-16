@@ -82,6 +82,34 @@ python main.py
 C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
 同一メモリ空間で動くため、C側のバグはPython全体を落とします。
 
+## GUI実行（表示タブ）
+
+Python / Java / C / ELF のGUIプログラムは、Wayland仮想ディスプレイ
+（表示タブ）の中へ表示されます。解像度は設定
+`browser-ide.runtime.display.width` /
+`browser-ide.runtime.display.height`（既定640×400）で固定できます。
+タブはウィンドウが開いたときに自動で立ち上がり、閉じても
+プログラムは止まりません（新規ウィンドウを開くと再表示されます）。
+canvasをクリックしている間はキー・マウスがプログラム側へ行くので、
+タブ操作はタブバーをクリックしてから行ってください。
+
+- Python: `cv2.imshow` / `tkinter` / PySide6 は組み込みシムで
+  動きます（pip不要）。`python gui.py` の通常実行で表示されます。
+  実物のOpenCV / Tk / Qtではなく、対応APIはサブセットです
+  （cv2は画像表示のみで画像処理は未対応）
+- Java: `java Main` の通常実行で、AWT/Swingウィンドウが
+  表示タブへ出ます（専用コマンドはありません）。
+  Ctrl+Cで強制終了できます。コンソールだけのプログラムを
+  headlessで実行したい場合は `DISPLAY= java Main` としてください
+- C: guestスタブ（`/usr/share/avfs-guest/wayland-client.c`）を
+  一緒にリンクしたWaylandクライアントが `./a.out` で表示されます
+- ELF: Wayland / X11クライアントのx86-64 ELFが
+  `./prog.elf` で表示されます（X11は最小対応のため
+  本格的なXクライアントは未検証）
+
+GL描画は未対応です。表示自体を止めたい場合は設定
+`browser-ide.runtime.display.enabled` を無効にしてください。
+
 ## フォルダ
 
 - フォルダを開く: Ctrl+K Ctrl+O、またはエクスプローラ右クリック

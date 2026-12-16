@@ -145,8 +145,9 @@ NO_COLOR / 設定 `browser-ide.shell.color` で無効化可）。
 同時実行は実行系ごとのpool上限
 （`browser-ide.runtime.pool.*`）で制御され、パイプラインは
 全段同時実行・ジョブ制御に対応する。
-例外はJava GUI（ページ内実行）のみで、cwdツリーの
-スナップショット入出力を使う（内部上限2000ファイル/64MB固定）。
+例外はJava GUIのcopy/overlayモード（ページ内実行）のみで、
+cwdツリーのスナップショット入出力を使う
+（内部上限2000ファイル/64MB固定）。
 SharedArrayBuffer（cross-origin isolation）が必須で、
 未対応ブラウザでは起動せず旧版
 （https://aokpc.github.io/code-static/）への案内画面が出る。
@@ -239,17 +240,6 @@ SharedArrayBuffer（cross-origin isolation）が必須で、
   持ち込みELFの実行が前提。
   共有FS直接・rootfs overlay・同時実行・パイプライン同時実行・
   ジョブ制御に対応する。
-- **表示タブ（Wayland / XWayland）**: 設定
-  `browser-ide.runtime.display.enabled`（既定true）で、
-  Python（`cv2.imshow` / `tkinter` /
-  PySide6シム）・C/WASI（guestスタブ `wayland-client.c` リンク）・
-  ELF（AF_UNIXのWayland/X11接続）がウィンドウを開くと、
-  全プロセス共有の単一エディタタブとして表示される。
-  接続だけでは開かず、タブを閉じてもプロセスは継続する
-  （再び新規ウィンドウを開くと再表示）。canvasフォーカス中は
-  キー・マウスが全てゲストへ配送されVSCodeキーバインドは
-  効かないため、タブ操作はタブバークリック等でフォーカスを
-  移してから行う。GL描画・GLX/DRI3は未対応、Safari実機未検証
 - **Java**: 設定 `browser-ide.runtime.java.enabled`（既定true）で
   `java Main.java` / `java -jar app.jar` / `java -cp classes Main` /
   `javac Main.java` が使える（OpenJDK 21 Zero/Emscripten、
@@ -257,12 +247,61 @@ SharedArrayBuffer（cross-origin isolation）が必須で、
   約66.5MB取得＋SHA-256照合、以後キャッシュ）。
   headless実行（javac・`-version`・headless指定含む）はWorkerで
   共有FS直接・Ctrl+Cでkill可能（1プロセス約464MB級、同時実行既定1）。
-  表示タブ有効時のGUI（AWT/Swing）はページ内実行でXWayland経由
-  表示タブへ表示され（設定 `browser-ide.runtime.java.guiMode` で
-  copy/overlayフォールバックも可）、強制終了はできず協調closeのみ。
-  GUI経路のファイル入出力はcwdツリーのスナップショット＋終了時
-  書き戻し（実行中の編集・範囲外書き込みは反映されない）。
+  GUI（AWT/Swing）の扱いは下の「GUI実行（Wayland仮想ディスプレイ）」参照。
   stdout/stderrは行単位、Safari実機未検証
+
+#### GUI実行（Wayland仮想ディスプレイ）
+
+Waylandコンポジタ核＋XWaylandシムによる仮想ディスプレイを
+エディタタブ（表示タブ）として持ち、Python / Java / C / ELF の
+GUIプログラムをその中へ表示できる。設定
+`browser-ide.runtime.display.enabled`（既定true）で有効化され、
+解像度は `browser-ide.runtime.display.width` /
+`browser-ide.runtime.display.height`（既定640×400）で固定できる
+（変更は即時反映され、接続済みクライアントへも再通知される。
+表示はタブ寸法へ合わせて拡縮されるだけで解像度自体は変わらない）。
+表示タブは全プロセス共有の単一タブで、接続だけでは開かず、
+ウィンドウ生成（Waylandのmap / X11のMapWindow）を検知して開く。
+タブを閉じてもレンダリングが止まるだけでプロセスは継続し
+（close要求は送らない）、既存ウィンドウの更新では再表示されず、
+新規ウィンドウを開いたときに再び立ち上がる。
+canvasフォーカス中はキー・マウスが全てゲストへ配送され
+VSCodeキーバインドは効かないため、タブ操作はタブバークリック等で
+フォーカスを移してから行う。
+ゲストへは `DISPLAY=:0` / `WAYLAND_DISPLAY=/run/user/1000/wayland-0` /
+`XDG_RUNTIME_DIR=/run/user/1000` が渡される。
+GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
+
+- **Python GUI**: 実物のOpenCV / Tk / Qtではなく組み込みシムで動く
+  （pipで入れる必要はない。型スタブもPyrightへ供給されるため
+  補完・診断が効く）。
+  `cv2.imshow` / `cv2.waitKey` は画像表示系のみで、画像処理関数は
+  未対応。`tkinter` とPySide6（QtCore / QtGui / QtWidgets /
+  QtQml / QtQuick）は対応APIのサブセットで、シム未対応のAPIは
+  使えない。いずれも `python gui.py` の通常実行で表示タブへ出る
+- **Java GUI**: `java` コマンドが自動判定する（専用の
+  `java-gui` コマンドは無い）。表示タブ有効時の `java` はGUI経路に
+  なり、AWT/SwingウィンドウがXWayland経由で表示タブへ出る。
+  既定の `browser-ide.runtime.java.guiMode=xwayland` はWorker実行で
+  共有FS直接・Ctrl+Cでkill可能。`copy` / `overlay` はページ内実行の
+  フォールバックで、強制終了できず協調closeのみ、ファイル入出力は
+  cwdツリーのスナップショット＋終了時書き戻しになる。
+  `javac` / `-version` / `-Djava.awt.headless=true` / `DISPLAY=''`
+  指定は常にheadless実行。表示無効時はAWT/Swingウィンドウは
+  表示されない（headless例外になる場合がある）。
+  描画再現は最小範囲で、グラブ・セレクション・カーソル・
+  クリップボード・IMEは未転送
+- **C GUI**: WASIプログラムからWaylandクライアントとして接続する。
+  guestスタブ（`/usr/include/` のヘッダと
+  `/usr/share/avfs-guest/wayland-client.c`）を一緒にコンパイル・
+  リンクして使う（libwayland本体の移植ではなく最小API。
+  wl_shm poolはfd+mmapの代わりに `avfs_shm_create_pool()` で作る等の
+  差異がある）。`./a.out` の通常実行で表示タブへ出る
+- **ELF GUI**: x86-64 ELFがAF_UNIX経由でWayland
+  （`/run/user/1000/wayland-0`）/ X11（`/tmp/.X11-unix/X0`）
+  クライアントとして接続できる。`./prog.elf` の通常実行で
+  表示タブへ出る。X11は最小リクエスト対応のシム経由のため、
+  GTK等の本格的なXクライアントは未検証。GLX/DRI3は未対応
 - **dpkg / apt**: `dpkg -i <file.deb>` でDebian/Ubuntuの.deb
   （amd64/all、xz/zst/gz対応）を永続rootfs（`~/.local/rootfs`）へ展開し、
   nano・jq等がPATHから実行できる（TUIも動作。`/usr/games` の `sl` 等も

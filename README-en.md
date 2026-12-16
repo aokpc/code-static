@@ -226,6 +226,65 @@ input becomes EOF while piped/redirected input still works).
   (alternate-screen detection switches to raw input; terminal size is
   passed via COLUMNS/LINES at launch). The in-IDE clang targets wasm
   only, so ELFs must be brought in from outside
+- **Java**: with `browser-ide.runtime.java.enabled` (default true),
+  `java Main.java` / `java -jar app.jar` / `java -cp classes Main` /
+  `javac Main.java` work (OpenJDK 21 Zero/Emscripten; about 66.5 MB
+  fetched from the same origin on first use, SHA-256 checked, then
+  cached). Headless runs execute in a Worker on the shared FS and can
+  be killed with Ctrl+C. See GUI execution below for AWT/Swing
+
+#### GUI execution (Wayland virtual display)
+
+A Wayland compositor core plus an XWayland shim provides a virtual
+display shown as a single editor tab (the display tab), shared by all
+processes. It is enabled by `browser-ide.runtime.display.enabled`
+(default true), and the resolution is fixed by
+`browser-ide.runtime.display.width` /
+`browser-ide.runtime.display.height` (default 640x400; changes apply
+immediately and are re-notified to connected clients, while the tab
+only scales the picture). The tab does not open on connection alone;
+it opens when a window is created (Wayland map / X11 MapWindow).
+Closing the tab only stops rendering - processes keep running and no
+close request is sent - and it reopens when a new window appears, not
+on updates to existing windows. While the canvas has focus, all key
+and mouse input goes to the guest and VSCode keybindings do not
+apply; click the tab bar first to move focus back.
+Guests receive `DISPLAY=:0`,
+`WAYLAND_DISPLAY=/run/user/1000/wayland-0`, and
+`XDG_RUNTIME_DIR=/run/user/1000`.
+GL rendering and GLX/DRI3 are not supported; Safari on a real device
+is unverified for the IDE side.
+
+- **Python GUI**: runs on built-in shims, not real OpenCV / Tk / Qt
+  (no pip install needed; type stubs are supplied to Pyright, so
+  completion and diagnostics work). `cv2.imshow` / `cv2.waitKey`
+  cover image display only, not image processing. `tkinter` and
+  PySide6 (QtCore / QtGui / QtWidgets / QtQml / QtQuick) implement a
+  subset of the APIs; anything outside the shim is unavailable.
+  A plain `python gui.py` shows up in the display tab
+- **Java GUI**: the `java` command decides automatically (there is
+  no separate `java-gui` command). With the display tab enabled,
+  `java` takes the GUI path and AWT/Swing windows appear via
+  XWayland. The default `browser-ide.runtime.java.guiMode=xwayland`
+  runs in a Worker on the shared FS and can be killed with Ctrl+C.
+  `copy` / `overlay` are in-page fallbacks: no force-kill
+  (cooperative close only) and snapshot file I/O of the cwd tree.
+  `javac` / `-version` / `-Djava.awt.headless=true` / `DISPLAY=''`
+  always run headless; with the display disabled, AWT/Swing windows
+  are not shown (a headless exception may occur). Rendering
+  reproduction is minimal: grabs, selections, cursors, clipboard,
+  and IME are not forwarded
+- **C GUI**: a WASI program connects as a Wayland client. Compile
+  and link the guest stub (`wayland-client.c` under
+  `/usr/share/avfs-guest/`, headers under `/usr/include/`) with your
+  code; it is a minimal API, not a libwayland port (for example,
+  wl_shm pools are created with `avfs_shm_create_pool()` instead of
+  fd+mmap). A plain `./a.out` shows up in the display tab
+- **ELF GUI**: an x86-64 ELF can connect over AF_UNIX as a Wayland
+  (`/run/user/1000/wayland-0`) or X11 (`/tmp/.X11-unix/X0`) client.
+  A plain `./prog.elf` shows up in the display tab. X11 goes through
+  a shim with minimal request coverage, so full X clients such as
+  GTK are unverified; GLX/DRI3 are not supported
 - **dpkg / apt**: `dpkg -i <file.deb>` extracts Debian/Ubuntu .deb
   packages (amd64/all, xz/zst/gz) into a persistent rootfs
   (`~/.local/rootfs`), making nano, jq, etc. runnable from PATH

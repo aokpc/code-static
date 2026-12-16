@@ -3759,3 +3759,15 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 - 初期サンプルへ `Main.java`（fib、javac+java で実行）を追加し、
   seed README へ Java の実行方法を追記した。seed は従来どおり
   ワークスペースが空の初回のみ投入で、既存ファイルは上書きしない
+
+## GUI実行のREADME記載（2026-12-17）
+
+- ユーザー指示で、Wayland仮想ディスプレイとPython/Java/C/ELFの
+  GUI実行をREADME.md / README-en.md（実行系へ「GUI実行」節を新設、
+  Java GUIの旧記述＝ページ内実行・協調closeのみをWorker実行・
+  Ctrl+C kill可能へ訂正）と初期FS seed README（「GUI実行
+  （表示タブ）」節）へ追加した
+- 解像度設定（既定640×400）、タブ起動・閉鎖・再立ち上げの挙動、
+  各実行系の実行方法と制限（シムのサブセット、guestスタブ、
+  X11最小対応、GL未対応等）を実挙動に合わせて明記した
+- seedは従来どおり初回のみで、既存ユーザーのREADMEは上書きしない
