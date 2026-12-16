@@ -3449,3 +3449,5 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   方式も避けた。Safari UA＋require-corpのヘッドレスChromeで、
   修正前はGIS取得がSW生成504、修正後はSW素通しで200・
   GIS初期化成功を確認
+- Safari実機確認（2026-12-17、ユーザー報告）: SW素通し修正後、
+  SafariでGIS 504問題が解消した
