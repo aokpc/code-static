@@ -383,18 +383,36 @@ if (typeof window === 'undefined') {
   // オフライン時はキャッシュしたindex.html
   async function navigate(request) {
     const cache = await caches.open(APP_CACHE)
+    const url = new URL(request.url)
+    const scopePath = new URL(swSelf.registration.scope).pathname
+    const rel = url.pathname.startsWith(scopePath)
+      ? url.pathname.slice(scopePath.length)
+      : url.pathname
+    const isAppDocument =
+      request.destination === 'document' && (rel === '' || rel === 'index.html')
     try {
       // GitHub PagesのCache-Control（max-age=600）で古いindex.htmlが
       // HTTPキャッシュから返り、削除済みハッシュ資産を参照し続けるのを防ぐ
-      const response = await fetchNetwork(request, { cache: 'no-cache' })
-      if (response.ok && response.status === 200) {
+      // iframeナビゲーション（VSCode Webviewのfake.html等）は、navigate
+      // リクエストをそのままfetchするとredirect:manualで308が返り、
+      // 合成レスポンスとして返すとブラウザがERR_FAILEDにする
+      // （Cloudflare PagesのクリーンURLリダイレクトで顕在化し、
+      // diagram/emulator/notebook等のWebviewが空白になった）。
+      // URL指定fetchでリダイレクトを追従して200本文を返す
+      const response = isAppDocument
+        ? await fetchNetwork(request, { cache: 'no-cache' })
+        : await fetch(request.url, {
+            cache: 'no-cache',
+            credentials: 'same-origin'
+          })
+      if (isAppDocument && response.ok && response.status === 200) {
         await cache.put('./index.html', response.clone()).catch(() => {})
       }
       return withCoiHeaders(response, request)
     } catch (e) {
       const cached =
         (await validCached(cache, request)) ||
-        (await validCached(cache, './index.html'))
+        (isAppDocument ? await validCached(cache, './index.html') : null)
       if (cached) return withCoiHeaders(cached, request)
       throw e
     }
