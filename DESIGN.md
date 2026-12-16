@@ -3678,3 +3678,8 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   背景は青 `#00f`（同日指示）。canvas 外の余白
   （レターボックス）は表示タブ CSS の暗色 `#202830` のままで、
   描画領域の境界が分かるよう区別する
+
+## async-vfs-runtime seed file の取り込み動作確認（2026-12-17）
+
+- ユーザー実機確認（Chrome）: async-vfs-runtime 公開ページの
+  seed file を code-static で取り込み、実行動作確認し成功した
