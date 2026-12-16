@@ -3375,3 +3375,47 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   自動再試行＋キャッシュバスターがそのまま効く。
   Safari実機で再発する場合は、プライベートリレーを切る／
   「IPアドレスを表示して再読み込み」で切り分ける
+- CDNツールチェーン取得の自動再試行（2026-12-17）: ipynbセル
+  実行エラーの原因がpyodide.mjs取得のHTTP 504（CDN自体は正常、
+  coi-serviceworkerのfetch失敗時合成504の可能性）だったため、
+  `fetchBytesCapped`共用の全取得（Pyodide/clang/ELF/Arduino/
+  VSIX/npm tarball/apt等）へ自動再試行を入れた。5xxと
+  ネットワークエラー（ボディ読み取り途中含む）は最大5回、
+  1/2/4/8秒バックオフ（Retry-After秒指定は最大10秒まで尊重）。
+  4xxとサイズ上限超過は再試行しない。ストールタイムアウト
+  （60秒無応答）は再試行1回だけ。2回目以降は
+  `cache: 'reload'`でHTTPキャッシュを迂回する（GIS対策の
+  キャッシュバスターと違い署名付きURLを壊さない）。再試行中は
+  console.warnに出し、出力チャンネル「console」でも見える。
+  SHA-256照合は再試行後の取得物に対して従来通り行う
+- SW側も合わせて修正: ツールチェーンcacheFirst取得は5xx・
+  ネットワークエラー時にSW内で最大3回（0.5/1.5秒間隔、
+  2回目以降cache reload）再試行してから合成504に落とす。
+  fetchBytesCappedを経由しない動的import等の取得にも効く。
+  またcacheFirstは`cache: 'reload'/'no-store'`要求時に
+  SWキャッシュを引かずネットワークへ行き、成功時は同じ
+  キーへ保存する（再試行で古いキャッシュを掴まない）
+- GIS 504原因の訂正（2026-12-17、ユーザー報告「Service Workerから
+  clientのレスポンスが帰ってきていた」）: 上の「Googleエッジか
+  経路中継の一時障害が最有力」は誤りで、504はSW生成だった。
+  drive-auth.htmlのナビゲーションはSW素通しだが、スコープ内の
+  ページはSW制御下に入るため、ページ内のGIS script取得
+  （mode: no-cors）がSafari require-corp時のCORS再取得救済経路に
+  入っていた。GIS応答はCORP: cross-originだがACAOを返さないため
+  CORS再取得は必ず失敗し、SWが合成504を返していた。対策:
+  素通しページ（drive-auth/recovery/privacy、両表記）を
+  request.referrerで判定し、そのサブリソース要求も一切横取り
+  しない。あわせてrequire-corp救済経路自体も、5xx・例外時に
+  最大3回（0.5/1.5秒間隔）再試行してから合成504を返す形にした。
+  GIS側の自動再試行（キャッシュバスター最大5回）は、SW修正後は
+  本来のネットワーク一時障害への保険として残す。CDN取得の
+  自動再試行（fetchBytesCapped最大5回＋SWツールチェーン最大3回）
+  も、SW合成504を含む一時障害への対策として対応する
+  実装詳細: 素通し判定はページがSWへclientIdを登録する方式
+  （`browser-ide-bypass-client`、source.urlで素通しページか検証、
+  読み込み試行ごとに再登録）。request.referrerは
+  strict-origin-when-cross-originでクロスオリジン時にパスが
+  落ちるため判定に使えず、nonce付きURLをunsafe-urlで漏らす
+  方式も避けた。Safari UA＋require-corpのヘッドレスChromeで、
+  修正前はGIS取得がSW生成504、修正後はSW素通しで200・
+  GIS初期化成功を確認

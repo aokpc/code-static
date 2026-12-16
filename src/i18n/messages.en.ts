@@ -941,6 +941,7 @@ export const en: Messages = {
   'integrity.hashMismatch': '{label} SHA-256 does not match the expected value (the download may have been tampered with)',
   'integrity.tooLarge': '{label} exceeds the limit ({maxBytes} bytes)',
   'integrity.fetchFailed': 'Failed to fetch {label}: HTTP {status} {url}',
+  'integrity.retrying': 'Retrying fetch of {label} ({attempt}/{max}): {url}',
   'vfs.builtinReadonly': '{path} is a builtin file and is read-only',
   'vfs.storageError': 'Storage (IndexedDB) read/write failed. If reloading the page does not help, check the recovery page (recovery.html)',
   'vfs.cpTooDeep': 'cp: directory too deep (limit {max}): {src}',

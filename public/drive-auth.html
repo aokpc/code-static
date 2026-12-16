@@ -211,6 +211,33 @@
         })
       }
 
+      // SWへ「このページの要求を横取りしない」登録をしてから読む。
+      // ナビゲーション素通しでもページはSW制御下に入り、Safari
+      // require-corp時のCORS再取得救済経路でGIS取得がSW生成504に
+      // なっていた（2026-12-17実機確認）。登録は試行ごとにやり直す
+      // （SW再起動で登録が消えるため）。応答が無くても読み込みは続ける
+      function registerBypass() {
+        return new Promise((resolve) => {
+          const controller =
+            'serviceWorker' in navigator && navigator.serviceWorker.controller
+          if (!controller) return resolve()
+          const channel = new MessageChannel()
+          const timer = setTimeout(resolve, 1000)
+          channel.port1.onmessage = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+          try {
+            controller.postMessage({ type: 'browser-ide-bypass-client' }, [
+              channel.port2
+            ])
+          } catch (e) {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+      }
+
       async function loadLibrary(lib, onRetry) {
         let lastError = null
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
@@ -222,6 +249,7 @@
             if (lib.ready()) return
           }
           try {
+            await registerBypass()
             await loadScriptOnce(lib.url, attempt)
             if (lib.ready()) return
             lastError = new Error('loaded but not ready: ' + lib.url)

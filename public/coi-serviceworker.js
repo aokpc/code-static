@@ -310,7 +310,11 @@ if (typeof window === 'undefined') {
   // cache-first（ハッシュ付きアセット / 固定バージョンCDN資産）
   async function cacheFirst(request, cacheName) {
     const cache = await caches.open(cacheName)
-    const cached = await validCached(cache, request)
+    // cache: 'reload' / 'no-store' は再試行側の明示的な再取得要求。
+    // SWキャッシュを引かずネットワークへ行く（成功時は同じキーへ保存）
+    const bypassCache =
+      request.cache === 'reload' || request.cache === 'no-store'
+    const cached = bypassCache ? null : await validCached(cache, request)
     if (cached) return withCoiHeaders(cached, request)
     // 旧タブの遅延チャンク: 現世代に無いハッシュ資産は直前世代キャッシュ
     // （activate時にassetsのみ保持）から供給する。現世代へコピーしない
@@ -333,7 +337,27 @@ if (typeof window === 'undefined') {
     // ネットワークエラー（オフライン・一時的な切断）はデプロイ更新の
     // 不整合とは限らないため、自己修復は促さずそのまま伝播させる。
     // 一時オフラインでキャッシュ全削除+強制リロードが走るのを防ぐ
-    const response = await fetchNetwork(request)
+    // ツールチェーンCDN取得は、一時障害（5xx・ネットワークエラー）で
+    // 合成504に落とす前にSW内でも短く再試行する。fetchBytesCappedを
+    // 経由しない動的import等の取得にも効く。クライアント側再試行
+    // （fetchBytesCapped、最大5回）と重なるためSW側は最大3回・短間隔
+    let response
+    const maxAttempts = cacheName === TOOLCHAIN_CACHE ? 3 : 1
+    for (let attempt = 0; ; attempt++) {
+      try {
+        response = await fetchNetwork(
+          request,
+          attempt === 0 ? undefined : { cache: 'reload' }
+        )
+      } catch (e) {
+        if (attempt >= maxAttempts - 1) throw e
+        await new Promise((r) => setTimeout(r, 500 * 3 ** attempt))
+        continue
+      }
+      if (response.status < 500 || attempt >= maxAttempts - 1) break
+      await response.body?.cancel().catch(() => {})
+      await new Promise((r) => setTimeout(r, 500 * 3 ** attempt))
+    }
     if (response.ok && response.status === 200) {
       await cache.put(request, response.clone()).catch(() => {})
     } else {
@@ -487,6 +511,34 @@ if (typeof window === 'undefined') {
     }
   }
 
+  // 素通しページ（drive-auth等）のclientId集合。ページ側が
+  // browser-ide-bypass-client で登録し、fetchハンドラが同期的に
+  // event.clientId で判定する。request.referrerは
+  // strict-origin-when-cross-originでパスが落ちるため使えない
+  // （nonce付きURLをunsafe-urlで漏らすのも避ける）。
+  // SW再起動で消えるが、ページは読み込み試行ごとに登録し直す
+  const bypassClientIds = new Set()
+  function isBypassPageUrl(rawUrl) {
+    try {
+      const url = new URL(rawUrl)
+      if (url.origin !== swSelf.location.origin) return false
+      const scopePath = new URL(swSelf.registration.scope).pathname
+      const rel = url.pathname.startsWith(scopePath)
+        ? url.pathname.slice(scopePath.length)
+        : null
+      return (
+        rel === 'recovery.html' ||
+        rel === 'recovery' ||
+        rel === 'drive-auth.html' ||
+        rel === 'drive-auth' ||
+        rel === 'privacy.html' ||
+        rel === 'privacy'
+      )
+    } catch (e) {
+      return false
+    }
+  }
+
   swSelf.addEventListener('message', (event) => {
     const data = event.data || {}
     if (
@@ -499,7 +551,15 @@ if (typeof window === 'undefined') {
     ) {
       return
     }
-    if (data.type === 'browser-ide-sw-info') {
+    if (data.type === 'browser-ide-bypass-client') {
+      // 素通しページ自身からの登録だけ受ける（source.urlで検証）
+      const source = event.source
+      if (source && typeof source.id === 'string' && isBypassPageUrl(source.url)) {
+        bypassClientIds.add(source.id)
+      }
+      const port = event.ports && event.ports[0]
+      if (port) port.postMessage({ type: 'browser-ide-bypass-client' })
+    } else if (data.type === 'browser-ide-sw-info') {
       // デバッグ情報・自己修復用: このSWの世代とCOEPモードを返す。
       // 旧SW（このハンドラが無い版）は応答しないため、ページ側は
       // タイムアウトで「旧世代」と判別できる
@@ -856,6 +916,10 @@ if (typeof window === 'undefined') {
   swSelf.addEventListener('fetch', (event) => {
     const request = event.request
     const url = new URL(request.url)
+    // 登録済み素通しページ（drive-auth等）の要求は一切横取りしない。
+    // ナビゲーション素通しだけでは不十分で、ページ内script取得が
+    // require-corp救済経路に入りSW生成504になっていた
+    if (event.clientId && bypassClientIds.has(event.clientId)) return
     // 復旧ページはSWを通さない（respondWithしない＝ネットワーク直行）。
     // SWやキャッシュが壊れてIDEが起動しない状態でも開けることが目的で、
     // navigate() のindex.htmlキャッシュ汚染も防ぐ。
@@ -881,6 +945,39 @@ if (typeof window === 'undefined') {
         rel === 'drive-auth'
       ) {
         return
+      }
+    }
+    // 素通しページ（drive-auth等）からのサブリソース要求も素通しする。
+    // ナビゲーションをrespondWithしなくても、スコープ内のページはSWの
+    // 制御下に入るため、drive-auth.html内のscript取得
+    // （accounts.google.com/gsi/client、mode: no-cors）が下の
+    // require-corp救済経路に入り、CORS再取得失敗時にSW生成の504が
+    // 返っていた（2026-12-17 Safari実機で確認。GIS応答は
+    // CORP: cross-originだがACAOを返さないためCORS取得は必ず失敗する）。
+    // 認証ページはCOOP/COEPなしが前提なので、配下の取得も一切触らない。
+    // 主判定は冒頭のbypassClientIds（ページ登録）。referrer判定は
+    // 同一オリジン要求向けの補助（クロスオリジンではパスが落ちる）
+    if (request.referrer) {
+      try {
+        const ref = new URL(request.referrer)
+        if (ref.origin === swSelf.location.origin) {
+          const scopePath = new URL(swSelf.registration.scope).pathname
+          const rel = ref.pathname.startsWith(scopePath)
+            ? ref.pathname.slice(scopePath.length)
+            : null
+          if (
+            rel === 'recovery.html' ||
+            rel === 'recovery' ||
+            rel === 'drive-auth.html' ||
+            rel === 'drive-auth' ||
+            rel === 'privacy.html' ||
+            rel === 'privacy'
+          ) {
+            return
+          }
+        }
+      } catch (e) {
+        /* referrerが不正なら通常経路へ */
       }
     }
     // プレビュー配信（同一スコープ配下の preview/<id>/...）
@@ -1007,20 +1104,33 @@ if (typeof window === 'undefined') {
       safeRespond(
         event,
         (async () => {
-          try {
-            const response = await fetch(request.url, {
-              mode: 'cors',
-              credentials: 'omit',
-              redirect: 'follow'
-            })
-            return withCoiHeaders(response, request)
-          } catch {
-            return withCoiHeaders(
-              new Response('cross-origin resource blocked (no CORS/CORP)', {
-                status: 504
-              }),
-              request
-            )
+          // 一時的なネットワーク障害で即504にせず、短く再試行する。
+          // ACAOを返さない資源は毎回失敗するが、試行は3回・短間隔で
+          // 打ち切る。サーバが応答した場合はそのstatusをそのまま返す
+          for (let attempt = 0; ; attempt++) {
+            try {
+              const response = await fetch(request.url, {
+                mode: 'cors',
+                credentials: 'omit',
+                redirect: 'follow',
+                cache: attempt === 0 ? 'default' : 'reload'
+              })
+              if (response.status < 500 || attempt >= 2) {
+                return withCoiHeaders(response, request)
+              }
+              await response.body?.cancel().catch(() => {})
+            } catch (e) {
+              if (attempt >= 2) {
+                return withCoiHeaders(
+                  new Response(
+                    'cross-origin resource blocked (no CORS/CORP)',
+                    { status: 504 }
+                  ),
+                  request
+                )
+              }
+            }
+            await new Promise((r) => setTimeout(r, 500 * 3 ** attempt))
           }
         })(),
         request
