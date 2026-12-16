@@ -848,6 +848,7 @@ export const en: Messages = {
   'worker.arduino.logToolDone': '{tool}: done, run {ms}ms, total {totalMs}ms, output {output} {bytes} bytes',
   'worker.arduino.logLinkAssets': 'Link assets fetched: {objects} objects, {libs} libraries, {bytes} bytes total',
   'worker.arduino.logDone': 'Compilation complete in {ms}ms, flash={flash}, sram={sram}',
+  'worker.arduino.logHeartbeat': 'Compilation still running…',
   'worker.arduino.logFailed': 'Compilation failed after {ms}ms: {message}',
   'worker.arduino.logWasmBytes': '{tool}: wasm fetched ({bytes} bytes); instantiating',
   'worker.arduino.logTimeout': '{label} timed out ({seconds} seconds)',

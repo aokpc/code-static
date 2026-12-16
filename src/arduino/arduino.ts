@@ -716,8 +716,13 @@ async function compileSketchInner(
 
 class CompileStalledError extends Error {}
 
-/** Workerからの進捗・ログが途絶えたら停止とみなすまでの時間 */
-const COMPILE_STALL_TIMEOUT_MS = 120_000
+/**
+ * Workerからの進捗・ログが途絶えたら停止とみなすまでの時間。
+ * Workerは非同期段階で15秒ごとにハートビートログを出すため、
+ * 取得・インスタンス化が長引いても誤検知しない。同期実行
+ * （callMain）中はハートビートも止まるので、その停止を拾う。
+ */
+const COMPILE_STALL_TIMEOUT_MS = 60_000
 
 function compileInWorker(
   source: string,
@@ -857,22 +862,31 @@ async function compileFile(
   path: string,
   outputPath: string | null,
   log: (message: string) => void,
-  onPercent?: (message: string, percent: number) => void
+  onPercent?: (message: string, percent: number) => void,
+  mirrorToChannel = false
 ): Promise<{ result: CompileResult; hexPath: string }> {
   const { source, localFiles } = await readSketchWithLocalFiles(path)
+  // 詳細ログは実行経路によらずArduino出力チャンネルにも残す
+  // （シェル実行時はターミナルと出力チャンネルの両方に出る）
+  const writeLog = mirrorToChannel
+    ? (message: string) => {
+        log(message)
+        arduinoChannel().appendLine(message)
+      }
+    : log
   const result = await compileSketch(source, localFiles, (message, percent) => {
-    log(percent != null ? `[${percent}%] ${message}` : message)
+    writeLog(percent != null ? `[${percent}%] ${message}` : message)
     if (percent != null) onPercent?.(message, percent)
   })
-  for (const line of result.stderr) log(line)
+  for (const line of result.stderr) writeLog(line)
   const hexPath =
     outputPath ?? path.replace(/\.(ino|cpp|c)$/, '') + '.hex'
   await writeBytes(hexPath, new TextEncoder().encode(result.hex))
-  log(sizeReport(result))
+  writeLog(sizeReport(result))
   if (result.flashBytes > FLASH_LIMIT) {
-    log(t('arduino.flashOver', { limit: FLASH_LIMIT }))
+    writeLog(t('arduino.flashOver', { limit: FLASH_LIMIT }))
   }
-  log(t('arduino.generated', { path: hexPath }))
+  writeLog(t('arduino.generated', { path: hexPath }))
   return { result, hexPath }
 }
 
@@ -1475,7 +1489,7 @@ export async function arduinoEmulateCommand(
   if (log == null) channel.show(true)
   try {
     await saveSketchDocument(path)
-    const { result } = await compileWithProgress(path, writeLog)
+    const { result } = await compileWithProgress(path, writeLog, log != null)
     const diagram = await readSketchDiagram(path, writeLog)
     const session = openEmulatorPanel()
     session.sketchPath = path
@@ -1579,7 +1593,8 @@ async function pickSketchPath(): Promise<string | null> {
 /** コンパイルを通知プログレスバー付きで実行する。 */
 async function compileWithProgress(
   path: string,
-  log: (message: string) => void
+  log: (message: string) => void,
+  mirrorToChannel = false
 ): Promise<{ result: CompileResult; hexPath: string }> {
   return vscode.window.withProgress(
     {
@@ -1589,13 +1604,19 @@ async function compileWithProgress(
     },
     async (progress) => {
       let last = 0
-      return compileFile(path, null, log, (message, percent) => {
-        progress.report({
-          message: `${message}（${percent}%）`,
-          increment: Math.max(0, percent - last)
-        })
-        last = percent
-      })
+      return compileFile(
+        path,
+        null,
+        log,
+        (message, percent) => {
+          progress.report({
+            message: `${message}（${percent}%）`,
+            increment: Math.max(0, percent - last)
+          })
+          last = percent
+        },
+        mirrorToChannel
+      )
     }
   )
 }
@@ -1803,7 +1824,7 @@ export async function arduinoCommandHandler(
         outIndex >= 0 && rest[outIndex + 1]
           ? resolvePath(ctx.cwd, rest[outIndex + 1])
           : null
-      await compileFile(resolvePath(ctx.cwd, file), output, log)
+      await compileFile(resolvePath(ctx.cwd, file), output, log, undefined, true)
       return 0
     }
     if (sub === 'upload') {
@@ -1828,7 +1849,7 @@ export async function arduinoCommandHandler(
       if (path.endsWith('.hex')) {
         hex = await zenfsPromises.readFile(path, 'utf8')
       } else {
-        hex = (await compileFile(path, null, log)).result.hex
+        hex = (await compileFile(path, null, log, undefined, true)).result.hex
       }
       log(t('arduino.pickPort'))
       await uploadHex(hex, board, log)

@@ -457,6 +457,13 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       percent: Math.min(100, Math.round((step / totalSteps) * 100))
     })
   }
+  // 非同期段階（取得・インスタンス化）が長引いてもホスト側の
+  // 無応答検知に掛からないよう、定期的に生存ログを出す。
+  // 同期実行（callMain）中はタイマーも止まるため、その停止は
+  // ホスト側検知で拾える
+  const heartbeat = setInterval(() => {
+    log(t('worker.arduino.logHeartbeat'))
+  }, 15_000)
   try {
     progress(t('worker.arduino.loading'))
     log(
@@ -662,6 +669,8 @@ async function compile(req: ArduinoCompileRequest): Promise<void> {
       message: error instanceof Error ? error.message : String(error),
       stderr
     })
+  } finally {
+    clearInterval(heartbeat)
   }
 }
 

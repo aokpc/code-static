@@ -847,6 +847,7 @@ export const ja = {
   'worker.arduino.logToolDone': '{tool}: 完了 実行{ms}ms 合計{totalMs}ms 出力{output} {bytes}バイト',
   'worker.arduino.logLinkAssets': 'リンク資産取得完了 オブジェクト{objects} ライブラリ{libs} 合計{bytes}バイト',
   'worker.arduino.logDone': 'コンパイル完了 {ms}ms flash={flash} sram={sram}',
+  'worker.arduino.logHeartbeat': 'コンパイル継続中…',
   'worker.arduino.logFailed': 'コンパイル失敗 {ms}ms: {message}',
   'worker.arduino.logWasmBytes': '{tool}: wasm取得完了 {bytes}バイト、インスタンス化実行',
   'worker.arduino.logTimeout': '{label} がタイムアウトしました（{seconds}秒）',
