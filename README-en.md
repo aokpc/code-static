@@ -217,7 +217,7 @@ input becomes EOF while piped/redirected input still works).
   string_decoder / os / tty / readline / crypto (createHash /
   createHmac / PBKDF2 / scrypt / HKDF, etc.) / http / https /
   child_process / worker_threads / zlib (async) / module.
-  Not supported: real net sockets / dns / tls and
+  Not supported: dns / tls and
   similar network/process modules, native addons (.node), install
   scripts, and require(ESM) from CJS. Unsupported features fail with
   an explanatory error
@@ -299,6 +299,24 @@ is unverified for the IDE side.
   A plain `./prog.elf` shows up in the display tab. X11 goes through
   a shim with minimal request coverage, so full X clients such as
   GTK are unverified; GLX/DRI3 are not supported
+#### localhost sockets (TCP/UDP)
+
+Processes in the same origin can communicate over TCP/UDP
+(SAB rings with a host relay; the address is 127.0.0.1 only,
+`localhost` / `0.0.0.0` are treated the same, anything else is
+`EADDRNOTAVAIL`; no external connections, DNS, or broadcast).
+Node.js uses `net` / `dgram`, Python uses a `socket` shim
+(always enabled, also in Jupyter cells), C/WASI uses the guest
+stub (compile and link `/usr/include/socket.h` with
+`/usr/share/avfs-guest/socket.c`), and ELF uses unmodified
+AF_INET / AF_INET6 (::1 etc. map to the same localhost).
+Cross-language inter-process communication works.
+Limits: at most 8 simultaneous sockets per process (`EMFILE`
+beyond that), TCP `EADDRINUSE` surfaces at listen time,
+Python `fileno()` is -1 so select/asyncio fd paths are
+unsupported, ELF blocking waits cannot be interrupted by
+signals, and Node child_process / worker_threads children do
+not receive the socket channel. Java sockets are unsupported.
 - **dpkg / apt**: `dpkg -i <file.deb>` extracts Debian/Ubuntu .deb
   packages (amd64/all, xz/zst/gz) into a persistent rootfs
   (`~/.local/rootfs`), making nano, jq, etc. runnable from PATH

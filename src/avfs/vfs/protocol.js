@@ -183,6 +183,24 @@ export class StdinWriter {
 
   get closed() { return this.#closed }
 
+  /**
+   * 空きが出るか読み手が閉じるまで待つ。timeoutMs 指定時は期限で
+   * false、書ける状態になれば true。timeoutMs=null は無期限。
+   */
+  waitWritable(timeoutMs = null) {
+    const deadline = timeoutMs == null ? null : Date.now() + timeoutMs
+    while (this.free === 0 && !this.readerClosed && !this.#closed) {
+      if (deadline == null) {
+        Atomics.wait(this.#header, 1, Atomics.load(this.#header, 1))
+      } else {
+        const remain = deadline - Date.now()
+        if (remain <= 0) return false
+        Atomics.wait(this.#header, 1, Atomics.load(this.#header, 1), remain)
+      }
+    }
+    return true
+  }
+
   /** readPos が進んだら呼ばれる（waitAsync があれば）。戻り値は解除関数。 */
   onDrain(callback) {
     let active = true
@@ -239,6 +257,37 @@ export class StdinReader {
   /** ノンブロッキング read。無ければ空（EOF かどうかは eof で判定）。 */
   readAvailable(length) {
     return this.#take(length)
+  }
+
+  /** 消費せずに先頭を覗く（MSG_PEEK 用）。無ければ空。 */
+  peek(length) {
+    const n = Math.min(length, this.available)
+    if (n <= 0) return new Uint8Array(0)
+    const readPos = Atomics.load(this.#header, 1)
+    const start = readPos % this.capacity
+    const out = new Uint8Array(n)
+    const first = Math.min(n, this.capacity - start)
+    out.set(this.#data.subarray(start, start + first), 0)
+    if (n > first) out.set(this.#data.subarray(0, n - first), first)
+    return out
+  }
+
+  /**
+   * データか EOF が来るまで待つ。timeoutMs 指定時は期限で false、
+   * 来れば true。timeoutMs=null は無期限。
+   */
+  waitReadable(timeoutMs = null) {
+    const deadline = timeoutMs == null ? null : Date.now() + timeoutMs
+    while (this.available === 0 && !this.writerClosed) {
+      if (deadline == null) {
+        Atomics.wait(this.#header, 0, Atomics.load(this.#header, 0))
+      } else {
+        const remain = deadline - Date.now()
+        if (remain <= 0) return false
+        Atomics.wait(this.#header, 0, Atomics.load(this.#header, 0), remain)
+      }
+    }
+    return true
   }
 
   /** ブロッキング read。データか EOF まで Atomics.wait で待つ。 */

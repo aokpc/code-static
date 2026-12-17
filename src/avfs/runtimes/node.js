@@ -765,9 +765,9 @@ export async function realpathWith(fsAsync, input) {
 export const UNSUPPORTED_BUILTINS = new Map([
   ['http', 'ブラウザに生 TCP ソケットが無いため HTTP サーバ/クライアントを実装できない'],
   ['https', 'ブラウザに生 TCP ソケットが無いため HTTPS サーバ/クライアントを実装できない'],
-  ['net', 'ブラウザに生 TCP ソケットが無い'],
+  ['net', 'SAB localhost ソケットチャネル（netClient）が渡されていない'],
   ['tls', 'ブラウザに生 TCP ソケットが無いため TLS を実装できない'],
-  ['dgram', 'ブラウザに生 UDP ソケットが無い'],
+  ['dgram', 'SAB localhost ソケットチャネル（netClient）が渡されていない'],
   ['dns', 'ブラウザから DNS 解決 API が公開されていない'],
   ['http2', 'ブラウザに生 TCP ソケットが無いため HTTP/2 サーバを実装できない']
 ])
@@ -1482,6 +1482,874 @@ export function formatValue(...args) {
 }
 
 // ---------------------------------------------------------------------------
+// net / dgram（SAB localhost ソケット中核 src/avfs/net/sockets.js への接続）
+//
+// 中核は同期 API（制御は SAB 同期 RPC、データ面はリング直接読み書き）
+// だが、Node API は非ブロッキングでなければならないため、ここでは
+// ブロッキング系（accept / read / recv / write の全量待ち）を一切使わず、
+// accept({nohang:true}) / readAvailable / writeAvailable / recvAvailable
+// を setInterval ポーリング（stdin ポーリングと同じ 5ms）で回す。
+// 書き込みがリング満杯で入り切らない分はキューに積み、空いたら流して
+// 'drain' を出す。アドレスは中核の制約どおり 127.0.0.1 / localhost /
+// 0.0.0.0 のみで、それ以外は中核の EADDRNOTAVAIL がそのまま伝わる。
+// サーバ / 接続ソケット / bind 済み dgram は trackActive でプロセスを
+// 延命し、close で解放する（ref / unref もこの追跡の付け外しで表す）。
+// ---------------------------------------------------------------------------
+
+const NET_POLL_MS = 5
+const NET_WRITE_HIGH_WATER_MARK = 16 * 1024
+const NET_READ_BUFFER_CAP = 256 * 1024
+
+function netModuleError(code, message) {
+  const e = new Error(message)
+  e.code = code
+  return e
+}
+
+function stringToBytes(str, encoding) {
+  if (encoding === 'hex') {
+    const clean = str.replace(/[^0-9a-fA-F]/g, '')
+    const out = new Uint8Array(Math.floor(clean.length / 2))
+    for (let i = 0; i < out.length; i++) {
+      out[i] = parseInt(clean.slice(i * 2, i * 2 + 2), 16)
+    }
+    return out
+  }
+  if (encoding === 'base64') {
+    const bin = atob(str)
+    const out = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+    return out
+  }
+  if (encoding === 'latin1' || encoding === 'binary') {
+    const out = new Uint8Array(str.length)
+    for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 0xff
+    return out
+  }
+  return encoder.encode(str)
+}
+
+function dataToBytes(data, encoding) {
+  if (typeof data === 'string') return stringToBytes(data, encoding)
+  if (data instanceof Uint8Array) return data
+  if (data instanceof ArrayBuffer) return new Uint8Array(data)
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+  }
+  throw new TypeError('data must be string or Uint8Array')
+}
+
+// port 引数の正規化。数値文字列は数値化し、Unix ソケットパス等は明示エラー。
+function normalizePort(port) {
+  if (typeof port === 'string' && /^\d+$/.test(port)) return Number(port)
+  if (typeof port === 'string') {
+    throw netModuleError('ERR_NOT_SUPPORTED',
+      `Unix ドメインソケットは未対応: ${port}`)
+  }
+  return port
+}
+
+// connect(port[, host][, cb]) / connect(options[, cb]) の解析
+function parseConnectArgs(args) {
+  let port, host, cb, options = {}
+  if (args[0] != null && typeof args[0] === 'object') {
+    options = args[0]
+    port = options.port
+    host = options.host ?? options.address
+    cb = typeof args[1] === 'function' ? args[1] : options.onConnect
+  } else {
+    port = args[0]
+    for (const arg of args.slice(1)) {
+      if (typeof arg === 'string') host = arg
+      else if (typeof arg === 'function') cb = arg
+      else if (arg != null && typeof arg === 'object') options = arg
+    }
+  }
+  return { port: normalizePort(port), host, cb, options }
+}
+
+// listen([port][, host][, backlog][, cb]) / listen(options[, cb]) の解析
+function parseListenArgs(args) {
+  let port = 0, host, backlog, cb
+  for (const arg of args) {
+    if (arg == null) continue
+    if (typeof arg === 'function') cb = arg
+    else if (typeof arg === 'object') {
+      port = arg.port ?? port
+      host = arg.host ?? arg.address ?? host
+      backlog = arg.backlog ?? backlog
+    } else if (typeof arg === 'string' && !/^\d+$/.test(arg)) host = arg
+    else if (port === 0 && backlog == null && host == null) port = arg
+    else backlog = arg
+  }
+  return { port: normalizePort(port), host, backlog, cb }
+}
+
+// ref / unref と trackActive の付け外し（各ソケットクラス共通の断片）。
+// _handleActive() が「延命すべきハンドルが開いているか」を返す前提。
+const refUnrefMixin = {
+  _acquireTrack() {
+    if (this._wantRef && this._trackDone == null) {
+      this._trackDone = this._trackActive()
+    }
+  },
+  _releaseTrack() {
+    if (this._trackDone != null) {
+      const done = this._trackDone
+      this._trackDone = null
+      done()
+    }
+  },
+  ref() {
+    this._wantRef = true
+    this._timer?.ref?.()
+    if (this._handleActive()) this._acquireTrack()
+    return this
+  },
+  unref() {
+    this._wantRef = false
+    this._timer?.unref?.()
+    this._releaseTrack()
+    return this
+  }
+}
+
+export function createNetModule({ netClient, trackActive = () => () => {} }) {
+  class Socket extends EventEmitter {
+    constructor(options = {}) {
+      super()
+      if (typeof options === 'function') options = {}
+      this._netClient = netClient
+      this._trackActive = trackActive
+      this._wantRef = true
+      this._trackDone = null
+      this._core = options._core ?? null // accept 済みソケット用
+      this._allowHalfOpen = options.allowHalfOpen ?? false
+      this._timer = null
+      this._writeQueue = [] // {bytes, offset, cb}
+      this._queuedBytes = 0
+      this._needDrain = false
+      this._readBuffer = [] // 'data' リスナー未登録時に溜める分
+      this._readBufferedBytes = 0
+      this._pendingEnd = false
+      this._encoding = null
+      this._textDecoder = null
+      this._paused = false
+      this._flowing = false
+      this._connecting = false
+      this._connected = false
+      this._readableEnded = false
+      this._writeEnded = false
+      this._shutdownDone = false
+      this._endCb = null
+      this._closeEmitted = false
+      this.destroyed = false
+      this.readable = true
+      this.writable = true
+      this.pending = true
+      this.connecting = false
+      this.bytesRead = 0
+      this.bytesWritten = 0
+      this.remoteAddress = undefined
+      this.remotePort = undefined
+      this.remoteFamily = 'IPv4'
+      this.localAddress = undefined
+      this.localPort = undefined
+      this.localFamily = 'IPv4'
+      if (this._core != null) {
+        // accept 済み: 接続確立状態で開始する
+        this._connected = true
+        this.pending = false
+        this._syncAddresses()
+        this._acquireTrack()
+        this._startPoll()
+      }
+    }
+
+    _handleActive() {
+      return !this.destroyed && (this._connected || this._connecting)
+    }
+
+    _syncAddresses() {
+      this.localPort = this._core.localPort ?? undefined
+      this.remotePort = this._core.remotePort ?? undefined
+      this.localAddress = '127.0.0.1'
+      this.remoteAddress = '127.0.0.1'
+    }
+
+    get writableLength() { return this._queuedBytes }
+    get bufferSize() { return this._queuedBytes }
+
+    address() {
+      if (this.localPort == null) return {}
+      return { port: this.localPort, family: 'IPv4', address: '127.0.0.1' }
+    }
+
+    connect(...args) {
+      if (this.destroyed || this._connected || this._connecting) {
+        throw netModuleError('ERR_SOCKET_CLOSED', 'socket is already connected or closed')
+      }
+      const { port, host, cb, options } = parseConnectArgs(args)
+      if (options.allowHalfOpen != null) {
+        this._allowHalfOpen = options.allowHalfOpen
+      }
+      if (cb != null) this.once('connect', cb)
+      this._connecting = true
+      this.connecting = true
+      this._acquireTrack()
+      let core
+      try {
+        core = this._netClient.tcpSocket()
+        core.connect(port, host ?? '127.0.0.1')
+      } catch (e) {
+        // ECONNREFUSED 等は Node と同じく非同期に 'error' で通知する
+        // （呼び出し直後に付けたリスナーに届くようにする）。
+        if (core != null && !core.closed) {
+          try { core.close() } catch { /* 無視 */ }
+        }
+        queueMicrotask(() => this.destroy(e))
+        return this
+      }
+      this._core = core
+      this._connecting = false
+      this.connecting = false
+      this._connected = true
+      this.pending = false
+      this._syncAddresses()
+      this._startPoll()
+      this._flushWrites()
+      queueMicrotask(() => {
+        if (!this.destroyed) this.emit('connect')
+      })
+      return this
+    }
+
+    write(data, encoding, cb) {
+      if (typeof encoding === 'function') { cb = encoding; encoding = undefined }
+      if (this.destroyed || this._writeEnded) {
+        const e = netModuleError(
+          this.destroyed ? 'ERR_SOCKET_CLOSED' : 'ERR_STREAM_WRITE_AFTER_END',
+          this.destroyed ? 'socket is closed' : 'write after end')
+        if (cb != null) queueMicrotask(() => cb(e))
+        else queueMicrotask(() => { if (!this._closeEmitted) this.emit('error', e) })
+        return false
+      }
+      const bytes = dataToBytes(data, encoding)
+      if (bytes.length === 0) {
+        if (cb != null) queueMicrotask(() => cb())
+        return true
+      }
+      this._writeQueue.push({ bytes, offset: 0, cb })
+      this._queuedBytes += bytes.length
+      this._flushWrites()
+      const ok = this._queuedBytes < NET_WRITE_HIGH_WATER_MARK
+      if (!ok) this._needDrain = true
+      return ok
+    }
+
+    end(data, encoding, cb) {
+      if (typeof data === 'function') { cb = data; data = undefined }
+      if (typeof encoding === 'function') { cb = encoding; encoding = undefined }
+      if (this.destroyed || this._writeEnded) {
+        if (cb != null) queueMicrotask(() => cb())
+        return this
+      }
+      if (data != null) this.write(data, encoding)
+      this._writeEnded = true
+      this.writable = false
+      if (cb != null) this._endCb = cb
+      this._flushWrites()
+      return this
+    }
+
+    destroy(error) {
+      if (this._closeEmitted) return this
+      this.destroyed = true
+      this.readable = false
+      this.writable = false
+      this._connecting = false
+      this.connecting = false
+      this._stopPoll()
+      if (this._core != null) {
+        try { this._core.close() } catch { /* 無視 */ }
+        this._core = null
+      }
+      // 滞留中の書き込みコールバックへエラーを渡す
+      const pending = this._writeQueue.splice(0)
+      this._queuedBytes = 0
+      for (const item of pending) {
+        if (item.cb != null) {
+          queueMicrotask(() => item.cb(error ??
+            netModuleError('ERR_SOCKET_CLOSED', 'socket is closed')))
+        }
+      }
+      if (this._endCb != null) {
+        const endCb = this._endCb
+        this._endCb = null
+        queueMicrotask(() => endCb(error))
+      }
+      this._closeEmitted = true
+      // close 通知を出してから延命を解放する（解放でプロセス終了判定が
+      // 先に走り、'close' リスナーが実行されない事態を避ける）。
+      if (error != null) this.emit('error', error)
+      this.emit('close', error != null)
+      this._releaseTrack()
+      return this
+    }
+
+    setEncoding(encoding) {
+      this._encoding = encoding
+      this._textDecoder = encoding ? new TextDecoder() : null
+      return this
+    }
+
+    pause() { this._paused = true; return this }
+    resume() {
+      this._paused = false
+      this._flowing = true
+      if (this._connected && !this.destroyed) {
+        queueMicrotask(() => this._poll())
+      }
+      return this
+    }
+
+    // 実ソケットには無い概念なので no-op（呼び出し互換のためだけに置く）
+    setNoDelay() { return this }
+    setKeepAlive() { return this }
+    setTimeout(timeout, cb) {
+      if (typeof timeout === 'function') cb = timeout
+      if (cb != null) this.once('timeout', cb)
+      return this
+    }
+
+    pipe(dest) {
+      this.on('data', (chunk) => { dest.write(chunk) })
+      this.on('end', () => dest.end())
+      return dest
+    }
+
+    _startPoll() {
+      if (this._timer == null) {
+        this._timer = setInterval(() => this._poll(), NET_POLL_MS)
+        if (!this._wantRef) this._timer.unref?.()
+      }
+    }
+
+    _stopPoll() {
+      if (this._timer != null) {
+        clearInterval(this._timer)
+        this._timer = null
+      }
+    }
+
+    _poll() {
+      if (this.destroyed || !this._connected) return
+      this._readPhase()
+      if (!this.destroyed) this._flushWrites()
+    }
+
+    _canEmitData() {
+      return !this._paused &&
+        (this._flowing || this.listenerCount('data') > 0)
+    }
+
+    _emitChunk(chunk) {
+      if (this._encoding) {
+        const text = this._textDecoder.decode(chunk, { stream: true })
+        if (text.length > 0) this.emit('data', text)
+      } else {
+        this.emit('data', Buffer.from(chunk))
+      }
+    }
+
+    _readPhase() {
+      if (this._readableEnded || this._paused) return
+      // リスナー未登録時に溜めた分を先に流す
+      while (this._readBuffer.length > 0 && this._canEmitData()) {
+        const chunk = this._readBuffer.shift()
+        this._readBufferedBytes -= chunk.length
+        this._emitChunk(chunk)
+        if (this.destroyed || this._paused) return
+      }
+      if (this._readBuffer.length === 0 && this._pendingEnd) {
+        this._pendingEnd = false
+        this._emitEnd()
+        return
+      }
+      for (;;) {
+        if (!this._canEmitData() &&
+            this._readBufferedBytes >= NET_READ_BUFFER_CAP) {
+          break // リングに残してフロー制御に任せる
+        }
+        const chunk = this._core.readAvailable(65536)
+        if (chunk.length === 0) break
+        this.bytesRead += chunk.length
+        if (this._canEmitData()) this._emitChunk(chunk)
+        else {
+          this._readBuffer.push(chunk)
+          this._readBufferedBytes += chunk.length
+        }
+        if (this.destroyed || this._paused) return
+      }
+      if (!this._readableEnded && this._core.eof) {
+        this._readableEnded = true
+        this.readable = false
+        if (this._readBuffer.length === 0) this._emitEnd()
+        else this._pendingEnd = true
+      }
+    }
+
+    _emitEnd() {
+      if (this._encoding && this._textDecoder != null) {
+        const rest = this._textDecoder.decode()
+        if (rest.length > 0 && this._canEmitData()) this.emit('data', rest)
+      }
+      this.emit('end')
+      if (this.destroyed) return
+      // allowHalfOpen=false: 読み終わったら書き込み側も閉じる。
+      // 'end' ハンドラ内での write / end はこの前に済んでいる。
+      if (!this._allowHalfOpen && !this._writeEnded) this.end()
+      else this._checkClose()
+    }
+
+    _flushWrites() {
+      if (!this._connected || this.destroyed) return
+      const completed = []
+      while (this._writeQueue.length > 0) {
+        const head = this._writeQueue[0]
+        let written
+        try {
+          written = this._core.writeAvailable(
+            head.bytes.subarray(head.offset))
+        } catch (e) {
+          for (const cb of completed) queueMicrotask(cb)
+          this.destroy(e) // EPIPE 等
+          return
+        }
+        if (written === 0) break // リング満杯。次のポーリングで再試行
+        head.offset += written
+        this.bytesWritten += written
+        this._queuedBytes -= written
+        if (head.offset >= head.bytes.length) {
+          this._writeQueue.shift()
+          if (head.cb != null) completed.push(head.cb)
+        }
+      }
+      for (const cb of completed) queueMicrotask(cb)
+      if (this._writeQueue.length > 0) return
+      if (this._needDrain) {
+        this._needDrain = false
+        this.emit('drain')
+        if (this.destroyed) return
+      }
+      if (this._writeEnded && !this._shutdownDone) {
+        this._shutdownDone = true
+        try { this._core.shutdownWrite() } catch { /* 無視 */ }
+        this.emit('finish')
+        if (this._endCb != null) {
+          const endCb = this._endCb
+          this._endCb = null
+          queueMicrotask(() => endCb())
+        }
+      }
+      this._checkClose()
+    }
+
+    _checkClose() {
+      if (this.destroyed || this._closeEmitted) return
+      if (this._readableEnded && this._writeEnded &&
+          this._writeQueue.length === 0 && this._shutdownDone) {
+        this.destroyed = true
+        this.readable = false
+        this.writable = false
+        this._stopPoll()
+        if (this._core != null) {
+          try { this._core.close() } catch { /* 無視 */ }
+          this._core = null
+        }
+        this._closeEmitted = true
+        this.emit('close', false)
+        this._releaseTrack()
+      }
+    }
+  }
+  Object.assign(Socket.prototype, refUnrefMixin)
+
+  class Server extends EventEmitter {
+    constructor(options, connectionListener) {
+      super()
+      if (typeof options === 'function') {
+        connectionListener = options
+        options = {}
+      }
+      options ??= {}
+      this._netClient = netClient
+      this._trackActive = trackActive
+      this._wantRef = true
+      this._trackDone = null
+      this._core = null
+      this._timer = null
+      this._connections = new Set()
+      this._closeCb = null
+      this._closePending = false // close() 済みで 'close' 通知待ち
+      this._allowHalfOpen = options.allowHalfOpen ?? false
+      this._pauseOnConnect = options.pauseOnConnect ?? false
+      this.listening = false
+      this.maxConnections = 0
+      if (connectionListener != null) this.on('connection', connectionListener)
+    }
+
+    _handleActive() { return this.listening }
+
+    listen(...args) {
+      if (this.listening || this._core != null) {
+        throw netModuleError('ERR_SERVER_ALREADY_LISTEN',
+          'server is already listening')
+      }
+      const { port, host, backlog, cb } = parseListenArgs(args)
+      let core
+      try {
+        core = this._netClient.tcpSocket()
+        core.listen(port, { address: host, backlog })
+      } catch (e) {
+        // EADDRINUSE 等は Node と同じく非同期に 'error' で通知する
+        if (core != null && !core.closed) {
+          try { core.close() } catch { /* 無視 */ }
+        }
+        queueMicrotask(() => this.emit('error', e))
+        return this
+      }
+      this._core = core
+      this.listening = true
+      this._closeCb = null
+      this._closePending = false
+      this._acquireTrack()
+      this._timer = setInterval(() => this._acceptPhase(), NET_POLL_MS)
+      if (!this._wantRef) this._timer.unref?.()
+      queueMicrotask(() => {
+        if (!this.listening) return
+        this.emit('listening')
+        cb?.()
+      })
+      return this
+    }
+
+    _acceptPhase() {
+      if (!this.listening || this._core == null) return
+      for (;;) {
+        let accepted
+        try {
+          accepted = this._core.accept({ nohang: true })
+        } catch (e) {
+          // スロット枯渇（EMFILE）は接続が閉じれば解消するので、
+          // エラーにせず次のポーリングで再試行する。
+          if (e.code === 'EMFILE') return
+          this.emit('error', e)
+          return
+        }
+        if (accepted == null) return
+        const socket = new Socket({
+          _core: accepted,
+          allowHalfOpen: this._allowHalfOpen
+        })
+        this._connections.add(socket)
+        socket.once('close', () => {
+          this._connections.delete(socket)
+          this._checkCloseCb()
+        })
+        if (this._pauseOnConnect) socket.pause()
+        this.emit('connection', socket)
+        if (!this.listening) return
+      }
+    }
+
+    address() {
+      if (this._core == null) return null
+      return {
+        port: this._core.localPort, family: 'IPv4', address: '127.0.0.1'
+      }
+    }
+
+    getConnections(cb) {
+      queueMicrotask(() => cb(null, this._connections.size))
+      return this
+    }
+
+    close(cb) {
+      if (!this.listening || this._core == null) {
+        if (cb != null) {
+          const e = netModuleError('ERR_SERVER_NOT_RUNNING',
+            'server is not running')
+          queueMicrotask(() => cb(e))
+        }
+        return this
+      }
+      this.listening = false
+      if (this._timer != null) {
+        clearInterval(this._timer)
+        this._timer = null
+      }
+      try { this._core.close() } catch { /* 無視 */ }
+      this._core = null
+      this._closeCb = cb ?? null
+      this._closePending = true
+      // 接続が残っていれば、その終了を待ってから close 通知する（Node 同様）。
+      // 通知のキューイングを延命解放より先に行う（Socket.destroy と同じ理由）。
+      this._checkCloseCb()
+      this._releaseTrack()
+      return this
+    }
+
+    _checkCloseCb() {
+      if (this.listening || this._core != null) return
+      if (this._connections.size > 0) return
+      if (this._closeCb === null && !this._closePending) return
+      const cb = this._closeCb
+      this._closeCb = null
+      this._closePending = false
+      queueMicrotask(() => {
+        this.emit('close')
+        cb?.()
+      })
+    }
+  }
+  Object.assign(Server.prototype, refUnrefMixin)
+
+  const createServer = (options, connectionListener) =>
+    new Server(options, connectionListener)
+  const connect = (...args) => new Socket().connect(...args)
+
+  return {
+    createServer,
+    connect,
+    createConnection: connect,
+    Socket,
+    Server,
+    isIP: (input) => {
+      if (typeof input !== 'string') return 0
+      if (/^(\d{1,3}\.){3}\d{1,3}$/.test(input)) return 4
+      if (input.includes(':')) return 6
+      return 0
+    },
+    isIPv4: (input) =>
+      typeof input === 'string' && /^(\d{1,3}\.){3}\d{1,3}$/.test(input),
+    isIPv6: (input) => typeof input === 'string' && input.includes(':')
+  }
+}
+
+export function createDgramModule({ netClient, trackActive = () => () => {} }) {
+  class Socket extends EventEmitter {
+    constructor(options, cb) {
+      super()
+      if (typeof options === 'string') options = { type: options }
+      options ??= {}
+      const type = options.type ?? 'udp4'
+      if (type !== 'udp4') {
+        throw netModuleError('ERR_NOT_SUPPORTED',
+          `dgram type '${type}' は未対応（udp4 のみ）`)
+      }
+      this._netClient = netClient
+      this._trackActive = trackActive
+      this._wantRef = true
+      this._trackDone = null
+      this._core = null
+      this._timer = null
+      this._bound = false
+      this._closed = false
+      this._sendQueue = [] // {bytes, port, address, cb}
+      if (cb != null) this.on('message', cb)
+    }
+
+    _handleActive() { return this._bound && !this._closed }
+
+    bind(...args) {
+      if (this._closed) {
+        throw netModuleError('ERR_SOCKET_DGRAM_NOT_RUNNING',
+          'socket is closed')
+      }
+      if (this._bound) {
+        throw netModuleError('ERR_SOCKET_ALREADY_BOUND',
+          'socket is already bound')
+      }
+      const { port, host, cb } = parseListenArgs(args)
+      let core
+      try {
+        core = this._netClient.udpSocket()
+        core.bind(port, host)
+      } catch (e) {
+        if (core != null && !core.closed) {
+          try { core.close() } catch { /* 無視 */ }
+        }
+        queueMicrotask(() => this.emit('error', e))
+        return this
+      }
+      this._core = core
+      this._bound = true
+      this._acquireTrack()
+      this._startPoll()
+      queueMicrotask(() => {
+        if (this._closed) return
+        this.emit('listening')
+        cb?.()
+      })
+      return this
+    }
+
+    // send(msg, port[, address][, cb])
+    // send(msg, offset, length, port[, address][, cb])
+    send(msg, ...rest) {
+      let offset = null, length = null, port, address, cb
+      const numbers = []
+      for (const arg of rest) {
+        if (typeof arg === 'function') cb = arg
+        else if (typeof arg === 'string') address = arg
+        else if (typeof arg === 'number') numbers.push(arg)
+        else if (arg != null && typeof arg === 'object') {
+          port = arg.port
+          address = arg.address ?? arg.host ?? address
+        }
+      }
+      if (numbers.length >= 3) [offset, length, port] = numbers
+      else if (numbers.length >= 1) [port] = numbers
+      if (port == null) {
+        throw new TypeError('dgram send: port is required (connect() は未対応)')
+      }
+      let bytes
+      if (Array.isArray(msg)) {
+        bytes = Buffer.concat(msg.map((m) => dataToBytes(m)))
+      } else {
+        bytes = dataToBytes(msg)
+      }
+      if (offset != null) bytes = bytes.subarray(offset, offset + length)
+      if (this._closed) {
+        const e = netModuleError('ERR_SOCKET_DGRAM_NOT_RUNNING',
+          'socket is closed')
+        if (cb != null) queueMicrotask(() => cb(e))
+        else throw e
+        return
+      }
+      this._sendQueue.push({
+        bytes, port: normalizePort(port),
+        address: address ?? '127.0.0.1', cb
+      })
+      this._flushSend()
+    }
+
+    _flushSend() {
+      if (this._closed) return
+      while (this._sendQueue.length > 0) {
+        const head = this._sendQueue[0]
+        try {
+          if (this._core == null) this._core = this._netClient.udpSocket()
+          // 満杯時は EAGAIN で受けてキューに残し、ポーリングで再送する
+          // （ドロップさせない。宛先不在等のドロップは中核側の仕様）。
+          this._core.send(head.bytes, head.port, head.address,
+            { overflow: 'error' })
+        } catch (e) {
+          this._noteAutoBind()
+          if (e.code === 'EAGAIN') return
+          this._sendQueue.shift()
+          if (head.cb != null) queueMicrotask(() => head.cb(e))
+          else queueMicrotask(() => this.emit('error', e))
+          continue
+        }
+        this._noteAutoBind()
+        this._sendQueue.shift()
+        if (head.cb != null) queueMicrotask(() => head.cb(null))
+      }
+    }
+
+    // send による自動 bind を検出して延命・受信ポーリングを始める
+    _noteAutoBind() {
+      if (!this._bound && this._core?.localPort != null && !this._closed) {
+        this._bound = true
+        this._acquireTrack()
+        this._startPoll()
+        queueMicrotask(() => {
+          if (!this._closed) this.emit('listening')
+        })
+      }
+    }
+
+    _startPoll() {
+      if (this._timer == null) {
+        this._timer = setInterval(() => this._poll(), NET_POLL_MS)
+        if (!this._wantRef) this._timer.unref?.()
+      }
+    }
+
+    _poll() {
+      if (this._closed || this._core == null) return
+      this._flushSend()
+      // 'message' リスナーが無い間はリングに残す（カーネルバッファ相当。
+      // 満杯になれば中核側でドロップされる）。
+      if (this.listenerCount('message') === 0) return
+      for (let i = 0; i < 64; i++) {
+        const datagram = this._core.recvAvailable()
+        if (datagram == null) return
+        this.emit('message', Buffer.from(datagram.data), {
+          address: datagram.address,
+          family: 'IPv4',
+          port: datagram.port,
+          size: datagram.data.length
+        })
+        if (this._closed) return
+      }
+    }
+
+    address() {
+      if (!this._bound || this._core == null) {
+        throw netModuleError('ERR_SOCKET_DGRAM_NOT_RUNNING',
+          'socket is not bound')
+      }
+      return {
+        port: this._core.localPort, family: 'IPv4', address: '127.0.0.1'
+      }
+    }
+
+    close(cb) {
+      if (this._closed) {
+        if (cb != null) queueMicrotask(() => cb())
+        return this
+      }
+      this._closed = true
+      if (this._timer != null) {
+        clearInterval(this._timer)
+        this._timer = null
+      }
+      if (this._core != null) {
+        try { this._core.close() } catch { /* 無視 */ }
+        this._core = null
+      }
+      const pending = this._sendQueue.splice(0)
+      for (const item of pending) {
+        if (item.cb != null) {
+          queueMicrotask(() => item.cb(netModuleError(
+            'ERR_SOCKET_DGRAM_NOT_RUNNING', 'socket is closed')))
+        }
+      }
+      // close 通知をキューしてから延命を解放する（Socket.destroy と同じ理由）
+      queueMicrotask(() => {
+        this.emit('close')
+        cb?.()
+      })
+      this._releaseTrack()
+      return this
+    }
+
+    // ブロードキャスト / TTL は localhost 専用中核では意味を持たない
+    setBroadcast() {}
+    setTTL() { return 64 }
+  }
+  Object.assign(Socket.prototype, refUnrefMixin)
+
+  return {
+    createSocket: (options, cb) => new Socket(options, cb),
+    Socket
+  }
+}
+
+// ---------------------------------------------------------------------------
 // ランタイム組み立て
 // ---------------------------------------------------------------------------
 
@@ -1490,7 +2358,10 @@ export function createNodeRuntime({
   stdout, stderr, spawnHost, spawnClient = null, hostClient = null,
   isMainThread = true, parentPort = null,
   workerData = null, onExit, stdin, stdinIsTty = false,
-  terminalSize = null, fetchImpl = null
+  terminalSize = null, fetchImpl = null,
+  // SAB localhost ソケット中核のゲストクライアント（src/avfs/net/sockets.js
+  // の NetClient）。渡された場合のみ実 net / dgram builtin を登録する。
+  netClient = null
 }) {
   let currentCwd = cwd
   const getCwd = () => currentCwd
@@ -1510,9 +2381,19 @@ export function createNodeRuntime({
       if (active === 0) for (const w of idleWaiters.splice(0)) w()
     }
   }
-  const waitIdle = () => active === 0
-    ? Promise.resolve()
-    : new Promise((r) => idleWaiters.push(r))
+  // active が 0 になっても即座に終了とはみなさない。ハンドル解放の
+  // 直前にキューされたマイクロタスクが次のハンドルを作る場合がある
+  // ため、起床後に再確認し、0 の場合もマイクロタスクを 1 回譲る。
+  const waitIdle = async () => {
+    for (;;) {
+      if (active > 0) {
+        await new Promise((r) => idleWaiters.push(r))
+        continue
+      }
+      await Promise.resolve()
+      if (active === 0) return
+    }
+  }
   const fs = createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive })
 
   const timerDone = new Map()
@@ -1963,6 +2844,12 @@ export function createNodeRuntime({
   addBuiltin('http', httpModules.http)
   addBuiltin('https', httpModules.https)
   addBuiltin('net', httpModules.net)
+  // SAB localhost ソケットがある環境では実 net / dgram で上書きする
+  // （http 疑似サーバは net builtin に依存しない）。
+  if (netClient != null) {
+    addBuiltin('net', createNetModule({ netClient, trackActive }))
+    addBuiltin('dgram', createDgramModule({ netClient, trackActive }))
+  }
   addBuiltin('console', consoleShim)
   addBuiltin('crypto', makeCryptoModule(Buffer, (name) => unsupportedError(name)))
   addBuiltin('zlib', makeZlibModule(Buffer, (name) => unsupportedError(name)))

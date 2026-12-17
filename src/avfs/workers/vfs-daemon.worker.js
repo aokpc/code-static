@@ -58,6 +58,8 @@ import waylandEglH from '../guest/wayland-egl.h?raw'
 import eglH from '../guest/egl.h?raw'
 import eglC from '../guest/egl.c?raw'
 import glH from '../guest/gl.h?raw'
+import socketH from '../guest/socket.h?raw'
+import socketC from '../guest/socket.c?raw'
 
 const OPFS_NAME = 'code-static-home'
 const IDB_NAME = 'code-static-home-avfs'
@@ -295,6 +297,7 @@ const GUEST_STUBS = {
   '/include/wayland-egl.h': waylandEglH,
   '/include/EGL/egl.h': eglH,
   '/include/GLES2/gl2.h': glH,
+  '/include/socket.h': socketH,
   '/share/avfs-guest/termios.h': termiosH,
   '/share/avfs-guest/termios.c': termiosC,
   '/share/avfs-guest/spawn.h': spawnH,
@@ -305,7 +308,9 @@ const GUEST_STUBS = {
   '/share/avfs-guest/wayland-egl.h': waylandEglH,
   '/share/avfs-guest/egl.h': eglH,
   '/share/avfs-guest/egl.c': eglC,
-  '/share/avfs-guest/gl.h': glH
+  '/share/avfs-guest/gl.h': glH,
+  '/share/avfs-guest/socket.h': socketH,
+  '/share/avfs-guest/socket.c': socketC
 }
 
 async function mountSysroot(tarBytes) {

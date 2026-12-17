@@ -93,6 +93,8 @@ export interface SpawnSpec {
   estimatedMemoryBytes?: number
   session?: boolean
   spawn?: boolean
+  /** SAB localhost TCP/UDP（127.0.0.1のみ）。既定 wasi/elf/node/python で有効 */
+  net?: boolean
   stdinIsTty?: boolean
   terminalSize?: { cols: number; rows: number } | null
   /** 実行中ファイル保護（ETXTBSY/EBUSY）。別名は自動展開される */
@@ -196,6 +198,12 @@ export declare class ProcessManager {
   serveDelegatedSpawn(parentSpec?: SpawnSpec): {
     spawnSab: SharedArrayBuffer
     spawnPipes: SharedArrayBuffer[]
+    dispose(): void
+  }
+  /** 常駐ゲスト（Jupyter カーネル等）へ SAB localhost TCP/UDP を発行する */
+  serveNetChannel(): {
+    netSab: SharedArrayBuffer
+    netSlots: SharedArrayBuffer[]
     dispose(): void
   }
 }

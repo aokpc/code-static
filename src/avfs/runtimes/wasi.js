@@ -254,9 +254,16 @@ function filetypeOfKind(kind) {
  * @param {object} [options.spawn] avfs_spawn 拡張（exec / posix_spawn
  *   委譲）。src/process/spawn.js の SpawnClient。未指定時は
  *   spawnImports.available() が 0 を返し、spawn は ENOSYS。
+ * @param {object} [options.net] avfs_net 拡張（SAB localhost TCP/UDP）。
+ *   src/net/sockets.js の NetClient。ソケットは WASI fd 表へ登録され、
+ *   fd_read / fd_write / fd_close / fd_fdstat_get / poll_oneoff と
+ *   preview1 の sock_recv / sock_send / sock_shutdown / sock_accept
+ *   （wasi-libc の recv / send / shutdown / accept / poll の実体）でも
+ *   使える。未指定時は netImports.available() が 0 を返し、socket は
+ *   ENOSYS、sock_* は ENOTSUP。ゲスト側スタブは src/guest/socket.{h,c}。
  * @param {number} [options.pid] 自プロセス pid（getpid 用）。
  * @returns {{imports: object, ttyImports: object, displayImports: object,
- *   spawnImports: object,
+ *   spawnImports: object, netImports: object,
  *   setMemory: (memory: WebAssembly.Memory)=>void,
  *   setTerminalSize: (cols:number, rows:number)=>void}}
  */
@@ -273,6 +280,7 @@ export function createWasiImports(options = {}) {
     tty = null,
     display = null,
     spawn = null,
+    net = null,
     pid = 1,
   } = options
   if (fsSync == null) throw new Error('createWasiImports: fsSync is required')
@@ -466,6 +474,7 @@ export function createWasiImports(options = {}) {
           entry.kind === 'spawn-pipe-write') {
         entry.pipe.close()
       }
+      if (entry.kind === 'socket') closeSocketEntry(entry)
     }),
     fd_renumber: wrap((from, to) => {
       const entry = entryOf(from)
@@ -478,6 +487,7 @@ export function createWasiImports(options = {}) {
           target?.kind === 'spawn-pipe-write') {
         target.pipe.close()
       }
+      if (target?.kind === 'socket') closeSocketEntry(target)
       fds.delete(from)
       fds.set(to, entry)
     }),
@@ -490,9 +500,13 @@ export function createWasiImports(options = {}) {
           ? FILETYPE.DIRECTORY
           : entry.kind === 'file'
             ? FILETYPE.REGULAR_FILE
-            : tty != null && !tty.isTty
-              ? FILETYPE.UNKNOWN
-              : FILETYPE.CHARACTER_DEVICE
+            : entry.kind === 'socket'
+              ? entry.sockType === 'dgram'
+                ? FILETYPE.SOCKET_DGRAM
+                : FILETYPE.SOCKET_STREAM
+              : tty != null && !tty.isTty
+                ? FILETYPE.UNKNOWN
+                : FILETYPE.CHARACTER_DEVICE
       dv.setUint8(buf + 0, filetype)
       dv.setUint8(buf + 1, 0)
       dv.setUint16(buf + 2, entry.flags ?? 0, true)
@@ -527,6 +541,14 @@ export function createWasiImports(options = {}) {
         writeFilestat(buf, fsSync.fstat(entry.handle))
       } else if (entry.kind === 'preopen' || entry.kind === 'dir') {
         writeFilestat(buf, fsSync.stat(entry.path))
+      } else if (entry.kind === 'socket') {
+        writeFilestat(
+          buf,
+          { ino: fd, kind: 'file', size: 0, nlink: 1, mtimeMs: 0, ctimeMs: 0 },
+          'character'
+        )
+        setU8(buf + 16, entry.sockType === 'dgram'
+          ? FILETYPE.SOCKET_DGRAM : FILETYPE.SOCKET_STREAM)
       } else {
         // 標準入出力は character device、サイズ0。
         writeFilestat(
@@ -553,8 +575,23 @@ export function createWasiImports(options = {}) {
     // --- fd 読み書き ---
     fd_read: wrap((fd, iovs, iovsLen, nreadPtr) => {
       const entry = entryOf(fd)
+      const list = readIovecs(iovs, iovsLen)
+      if (entry.kind === 'socket' && entry.sockType === 'dgram') {
+        // UDP は 1 データグラムを全 iovec へ散らす（余りは捨てる）。
+        const capacity = list.reduce((sum, iov) => sum + iov.len, 0)
+        const data = readFrom(entry, capacity)
+        let at = 0
+        for (const iov of list) {
+          const chunk = data.subarray(at, at + iov.len)
+          writeBytes(iov.ptr, chunk)
+          at += chunk.length
+          if (at >= data.length) break
+        }
+        setU32(nreadPtr, data.length)
+        return
+      }
       let total = 0
-      for (const iov of readIovecs(iovs, iovsLen)) {
+      for (const iov of list) {
         if (iov.len === 0) continue
         const data = readFrom(entry, iov.len)
         writeBytes(iov.ptr, data)
@@ -581,8 +618,22 @@ export function createWasiImports(options = {}) {
     }),
     fd_write: wrap((fd, ciovs, ciovsLen, nwrittenPtr) => {
       const entry = entryOf(fd)
+      const list = readIovecs(ciovs, ciovsLen)
+      if (entry.kind === 'socket' && entry.sockType === 'dgram') {
+        // UDP は全 iovec を 1 データグラムとして送る。
+        const capacity = list.reduce((sum, iov) => sum + iov.len, 0)
+        const data = new Uint8Array(capacity)
+        let at = 0
+        for (const iov of list) {
+          checkRange(iov.ptr, iov.len)
+          data.set(bytes().subarray(iov.ptr, iov.ptr + iov.len), at)
+          at += iov.len
+        }
+        setU32(nwrittenPtr, writeTo(entry, data))
+        return
+      }
       let total = 0
-      for (const iov of readIovecs(ciovs, ciovsLen)) {
+      for (const iov of list) {
         if (iov.len === 0) continue
         checkRange(iov.ptr, iov.len)
         // 書き込み中にメモリが差し替わっても壊れないようコピーする。
@@ -823,6 +874,8 @@ export function createWasiImports(options = {}) {
             entry.kind === 'spawn-pipe-write') {
           entry.pipe.close()
         }
+        // スロット返却と相手への EOF（ホスト側解放でも行われる）。
+        if (entry.kind === 'socket') closeSocketEntry(entry)
       }
       try {
         onExit?.(code)
@@ -869,58 +922,55 @@ export function createWasiImports(options = {}) {
           fd: type === 1 || type === 2 ? getU32(base + 16) : -1,
         })
       }
-      // fd_write とファイル fd_read は即時 ready。stdin の fd_read は
-      // リングバッファの available / eof で判定し、どちらも無く
-      // タイマーも無ければ stdin 到着までブロックする。
+      if (subscriptions.some((sub) => sub.type > 2)) fail('EINVAL')
+      // ready 判定: ファイル・標準出力等は即時 ready。stdin / spawn
+      // pipe / ソケットは available / eof 等で判定する（ソケットは
+      // socketReadReady / socketWriteReady、listen 中は accept 待ち
+      // 接続の有無）。ready が無ければ、最早の clock 期限か fd ready
+      // まで 1ms 刻みで待つ（clock が無ければ fd ready までブロック）。
       const stdinReady = () =>
         typeof stdin.available !== 'number' || stdin.available > 0 || stdin.eof
-      const pipeReady = (fd) => {
-        const entry = fds.get(fd)
-        return entry?.kind !== 'spawn-pipe-read' ||
-          entry.pipe.available > 0 || entry.pipe.eof
+      const fdReadyNow = (sub) => {
+        const entry = fds.get(sub.fd)
+        if (sub.type === 2) {
+          return entry?.kind !== 'socket' || socketWriteReady(entry)
+        }
+        if (entry?.kind === 'stdin') return stdinReady()
+        if (entry?.kind === 'spawn-pipe-read') {
+          return entry.pipe.available > 0 || entry.pipe.eof
+        }
+        if (entry?.kind === 'socket') return socketReadReady(entry)
+        return true
       }
-      let fdReady = subscriptions.filter((s) =>
-        s.type === 2 || (s.type === 1 &&
-          (fds.get(s.fd)?.kind !== 'stdin' || stdinReady()) &&
-          pipeReady(s.fd)))
-      const clocks = subscriptions.filter((s) => s.type === 0)
-      if (fdReady.length + clocks.length !== subscriptions.length) {
-        fail('EINVAL')
-      }
-      let readyClocks = []
-      if (clocks.length > 0) {
-        const deadlines = clocks.map((s) => ({
-          sub: s,
-          waitMs: clockWaitMs(s),
-        }))
-        const earliest = Math.min(...deadlines.map((d) => d.waitMs))
-        // fd が ready なら待たない。タイマーだけなら最早期限まで寝る。
-        if (fdReady.length === 0 && earliest > 0) sleepMs(earliest)
-        const elapsed = fdReady.length === 0 ? earliest : 0
-        readyClocks = deadlines
+      const clocks = subscriptions.filter((sub) => sub.type === 0)
+      const deadlines = clocks.map((sub) => ({
+        sub,
+        waitMs: clockWaitMs(sub),
+      }))
+      const startedAt = Date.now()
+      let events = []
+      for (;;) {
+        const elapsed = Date.now() - startedAt
+        const readyClocks = deadlines
           .filter((d) => d.waitMs <= elapsed)
           .map((d) => d.sub)
-        if (readyClocks.length === 0 && fdReady.length === 0) {
-          readyClocks = [deadlines[0].sub]
-        }
-      }
-      if (fdReady.length === 0 && readyClocks.length === 0) {
-        const pipeSub = subscriptions.find((s) =>
-          s.type === 1 && fds.get(s.fd)?.kind === 'spawn-pipe-read')
-        const stdinSub = subscriptions.find((s) =>
-          s.type === 1 && fds.get(s.fd)?.kind === 'stdin')
-        if (pipeSub != null && stdinSub == null) {
-          // データか EOF まで待つ（消費はしない: 1バイト読んで戻せない
-          // ため、available が立つまで短く待つ）
-          const pipe = fds.get(pipeSub.fd).pipe
-          while (pipe.available === 0 && !pipe.eof) sleepMs(1)
+        const fdReady = subscriptions.filter(
+          (sub) => sub.type !== 0 && fdReadyNow(sub))
+        events = [...readyClocks, ...fdReady]
+        if (events.length > 0) break
+        if (deadlines.length === 0) {
+          sleepMs(1)
         } else {
-          stdin.read(0) // データか EOF まで待つ（消費はしない）
+          const remain = Math.min(...deadlines.map((d) => d.waitMs)) - elapsed
+          if (remain <= 0) {
+            // sleepMs が寝られない環境（メインスレッド）でも
+            // clock イベントは必ず返す。
+            events = [deadlines[0].sub]
+            break
+          }
+          sleepMs(Math.min(1, remain))
         }
-        fdReady = subscriptions.filter((s) =>
-          s.type === 2 || (s.type === 1 && pipeReady(s.fd)))
       }
-      const events = [...readyClocks, ...fdReady]
       checkRange(outPtr, events.length * 32)
       events.forEach((sub, i) => {
         const base = outPtr + i * 32
@@ -931,7 +981,7 @@ export function createWasiImports(options = {}) {
         setU32(base + 12, 0)
         if (sub.type === 1 || sub.type === 2) {
           setU64(base + 16, BigInt(readyBytes(sub)))
-          setU16(base + 24, 0) // fd_readwrite flags（hangup 無し）
+          setU16(base + 24, hangupFlag(sub)) // fd_readwrite flags
           setU16(base + 26, 0)
           setU32(base + 28, 0)
         } else {
@@ -942,11 +992,58 @@ export function createWasiImports(options = {}) {
       setU32(neventsPtr, events.length)
     }),
 
-    // --- ソケット（未対応） ---
-    sock_accept: wrap(() => fail('ENOTSUP')),
-    sock_recv: wrap(() => fail('ENOTSUP')),
-    sock_send: wrap(() => fail('ENOTSUP')),
-    sock_shutdown: wrap(() => fail('ENOTSUP')),
+    // --- ソケット（preview1 sock_*） ---
+    // wasi-libc の accept / recv / send / shutdown の実体。net 未指定
+    // 時は従来どおり ENOTSUP、net 指定時の非ソケット fd は ENOTSOCK。
+    sock_accept: wrap((fd, flags, resultFdPtr) => {
+      const entry = sockEntryForWasi(fd)
+      const accepted = acceptSocket(entry, {
+        nonblockNew: (flags & FDFLAGS.NONBLOCK) !== 0,
+      })
+      setU32(resultFdPtr, accepted.fd)
+    }),
+    sock_recv: wrap((fd, riData, riDataLen, riFlags, roDataLenPtr, roFlagsPtr) => {
+      const entry = sockEntryForWasi(fd)
+      const list = readIovecs(riData, riDataLen)
+      const capacity = list.reduce((sum, iov) => sum + iov.len, 0)
+      // riFlags: PEEK=1, WAITALL=2。MSG_DONTWAIT(0x40) が素通し
+      // されてきた場合も拾う。
+      const result = recvSocket(entry, capacity, {
+        peek: (riFlags & 1) !== 0,
+        waitall: (riFlags & 2) !== 0,
+        dontwait: (riFlags & 0x40) !== 0,
+      })
+      let at = 0
+      for (const iov of list) {
+        const chunk = result.data.subarray(at, at + iov.len)
+        writeBytes(iov.ptr, chunk)
+        at += chunk.length
+        if (at >= result.data.length) break
+      }
+      setU32(roDataLenPtr, result.data.length)
+      setU16(roFlagsPtr, result.truncated ? 1 : 0) // DATA_TRUNCATED
+    }),
+    sock_send: wrap((fd, siData, siDataLen, siFlags, retDataLenPtr) => {
+      const entry = sockEntryForWasi(fd)
+      const list = readIovecs(siData, siDataLen)
+      const capacity = list.reduce((sum, iov) => sum + iov.len, 0)
+      const data = new Uint8Array(capacity)
+      let at = 0
+      for (const iov of list) {
+        checkRange(iov.ptr, iov.len)
+        data.set(bytes().subarray(iov.ptr, iov.ptr + iov.len), at)
+        at += iov.len
+      }
+      // siFlags（MSG_NOSIGNAL 等）は無視。MSG_DONTWAIT だけ拾う。
+      const written = sendSocket(entry, data, {
+        dontwait: (siFlags & 0x40) !== 0,
+      })
+      setU32(retDataLenPtr, written)
+    }),
+    sock_shutdown: wrap((fd, how) => {
+      const entry = sockEntryForWasi(fd)
+      shutdownSocket(entry, how)
+    }),
   }
 
   function readFrom(entry, length) {
@@ -964,6 +1061,7 @@ export function createWasiImports(options = {}) {
         ? entry.pipe.readAvailable(length)
         : entry.pipe.read(length)
     }
+    if (entry.kind === 'socket') return recvSocket(entry, length, {}).data
     if (entry.kind === 'dir' || entry.kind === 'preopen') fail('EISDIR')
     if (entry.kind !== 'file' || !entry.read) fail('EBADF')
     return fsSync.read(entry.handle, length)
@@ -986,6 +1084,7 @@ export function createWasiImports(options = {}) {
       }
       return entry.pipe.write(data)
     }
+    if (entry.kind === 'socket') return sendSocket(entry, data, {})
     if (entry.kind === 'dir' || entry.kind === 'preopen') fail('EISDIR')
     if (entry.kind !== 'file' || !entry.write) fail('EBADF')
     // fd_fdstat_set_flags で後から append 化された場合は末尾へ寄せる。
@@ -1081,7 +1180,24 @@ export function createWasiImports(options = {}) {
       return stdin.available
     }
     if (entry.kind === 'spawn-pipe-read') return entry.pipe.available
+    if (entry.kind === 'socket') {
+      if (entry.sockType === 'dgram') {
+        return entry.udpPeek?.data.length ?? entry.sock.available
+      }
+      if (entry.state === 'listening') return 1
+      return (entry.rxBuf?.length ?? 0) + entry.sock.available
+    }
     return 1
+  }
+
+  // fd_readwrite event flags: bit0 = hangup（相手が閉じ、残データ無し）。
+  function hangupFlag(sub) {
+    if (sub.type !== 1) return 0
+    const entry = fds.get(sub.fd)
+    if (entry?.kind !== 'socket' || entry.sockType !== 'stream') return 0
+    if (entry.state !== 'connected') return 0
+    return entry.sock.eof && entry.sock.available === 0 &&
+      (entry.rxBuf?.length ?? 0) === 0 ? 1 : 0
   }
 
 
@@ -1403,10 +1519,582 @@ export function createWasiImports(options = {}) {
     }
   }
 
+
+  // --- avfs_net 拡張（SAB localhost TCP/UDP） ---
+  // ゲスト側スタブは src/guest/socket.{h,c}。アドレスは sin_addr.s_addr
+  // の生値（ネットワークバイトオーダーのバイト列を LE u32 で読んだ値）
+  // で受け渡しし、ポートはホストオーダー。宛先・待受は 127.0.0.1 /
+  // 0.0.0.0 のみで、それ以外は EADDRNOTAVAIL。戻り値は WASI errno。
+  // avfs の flags: PEEK=1, WAITALL=2, DONTWAIT=4（socket.c が変換）。
+  //
+  // 中核（src/net/sockets.js）に bind 単体が無いため、TCP の bind は
+  // ここで保留し listen 時に実体化する。このため bind 時点では
+  // EADDRINUSE を検出できず（listen で検出）、bind(0) のエフェメラル
+  // 割当も listen まで遅れる。非 0 ポートを bind してからの connect
+  // （送信元ポート指定）は ENOTSUP。UDP の bind は実体がある。
+  const NET_FLAG_PEEK = 1
+  const NET_FLAG_WAITALL = 2
+  const NET_FLAG_DONTWAIT = 4
+
+  function decodeAddress(value) {
+    const octets = [
+      value & 0xff, (value >>> 8) & 0xff,
+      (value >>> 16) & 0xff, (value >>> 24) & 0xff,
+    ]
+    const address = octets.join('.')
+    if (address !== '127.0.0.1' && address !== '0.0.0.0') {
+      fail('EADDRNOTAVAIL')
+    }
+    return address
+  }
+  function encodeAddress(address) {
+    // 127.0.0.1 のバイト列 [127,0,0,1] を LE u32 で読んだ値。
+    return address === '0.0.0.0' ? 0 : 0x0100007f
+  }
+  function writeSockaddr(ptr, port, address) {
+    checkRange(ptr, 8)
+    setU32(ptr, port ?? 0)
+    setU32(ptr + 4, encodeAddress(address))
+  }
+
+  function registerSocket(sock, sockType, flags, state) {
+    const fd = nextFd++
+    fds.set(fd, {
+      kind: 'socket',
+      sockType, // 'stream' | 'dgram'
+      sock,
+      state, // stream: new|bound|listening|connected / dgram: new|bound
+      read: true,
+      write: true,
+      flags,
+      rightsBase: stdioRights(true, true) |
+        RIGHTS.SOCK_SHUTDOWN | RIGHTS.SOCK_ACCEPT,
+      rightsInheriting: 0n,
+      boundPort: null,
+      boundAddress: null,
+      peer: null, // UDP connect 先 {port, address}
+      rxBuf: null, // TCP MSG_PEEK で先読みした分
+      udpPeek: null, // UDP MSG_PEEK で先読みしたデータグラム
+      pendingAccept: null, // poll_oneoff の探査で先に accept した接続
+      shutdownRead: false,
+      shutdownWrite: false,
+      rcvTimeoutMs: 0,
+      sndTimeoutMs: 0,
+    })
+    return fd
+  }
+
+  function closeSocketEntry(entry) {
+    if (entry.pendingAccept != null) {
+      try { entry.pendingAccept.close() } catch { /* 無視 */ }
+      entry.pendingAccept = null
+    }
+    try { entry.sock.close() } catch { /* 無視 */ }
+  }
+
+  function socketEntryOf(fd) {
+    const entry = entryOf(fd)
+    if (entry.kind !== 'socket') fail('ENOTSOCK')
+    return entry
+  }
+  // preview1 sock_* 用。net 未指定時は従来互換で ENOTSUP。
+  function sockEntryForWasi(fd) {
+    if (net == null) fail('ENOTSUP')
+    return socketEntryOf(fd)
+  }
+  const isNonblock = (entry, dontwait) =>
+    dontwait || (entry.flags & FDFLAGS.NONBLOCK) !== 0
+
+  function acceptSocket(entry, { nonblockNew = false } = {}) {
+    if (entry.sockType !== 'stream' || entry.state !== 'listening') {
+      fail('EINVAL')
+    }
+    let sock = entry.pendingAccept
+    entry.pendingAccept = null
+    if (sock == null) {
+      sock = entry.sock.accept({
+        nohang: (entry.flags & FDFLAGS.NONBLOCK) !== 0,
+      })
+      if (sock == null) fail('EAGAIN')
+    }
+    const fd = registerSocket(
+      sock, 'stream', nonblockNew ? FDFLAGS.NONBLOCK : 0, 'connected')
+    return { fd, port: sock.remotePort, address: '127.0.0.1' }
+  }
+
+  function shutdownSocket(entry, how) {
+    // how は sdflags / SHUT_* 共通: RD=1, WR=2, RDWR=3。
+    if (how !== 1 && how !== 2 && how !== 3) fail('EINVAL')
+    if (entry.sockType === 'stream' && entry.state !== 'connected') {
+      fail('ENOTCONN')
+    }
+    if ((how & 1) !== 0 && !entry.shutdownRead) {
+      entry.shutdownRead = true
+      entry.rxBuf = null
+      entry.udpPeek = null
+      // UDP は中核に半閉鎖が無いためフラグのみ（リングを閉じると
+      // 送信側がブロックし続ける）。TCP は相手 write を EPIPE にする。
+      if (entry.sockType === 'stream') entry.sock.shutdownRead()
+    }
+    if ((how & 2) !== 0 && !entry.shutdownWrite) {
+      entry.shutdownWrite = true
+      if (entry.sockType === 'stream') entry.sock.shutdownWrite()
+    }
+  }
+
+  // TCP 受信。戻り値 {data, truncated:false}。EOF は空。
+  function tcpRecv(entry, length, { peek, waitall, dontwait }) {
+    if (entry.state !== 'connected') fail('ENOTCONN')
+    if (length === 0) return { data: new Uint8Array(0), truncated: false }
+    if (entry.shutdownRead) return { data: new Uint8Array(0), truncated: false }
+    const nonblock = isNonblock(entry, dontwait)
+    const deadline = !nonblock && entry.rcvTimeoutMs > 0
+      ? Date.now() + entry.rcvTimeoutMs : null
+    let buf = entry.rxBuf ?? new Uint8Array(0)
+    entry.rxBuf = null
+    // 既に先読み分があれば、WAITALL でない限りそれで返す（ブロック回避）。
+    while (buf.length < length && (waitall || buf.length === 0)) {
+      if (entry.sock.eof) break
+      let chunk
+      if (nonblock) {
+        chunk = entry.sock.readAvailable(length - buf.length)
+        if (chunk.length === 0) {
+          if (buf.length === 0) fail('EAGAIN')
+          break
+        }
+      } else if (deadline != null) {
+        chunk = entry.sock.readAvailable(length - buf.length)
+        if (chunk.length === 0) {
+          if (Date.now() >= deadline) {
+            if (buf.length === 0) fail('EAGAIN')
+            break
+          }
+          sleepMs(1)
+          continue
+        }
+      } else {
+        chunk = entry.sock.read(length - buf.length)
+        if (chunk.length === 0) break // EOF
+      }
+      const merged = new Uint8Array(buf.length + chunk.length)
+      merged.set(buf, 0)
+      merged.set(chunk, buf.length)
+      buf = merged
+      if (!waitall && !peek) break
+      if (peek && !waitall) break
+    }
+    // 先読み分だけで短く返さず、ブロックしない範囲で詰める。
+    if (!waitall && buf.length > 0 && buf.length < length &&
+        entry.sock.available > 0) {
+      const chunk = entry.sock.readAvailable(length - buf.length)
+      if (chunk.length > 0) {
+        const merged = new Uint8Array(buf.length + chunk.length)
+        merged.set(buf, 0)
+        merged.set(chunk, buf.length)
+        buf = merged
+      }
+    }
+    if (peek) {
+      entry.rxBuf = buf.length > 0 ? buf : null
+      return { data: buf.slice(0, length), truncated: false }
+    }
+    if (buf.length > length) {
+      entry.rxBuf = buf.slice(length)
+      return { data: buf.slice(0, length), truncated: false }
+    }
+    return { data: buf, truncated: false }
+  }
+
+  // UDP 受信。1 データグラムを返し、length 超過分は捨てる。
+  function udpRecv(entry, length, { peek, dontwait }) {
+    if (entry.shutdownRead) {
+      return {
+        data: new Uint8Array(0), truncated: false,
+        port: entry.peer?.port ?? 0, address: '127.0.0.1',
+      }
+    }
+    const nonblock = isNonblock(entry, dontwait)
+    const deadline = !nonblock && entry.rcvTimeoutMs > 0
+      ? Date.now() + entry.rcvTimeoutMs : null
+    let datagram = entry.udpPeek
+    if (!peek) entry.udpPeek = null
+    while (datagram == null) {
+      const got = nonblock || deadline != null
+        ? entry.sock.recvAvailable(65536)
+        : entry.sock.recv(65536)
+      if (got == null) {
+        if (nonblock || deadline != null) {
+          if (deadline != null && Date.now() < deadline) {
+            sleepMs(1)
+            continue
+          }
+          fail('EAGAIN')
+        }
+        fail('EBADF') // close 済み（通常到達しない）
+      }
+      // connect 済み UDP は相手以外からのデータグラムを捨てる。
+      if (entry.peer != null && got.port !== entry.peer.port) continue
+      datagram = got
+    }
+    if (peek) entry.udpPeek = datagram
+    return {
+      data: datagram.data.slice(0, length),
+      truncated: datagram.data.length > length,
+      port: datagram.port,
+      address: datagram.address,
+    }
+  }
+
+  function recvSocket(entry, length, { peek = false, waitall = false, dontwait = false } = {}) {
+    return entry.sockType === 'dgram'
+      ? udpRecv(entry, length, { peek, dontwait })
+      : tcpRecv(entry, length, { peek, waitall, dontwait })
+  }
+
+  function tcpSend(entry, data, { dontwait }) {
+    if (entry.state !== 'connected') fail('ENOTCONN')
+    if (entry.shutdownWrite) fail('EPIPE')
+    const nonblock = isNonblock(entry, dontwait)
+    const deadline = !nonblock && entry.sndTimeoutMs > 0
+      ? Date.now() + entry.sndTimeoutMs : null
+    let written = 0
+    while (written < data.length) {
+      let n
+      try {
+        n = entry.sock.writeAvailable(data.subarray(written))
+      } catch (error) {
+        if (written > 0) return written
+        throw error
+      }
+      written += n
+      if (n === 0 && written < data.length) {
+        if (nonblock || (deadline != null && Date.now() >= deadline)) {
+          if (written > 0) return written
+          fail('EAGAIN')
+        }
+        sleepMs(1)
+      }
+    }
+    return written
+  }
+
+  function udpSend(entry, data, port, address, { dontwait }) {
+    if (entry.shutdownWrite) fail('EPIPE')
+    const nonblock = isNonblock(entry, dontwait)
+    if (nonblock) {
+      return entry.sock.send(data, port, address, { overflow: 'error' })
+    }
+    if (entry.sndTimeoutMs > 0) {
+      const deadline = Date.now() + entry.sndTimeoutMs
+      for (;;) {
+        try {
+          return entry.sock.send(data, port, address, { overflow: 'error' })
+        } catch (error) {
+          if (error?.code !== 'EAGAIN' || Date.now() >= deadline) throw error
+          sleepMs(1)
+        }
+      }
+    }
+    return entry.sock.send(data, port, address, { overflow: 'block' })
+  }
+
+  function sendSocket(entry, data, { dontwait = false } = {}) {
+    if (entry.sockType === 'dgram') {
+      if (entry.peer == null) fail('EDESTADDRREQ')
+      return udpSend(entry, data, entry.peer.port, entry.peer.address,
+        { dontwait })
+    }
+    return tcpSend(entry, data, { dontwait })
+  }
+
+  function socketReadReady(entry) {
+    if (entry.shutdownRead) return true
+    if (entry.sockType === 'dgram') {
+      return entry.udpPeek != null || entry.sock.available > 0
+    }
+    if (entry.state === 'listening') {
+      if (entry.pendingAccept != null) return true
+      // 中核に accept 待ち件数が無いため、nohang accept で探査し、
+      // 取れた接続は pendingAccept に保持して次の accept で返す。
+      try {
+        entry.pendingAccept = entry.sock.accept({ nohang: true })
+      } catch (error) {
+        // スロット枯渇でも接続自体は来ているので ready とする
+        // （accept 側で EMFILE になる）。
+        if (error?.code === 'EMFILE') return true
+        throw error
+      }
+      return entry.pendingAccept != null
+    }
+    if (entry.state !== 'connected') return false
+    return (entry.rxBuf?.length ?? 0) > 0 ||
+      entry.sock.available > 0 || entry.sock.eof
+  }
+
+  function socketWriteReady(entry) {
+    if (entry.sockType === 'dgram') return true
+    if (entry.state !== 'connected') return false
+    return entry.shutdownWrite ||
+      (entry.sock.writable && entry.sock.writeFree > 0)
+  }
+
+  function localSockaddr(entry) {
+    if (entry.sockType === 'dgram') {
+      return {
+        port: entry.sock.localPort ?? 0,
+        address: entry.boundAddress ?? '127.0.0.1',
+      }
+    }
+    if (entry.state === 'listening' || entry.state === 'connected') {
+      return {
+        port: entry.sock.localPort ?? 0,
+        address: entry.state === 'connected'
+          ? '127.0.0.1' : (entry.boundAddress ?? '127.0.0.1'),
+      }
+    }
+    return {
+      port: entry.boundPort ?? 0,
+      address: entry.boundAddress ?? '0.0.0.0',
+    }
+  }
+
+  const netWrap = (fn) => (...callArgs) => {
+    try {
+      return fn(...callArgs) ?? ERRNO.SUCCESS
+    } catch (error) {
+      return errnoOf(error)
+    }
+  }
+  const netImports = {
+    available: () => (net != null ? 1 : 0),
+    // type: 1=stream, 2=dgram。flags bit0 = nonblock。
+    socket: netWrap((type, flags, fdPtr) => {
+      if (net == null) fail('ENOSYS')
+      if (type !== 1 && type !== 2) fail('EINVAL')
+      const sock = type === 1 ? net.tcpSocket() : net.udpSocket()
+      const fd = registerSocket(
+        sock, type === 1 ? 'stream' : 'dgram',
+        (flags & 1) !== 0 ? FDFLAGS.NONBLOCK : 0, 'new')
+      setU32(fdPtr, fd)
+    }),
+    bind: netWrap((fd, port, addressValue) => {
+      const entry = socketEntryOf(fd)
+      const address = decodeAddress(addressValue)
+      if (entry.state !== 'new') fail('EINVAL')
+      if (entry.sockType === 'dgram') {
+        entry.sock.bind(port, address)
+        entry.state = 'bound'
+      } else {
+        // TCP は listen まで保留（冒頭コメント参照）。
+        entry.state = 'bound'
+      }
+      entry.boundPort = port
+      entry.boundAddress = address
+    }),
+    listen: netWrap((fd, backlog) => {
+      const entry = socketEntryOf(fd)
+      if (entry.sockType !== 'stream') fail('EINVAL')
+      if (entry.state === 'listening') return // backlog 変更は無視
+      if (entry.state !== 'new' && entry.state !== 'bound') fail('EINVAL')
+      entry.sock.listen(entry.boundPort ?? 0, {
+        address: entry.boundAddress ?? undefined,
+        backlog: backlog > 0 ? backlog : undefined,
+      })
+      entry.state = 'listening'
+    }),
+    accept: netWrap((fd, flags, fdPtr, addrPtr) => {
+      const entry = socketEntryOf(fd)
+      const accepted = acceptSocket(entry, {
+        nonblockNew: (flags & 1) !== 0,
+      })
+      setU32(fdPtr, accepted.fd)
+      if (addrPtr !== 0) writeSockaddr(addrPtr, accepted.port, accepted.address)
+    }),
+    // port < 0 は UDP の connect 解除。
+    connect: netWrap((fd, port, addressValue) => {
+      const entry = socketEntryOf(fd)
+      if (port < 0) {
+        if (entry.sockType !== 'dgram') fail('EINVAL')
+        entry.peer = null
+        return
+      }
+      const address = decodeAddress(addressValue)
+      if (entry.sockType === 'dgram') {
+        if (entry.sock.localPort == null) {
+          entry.sock.bind(0)
+          entry.state = 'bound'
+        }
+        entry.peer = {
+          port,
+          address: address === '0.0.0.0' ? '127.0.0.1' : address,
+        }
+        return
+      }
+      if (entry.state === 'connected' || entry.state === 'listening') {
+        fail('EISCONN')
+      }
+      if (entry.boundPort != null && entry.boundPort !== 0) {
+        fail('ENOTSUP') // 送信元ポート指定は中核に無い
+      }
+      entry.sock.connect(port, address)
+      entry.state = 'connected'
+    }),
+    send: netWrap((fd, ptr, len, flags, nPtr) => {
+      const entry = socketEntryOf(fd)
+      checkRange(ptr, len)
+      const data = bytes().slice(ptr, ptr + len)
+      const written = sendSocket(entry, data, {
+        dontwait: (flags & NET_FLAG_DONTWAIT) !== 0,
+      })
+      setU32(nPtr, written)
+    }),
+    recv: netWrap((fd, ptr, len, flags, nPtr) => {
+      const entry = socketEntryOf(fd)
+      checkRange(ptr, len)
+      const result = recvSocket(entry, len, {
+        peek: (flags & NET_FLAG_PEEK) !== 0,
+        waitall: (flags & NET_FLAG_WAITALL) !== 0,
+        dontwait: (flags & NET_FLAG_DONTWAIT) !== 0,
+      })
+      writeBytes(ptr, result.data)
+      setU32(nPtr, result.data.length)
+    }),
+    sendto: netWrap((fd, ptr, len, flags, port, addressValue, nPtr) => {
+      const entry = socketEntryOf(fd)
+      checkRange(ptr, len)
+      const data = bytes().slice(ptr, ptr + len)
+      const dontwait = (flags & NET_FLAG_DONTWAIT) !== 0
+      let written
+      if (entry.sockType === 'dgram') {
+        written = udpSend(entry, data, port, decodeAddress(addressValue),
+          { dontwait })
+      } else {
+        // 接続済み TCP への sendto は宛先を無視して send 相当。
+        written = tcpSend(entry, data, { dontwait })
+      }
+      setU32(nPtr, written)
+    }),
+    recvfrom: netWrap((fd, ptr, len, flags, addrPtr, nPtr) => {
+      const entry = socketEntryOf(fd)
+      checkRange(ptr, len)
+      const result = recvSocket(entry, len, {
+        peek: (flags & NET_FLAG_PEEK) !== 0,
+        waitall: (flags & NET_FLAG_WAITALL) !== 0,
+        dontwait: (flags & NET_FLAG_DONTWAIT) !== 0,
+      })
+      writeBytes(ptr, result.data)
+      setU32(nPtr, result.data.length)
+      if (addrPtr !== 0) {
+        if (entry.sockType === 'dgram') {
+          writeSockaddr(addrPtr, result.port, result.address)
+        } else {
+          writeSockaddr(addrPtr, entry.sock.remotePort, '127.0.0.1')
+        }
+      }
+    }),
+    shutdown: netWrap((fd, how) => {
+      shutdownSocket(socketEntryOf(fd), how)
+    }),
+    close: netWrap((fd) => {
+      const entry = socketEntryOf(fd)
+      fds.delete(fd)
+      closeSocketEntry(entry)
+    }),
+    getsockname: netWrap((fd, addrPtr) => {
+      const local = localSockaddr(socketEntryOf(fd))
+      writeSockaddr(addrPtr, local.port, local.address)
+    }),
+    getpeername: netWrap((fd, addrPtr) => {
+      const entry = socketEntryOf(fd)
+      if (entry.sockType === 'dgram') {
+        if (entry.peer == null) fail('ENOTCONN')
+        writeSockaddr(addrPtr, entry.peer.port, entry.peer.address)
+      } else {
+        if (entry.state !== 'connected') fail('ENOTCONN')
+        writeSockaddr(addrPtr, entry.sock.remotePort, '127.0.0.1')
+      }
+    }),
+    // level: SOL_SOCKET（wasi 0x7fffffff / Linux 1）か IPPROTO_TCP(6)。
+    // 対応する optname 以外は ENOPROTOOPT。SO_REUSEADDR 等は中核に
+    // 対応物が無いため受理のみ（no-op）。SO_RCVTIMEO / SO_SNDTIMEO
+    // （66/67、Linux 旧値 20/21 も可）は timeval で受けて実効化する。
+    setsockopt: netWrap((fd, level, name, ptr, len) => {
+      const entry = socketEntryOf(fd)
+      checkRange(ptr, len)
+      if (level === 6 && name === 1) return // TCP_NODELAY: no-op
+      if (level !== 0x7fffffff && level !== 1) fail('ENOPROTOOPT')
+      switch (name) {
+        case 2: // SO_REUSEADDR
+        case 5: // SO_DONTROUTE
+        case 6: // SO_BROADCAST
+        case 7: // SO_SNDBUF
+        case 8: // SO_RCVBUF
+        case 9: // SO_KEEPALIVE
+        case 10: // SO_OOBINLINE
+        case 13: // SO_LINGER
+        case 15: // SO_REUSEPORT
+          return
+        case 66: case 20: // SO_RCVTIMEO
+        case 67: case 21: // SO_SNDTIMEO
+          // struct timeval は wasi-libc では i64 sec + i64 usec（16B）。
+          if (len < 8) fail('EINVAL')
+          const ms = len >= 16
+            ? Number(getU64(ptr)) * 1000 +
+              Math.floor(Number(getU64(ptr + 8)) / 1000)
+            : getU32(ptr) * 1000 + Math.floor(getU32(ptr + 4) / 1000)
+          if (name === 66 || name === 20) entry.rcvTimeoutMs = ms
+          else entry.sndTimeoutMs = ms
+          return
+        default:
+          fail('ENOPROTOOPT')
+      }
+    }),
+    getsockopt: netWrap((fd, level, name, ptr, lenPtr) => {
+      const entry = socketEntryOf(fd)
+      if (level !== 0x7fffffff && level !== 1) fail('ENOPROTOOPT')
+      const capacity = getU32(lenPtr)
+      let value
+      let size = 4
+      switch (name) {
+        case 3: // SO_TYPE（wasi-libc 値: stream=6, dgram=5）
+          value = entry.sockType === 'dgram' ? 5 : 6
+          break
+        case 4: // SO_ERROR
+          value = 0
+          break
+        case 7: case 8: // SO_SNDBUF / SO_RCVBUF（リング容量）
+          value = 64 * 1024
+          break
+        case 30: // SO_ACCEPTCONN
+          value = entry.state === 'listening' ? 1 : 0
+          break
+        case 66: case 20: case 67: case 21: {
+          const ms = (name === 66 || name === 20)
+            ? entry.rcvTimeoutMs : entry.sndTimeoutMs
+          size = 16 // struct timeval（i64 sec + i64 usec）
+          if (capacity >= 16) {
+            checkRange(ptr, 16)
+            setU64(ptr, BigInt(Math.floor(ms / 1000)))
+            setU64(ptr + 8, BigInt((ms % 1000) * 1000))
+          }
+          setU32(lenPtr, size)
+          return
+        }
+        default:
+          fail('ENOPROTOOPT')
+      }
+      if (capacity >= 4) {
+        checkRange(ptr, 4)
+        setU32(ptr, value)
+      }
+      setU32(lenPtr, size)
+    }),
+  }
+
   // 便宜上 imports 側にも付け、インスタンス化後に差し替えられるようにする。
   imports._setMemory = setMemory
   return {
-    imports, ttyImports, displayImports, spawnImports,
+    imports, ttyImports, displayImports, spawnImports, netImports,
     setMemory, setTerminalSize
   }
 }

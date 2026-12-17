@@ -46,12 +46,14 @@ import { setLocaleOverride, t } from '../../i18n/index.ts'
 import { waitNotebookInput } from '../../shell/stdin-channel.ts'
 import { DisplayBridge } from '../display/python-shim/bridge.js'
 import { SpawnClient } from '../process/spawn.js'
+import { NetClient, netError } from '../net/sockets.js'
 import { SUBPROCESS_PY, makeSubprocessHost } from './python-subprocess.js'
 import threadingShimPy from '../display/python-shim/_avfs_threading.py?raw'
 import unimplementedShimPy from '../display/python-shim/_avfs_unimplemented.py?raw'
 import threadingPy from '../display/python-shim/threading.py?raw'
 import lowThreadPy from '../display/python-shim/_thread.py?raw'
 import queuePy from '../display/python-shim/queue.py?raw'
+import socketPy from '../display/python-shim/socket.py?raw'
 import avfsDisplayPy from '../display/python-shim/_avfs_display.py?raw'
 import cv2Py from '../display/python-shim/cv2.py?raw'
 import tkinterPy from '../display/python-shim/tkinter.py?raw'
@@ -394,6 +396,168 @@ function activateThreadingShim(guest) {
     'del _ilu, _spec, _low\n' +
     'builtins.__avfs_threading_module__ = _avfs_threading_module\n' +
     'del _avfs_threading_module, _name')
+}
+
+// Pyodide 標準 socket は Emscripten ソケット依存で実通信できないため、
+// 表示チャネルの有無によらず常時設置し、実行ごとに
+// sys.modules['socket'] を差し替える（threading シムと同方式。
+// 本物は Pyodide 起動時点で baseline に入っている）。
+// ブリッジは guest.netClient（init の netSab/netSlots から組み立て。
+// guest.js 経由でないこの Worker ではここで作る）を handle 表で
+// Python へ公開する。ブロッキング・timeout・協調スレッドとの併用は
+// シム側のポーリングが担うため、ブリッジは nohang 系だけを出す。
+// null は Pyodide で jsnull になるため、無い場合は undefined を返す
+// （Python 側では None になる）。
+function makeNetBridge(netClient) {
+  const handles = new Map()
+  let nextId = 1
+  const waitHeader = new Int32Array(new SharedArrayBuffer(4))
+  const get = (id) => {
+    const sock = handles.get(id)
+    if (sock == null) throw netError('EBADF', `bad socket handle: ${id}`)
+    return sock
+  }
+  const register = (sock) => {
+    const id = nextId++
+    handles.set(id, sock)
+    return id
+  }
+  return {
+    create(kind) {
+      if (netClient == null) {
+        throw netError('ENOSYS',
+          'net channel not provided (ProcessManager spec.net)')
+      }
+      return register(
+        kind === 'udp' ? netClient.udpSocket() : netClient.tcpSocket())
+    },
+    close(id) {
+      const sock = handles.get(id)
+      if (sock != null) {
+        handles.delete(id)
+        sock.close()
+      }
+    },
+    // 実行終了時に開いたままのソケットを全て閉じる（warm pool 再利用で
+    // スロット・listen ポートを次 run へ漏らさない）
+    closeAll() {
+      for (const sock of handles.values()) {
+        try { sock.close() } catch { /* 無視 */ }
+      }
+      handles.clear()
+    },
+    tcpListen(id, port, address, backlog) {
+      const sock = get(id)
+      sock.listen(port, { address, backlog })
+      return sock.localPort
+    },
+    tcpConnect(id, port, address) {
+      const sock = get(id)
+      sock.connect(port, address)
+      return sock.localPort
+    },
+    // nohang accept。接続が無ければ undefined（Python 側でポーリング）
+    accept(id) {
+      const conn = get(id).accept({ nohang: true })
+      return conn == null ? undefined : register(conn)
+    },
+    readAvailable(id, length) {
+      return get(id).readAvailable(length)
+    },
+    eof(id) {
+      return get(id).eof
+    },
+    available(id) {
+      return get(id).available
+    },
+    writeAvailable(id, data) {
+      return get(id).writeAvailable(data)
+    },
+    shutdownWrite(id) {
+      get(id).shutdownWrite()
+    },
+    shutdownRead(id) {
+      get(id).shutdownRead()
+    },
+    udpBind(id, port, address) {
+      const sock = get(id)
+      sock.bind(port, address)
+      return sock.localPort
+    },
+    // 送信リング満杯は EAGAIN（Python 側ポーリングでブロック/timeout 化）
+    udpSend(id, data, port, address) {
+      return get(id).send(data, port, address, { overflow: 'error' })
+    },
+    udpRecvAvailable(id, length) {
+      const datagram = get(id).recvAvailable(length)
+      return datagram == null ? undefined : datagram
+    },
+    localPort(id) {
+      return get(id).localPort ?? undefined
+    },
+    remotePort(id) {
+      return get(id).remotePort ?? undefined
+    },
+    // 単独スレッド時のポーリング待機（ホストポンプ・相手プロセスは進む）
+    waitMs(ms) {
+      Atomics.wait(waitHeader, 0, 0, Math.max(0, ms | 0))
+    }
+  }
+}
+
+
+let socketShimInstalled = false
+function installSocketShim() {
+  if (socketShimInstalled || pyodide == null) return true
+  try {
+    pyodide.FS.mkdirTree('/avfs-shims')
+    pyodide.FS.writeFile('/avfs-shims/socket.py', socketPy)
+  } catch (e) {
+    currentGuest?.emitStderr(new TextEncoder().encode(
+      `warning: socket shim unavailable (${e}); ` +
+      'falling back to stock socket\n'))
+    return false
+  }
+  socketShimInstalled = true
+  return true
+}
+
+/**
+ * socket シムを新鮮な状態で差し込む（表示チャネル無しでも使える）。
+ * baseline モジュールが掴んだ本物 socket 参照もシムへ差し替える。
+ * Jupyter セッションはセル間でソケットを保持できるよう、既に
+ * ブリッジがある場合は張り替えない（再起動時のみ作り直す）。
+ */
+function activateSocketShim(guest, { fresh = false } = {}) {
+  guest.socketShim = installSocketShim()
+  if (!guest.socketShim) return
+  if (guest.netBridge != null && !fresh) return
+  try { guest.netBridge?.closeAll() } catch { /* 無視 */ }
+  guest.netBridge = makeNetBridge(guest.netClient ?? null)
+  pyodide.globals.set('__avfs_net_bridge__', guest.netBridge)
+  pyodide.runPython(
+    'import builtins, sys\n' +
+    "if '/avfs-shims' not in sys.path:\n" +
+    "    sys.path.insert(0, '/avfs-shims')\n" +
+    'builtins.__avfs_net_bridge__ = __avfs_net_bridge__\n' +
+    'del __avfs_net_bridge__\n' +
+    '_real_socket = sys.modules.get("socket")\n' +
+    'sys.modules.pop("socket", None)\n' +
+    'import socket as _avfs_socket_module\n' +
+    'for _mod in list(sys.modules.values()):\n' +
+    '    if _mod is not None and getattr(_mod, "socket", None) ' +
+    'is _real_socket:\n' +
+    '        _mod.socket = _avfs_socket_module\n' +
+    'del _real_socket, _mod, _avfs_socket_module')
+}
+
+function deactivateSocketShim(guest) {
+  try {
+    pyodide?.runPython(
+      'import builtins\nbuiltins.__avfs_net_bridge__ = None')
+  } catch { /* 無視 */ }
+  try { guest.netBridge?.closeAll() } catch { /* 無視 */ }
+  guest.netBridge = null
 }
 
 // 表示シム設置（初回のみファイル配置。有効化は実行ごとに sys.path 操作）
@@ -1305,6 +1469,11 @@ function makeGuest(msg, session) {
         })
       : null,
     subprocessHost: null,
+    // SAB localhost TCP/UDP（manager / カーネルが発行）
+    netClient: msg.netSab != null
+      ? new NetClient({ sab: msg.netSab, slots: msg.netSlots ?? [] })
+      : null,
+    netBridge: null,
     suppressStdout: false,
     fsSync: new SyncFsClient(msg.sab, msg.cwd ?? '/home/user/workspace'),
     fsAsync: msg.fsPort != null
@@ -1382,6 +1551,7 @@ async function finishGuest(guest) {
   // 表示ブリッジは通常実行では終了時に閉じる。Jupyter セッションは
   // セル間で保持し、カーネル再起動時にウィンドウだけ畳む
   if (!guest.session) deactivateDisplay(guest)
+  if (!guest.session) deactivateSocketShim(guest)
   abortThreads(guest)
   // abort 例外で各スタックが巻き戻る猶予
   await new Promise((resolve) => setTimeout(resolve, 0))
@@ -1416,6 +1586,7 @@ self.addEventListener('message', async (event) => {
       await prepareGuest(sessionGuest, msg)
       activateThreadingShim(sessionGuest)
       activateSubprocess(sessionGuest)
+      activateSocketShim(sessionGuest)
       await activateDisplay(
         sessionGuest, msg.display ?? null, msg.options ?? {}, msg.env ?? {})
       self.postMessage({ type: 'session-ready', heapBytes: heapBytes() })
@@ -1456,6 +1627,7 @@ self.addEventListener('message', async (event) => {
       if (msg.restart === true) {
         activateThreadingShim(guest)
         activateSubprocess(guest)
+        activateSocketShim(guest, { fresh: true })
         deactivateDisplay(guest, { closeBridge: false })
         // 再起動後も表示シムを使えるようブリッジを張り直す
         if (guest.displayBridge != null) {
@@ -1499,6 +1671,7 @@ self.addEventListener('message', async (event) => {
     resetInterpreter()
     activateThreadingShim(guest)
     activateSubprocess(guest)
+    activateSocketShim(guest)
     if (msg.displayChannel != null) {
       await activateDisplay(guest, {
         channel: msg.displayChannel,

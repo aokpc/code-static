@@ -18,6 +18,7 @@ import {
   createHostClient, createNodeRuntime, EventEmitter, inspectValue,
   serveFsProxy
 } from '../runtimes/node.js'
+import { NetClient } from '../net/sockets.js'
 
 // process.exit は例外で巻き戻す実装のため、タイマー等から呼ばれると
 // 未捕捉例外になる。終了通知は送信済みなので握り潰す
@@ -229,6 +230,12 @@ self.addEventListener('message', async (event) => {
       })
     },
     spawnHost: makeSpawnHost(guest),
+    // SAB localhost TCP/UDP（ProcessManager が netSab / netSlots を発行
+    // した場合のみ。child_process / worker_threads の子には渡らない
+    // ので、子では net / dgram が明示エラーになる）。
+    netClient: msg.netSab != null
+      ? new NetClient({ sab: msg.netSab, slots: msg.netSlots ?? [] })
+      : null,
     spawnClient,
     hostClient,
     stdinIsTty: msg.stdinIsTty ?? false,

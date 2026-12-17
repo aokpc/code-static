@@ -229,7 +229,7 @@ SharedArrayBuffer（cross-origin isolation）が必須で、
   tty / readline / crypto（createHash / createHmac / PBKDF2 /
   scrypt / HKDF等）/ http / https / child_process / worker_threads /
   zlib（非同期）/ module のサブセット。
-  未対応: netの実ソケット / dns / tls等の
+  未対応: dns / tls等の
   ネットワーク・プロセス系、ネイティブアドオン（.node）、
   installスクリプト実行、CJSからのrequire(ESM)。
   未対応は理由付きエラーになる
@@ -315,6 +315,24 @@ GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
   クライアントとして接続できる。`./prog.elf` の通常実行で
   表示タブへ出る。X11は最小リクエスト対応のシム経由のため、
   GTK等の本格的なXクライアントは未検証。GLX/DRI3は未対応
+#### localhostソケット（TCP/UDP）
+
+同一オリジン内のプロセス同士がTCP/UDPで通信できる
+（SABリング＋ホスト中継。アドレスは127.0.0.1のみで、
+`localhost` / `0.0.0.0` は同等として扱い、それ以外は
+`EADDRNOTAVAIL`。外部接続・DNS・ブロードキャストは無い）。
+Node.jsは `net` / `dgram`、Pythonは `socket` シム
+（表示チャネル無しでも常時有効。Jupyterセルでも使える）、
+C/WASIはguestスタブ（`/usr/include/socket.h` と
+`/usr/share/avfs-guest/socket.c` を一緒にコンパイル・リンク）、
+ELFは無改造のAF_INET / AF_INET6（::1等は同一localhostへ写像）
+で使え、言語を跨いだプロセス間通信もできる。
+制限: 同時ソケットは1プロセス8個まで（超過は `EMFILE`）、
+TCP bindの `EADDRINUSE` はlisten時に出る、Pythonの
+`fileno()` は-1でselect/asyncioのfd経路は未対応、ELFの
+blocking待ち中はシグナル割り込み不可、Nodeの
+child_process / worker_threads子にはソケットチャネルが
+渡らない。Javaのソケットは未対応。
 - **dpkg / apt**: `dpkg -i <file.deb>` でDebian/Ubuntuの.deb
   （amd64/all、xz/zst/gz対応）を永続rootfs（`~/.local/rootfs`）へ展開し、
   nano・jq等がPATHから実行できる（TUIも動作。`/usr/games` の `sl` 等も

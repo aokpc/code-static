@@ -12,6 +12,9 @@ import {
 } from '../vfs/protocol.js'
 import { AsyncFsClient } from '../vfs/clients.js'
 import { createSpawnChannel, detectExecutable } from './spawn.js'
+import {
+  createNetChannel, serveNetChannel, SocketRegistry
+} from '../net/sockets.js'
 
 const MB = 1024 * 1024
 
@@ -331,6 +334,7 @@ export class ProcessManager {
   #runtimeOptions
   #commandRunner
   #delegatedRunning = 0
+  #socketRegistry = new SocketRegistry()
   #autoFsByGrants = new Map()
   #nextPid = 1
   #processes = new Map()
@@ -531,6 +535,10 @@ export class ProcessManager {
    *   X11（XWayland シム）用 SAB チャネル対、port は ELF の
    *   memfd 動的登録用 MessagePort（移行第5段階）。
    *   コンポジタ側への attach は呼び出し側が行う。
+   * - net: SAB localhost TCP/UDP チャネルを発行するか。既定は
+   *   wasi / elf / node / python で有効、false で無効。ゲスト側は
+   *   init の netSab / netSlots から NetClient を作る
+   *   （src/avfs/net/sockets.js）。127.0.0.1 のみ。
    * - session=true はセッション固定（再利用プールへ戻さない）。
    * - spawn: exec / posix_spawn 委譲チャネルを発行するか。既定は
    *   wasi / elf / node / python で有効、false で無効。ゲスト側は
@@ -571,6 +579,12 @@ export class ProcessManager {
       ? this.#createDelegatedChannel(spec, stdinSab)
       : null
     const spawnChannel = delegated?.channel ?? null
+    // SAB localhost TCP/UDP（src/avfs/net/sockets.js）。全プロセスで
+    // 1つの SocketRegistry（= 1つの localhost 名前空間）を共有する。
+    const netEnabled = spec.net ??
+      ['wasi', 'elf', 'node', 'python'].includes(spec.runtime)
+    const netChannel = netEnabled ? createNetChannel() : null
+    let stopNetChannel = null
     const channel = new MessageChannel()
     this.#daemonPort.postMessage(
       { type: 'attach', sab, port: channel.port2, grants: spec.grants },
@@ -712,6 +726,8 @@ export class ProcessManager {
       // 委譲した子は親と運命を共にする（孤児化させない）。
       // exec 近似では親が wait 済みなので通常ここには残らない。
       delegated?.dispose()
+      stopNetChannel?.()
+      this.#socketRegistry.releaseProcess(pid)
       try { spec.onWorkerExit?.(pid) } catch { /* 無視 */ }
       try { spec.onExit?.(code, pid) } catch { /* 無視 */ }
       try { spec._displayDispose?.() } catch { /* 無視 */ }
@@ -779,6 +795,9 @@ export class ProcessManager {
     worker.addEventListener('message', onMessage)
     worker.addEventListener('error', onError)
     delegated?.start()
+    if (netChannel != null) {
+      stopNetChannel = serveNetChannel(this.#socketRegistry, pid, netChannel)
+    }
     worker.postMessage({
       type: 'init', pid,
       code: spec.code, wasmBytes: spec.wasmBytes, elfBytes: spec.elfBytes,
@@ -787,6 +806,8 @@ export class ProcessManager {
       sab, stdinSab, fsPort: channel.port1, stdinData: spec.stdinData,
       spawnSab: spawnChannel?.sab ?? null,
       spawnPipes: spawnChannel?.pipes ?? null,
+      netSab: netChannel?.sab ?? null,
+      netSlots: netChannel?.slots ?? null,
       stdinIsTty: spec.stdinIsTty ?? false,
       terminalSize: spec.terminalSize ?? null,
       displayChannel: spec.display?.channel ?? null,
@@ -876,6 +897,26 @@ export class ProcessManager {
    * parentSpec を書き換えれば次の子から反映される（セルごとの
    * 出力先切替用）。dispose で未終了の委譲子を kill する。
    */
+  /**
+   * spawn() を通らない常駐ゲスト（Jupyter カーネル等）へ SAB
+   * localhost TCP/UDP チャネルを発行する。init に netSab /
+   * netSlots を渡し、NetClient を作らせる。dispose で全ソケットを
+   * 解放する（相手へ EOF、listen/bind ポート解放）。
+   */
+  serveNetChannel() {
+    const pid = this.#nextPid++
+    const channel = createNetChannel()
+    const stop = serveNetChannel(this.#socketRegistry, pid, channel)
+    return {
+      netSab: channel.sab,
+      netSlots: channel.slots,
+      dispose: () => {
+        stop()
+        this.#socketRegistry.releaseProcess(pid)
+      }
+    }
+  }
+
   serveDelegatedSpawn(parentSpec = {}) {
     const delegated = this.#createDelegatedChannel(parentSpec)
     delegated.start()

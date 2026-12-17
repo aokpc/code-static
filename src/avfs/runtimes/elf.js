@@ -472,6 +472,10 @@ export async function runElf({
   // （src/process/spawn.js の SpawnClient）。emulator が
   // setSpawnHandler を持つ場合に配線する。未改造版では無視される。
   spawnClient = null,
+  // fork 版 blink のみ: AF_INET 委譲先の NetClient
+  // （src/net/sockets.js）。emulator が setNetHandler を持つ場合に
+  // 配線する。127.0.0.1 のみ。未改造版では無視される。
+  netClient = null,
   onStateChange = null,
 } = {}) {
   if (loadModule == null) throw new Error('runElf: loadModule is required')
@@ -554,6 +558,9 @@ export async function runElf({
   onEmulator?.(emulator)
   if (spawnClient != null && typeof emulator.setSpawnHandler === 'function') {
     emulator.setSpawnHandler(createBlinkSpawnHandler(spawnClient))
+  }
+  if (netClient != null && typeof emulator.setNetHandler === 'function') {
+    emulator.setNetHandler(createBlinkNetHandler(netClient))
   }
   const capability = createBlinkCapability(fsSync, { root, cwd, mountPath })
   let restoreEnv = null
@@ -934,5 +941,394 @@ export function waylandUnixSocketHost(getEmulator, path, compositor) {
       })
       endpoint.onClose(() => connection.close())
     },
+  }
+}
+
+/**
+ * blink fork の setNetHandler へ渡す同期ハンドラを NetClient で作る。
+ * AF_INET（TCP/UDP、127.0.0.1 のみ）の socket/bind/listen/accept/
+ * connect/send/recv/shutdown/close/poll がここへ届く。ブロッキング
+ * 操作は NetClient 側で Atomics.wait する（Worker スレッド前提。
+ * spawn 委譲と同じく、待ちの間ゲスト信号は届かない）。
+ *
+ * TCP の bind はここで記録するだけ（レジストリに bind 単体が無い
+ * ため、EADDRINUSE は listen 時。bind したポートは listen と
+ * connect のローカルポートに使う）。UDP の bind は即時。
+ * UDP の connect は宛先記録＋エフェメラル bind で、受信は相手
+ * ポート以外を捨てる。
+ */
+export function createBlinkNetHandler(netClient) {
+  const sockets = new Map() // id -> record
+  let nextId = 1
+  const errorOf = (e) => ({ error: e?.code ?? 'EIO' })
+  const get = (id) => {
+    const record = sockets.get(id)
+    if (record == null) throw fsError('EBADF', `bad net socket id: ${id}`)
+    return record
+  }
+  const register = (record) => {
+    const id = nextId++
+    sockets.set(id, record)
+    return id
+  }
+  const assertLocalhost = (address) => {
+    if (address != null && address !== '' && address !== '127.0.0.1' &&
+        address !== '0.0.0.0' && address !== 'localhost') {
+      throw fsError('EADDRNOTAVAIL', `only 127.0.0.1 is supported: ${address}`)
+    }
+  }
+  return {
+    create(type) {
+      try {
+        const sock = type === 'udp'
+          ? netClient.udpSocket()
+          : netClient.tcpSocket()
+        const id = register({
+          kind: type === 'udp' ? 'udp' : 'tcp',
+          sock,
+          boundPort: 0,
+          boundAddress: null,
+          remote: null, // UDP connect 先 {port, address}
+          listening: false
+        })
+        return { id }
+      } catch (e) {
+        return errorOf(e)
+      }
+    },
+    bind(id, port, address) {
+      try {
+        const record = get(id)
+        assertLocalhost(address)
+        if (record.kind === 'udp') {
+          record.sock.bind(port, address)
+          record.boundPort = record.sock.localPort
+        } else {
+          if (record.listening || record.sock.remotePort != null) {
+            throw fsError('EINVAL', 'socket already in use')
+          }
+          record.boundPort = port
+          record.boundAddress = address
+        }
+        return { localPort: record.boundPort }
+      } catch (e) {
+        return errorOf(e)
+      }
+    },
+    listen(id, backlog) {
+      try {
+        const record = get(id)
+        if (record.kind !== 'tcp') throw fsError('EOPNOTSUPP', 'listen on udp')
+        record.sock.listen(record.boundPort, {
+          address: record.boundAddress ?? undefined,
+          backlog
+        })
+        record.listening = true
+        record.boundPort = record.sock.localPort
+        return { localPort: record.boundPort }
+      } catch (e) {
+        return errorOf(e)
+      }
+    },
+    connect(id, port, address) {
+      try {
+        const record = get(id)
+        assertLocalhost(address)
+        if (record.kind === 'udp') {
+          if (record.sock.localPort == null) record.sock.bind(0)
+          record.remote = { port, address: '127.0.0.1' }
+          record.boundPort = record.sock.localPort
+          return { localPort: record.boundPort, remotePort: port }
+        }
+        record.sock.connect(port, address, {
+          localPort: record.boundPort || 0
+        })
+        record.boundPort = record.sock.localPort
+        return {
+          localPort: record.sock.localPort,
+          remotePort: record.sock.remotePort
+        }
+      } catch (e) {
+        return errorOf(e)
+      }
+    },
+    disconnect(id) {
+      try {
+        const record = get(id)
+        if (record.kind !== 'udp') throw fsError('EINVAL', 'disconnect tcp')
+        record.remote = null
+        return { ok: true }
+      } catch (e) {
+        return errorOf(e)
+      }
+    },
+    accept(id, nonblock, timeoutMs) {
+      try {
+        const record = get(id)
+        const deadline = timeoutMs != null && timeoutMs >= 0
+          ? Date.now() + timeoutMs
+          : null
+        for (;;) {
+          const conn = record.sock.accept({ nohang: true })
+          if (conn != null) {
+            const newId = register({
+              kind: 'tcp',
+              sock: conn,
+              boundPort: conn.localPort,
+              boundAddress: null,
+              remote: null,
+              listening: false
+            })
+            return {
+              id: newId,
+              localPort: conn.localPort,
+              remotePort: conn.remotePort
+            }
+          }
+          if (nonblock) return null
+          if (deadline != null && Date.now() >= deadline) return null
+          // acceptReady 信号で起きる。期限付きは残り時間まで。
+          const wait = deadline == null
+            ? null
+            : Math.max(0, deadline - Date.now())
+          if (!record.sock.waitReadable(wait)) return null
+        }
+      } catch (e) {
+        return errorOf(e)
+      }
+    },
+    send(id, bytes, { port, address, nonblock, timeoutMs } = {}) {
+      try {
+        const record = get(id)
+        const deadline = timeoutMs != null && timeoutMs >= 0
+          ? Date.now() + timeoutMs
+          : null
+        if (record.kind === 'udp') {
+          const dest = port != null
+            ? { port, address: address ?? '127.0.0.1' }
+            : record.remote
+          if (dest == null) {
+            throw fsError('EDESTADDRREQ', 'udp send without destination')
+          }
+          assertLocalhost(dest.address)
+          for (;;) {
+            try {
+              return record.sock.send(bytes, dest.port, dest.address, {
+                overflow: 'error'
+              })
+            } catch (e) {
+              if (e?.code !== 'EAGAIN' || nonblock) {
+                if (e?.code === 'EAGAIN') return null
+                throw e
+              }
+              const wait = deadline == null
+                ? null
+                : Math.max(0, deadline - Date.now())
+              if (wait != null && wait <= 0) return null
+              if (!record.sock.waitWritable(wait)) return null
+            }
+          }
+        }
+        // TCP: 書けた分を返す。満杯で1バイトも書けなければ
+        // nonblock / 期限切れで null（EAGAIN）、それ以外は待つ。
+        let done = 0
+        while (done < bytes.length) {
+          const written = record.sock.writeAvailable(bytes.subarray(done))
+          done += written
+          if (done >= bytes.length) break
+          if (written > 0) {
+            // 部分書き込みは即返す（ストリームの通常動作）。
+            // ただし全量がリングに収まる場合は上のループで完結する。
+            if (nonblock || deadline != null) break
+            continue
+          }
+          if (nonblock) return done > 0 ? done : null
+          const wait = deadline == null
+            ? null
+            : Math.max(0, deadline - Date.now())
+          if (wait != null && wait <= 0) return done > 0 ? done : null
+          if (!record.sock.waitWritable(wait)) {
+            return done > 0 ? done : null
+          }
+        }
+        return done
+      } catch (e) {
+        return errorOf(e)
+      }
+    },
+    recv(id, maxBytes, { nonblock, peek, waitAll, timeoutMs } = {}) {
+      try {
+        const record = get(id)
+        const deadline = timeoutMs != null && timeoutMs >= 0
+          ? Date.now() + timeoutMs
+          : null
+        const remain = () => deadline == null
+          ? null
+          : Math.max(0, deadline - Date.now())
+        if (record.kind === 'udp') {
+          if (record.sock.localPort == null) record.sock.bind(0)
+          for (;;) {
+            const datagram = record.sock.peekAvailable(65536)
+            if (datagram != null) {
+              if (record.remote != null &&
+                  datagram.port !== record.remote.port) {
+                record.sock.recvAvailable(65536) // 相手以外は捨てる
+                continue
+              }
+              if (!peek) record.sock.recvAvailable(65536)
+              return {
+                data: datagram.data.subarray(0, maxBytes),
+                fullLength: datagram.fullLength,
+                port: datagram.port,
+                address: '127.0.0.1'
+              }
+            }
+            if (nonblock) return null
+            const wait = remain()
+            if (wait != null && wait <= 0) return null
+            if (!record.sock.waitReadable(wait)) return null
+          }
+        }
+        // TCP
+        const remotePort = record.sock.remotePort ?? 0
+        if (peek) {
+          for (;;) {
+            const data = record.sock.peekAvailable(maxBytes)
+            if (data.length > 0 || record.sock.eof) {
+              return {
+                data, fullLength: data.length,
+                port: remotePort, address: '127.0.0.1'
+              }
+            }
+            if (nonblock) return null
+            const wait = remain()
+            if (wait != null && wait <= 0) return null
+            if (!record.sock.waitReadable(wait)) return null
+          }
+        }
+        if (!waitAll) {
+          if (nonblock) {
+            const data = record.sock.readAvailable(maxBytes)
+            if (data.length === 0 && !record.sock.eof) return null
+            return {
+              data, fullLength: data.length,
+              port: remotePort, address: '127.0.0.1'
+            }
+          }
+          const data = record.sock.readTimed(maxBytes, remain())
+          if (data == null) return null
+          return {
+            data, fullLength: data.length,
+            port: remotePort, address: '127.0.0.1'
+          }
+        }
+        // MSG_WAITALL: 満杯か EOF か期限まで集める
+        const chunks = []
+        let total = 0
+        while (total < maxBytes) {
+          const data = nonblock
+            ? record.sock.readAvailable(maxBytes - total)
+            : record.sock.readTimed(maxBytes - total, remain())
+          if (data == null) break // 期限切れ
+          if (data.length === 0) break // EOF
+          chunks.push(data)
+          total += data.length
+          if (nonblock) break
+        }
+        if (total === 0 && !record.sock.eof) return null
+        const data = new Uint8Array(total)
+        let offset = 0
+        for (const chunk of chunks) {
+          data.set(chunk, offset)
+          offset += chunk.length
+        }
+        return {
+          data, fullLength: data.length,
+          port: remotePort, address: '127.0.0.1'
+        }
+      } catch (e) {
+        return errorOf(e)
+      }
+    },
+    shutdown(id, how) {
+      try {
+        const record = get(id)
+        if (record.kind === 'tcp') {
+          if (how === 0 || how === 2) record.sock.shutdownRead()
+          if (how === 1 || how === 2) record.sock.shutdownWrite()
+        }
+        return { ok: true }
+      } catch (e) {
+        return errorOf(e)
+      }
+    },
+    close(id) {
+      const record = sockets.get(id)
+      if (record != null) {
+        sockets.delete(id)
+        try { record.sock.close() } catch { /* 無視 */ }
+      }
+    },
+    poll(id) {
+      try {
+        const record = get(id)
+        if (record.kind === 'udp') {
+          return {
+            readable: record.sock.peekAvailable(1) != null,
+            writable: true,
+            hangup: false,
+            error: false
+          }
+        }
+        if (record.listening) {
+          return {
+            readable: record.sock.acceptReady,
+            writable: false,
+            hangup: false,
+            error: false
+          }
+        }
+        const connected = record.sock.remotePort != null
+        return {
+          readable: connected &&
+            (record.sock.available > 0 || record.sock.eof),
+          writable: connected && record.sock.writable &&
+            record.sock.writeFree > 0,
+          hangup: connected && record.sock.eof,
+          error: false
+        }
+      } catch (e) {
+        return errorOf(e)
+      }
+    },
+    sockname(id, peer) {
+      try {
+        const record = get(id)
+        if (peer) {
+          const port = record.kind === 'udp'
+            ? record.remote?.port
+            : record.sock.remotePort
+          if (port == null) throw fsError('ENOTCONN', 'not connected')
+          return { port, address: '127.0.0.1' }
+        }
+        return {
+          port: record.sock.localPort ?? record.boundPort ?? 0,
+          address: '127.0.0.1'
+        }
+      } catch (e) {
+        return errorOf(e)
+      }
+    },
+    count(id) {
+      try {
+        const record = get(id)
+        if (record.kind === 'udp') {
+          return record.sock.peekAvailable(1)?.fullLength ?? 0
+        }
+        return record.listening ? 0 : record.sock.available
+      } catch (e) {
+        return errorOf(e)
+      }
+    }
   }
 }

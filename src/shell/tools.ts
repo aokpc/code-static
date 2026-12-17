@@ -1554,6 +1554,8 @@ interface AvfsNotebookKernel {
   // subprocess 委譲（ProcessManager.serveDelegatedSpawn）。
   // parentSpec の出力先はセルごとに差し替える（inherit 出力用）
   spawnDispose: (() => void) | null
+  // SAB localhost TCP/UDP（ProcessManager.serveNetChannel）
+  netDispose: (() => void) | null
   spawnParentSpec: {
     cwd: string
     env: Record<string, string>
@@ -1573,6 +1575,7 @@ function shutdownAvfsKernel(): void {
   kernel.stdinWriter.close()
   kernel.displayDispose?.()
   kernel.spawnDispose?.()
+  kernel.netDispose?.()
   kernel.worker.terminate()
   void ensureAvfsHome()
     .then((home) =>
@@ -1609,6 +1612,7 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
   const delegated = manager.serveDelegatedSpawn(
     spawnParentSpec as Parameters<typeof manager.serveDelegatedSpawn>[0]
   )
+  const netChannel = manager.serveNetChannel()
   const kernel: AvfsNotebookKernel = {
     worker,
     sab,
@@ -1618,6 +1622,7 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
     nextId: 1,
     displayDispose: displayAttached?.dispose ?? null,
     spawnDispose: delegated.dispose,
+    netDispose: netChannel.dispose,
     spawnParentSpec
   }
   kernel.ready = new Promise<void>((resolve, reject) => {
@@ -1640,6 +1645,8 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
         stdinSab,
         spawnSab: delegated.spawnSab,
         spawnPipes: delegated.spawnPipes,
+        netSab: netChannel.netSab,
+        netSlots: netChannel.netSlots,
         cwd: normalizeWorkspaceAlias(cwd),
         display: displayAttached != null
           ? {

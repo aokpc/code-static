@@ -114,6 +114,15 @@ canvasをクリックしている間はキー・マウスがプログラム側�
 GL描画は未対応です。表示自体を止めたい場合は設定
 `browser-ide.runtime.display.enabled` を無効にしてください。
 
+## localhostソケット（TCP/UDP）
+
+プロセス同士がTCP/UDPで通信できます（アドレスは127.0.0.1のみ。
+外部接続・DNSはありません）。Node.jsは `net` / `dgram`、
+Pythonは `socket`、Cはguestスタブ
+（`/usr/share/avfs-guest/socket.c` を一緒にリンク）、
+ELFは通常のAF_INETソケットが使えます。
+同時ソケットは1プロセス8個までです。
+
 ## フォルダ
 
 - フォルダを開く: Ctrl+K Ctrl+O、またはエクスプローラ右クリック

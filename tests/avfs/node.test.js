@@ -128,7 +128,7 @@ test('require: node_modules 上方探索・package.json main/exports', () => {
     (e) => e.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED')
 })
 
-test('require: .node と ESM は明示エラー、http/net は未対応エラー', () => {
+test('require: .node と ESM は明示エラー、http は未対応、net/dgram は netClient 無しで明示エラー', () => {
   const require = makeRequire({
     '/app/native.node': 'binary',
     '/app/esm.mjs': 'export default 1',
@@ -143,8 +143,12 @@ test('require: .node と ESM は明示エラー、http/net は未対応エラー
     (e) => e.code === 'ERR_REQUIRE_ESM')
   assert.throws(() => require('http'),
     (e) => e.code === 'ERR_NOT_SUPPORTED' && /生 TCP/.test(e.message))
+  // builtins に net / dgram が無い（= netClient 無し）環境では明示エラー。
+  // netClient がある場合の実通信は tests/avfs/node-net.test.js で検証する。
   assert.throws(() => require('node:net'),
-    (e) => e.code === 'ERR_NOT_SUPPORTED')
+    (e) => e.code === 'ERR_NOT_SUPPORTED' && /netClient/.test(e.message))
+  assert.throws(() => require('dgram'),
+    (e) => e.code === 'ERR_NOT_SUPPORTED' && /netClient/.test(e.message))
   assert.equal(unsupportedError('dgram').code, 'ERR_NOT_SUPPORTED')
 })
 

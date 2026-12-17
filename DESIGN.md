@@ -4299,3 +4299,65 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   `Cannot read properties of null (reading 'parent')`のみ）。
   続けてshimへ戻して通常実行が終了コード0で完走することも確認
   （worker再生成＋shim回帰）
+
+## SAB localhost TCP/UDP（2026-12-17、async-vfs-runtimeから引き継ぎ）
+
+本体 async-vfs-runtime（公開リポジトリ e92c90d / 6f6b6d9、
+docs/net-sockets.md）で実装・検証済みの SAB localhost
+TCP/UDP を code-static へ反映した。ELF AF_INET 対応も含む。
+
+- 中核 `src/avfs/net/sockets.js`: ホスト側 SocketRegistry
+  （main thread、ProcessManager が1つ保持し全プロセスで
+  1つの localhost 名前空間を共有。accept 待ちキュー backlog
+  既定16、中継ポンプ）。ゲストは起動時にソケットスロット
+  8個を事前配布（1スロット=TCPリング対64KiB×2＋UDP
+  データグラムリング対64KiB×2）。制御は SAB 同期 RPC、
+  データ面はリング直接読み書き。`spec.net`（既定
+  wasi/elf/node/python で有効、false で無効）。
+  常駐ゲスト（Jupyter カーネル）用に
+  `ProcessManager.serveNetChannel()` を追加し、カーネル
+  生成時に netSab/netSlots を渡す（セル間保持、再起動で
+  張り替え、カーネル破棄で解放）
+- TCP: ストリーム型、リング容量がフロー制御、
+  listen/accept/connect、切断・半閉鎖伝播。UDP: 順序固定、
+  長さプレフィックス付きレコードで境界保持、宛先不在・
+  受信満杯はドロップ、送信満杯は block/drop/error 選択可。
+  アドレスは 127.0.0.1 のみ（localhost/0.0.0.0 同等、他は
+  EADDRNOTAVAIL）。外部接続なし。ポンプ中継のため
+  ゼロコピーではない
+- 接続先: Node `net`/`dgram`（非ブロッキングポーリング。
+  netClient がある環境では http 疑似の net を実 net で
+  上書きし、無い環境では従来の疑似 net＋dgram 明示エラー）、
+  Python `socket` シム（bind/listen/accept/connect/sendall/
+  recv/sendto/recvfrom/shutdown、settimeout/setblocking、
+  create_connection/create_server/socketpair。threading
+  併用可、表示チャネル無しでも常時設置。シム本体は
+  ?raw import で worker へ同梱）、C/WASI（avfs_net 拡張＋
+  guest スタブ socket.h/socket.c を sysroot overlay の
+  /usr/include・/usr/share/avfs-guest へ供給。WASI fd 統合、
+  sock_recv/send/shutdown/accept）、ELF（blink fork 資産
+  public/blink-fork/ を hostnet/hostepoll 入り dist へ更新。
+  AF_INET6 は同一 localhost へ写像、poll/select/epoll 対応）
+- 引き継ぎ時の修正: close 時に相手 rx が満杯だと未中継分が
+  捨てられ、並行負荷下で ELF echo 200,000 バイトの末尾
+  3,392 バイトが欠落した。close RPC で相手が読むまで
+  待って流し切る（最大5秒、linger 相当）よう変更し、
+  pending が残る間は EOF を出さないよう drainSync を修正
+- 制限: 同時ソケット8個/プロセス（超過 EMFILE）、IPv6実体/
+  DNS/ブロードキャストなし、TCP bind 遅延（EADDRINUSE は
+  listen 時）、blocking 待ち中シグナル割り込み不可（ELF）、
+  Node nested Worker 子には net チャネル不達、Python
+  fileno()=-1 で select/asyncio fd 経路未対応、Java 未対応。
+  README / README-en / 初期FS README へ記載
+- 検証: test:avfs 149件中145 pass・4 skip（Python socket
+  単体は worker が Vite 前提 .ts/?raw import のため Node
+  ハーネスで起動できず skip、ブラウザ QA で代替）。
+  中核・Node・C/WASI・ELF の各テスト（実 ELF TCP echo
+  200,000 バイト、プロセス間通信、UDP 双方向、エラー・
+  poll/select/epoll）通過。ヘッドレス Chrome（ローカル
+  dist、実CDN、--ignore-certificate-errors）で Node TCP
+  server＋Python client echo 5,000 バイト、Node UDP＋
+  Python client、C/WASI server＋Node client、ELF server＋
+  ELF client、ELF server＋Node client を確認、pageerror
+  なし。typecheck / check-i18n（1031キー、未使用0）/ build
+  通過、dist 25MiB 超ファイルなし

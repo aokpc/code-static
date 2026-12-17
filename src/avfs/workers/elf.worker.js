@@ -199,7 +199,8 @@ onInit(async (guest) => {
     onEmulator: (emu) => {
       emulator = emu
     },
-    spawnClient: guest.spawnClient
+    spawnClient: guest.spawnClient,
+    netClient: guest.netClient
   })
   if (!stderrChecked && stderrHead.length > 0) {
     const copy = stderrHead.slice()

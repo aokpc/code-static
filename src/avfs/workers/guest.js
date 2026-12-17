@@ -6,6 +6,7 @@
 import { AsyncFsClient, SyncFsClient } from '../vfs/clients.js'
 import { StdinReader } from '../vfs/protocol.js'
 import { SpawnClient } from '../process/spawn.js'
+import { NetClient } from '../net/sockets.js'
 
 export function onInit(handler) {
   let resizeHandler = null
@@ -69,6 +70,9 @@ export function onInit(handler) {
       postTermios(state) { self.postMessage(state) },
       fsSync,
       fsAsync,
+      netClient: msg.netSab != null
+        ? new NetClient({ sab: msg.netSab, slots: msg.netSlots ?? [] })
+        : null,
       // exec / posix_spawn 委譲（ProcessManager が発行した場合のみ）
       spawnClient: msg.spawnSab != null
         ? new SpawnClient({

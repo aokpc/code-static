@@ -5,8 +5,8 @@ import { onInit } from './guest.js'
 
 onInit(async (guest) => {
   let exitCode = 0
-  const { imports, ttyImports, displayImports, spawnImports, setMemory,
-    setTerminalSize } = createWasiImports({
+  const { imports, ttyImports, displayImports, spawnImports, netImports,
+    setMemory, setTerminalSize } = createWasiImports({
       fsSync: guest.fsSync,
       args: guest.argv,
       env: guest.env,
@@ -16,6 +16,7 @@ onInit(async (guest) => {
       stderr: guest.stderr,
       onExit: (code) => { exitCode = code },
       spawn: guest.spawnClient,
+      net: guest.netClient,
       pid: guest.pid,
       tty: {
         isTty: guest.stdinIsTty,
@@ -44,6 +45,7 @@ onInit(async (guest) => {
       avfs_tty: ttyImports,
       avfs_display: displayImports,
       avfs_spawn: spawnImports,
+      avfs_net: netImports,
       ...(sharedMemory != null ? { env: { memory: sharedMemory } } : {})
     })
   setMemory(instance.exports.memory ?? sharedMemory)
