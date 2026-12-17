@@ -4281,12 +4281,13 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   制限内。実行時envはDISPLAY/TCL_LIBRARY/TK_LIBRARYに加え
   `FONTCONFIG_FILE=/tkassets/fonts/fonts.conf`とLANG既定ja
 - 設定 `browser-ide.runtime.python.tkinter`（shim/native、ja/en
-  i18n）。既定はshimを維持する判断: 日本語表示はnativeでも
-  成立するが（JIS第一水準核＋補遺5,003点、サブセット外は豆腐、
-  IME未対応、serifはsansへ寄せ）、資産約9.6MBの初回取得と
-  native使用後worker破棄（次回Python起動が冷起動）という
-  コストを全tkinter利用者へ課す理由がないため。本家API・ttk・
-  Tclが必要な利用者が明示的に切り替える
+  i18n）。当初は資産約9.6MBの初回取得とnative使用後worker破棄
+  （次回Python起動が冷起動）のコストから既定shimとしたが、
+  日本語表示確認後、ユーザー指示（2026-12-17「native既定で
+  よい」）で既定をnativeへ変更した。保存済み設定値は上書き
+  しない。日本語はJIS第一水準核＋補遺5,003点までで、
+  サブセット外は豆腐、IME未対応、serifはsansへ寄せる。
+  shimは明示切替で利用できる
 - native使用後のworkerはwarm poolへ戻さない（reusable:false。
   Tcl interpとX接続残留のため）。資産取得・照合失敗時と
   X11チャネル無し時は警告してshimへ落とし実行を続行する。

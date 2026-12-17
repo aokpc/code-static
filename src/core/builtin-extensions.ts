@@ -291,7 +291,7 @@ const coreExtension: BuiltinExtension = {
           'browser-ide.runtime.python.tkinter': {
             type: 'string',
             enum: ['shim', 'native'],
-            default: 'shim',
+            default: 'native',
             description:
               t('config.runtimePythonTkinter')
           },
@@ -487,7 +487,7 @@ const coreExtension: BuiltinExtension = {
       setTkinterMode(
         api.workspace
           .getConfiguration('browser-ide.runtime.python')
-          .get<string>('tkinter', 'shim')
+          .get<string>('tkinter', 'native')
       )
       setDisplayEnabled(displayConfig.get<boolean>('enabled', true))
       setDisplayResolution(

@@ -359,8 +359,8 @@ test('display bridge: pool 不足のリサイズは旧寸法を保って false',
   assert.deepEqual([win.width, win.height], [300, 150])
 })
 
-test('tkinter mode: 既定 shim、options > env > display の優先順位', () => {
-  assert.equal(resolveTkinterMode(), 'shim')
+test('tkinter mode: 既定 native、options > env > display の優先順位', () => {
+  assert.equal(resolveTkinterMode(), 'native')
   assert.equal(resolveTkinterMode({ display: { tkinter: 'native' } }), 'native')
   assert.equal(resolveTkinterMode({
     env: { AVFS_TKINTER: 'shim' }, display: { tkinter: 'native' }
@@ -368,7 +368,7 @@ test('tkinter mode: 既定 shim、options > env > display の優先順位', () =
   assert.equal(resolveTkinterMode({
     options: { tkinter: 'native' }, env: { AVFS_TKINTER: 'shim' }
   }), 'native')
-  assert.equal(resolveTkinterMode({ options: { tkinter: 'bogus' } }), 'shim')
+  assert.equal(resolveTkinterMode({ options: { tkinter: 'bogus' } }), 'native')
 })
 
 test('x11 channels: プール発行と pump の生成・close', () => {

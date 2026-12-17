@@ -670,9 +670,9 @@ function applyTkinterMode(mode) {
 async function activateDisplay(guest, display, options = {}, env = {}) {
   if (display == null || guest.displayBridge != null) return
   if (!installDisplayShims()) return
-  // tkinter 切替: 既定 shim。native は設定
+  // tkinter 切替: 既定 native。設定
   // browser-ide.runtime.python.tkinter（options.tkinter）/
-  // env.AVFS_TKINTER / display.tkinter で明示し、X11 チャネル
+  // env.AVFS_TKINTER / display.tkinter で切り替え、X11 チャネル
   // プール（display-tab が発行）が必須。資産取得に失敗したら
   // 警告して shim へ落とす（実行自体は続行する）
   let tkinterMode = resolveTkinterMode({ env, options, display })

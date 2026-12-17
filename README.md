@@ -276,22 +276,24 @@ VSCodeキーバインドは効かないため、タブ操作はタブバーク�
 `XDG_RUNTIME_DIR=/run/user/1000` が渡される。
 GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
 
-- **Python GUI**: Tk / Qtは実物ではなく組み込みシムで動く
-  （pipで入れる必要はない。型スタブもPyrightへ供給されるため
+- **Python GUI**: tkinterは既定で本家Tcl/Tk、Qtは組み込みシムで
+  動く（pipで入れる必要はない。型スタブもPyrightへ供給されるため
   補完・診断が効く）。
   `cv2.imshow` / `cv2.waitKey` は組み込みシムの画像表示系で、
   `pip install opencv-python`（Pyodide公式パッケージ、約11MB）を
   入れると画像処理関数は実OpenCV・表示系だけシムへ差し替えた
   合成モジュールになる。入れていない場合は表示系のみ。
-  `tkinter` とPySide6（QtCore / QtGui / QtWidgets /
-  QtQml / QtQuick）は対応APIのサブセットで、シム未対応のAPIは
-  使えない。いずれも `python gui.py` の通常実行で表示タブへ出る。
-  tkinterだけは設定 `browser-ide.runtime.python.tkinter=native` で
-  本家Tcl/Tk 9.0.5（Xft+fontconfig+Noto Sans CJK JPサブセットで
-  日本語表示可、JIS第一水準核＋補遺まで・サブセット外は豆腐・
-  IME未対応）へ切り替えられる。初回のみ資産約9.6MBを取得し、
-  使用後はPython workerを再利用しないため次回起動が遅くなる。
-  既定はシム（追加取得なし・worker再利用可）
+  PySide6（QtCore / QtGui / QtWidgets / QtQml / QtQuick）は
+  対応APIのサブセットで、シム未対応のAPIは使えない。
+  いずれも `python gui.py` の通常実行で表示タブへ出る。
+  tkinterは既定で本家Tcl/Tk 9.0.5（Xft+fontconfig+
+  Noto Sans CJK JPサブセットで日本語表示可、
+  JIS第一水準核＋補遺まで・サブセット外は豆腐・IME未対応）。
+  初回のみ資産約9.6MBを取得し、使用後はPython workerを
+  再利用しないため次回起動が遅くなる。資産取得に失敗した場合は
+  自前シムへフォールバックする。設定
+  `browser-ide.runtime.python.tkinter=shim` で常時シム
+  （追加取得なし・worker再利用可）へ切り替えられる
 - **Java GUI**: `java` コマンドが自動判定する（専用の
   `java-gui` コマンドは無い）。表示タブ有効時の `java` はGUI経路に
   なり、AWT/SwingウィンドウがXWayland経由で表示タブへ出る。

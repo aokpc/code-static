@@ -71,11 +71,11 @@ export interface DisplayAttachment {
 
 let enabled = true
 // tkinter 実装切替（設定 browser-ide.runtime.python.tkinter）。
-// native は本家 Tcl/Tk（資産遅延取得・worker 破棄）で既定は shim
-let tkinterMode: TkinterMode = 'shim'
+// native は本家 Tcl/Tk（資産遅延取得・worker 破棄）で既定
+let tkinterMode: TkinterMode = 'native'
 
 export function setTkinterMode(value: string): void {
-  tkinterMode = value === 'native' ? 'native' : 'shim'
+  tkinterMode = value === 'shim' ? 'shim' : 'native'
 }
 
 export function getTkinterMode(): TkinterMode {
