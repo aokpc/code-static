@@ -2,7 +2,9 @@
 // コンポジタ核のウィンドウ生成検知・レンダリング停止/再開・
 // SAB 輸送・XWayland MapWindow 検知を Node で検証する。
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { Script } from 'node:vm'
 import { Compositor } from '../../src/avfs/display/compositor.js'
 import { WaylandClient, loopbackEndpoint } from '../../src/avfs/display/client.js'
 import {
@@ -443,4 +445,15 @@ test('x11 channels: プール発行と pump の生成・close', () => {
   }
   const pump = attachX11Pump(shim, channels)
   pump.close()
+})
+
+test('display tab: 埋め込みスクリプトが構文として成立する', () => {
+  // テンプレート文字列内のスクリプトは typecheck の対象外で、
+  // 閉じ括弧の欠落が配信まで素通りした前例があるためパースで守る
+  const src = readFileSync(
+    new URL('../../src/display/display-tab.ts', import.meta.url), 'utf8')
+  const match = src.match(/<script>([\s\S]*?)<\/script>/)
+  assert.ok(match, 'script block not found')
+  const js = match[1].replace(/\$\{[^}]*\}/g, '0')
+  assert.doesNotThrow(() => new Script(js))
 })

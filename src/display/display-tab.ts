@@ -501,6 +501,15 @@ function displayPanelHtml(): string {
   document.getElementById('zoom-fit').addEventListener('click', () => {
     zoom = 1
     applyZoom(false)
+    window.scrollTo(0, 0)
+    canvas.focus()
+  })
+  // タブサイズ変更・解像度変更（canvas 実寸変更）へ追従する
+  new ResizeObserver(() => applyZoom(false))
+    .observe(document.documentElement)
+  new MutationObserver(() => applyZoom(false))
+    .observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] })
+  applyZoom(false)
   let direct = false
   try {
     const host = window.top.__browserIdeDisplayHost
