@@ -42,7 +42,10 @@ import { mountPyodideFs, probePyodideFs } from '../runtimes/python.js'
 import {
   fetchBytesCapped, importVerifiedModule, verifySha256
 } from '../../core/integrity.ts'
-import { installX11Bridge } from '../display/x11-bridge.js'
+import {
+  installX11Bridge, uninstallX11Bridge
+} from '../display/x11-bridge.js'
+import { pythonWorkerReusable } from '../display/python-reuse.js'
 import { resolvePySide6Mode } from '../display/pyside6-mode.js'
 import {
   installQtDisplay,
@@ -891,6 +894,9 @@ function deactivateDisplay(guest, { closeBridge = true } = {}) {
     else guest.displayBridge.destroyAllWindows()
   } catch { /* 無視 */ }
   if (closeBridge) guest.displayBridge = null
+  // warm 再利用する Worker が前 run の X11 SAB チャネルを
+  // 次 run まで保持しないよう外す（次 run で張り替える）
+  if (closeBridge) uninstallX11Bridge()
   if (guest.pyside6Mode === 'native') uninstallQtDisplay()
 }
 
@@ -1909,14 +1915,24 @@ self.addEventListener('message', async (event) => {
   } finally {
     await finishGuest(guest)
     currentGuest = null
-    // 本家 tkinter / PySide6 は interp・dlopen 済み side module と
-    // 表示接続がプロセス寿命で残り、次 run の新チャネルへ
-    // 張り替えられない。native 使用後は warm pool へ戻さず
-    // worker を終了させる
+    // 本家 tkinter は実際に import した場合だけ interp・X 接続が
+    // プロセス寿命で残り、次 run の新チャネルへ張り替えられない。
+    // 表示有効時は資産配置だけでも tkinterNative が立つため、
+    // 未 import の GUI 不使用実行まで一律破棄すると warm pool の
+    // 補充が追いつかず冷起動（「Pythonをロード中…」）が頻発する。
+    // PySide6 native はローダーが import 確認済みのため一律破棄。
+    let moduleNames = ['tkinter'] // 取得失敗時は安全側で破棄
+    try {
+      moduleNames = pyodide?.runPython(
+        'import sys; list(sys.modules)').toJs() ?? moduleNames
+    } catch { /* 安全側の既定を維持 */ }
     self.postMessage({
       type: 'exit', code, heapBytes: heapBytes(),
-      reusable: !guest.tkinterNative &&
-        guest.pyside6Mode !== 'native'
+      reusable: pythonWorkerReusable({
+        tkinterNative: guest.tkinterNative === true,
+        moduleNames,
+        pyside6Mode: guest.pyside6Mode
+      })
     })
   }
 })

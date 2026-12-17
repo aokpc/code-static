@@ -4673,3 +4673,27 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - 残る疑い: SafariのWorker破棄後のwasm/SABメモリ返却遅延、
   OPFS同期ハンドル、warm pool事前起動（Python×2）の常駐分。
   実機でtkinter→Qt順の推移確認が必要
+
+## SafariでPython冷起動が頻発する問題の修正（2026-12-18）
+
+- ユーザー実測: メモリリークは解消したが、SafariでGUI不使用でも
+  「Pythonをロード中…（初回のみ）」が頻発する
+- 原因: 表示有効時（既定）はPython実行のたびに本家tkinterの
+  資産配置とX11ブリッジ設置が行われ、`guest.tkinterNative` が
+  立つ。終了時の再利用判定がこのフラグだけで一律
+  `reusable:false` としていたため、tkinterをimportしていない
+  GUI不使用実行でも毎回Workerが破棄された。warm pool（既定2）の
+  補充は非同期でPyodide再ロードを伴うため、補充が追いつかない
+  Safariでは冷起動表示が頻発する。直近のSABポンプリーク修正・
+  pool SAB解像度比例化とは独立の経路
+- 修正: 再利用判定を `src/avfs/display/python-reuse.js` へ切り出し、
+  終了時の `sys.modules` に `tkinter` / `tkinter.*` / `_tkinter`
+  がある場合だけ破棄する。資産配置・ブリッジ設置だけのWorkerは
+  次runで新チャネルへ張り替えて再利用する。終了時にX11ブリッジを
+  外し、前runのSABチャネル保持も残さない。PySide6 nativeは
+  ローダーがimport確認済みのため従来どおり一律破棄
+- 回帰テスト: `tests/avfs/python-reuse.test.js`（未import再利用、
+  import済み破棄、PySide6 native破棄）
+- 残る冷起動要因: warm Workerのアイドル破棄（10分）、再利用20回・
+  ヒープ256MB超のリサイクル、Safariのメモリ圧迫によるWorker終了。
+  これらは補充で隠れる範囲であり、実機で間隔を変えて確認する

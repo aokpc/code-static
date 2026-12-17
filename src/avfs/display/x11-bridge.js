@@ -264,3 +264,11 @@ export function installX11Bridge(channels) {
   globalThis.__avfs_x11_bridge__ = bridge
   return bridge
 }
+
+/**
+ * Remove the bridge (process exit).  Reused warm Workers must not
+ * retain the previous run's SAB channels until the next run.
+ */
+export function uninstallX11Bridge() {
+  delete globalThis.__avfs_x11_bridge__
+}
