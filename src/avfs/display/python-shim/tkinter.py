@@ -1070,6 +1070,10 @@ class Widget:
         self.width = int(kw.get("width", 0) or 0)
         self.height = int(kw.get("height", 0) or 0)
         self._layout = None  # ("pack"/"grid"/"place", options)
+        # propagate: 子の要求サイズを自分の要求サイズへ伝播させるか。
+        # pack / grid で独立（Tk 仕様）。False では width/height 指定を保つ。
+        self._pack_propagate = True
+        self._grid_propagate = True
         self._grid_col_conf = {}  # columnconfigure の weight/minsize
         self._grid_row_conf = {}
         self._bindings = {}
@@ -1125,6 +1129,26 @@ class Widget:
     grid_config = grid_configure
     pack_config = pack_configure
     place_config = place_configure
+
+    def pack_propagate(self, flag=None):
+        if flag is None:
+            return self._pack_propagate
+        self._pack_propagate = bool(flag)
+        self._root()._relayout()
+
+    def grid_propagate(self, flag=None):
+        if flag is None:
+            return self._grid_propagate
+        self._grid_propagate = bool(flag)
+        self._root()._relayout()
+
+    def propagate(self, flag=None):
+        # pack / grid 両方へ効く一括指定（取得は両方有効なときだけ True）
+        if flag is None:
+            return self._pack_propagate and self._grid_propagate
+        self._pack_propagate = bool(flag)
+        self._grid_propagate = bool(flag)
+        self._root()._relayout()
 
     def _grid_axis_configure(self, conf, index, kw):
         if isinstance(index, (list, tuple)):
@@ -1316,22 +1340,24 @@ class Widget:
 
 class Frame(Widget):
     def req_size(self):
-        # width/height は配置で上書きされるため、要求サイズは
-        # 明示指定（kw）か子要素の要求サイズから求める
+        # propagate 有効な配置方式の子があれば要求サイズは子駆動
+        # （Tk 仕様。width/height 指定は無視される）。propagate(False)
+        # では子に引きずられず width/height 指定を保つ。子が無い場合も
+        # width/height 指定が要求サイズになる。
+        # width/height は配置で上書きされるため kw から読む。
         w = int(self.kw.get("width", 0) or 0)
         h = int(self.kw.get("height", 0) or 0)
-        if not w or not h:
-            cw, ch = _children_req_size(self)
-            w = w or cw
-            h = h or ch
-        return (w, h)
+        cw, ch = _children_req_size(self)
+        return (cw or w, ch or h)
 
 
 def _children_req_size(widget):
     width = height = 0
+    # propagate(False) の配置方式の子は要求サイズへ伝播させない
     pack_children = [c for c in widget.children
                      if c._layout and c._layout[0] == "pack"
-                     and not c._destroyed]
+                     and not c._destroyed] \
+        if getattr(widget, "_pack_propagate", True) else []
     for child in pack_children:
         cw, ch = child.req_size()
         padx = child._layout[1].get("padx", 0) * 2
@@ -1344,7 +1370,8 @@ def _children_req_size(widget):
             height += ch + pady
     grid_children = [c for c in widget.children
                      if c._layout and c._layout[0] == "grid"
-                     and not c._destroyed]
+                     and not c._destroyed] \
+        if getattr(widget, "_grid_propagate", True) else []
     if grid_children:
         col_w, row_h = {}, {}
         for child in grid_children:

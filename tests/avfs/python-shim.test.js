@@ -48,6 +48,29 @@ calc_entry = tk.Entry(root, textvariable=display)
 root._dirty = False
 display.set('12')
 assert calc_entry.get() == '12' and root._dirty
+# Frame.propagate: False で width/height を保ち、True で子駆動へ戻る
+proot = tk.Tk(); proot.geometry('500x400')
+pframe = tk.Frame(proot, width=120, height=60); pframe.pack()
+tk.Label(pframe, text='x' * 40).pack()
+assert pframe.req_size()[0] > 120  # propagate 有効: 子駆動
+pframe.propagate(False); proot._relayout()
+assert pframe.req_size() == (120, 60)
+assert (pframe.winfo_width(), pframe.winfo_height()) == (120, 60)
+assert pframe.propagate() is False
+assert pframe.pack_propagate() is False
+assert pframe.grid_propagate() is False
+pframe.propagate(True); proot._relayout()
+assert pframe.req_size()[0] > 120 and pframe.propagate() is True
+# grid の子は pack_propagate ではなく grid_propagate に従う
+gframe = tk.Frame(proot, width=100, height=50); gframe.grid(row=0, column=0)
+tk.Label(gframe, text='y' * 40).grid(row=0, column=0)
+gframe.pack_propagate(False); proot._relayout()
+assert gframe.req_size()[0] > 100
+gframe.grid_propagate(False); proot._relayout()
+assert gframe.req_size() == (100, 50)
+assert (gframe.winfo_width(), gframe.winfo_height()) == (100, 50)
+gframe.grid_propagate(True); proot._relayout()
+assert gframe.req_size()[0] > 100
 
 from PySide6.QtCore import QTime, QDate, Qt
 assert QTime(13, 5, 9).toString('hh:mm:ss AP') == '01:05:09 PM'

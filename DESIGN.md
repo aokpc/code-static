@@ -4103,3 +4103,18 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   folders=[/workspace]+独自settingsへ書き換えてリロードし、
   foldersとファイル内容が上書きされないことを確認。pageerrorなし。
   typecheck / check-i18n（1030キー）/ build通過
+
+## tkinter Frame.propagate 実装（2026-12-17）
+
+- tkinterシムに `pack_propagate` / `grid_propagate` / `propagate`
+  （pack/grid両方へ効く一括指定）を実装した。引数なしで現在値を返す
+- pack/gridで独立に効くTk仕様どおり、propagate(False)の配置方式の
+  子は要求サイズへ伝播しない。Frameはpropagate有効な子があれば
+  子駆動の要求サイズになり、propagate(False)では指定width/heightを
+  保つ。propagate(True)で子駆動へ戻る
+- 検証: 単体テスト（pack/grid両方、pack_propagateがgridの子へ
+  効かないこと含む）を追加しtest:avfs 115 pass / 1 skip。
+  ヘッドレスChrome（ローカルdist、実CDN）でpack 160x70・
+  grid 180x80のFrameが幅620の子ラベルに引きずられず指定サイズを
+  保つことを表示確認。pageerrorなし。
+  typecheck / check-i18n（1030キー）/ build通過
