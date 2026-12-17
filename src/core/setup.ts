@@ -54,6 +54,8 @@ import '@codingame/monaco-vscode-html-default-extension'
 import '@codingame/monaco-vscode-html-language-features-default-extension'
 import '@codingame/monaco-vscode-javascript-default-extension'
 import '@codingame/monaco-vscode-json-default-extension'
+// LaTeX言語・文法（ハイライトのみ。LaTeX Workshopはnode-mainのため不可）
+import '@codingame/monaco-vscode-latex-default-extension'
 import '@codingame/monaco-vscode-markdown-basics-default-extension'
 // MarkdownプレビューとNotebookのtext/markdownレンダラー
 // （vscode.markdown-it-renderer）を提供する。basicsだけでは

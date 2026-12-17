@@ -4757,3 +4757,48 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   list/open/write/受信/signals/close/再open、非対応ブラウザ、
   ホスト CPython + 偽ブリッジでシム API）。実機ポートでの
   送受信は未検証
+
+## ELF uplatex / TeX拡張の可否（2026-12-17調査）
+
+- 結論: ELF（blink）でuplatexを現状のユーザー手順として使うのは
+  成立しない。LaTeX Workshopも動かない。実装したのはLaTeX
+  ハイライト（`@codingame/monaco-vscode-latex-default-extension`
+  41.0.0、展開687,867B、MIT）の同梱のみ。
+- uplatex依存閉包（Debian stable、現行apt規則で計算）:
+  texlive-lang-japanese構成で105パッケージ、.deb計177.0MB、
+  展開610.9MiB、約2万ファイル。dvipdfmx実体は最小構成に含まれる。
+  ブラウザ実測（ローカル中継ミラー、並行負荷あり）では取得は速いが
+  展開が律速で、25分で4パッケージのみ（lang-japanese単体約15分）。
+  数十分〜1時間超級。
+- さらに現行apt/dpkgの不足が重なる: Provides未解決で仮想
+  perlapi-5.40.0依存により96件導入後に必ず失敗する。閉包に
+  dash/coreutils/bash等（Essential前提）が無く生成スクリプトが
+  動かない。maintainer scriptを実行しないため.fmt/ls-R/
+  kanjix.mapが生成されず、そのままでは
+  `I can't find the format file 'uplatex.fmt'!` で失敗する。
+- 生成手順自体はネイティブchrootで検証済み: 断片連結で
+  fmtutil.cnf/updmap.cfg作成、language.datコピー、mktexlsr、
+  fmtutil-sys --byfmt uplatex（CPU 18.8秒、fmt 1.97MB）、
+  kanji-config-updmap-sys haranoaji＋updmap-sysで、jsarticle
+  最小文書のDVI生成とdvipdfmx PDF化（22,153B、CPU 0.35秒）を確認。
+  ブラウザ内euptex実行・コンパイル速度は未実測（VM過負荷で
+  IDE再起動不可のため）。fmt生成はblinkでは分〜数十分級の見込み。
+- 成立させるにはIDE側支援が要る: Provides解決、Essential相当の
+  補完、apt展開の高速化、TeX生成物の自動作成（fmtは事前生成配布が
+  望ましい）。代替wasm TeX（SwiftLaTeX/Tectonic/busytex）は
+  euptex/uplatex非対応で、jsarticle互換が必須ならELF経路しかない。
+- LaTeX Workshop（James-Yu.latex-workshop 10.20.1、vsix
+  7,737,869B）はmainのみでbrowserエントリが無く、VSIX経路は
+  「Web拡張ではありません」で拒否、ギャラリー経路は150秒で
+  完了しなかった。mathematic.vscode-latex、texlab、cloudlatex、
+  latex-previewerも全てnode-mainのみで不可。拡張ホストに
+  child_processは無く、terminal/tasks APIはNotSupported
+  （sendSequenceでシェルへ送る抜け道は実測成功）。
+- 動くのは宣言のみのvscode.latex（ハイライト）とweb拡張
+  simple-latex-previewだが、後者はwebview資源がCOEP/SW経路で
+  遮断されプレビューが空白になる（web拡張全般の課題）。
+  PDF表示は内蔵ビューア（pdf.js）が動く。SyncTeXは無い。
+- 補完・アウトライン・ビルドボタンは内蔵拡張として実装可能だが、
+  ビルドはエンジン不在が本体の問題のため見送り。Typst
+  （tinymist web版、wasm LSP+コンパイラ内蔵）はweb完結の組版
+  代替候補だが未インストール検証。
