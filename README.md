@@ -390,7 +390,11 @@ child_process / worker_threads子にはソケットチャネルが
   （Release→Packages索引→.debのSHA256連鎖照合付き。PGP署名検証はしない）。
   maintainer scriptは実行しない。依存不足は警告＋リンク表示。
   例: `apt install ghostscript` 後、`ps2pdf input.ps` でPDF変換できる
-  （blink解釈実行のため1ページでも数十秒かかる場合がある）
+  （blink解釈実行のため1ページでも数十秒かかる場合がある）。
+  nano / find / tar / zip / unzip / vi / vim は遅延読み込み対象で、
+  初期FSに実体は無く、初回実行時に単一deb（約2.9MB、SHA-256照合付き）
+  を取得してrootfsへ展開する。2回目以降・オフライン時は展開済み実体を使う。
+  設定 `browser-ide.apt.lazyCliTools` で無効化できる
 
 ### Arduino（ATmega328Pのみ、Uno/Nano）
 

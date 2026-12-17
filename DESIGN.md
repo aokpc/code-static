@@ -4802,3 +4802,32 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   ビルドはエンジン不在が本体の問題のため見送り。Typst
   （tinymist web版、wasm LSP+コンパイラ内蔵）はweb完結の組版
   代替候補だが未インストール検証。
+
+## 遅延バイナリ読み込み（browser-ide-cli-tools、2026-12-18）
+
+- 指示: 遅延バイナリ読み込みで初期FS組み込みする機構を作り、
+  browser-ide-cli-tools の deb を実際に組み込む
+- 方式: 初期 FS には実体を置かない。対象コマンド
+  （nano / find / tar / zip / unzip / vi / vim）の初回実行時に
+  `public/cli-tools/browser-ide-cli-tools_1.0+debian13_amd64.deb`
+  （2,953,296 B）を同一オリジンから取得し、サイズと SHA-256
+  （`src/core/toolchain.ts` の pin）を照合して永続 rootfs へ
+  展開してから通常の rootfs ELF 経路で実行する
+  （`src/deb/lazy-cli-tools.ts`、判定は `lazy-cli-tools-core.js`）
+- キャッシュ: 展開済み実体が永続 rootfs に残るため、2 回目以降は
+  取得しない。オフラインでも展開済みなら実行できる。
+  未展開で取得できない場合は理由と対処（オンライン再実行、
+  apt / dpkg 手動導入、無効化設定）を標準エラーへ出し終了コード 1。
+  進捗表示も標準エラー（パイプ出力を汚さない）
+- 設定: `browser-ide.apt.lazyCliTools`（既定 true）。無効時は
+  未導入対象コマンドは通常のコマンド不在になる。導入済み実体は
+  無効でも実行できる
+- 既存実体の扱い: apt で個別導入済みの実体は上書きしない。
+  自前パッケージの旧版が入っている場合のみ次回実行で更新する。
+  `dpkg -r browser-ide-cli-tools` で消すと次回実行で再取得する
+- which / 入力行ハイライト: 未展開でも対象コマンドは
+  `/usr/bin/<名前>` として解決・既知扱いする（無効時はしない）
+- 同時実行: 取得・展開は 1 本にまとめ、並行実行は同じ完了を待つ
+- deb の出所・ライセンス: `public/cli-tools/README.md`
+  （copyright は deb 内 `usr/share/doc/` に保持）
+

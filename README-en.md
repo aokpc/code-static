@@ -373,7 +373,11 @@ not receive the socket channel. Java sockets are unsupported.
   Maintainer scripts are not run. Missing dependencies are reported
   with links. Example: after `apt install ghostscript`,
   `ps2pdf input.ps` converts to PDF (blink interpretation is slow;
-  even one page can take tens of seconds)
+  even one page can take tens of seconds). nano / find / tar / zip /
+  unzip / vi / vim are lazy-loaded: nothing is in the initial FS, and
+  on first run a single .deb (about 2.9 MB, SHA-256 verified) is
+  downloaded and extracted into the rootfs. Later and offline runs use
+  the extracted copy. Disable with `browser-ide.apt.lazyCliTools`
 
 ### Arduino (ATmega328P only, Uno/Nano)
 

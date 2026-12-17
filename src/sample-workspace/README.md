@@ -41,7 +41,9 @@
   （静的/動的リンク）をOSなしで実行できます（持ち込みELF前提）
 - .deb: `dpkg -i <file.deb>` で展開して `/usr/bin` 等から実行可能。
   `apt install <名前>` は自動取得を試み、失敗時は
-  packages.debian.orgへのリンクと手動導入案内を表示します
+  packages.debian.orgへのリンクと手動導入案内を表示します。
+  nano / find / tar / zip / unzip / vi / vim は初回実行時に
+  遅延取得して実行できます（設定 `browser-ide.apt.lazyCliTools` で無効化可）
 - git: `git init && git add . && git commit -m init`。SCMビューでも
   ステージ・コミット・diff確認ができます。clone/pushは公共CORSプロキシ経由
 - その他: `which <名前>` でコマンドの解決先表示、alias・パイプ・

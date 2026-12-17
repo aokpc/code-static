@@ -142,6 +142,22 @@ export const PYSIDE6_ASSET_DIR = `pyside6/${PYSIDE6_VERSION}/`
 export const PYSIDE6_MANIFEST_SHA256 =
   '50494904ebc9b227aa95bb207d6c33105a3e3d6ce5d88f9dc44140f90530fe29'
 
+/**
+ * nano / find / tar / zip / unzip / vi / vim の単一 deb
+ * （browser-ide-cli-tools）。初期 FS には実体を置かず、対象コマンドの
+ * 初回実行時に public/cli-tools/ から遅延取得し、SHA-256 照合して
+ * 永続 rootfs へ展開する（src/deb/lazy-cli-tools.ts）。
+ * 生成は scripts/build-cli-tools-deb.py、出所は public/cli-tools/README.md。
+ */
+export const CLI_TOOLS_ASSET_DIR = 'cli-tools/'
+export const CLI_TOOLS_DEB_NAME =
+  'browser-ide-cli-tools_1.0+debian13_amd64.deb'
+export const CLI_TOOLS_DEB_BYTES = 2_953_296
+export const CLI_TOOLS_DEB_SHA256 =
+  'dfc9963549fd392b225a278037583cc10d0fca0e731ddbf0443e63129422a9c4'
+export const CLI_TOOLS_PACKAGE = 'browser-ide-cli-tools'
+export const CLI_TOOLS_VERSION = '1.0+debian13'
+
 /** .deb展開（data.tar.xz / .zst）。 */
 export const XZ_DECOMPRESS_URL =
   'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/+esm'
