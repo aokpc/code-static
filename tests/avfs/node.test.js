@@ -895,3 +895,71 @@ test('crypto/zlib builtin: hash・hmac・gzip 往復・同期版は明示エラ�
   assert.ok(text.includes('zlib hello zlib'), text)
   assert.ok(text.includes('sync ERR_NOT_SUPPORTED'), text)
 })
+
+test('自前実装 builtin は require/import 時に初回のみ警告する', async () => {
+  const out = []
+  const err = []
+  const runtime = createNodeRuntime({
+    fsSync: fakeFsSync({}),
+    fsAsync: {}, cwd: '/app', argv: [], env: {},
+    stdout: { write: (d) => out.push(String(d)) },
+    stderr: { write: (d) => err.push(String(d)) }
+  })
+  const code = await runtime.run(`
+        const http = require('node:http')
+        const { EventEmitter } = require('events')
+        const https = require('https')
+        const cp = require('node:child_process')
+        const wt = require('worker_threads')
+        const crypto = require('crypto')
+        const zlib = require('node:zlib')
+        const stream = require('stream')
+        const sp = require('node:stream/promises')
+        const buffer = require('buffer')
+        const again = require('node:http')
+        const fs = require('fs')
+        console.log('done', typeof http.createServer,
+          typeof EventEmitter, typeof https, typeof cp.spawn,
+          typeof wt.Worker, typeof crypto.createHash,
+          typeof zlib.gzip, typeof stream.Readable,
+          typeof sp.pipeline, typeof buffer.Buffer, again === http,
+          typeof fs.readFileSync)
+      `, '/app/[eval]')
+  assert.equal(code, 0, out.join('') + err.join(''))
+  assert.ok(out.join('').includes('done function function'), out.join(''))
+  assert.ok(!out.join('').includes('warning:'), out.join(''))
+  const warnings = err.join('').split('\n')
+    .filter((line) => line.startsWith('warning:'))
+  assert.deepEqual(warnings.map((line) => line.split("'")[1]), [
+    'http', 'events', 'https', 'child_process', 'worker_threads',
+    'crypto', 'zlib', 'stream', 'buffer'
+  ], err.join(''))
+
+  // ESM import / 動的 import でも警告し、重複しない
+  const out2 = []
+  const err2 = []
+  const runtime2 = createNodeRuntime({
+    fsSync: fakeFsSync({
+      '/app/main.mjs': `
+        import http from 'node:http'
+        import { EventEmitter } from 'events'
+        const crypto = await import('node:crypto')
+        const again = await import('http')
+        console.log('esm done', typeof http.createServer,
+          typeof EventEmitter, typeof crypto.createHash,
+          again.default === http)
+      `
+    }),
+    fsAsync: {}, cwd: '/app', argv: [], env: {},
+    stdout: { write: (d) => out2.push(String(d)) },
+    stderr: { write: (d) => err2.push(String(d)) }
+  })
+  assert.equal(await runtime2.run('', '/app/main.mjs'), 0,
+    out2.join('') + err2.join(''))
+  assert.ok(out2.join('').includes('esm done function function'),
+    out2.join(''))
+  const warnings2 = err2.join('').split('\n')
+    .filter((line) => line.startsWith('warning:'))
+  assert.deepEqual(warnings2.map((line) => line.split("'")[1]),
+    ['http', 'events', 'crypto'], err2.join(''))
+})

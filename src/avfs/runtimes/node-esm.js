@@ -88,7 +88,8 @@ export function rewriteDynamicImport(source, filename) {
   }
 }
 
-export function createEsmLoader({ fsSync, builtins, moduleSystem, path }) {
+export function createEsmLoader(
+  { fsSync, builtins, moduleSystem, path, onBuiltinAccess }) {
   const esmCache = new Map() // filename -> record
   const blobCache = new Map() // cacheKey -> blob URL
   const registry = new Map() // token -> value
@@ -297,6 +298,7 @@ export function createEsmLoader({ fsSync, builtins, moduleSystem, path }) {
   async function dependencyBlobUrl(spec, parentDir) {
     const resolved = resolveSpecifier(spec, parentDir)
     if (resolved.kind === 'builtin') {
+      onBuiltinAccess?.(resolved.name)
       return interopBlobUrl(
         `builtin:${resolved.name}`, builtins[resolved.name])
     }
@@ -407,6 +409,7 @@ export function createEsmLoader({ fsSync, builtins, moduleSystem, path }) {
     }
     const resolved = resolveSpecifier(spec, path.dirname(parentFilename))
     if (resolved.kind === 'builtin') {
+      onBuiltinAccess?.(resolved.name)
       return namespaceOf(builtins[resolved.name])
     }
     const type = moduleTypeOf(resolved.filename)

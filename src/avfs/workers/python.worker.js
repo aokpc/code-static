@@ -294,11 +294,67 @@ function makeThreadBridge() {
 }
 
 /**
+ * 自前実装シム（tkinter / PySide6 / cv2 / threading）の import 警告。
+ * ユーザーコードからの直接 import 時に print（標準エラー）で警告し、
+ * モジュールごとに実行内初回のみ出す。シム内部・標準ライブラリ・
+ * site-packages 経由の import では出さない（PySide6 が内部で
+ * tkinter シムを読む等の二重警告と、threading を Worker が常時
+ * 先行 import することによる毎回警告を避けるため、シム本体ではなく
+ * builtins.__import__ のラッパで検出する）。
+ * cv2 は実 OpenCV 合成時も highgui 系がシムのため警告対象。
+ * 警告文は未実装API警告（_avfs_unimplemented.py）と同形式の英語固定
+ * （シム側 print と同じく i18n カタログ対象外）。
+ */
+function installShimImportWarning(threadingShim) {
+  const targets = threadingShim
+    ? "('tkinter', 'PySide6', 'cv2', 'threading')"
+    : "('tkinter', 'PySide6', 'cv2')"
+  pyodide.runPython(`
+import builtins as _b
+import sys as _sys
+_orig_import = getattr(_b, '__avfs_orig_import__', None)
+if _orig_import is None:
+    _orig_import = _b.__import__
+    _b.__avfs_orig_import__ = _orig_import
+def _make_warn_import(_orig_import, _sys, _targets):
+    _warned = set()
+    def _is_user_caller():
+        _filename = _sys._getframe(2).f_code.co_filename
+        if _filename.startswith('<'):
+            # <exec> 等は Worker 内部の runPython。ユーザー入口は
+            # -c=<string> / Jupyter=<cell> / REPL=<console> のみ
+            return _filename in (
+                '<string>', '<cell>', '<stdin>', '<console>')
+        if not _filename.startswith('/'):
+            return True
+        if 'site-packages' in _filename or '/.local/lib/' in _filename:
+            return False
+        return _filename.startswith(
+            ('/home/', '/mnt/', '/tmp/', '/workspace/'))
+    def _warn_import(name, globals=None, locals=None, fromlist=(), level=0):
+        _result = _orig_import(name, globals, locals, fromlist, level)
+        if level == 0:
+            _top = name.split('.')[0]
+            if _top in _targets and _top not in _warned and _is_user_caller():
+                _warned.add(_top)
+                print(
+                    f"warning: '{_top}' is a browser-ide shim "
+                    'implementation, not the real module',
+                    file=_sys.stderr)
+        return _result
+    return _warn_import
+_b.__import__ = _make_warn_import(_orig_import, _sys, frozenset(${targets}))
+del _b, _sys, _orig_import, _make_warn_import
+`)
+}
+
+/**
  * 実行ごとに threading シムを新鮮な状態で差し込む（移管元と同じ手順）。
  * baseline モジュールが掴んだ本物 threading 参照もシムへ差し替える。
  */
 function activateThreadingShim(guest) {
   guest.threadingShim = installThreadingShims()
+  installShimImportWarning(guest.threadingShim)
   if (!guest.threadingShim) return
   threadGeneration++
   pyodide.globals.set('__avfs_thread_bridge__', makeThreadBridge())

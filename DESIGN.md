@@ -4164,3 +4164,34 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   ヘッドレスChrome（ローカルdist、実CDN）で tkinter/PySide6/cv2/
   threading の未実装呼び出しが警告 print + None で続行し、
   pageerror なしを確認
+
+## 自前実装モジュールの import 時警告（2026-12-17）
+
+- 自前実装モジュールを import / require した時点で、その旨を警告する
+  ようにした。Python は tkinter / PySide6 / cv2 / threading が
+  print（標準エラー）、Node.js は http / https（疑似サーバ）/
+  child_process / worker_threads / crypto / zlib / stream / events /
+  buffer が console.warn（標準エラー）。いずれも標準出力を汚さず、
+  モジュールごとにプロセス（実行）内初回のみ
+  （`warning: '<名前>' is a browser-ide shim implementation, ...`）
+- 警告文は未実装API警告と同形式の英語固定で、i18n カタログ対象外
+  （シム側 print と同じ扱い）
+- Python はシム本体ではなく Worker が builtins.__import__ を
+  ラップして検出する。threading は Worker が常時先行 import する
+  ためシム本体で print すると全実行で出てしまうこと、PySide6 が
+  内部で tkinter シムを読むため二重警告になることを避けるため、
+  ユーザーコード（ワークスペース・相対パス・<string>/<cell> 等）
+  からの直接 import のみ警告し、シム内部・標準ライブラリ・
+  site-packages 経由では出さない。import 成功後に警告するため
+  import 失敗時は出ない。importlib.import_module 経由は対象外
+- cv2 は実 OpenCV（pip opencv-python）合成時も highgui 系が
+  シムのため警告対象とする
+- Node.js は require（createModuleSystem）と ESM import / 動的
+  import（node-esm）の両経路で検出する。node: 前置と
+  stream/promises 等のサブパスは親モジュール名へ寄せる。
+  Buffer のグローバル利用（import なし）では出さない
+- 検証: Node単体テスト追加（require/ESM import/動的import、初回のみ、
+  標準出力に混ざらないこと）。test:avfs 118 pass / 1 skip、
+  typecheck / check-i18n（1030キー）/ build通過。ヘッドレスChrome
+  （ローカルdist、実CDN）で Python 4件・Node require 9件・ESM 2件の
+  警告と、警告対象をimportしない実行で警告が出ないことを確認

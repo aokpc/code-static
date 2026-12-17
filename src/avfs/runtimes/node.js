@@ -22,6 +22,20 @@ export { createChildProcess, createHostClient }
 
 export { EventEmitter, Buffer }
 
+// 自前実装（シム）の builtin。require / import 時に console.warn で
+// その旨を警告する（モジュールごとにプロセス内初回のみ）。
+// fs / path 等の他 builtin は対象外（ユーザー指定の範囲）。
+export const SHIM_BUILTIN_NAMES = new Set([
+  'http', 'https', 'child_process', 'worker_threads',
+  'crypto', 'zlib', 'stream', 'events', 'buffer'
+])
+
+/** builtin 名（node: 前置・stream/promises 等のサブパス可）→ 警告対象名。 */
+export function shimBuiltinName(name) {
+  const bare = String(name).replace(/^node:/, '').split('/')[0]
+  return SHIM_BUILTIN_NAMES.has(bare) ? bare : null
+}
+
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
 
@@ -825,7 +839,8 @@ function packageError(code, message) {
   return e
 }
 
-export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
+export function createModuleSystem(
+  { fsSync, builtins, getCwd, globals = {}, onBuiltinAccess }) {
   const cache = new Map() // realpath 済み filename -> module object
   const path = createPath(getCwd)
 
@@ -1282,7 +1297,10 @@ export function createModuleSystem({ fsSync, builtins, getCwd, globals = {} }) {
   function makeRequire(parentDir) {
     const require = (name) => {
       const r = resolve(String(name), parentDir)
-      if (r.builtin) return builtins[r.builtin]
+      if (r.builtin) {
+        onBuiltinAccess?.(r.builtin)
+        return builtins[r.builtin]
+      }
       return load(r.filename)
     }
     require.resolve = (name) => {
@@ -2135,15 +2153,28 @@ export function createNodeRuntime({
     REPLServer: class extends EventEmitter {}
   })
 
+  // 自前実装 builtin の import 警告（モジュールごとに初回のみ）。
+  // console.warn 経由＝標準エラーへ出すため標準出力を汚さない
+  const warnedShimBuiltins = new Set()
+  const onBuiltinAccess = (name) => {
+    const shim = shimBuiltinName(name)
+    if (shim == null || warnedShimBuiltins.has(shim)) return
+    warnedShimBuiltins.add(shim)
+    consoleShim.warn(
+      `warning: '${shim}' is a browser-ide shim implementation, ` +
+      'not the real Node.js module')
+  }
+
   const moduleSystem = createModuleSystem({
-    fsSync, builtins, getCwd,
+    fsSync, builtins, getCwd, onBuiltinAccess,
     globals: { process: processShim, console: consoleShim, fetch: fetchShim, ...timers }
   })
 
   // ESM（.mjs / "type":"module" / --input-type=module）と動的import。
   // Blob内コードから参照するため globalThis へ置く（1 Worker =
   // 1 ランタイム前提。nested 子は別 Worker）
-  const esmLoader = createEsmLoader({ fsSync, builtins, moduleSystem, path })
+  const esmLoader = createEsmLoader(
+    { fsSync, builtins, moduleSystem, path, onBuiltinAccess })
   globalThis.__avfsDynamicImport = (spec, parentFilename) =>
     esmLoader.dynamicImport(spec, parentFilename)
   globalThis.__avfsImportMeta = (filename) => esmLoader.importMeta(filename)
