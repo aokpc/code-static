@@ -141,3 +141,34 @@ def decode_key(evdev_code, modifiers=0):
         if len(keysym) == 1:
             keysym = char
     return (keysym, char)
+
+
+_tk_shim = None
+
+
+def tk_shim():
+    """tkinter シム本体を返す。
+
+    PySide6 シムは tkinter シムの _Raster / _text_size 等を再利用する
+    が、tkinter=native 設定時は `import tkinter` が本家パッケージに
+    解決され内部 API が無い。その場合はシムファイルを直接読む
+    （sys.modules['tkinter'] は差し替えない）。
+    """
+    global _tk_shim
+    if _tk_shim is not None:
+        return _tk_shim
+    import tkinter as _tk
+
+    if hasattr(_tk, "_text_size"):
+        _tk_shim = _tk
+        return _tk_shim
+    import importlib.util
+    import sys
+
+    spec = importlib.util.spec_from_file_location(
+        "_avfs_tkinter_shim", "/avfs-shims/tkinter.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("_avfs_tkinter_shim", mod)
+    spec.loader.exec_module(mod)
+    _tk_shim = mod
+    return _tk_shim

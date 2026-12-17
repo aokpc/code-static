@@ -128,6 +128,21 @@ export const TKINTER_ASSETS: ReadonlyArray<{
   }
 ]
 
+/**
+ * 本家 PySide6（Qt 6.12.1 QtCore/QtGui/QtWidgets）分離配布
+ * パッケージ（GPL-3.0-only）。public/pyside6/<版>/ へ分離配置し、
+ * 設定 browser-ide.runtime.python.pyside6=native の実行時のみ
+ * manifest（SHA-256 pin 照合）と wheel（13,392,266 B、日本語フォント同梱、Pages の
+ * 25MiB/ファイル制限内）を遅延取得する。対応ソース tarball
+ * （73,811,272 B）は制限超のため同所 corresponding-source/ へ
+ * 20MB×4 分割配置（結合手順・結合後 SHA-256 は同 README）。
+ * ローダーも同所配置で native 実行時に Worker が動的 import する。
+ */
+export const PYSIDE6_VERSION = '6.12.1+pyodide314.0.8.r2'
+export const PYSIDE6_ASSET_DIR = `pyside6/${PYSIDE6_VERSION}/`
+export const PYSIDE6_MANIFEST_SHA256 =
+  '50494904ebc9b227aa95bb207d6c33105a3e3d6ce5d88f9dc44140f90530fe29'
+
 /** .deb展開（data.tar.xz / .zst）。 */
 export const XZ_DECOMPRESS_URL =
   'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/+esm'

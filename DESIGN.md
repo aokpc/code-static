@@ -4362,6 +4362,64 @@ TCP/UDP を code-static へ反映した。ELF AF_INET 対応も含む。
   ELF client、ELF server＋Node client を確認、pageerror
   なし。typecheck / check-i18n（1031キー、未使用0）/ build
   通過、dist 25MiB 超ファイルなし
+
+## PySide6 本家（Qt 6.12.1）任意有効化【2026-12-17】
+
+本体 async-vfs-runtime forks/pyside6 で完成した PySide6 本家
+分離パッケージ（QtCore/QtGui/QtWidgets のみ、Qml/Quick 対象外、
+自前プラットフォームプラグイン avfs が Wayland ワイヤを SAB
+リング＋pool SAB で既存コンポジタへ直接接続、app.exec() は
+Atomics.wait で Worker 内成立）を code-static へ反映した。
+ライセンス整理はユーザー指示で一旦無視し、対応ソース同所配置
+だけ維持する。
+
+- 配置: `public/pyside6/6.12.1+pyodide314.0.8.r2/` へ分離配置
+  （manifest.json は成果物と同一バイト列、SHA-256 pin
+  `50494904...` を toolchain.ts に固定。wheel 13,392,266 B は
+  Cloudflare Pages 25MiB/ファイル制限内。対応ソース tarball
+  73,811,272 B は制限超のため `corresponding-source/` へ
+  20MB×4 分割配置し、結合手順・結合後 SHA-256 を同 README に
+  記載。ローダー `pyside6-loader.mjs`、LICENSE、NOTICE.md も
+  同所）。git へは分割部品のまま直接追加する（Git LFS は
+  Cloudflare Pages が LFS オブジェクトを取得できないため不採用。
+  リポジトリは約 87MB 増える）
+- 日本語フォントは r2 から wheel 同梱（tkinter 本家と同じ
+  Noto Sans CJK JP / Mono JP サブセット 4 面、import 時に既定
+  設定）。ホスト側フォント配置・env 設定は不要。サブセット外
+  文字（第二水準の大半、絵文字）は豆腐、IME 未対応
+- 設定 `browser-ide.runtime.python.pyside6`
+  （disabled 既定 / shim / native）。disabled では
+  `import PySide6` 時に有効化を促すメッセージを標準エラーへ
+  出し ImportError で止める（meta_path finder。表示なし実行・
+  importlib 経由も止まる）。shim は従来の自前シム、native は
+  実行時のみローダーを動的 import し manifest pin 照合 →
+  wheel 取得・照合・展開 → import 確認まで行う。取得・有効化
+  失敗時は警告して shim へフォールバック。native 使用後は
+  worker を warm pool へ戻さない。Jupyter はカーネル再起動後に
+  設定が効く（有効化は session-init 時）
+- 配線: display-tab が native 時のみ Qt 用 SAB チャネル
+  （pool 64MB）を spawn 前に発行（qt-display-bridge.js 移管）、
+  manager/tools 経由で python worker へ渡す。worker は有効化の
+  間だけ /avfs-shims を sys.path から外しシム import 済み
+  モジュールを落としてからローダーを呼ぶ（本家が sys.modules に
+  残るため path 復帰後も本家が使える。QtQml 等は本家に無く
+  import エラーになるのが正しい native 挙動）
+- 付随修正: PySide6 シムが tkinter シム内部 API（_text_size 等）を
+  使うため、tkinter=native 時はシムファイルを直接読むよう
+  `_avfs_display.tk_shim()` を追加（従来は shim PySide6 +
+  native tkinter の組合せで AttributeError になっていた）
+- 制限: QSettings の IDB 永続化無効、QOpenGL*・ドラッグ等の
+  asyncify 前提経路未検証、表示無効設定時は native でも
+  有効化されない（表示チャネル必須）
+- 検証: typecheck / check-i18n（1036キー、未使用0）/ build、
+  test:avfs（pyside6 mode・qt bridge 単体追加）。ヘッドレス
+  Chrome（ローカル dist、実CDN、--ignore-certificate-errors）で
+  既定 disabled の import 停止＋有効化案内、native で
+  QWidget/QPushButton 日本語表示（ラベル・ボタン・タイトル）、
+  実クリック CLICKED 1、QTimer tick、close→EXEC_RC 0、続けて
+  shim 実行 SHIM_EXEC 0（worker 再生成）を確認、pageerror なし。
+  dist 25MiB 超ファイルなし
+
 ## 表示タブの拡大縮小・フィットボタン（2026-12-17）
 
 - ユーザー指示で、表示タブ画面表示の左下に拡大（10/9倍）・

@@ -57,6 +57,7 @@ import {
   registerDisplay,
   setDisplayEnabled,
   setDisplayResolution,
+  setPySide6Mode,
   setTkinterMode
 } from '../display/display-tab'
 import { registerDrive } from '../drive/drive'
@@ -295,6 +296,13 @@ const coreExtension: BuiltinExtension = {
             description:
               t('config.runtimePythonTkinter')
           },
+          'browser-ide.runtime.python.pyside6': {
+            type: 'string',
+            enum: ['disabled', 'shim', 'native'],
+            default: 'disabled',
+            description:
+              t('config.runtimePythonPySide6')
+          },
           'browser-ide.runtime.pool.python': {
             type: 'number',
             default: 0,
@@ -488,6 +496,11 @@ const coreExtension: BuiltinExtension = {
         api.workspace
           .getConfiguration('browser-ide.runtime.python')
           .get<string>('tkinter', 'native')
+      )
+      setPySide6Mode(
+        api.workspace
+          .getConfiguration('browser-ide.runtime.python')
+          .get<string>('pyside6', 'disabled')
       )
       setDisplayEnabled(displayConfig.get<boolean>('enabled', true))
       setDisplayResolution(

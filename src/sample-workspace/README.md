@@ -93,9 +93,15 @@ Python / Java / C / ELF のGUIプログラムは、Wayland仮想ディスプレ�
 canvasをクリックしている間はキー・マウスがプログラム側へ行くので、
 タブ操作はタブバーをクリックしてから行ってください。
 
-- Python: `cv2.imshow` / PySide6 は組み込みシムで動きます
-  （pip不要）。`python gui.py` の通常実行で表示されます。
-  Qtは実物ではなく、対応APIはサブセットです。
+- Python: `cv2.imshow` は組み込みシムで動きます（pip不要）。
+  `python gui.py` の通常実行で表示されます。
+  PySide6は既定で無効で、importすると有効化を促すメッセージを
+  出して止まります。設定
+  `browser-ide.runtime.python.pyside6=shim` で自前シム、
+  `=native` で本家
+  PySide6 6.12.1（QtCore/QtGui/QtWidgetsのみ、Qml/Quick対象外、
+  GPL-3.0-onlyの分離配布パッケージを初回のみ約13.4MB取得）に
+  切り替えられます。取得失敗時はシムへフォールバックします。
   tkinterは既定で本家Tcl/Tk（日本語フォント同梱）です
   （初回のみ約9.6MB取得。取得失敗時はシムへフォールバック）。
   設定 `browser-ide.runtime.python.tkinter=shim` で

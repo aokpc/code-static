@@ -8,6 +8,7 @@ QMouseEvent / QWheelEvent、QAction、QStandardItem / QStandardItemModel
 別名を遅延解決する（循環 import 回避）。
 """
 
+import _avfs_display as _disp
 from _avfs_unimplemented import (
     _UnimplementedFallback,
     module_unimplemented as _module_unimplemented)
@@ -391,8 +392,7 @@ class QPainter(_UnimplementedFallback):
         # drawText(x, y, text) / drawText(rect, flags, text)
         if len(args) >= 3 and isinstance(args[0], QRect):
             rect, text = args[0], str(args[2])
-            import tkinter as _tk_shim
-            tw, th = _tk_shim._text_size(text)
+            tw, th = _disp.tk_shim()._text_size(text)
             x = rect.x() + max(0, (rect.width() - tw) // 2)
             y = rect.y() + max(0, (rect.height() - th) // 2)
         elif len(args) >= 3:

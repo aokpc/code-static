@@ -14,6 +14,12 @@ import {
 import { DisplayBridge } from '../../src/avfs/display/python-shim/bridge.js'
 import { XWaylandShim } from '../../src/avfs/display/xwayland-shim.js'
 import { resolveTkinterMode } from '../../src/avfs/display/tkinter-mode.js'
+import { resolvePySide6Mode } from '../../src/avfs/display/pyside6-mode.js'
+import {
+  createQtDisplay,
+  installQtDisplay,
+  uninstallQtDisplay
+} from '../../src/avfs/display/qt-display-bridge.js'
 import { createX11Channels, X11_STATE } from '../../src/avfs/display/x11-bridge.js'
 import { attachX11Pump } from '../../src/avfs/display/x11-pump.js'
 
@@ -406,6 +412,36 @@ test('tkinter mode: 既定 native、options > env > display の優先順位', ()
     options: { tkinter: 'native' }, env: { AVFS_TKINTER: 'shim' }
   }), 'native')
   assert.equal(resolveTkinterMode({ options: { tkinter: 'bogus' } }), 'native')
+})
+
+test('pyside6 mode: 既定 disabled、options > env > display の優先順位', () => {
+  assert.equal(resolvePySide6Mode(), 'disabled')
+  assert.equal(resolvePySide6Mode({ options: { pyside6: 'shim' } }), 'shim')
+  assert.equal(resolvePySide6Mode({ display: { pyside6: 'native' } }), 'native')
+  assert.equal(resolvePySide6Mode({
+    env: { AVFS_PYSIDE6: 'shim' }, display: { pyside6: 'native' }
+  }), 'shim')
+  assert.equal(resolvePySide6Mode({
+    options: { pyside6: 'native' }, env: { AVFS_PYSIDE6: 'shim' }
+  }), 'native')
+  assert.equal(resolvePySide6Mode({ options: { pyside6: 'bogus' } }), 'disabled')
+})
+
+test('qt display bridge: チャネル発行と Worker 側設置・解除', () => {
+  const compositor = new Compositor({ width: 640, height: 400 })
+  compositor.ctx = stubCtx()
+  const qt = createQtDisplay(compositor, { createSabChannel, attachSabChannel })
+  const workerDisplay = qt.spec.workerDisplay
+  assert.equal(workerDisplay.poolSab.byteLength, 64 * 1024 * 1024)
+  assert.equal(workerDisplay.poolHandle, 1)
+  assert.ok(workerDisplay.c2s instanceof SharedArrayBuffer)
+  assert.ok(workerDisplay.s2c instanceof SharedArrayBuffer)
+  installQtDisplay(workerDisplay)
+  assert.equal(globalThis.__avfsQtDisplay.c2s, workerDisplay.c2s)
+  uninstallQtDisplay()
+  assert.equal(globalThis.__avfsQtDisplay, undefined)
+  assert.throws(() => installQtDisplay(null), /c2s is required/)
+  qt.close()
 })
 
 test('x11 channels: プール発行と pump の生成・close', () => {

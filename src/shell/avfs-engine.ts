@@ -33,7 +33,11 @@ import {
   type RunningProcess,
   type ShellIO
 } from './shell'
-import { attachDisplay, getTkinterMode } from '../display/display-tab'
+import {
+  attachDisplay,
+  getPySide6Mode,
+  getTkinterMode
+} from '../display/display-tab'
 import { createModuleWorker } from '../core/worker-blob'
 import {
   CLANG_CORE_WASM_SHA256,
@@ -44,6 +48,8 @@ import {
   PYODIDE_CDN_BASE,
   PYODIDE_MJS_SHA256,
   SYSROOT_TAR_SHA256,
+  PYSIDE6_ASSET_DIR,
+  PYSIDE6_MANIFEST_SHA256,
   TKINTER_ASSETS,
   TKINTER_ASSET_DIR,
   SYSROOT_TAR_URL
@@ -150,6 +156,19 @@ export function pythonWorkerOptions(
       ).href,
       zipSha256: TKINTER_ASSETS[1].sha256,
       zipBytes: TKINTER_ASSETS[1].bytes
+    },
+    // PySide6 実装切替（設定 browser-ide.runtime.python.pyside6）。
+    // 分離配布パッケージの manifest/ローダー URL と pin は渡すだけ
+    // （取得は native 実行時のみ Worker 側）
+    pyside6: getPySide6Mode(),
+    pyside6Assets: {
+      manifestUrl: new URL(
+        `${PYSIDE6_ASSET_DIR}manifest.json`, document.baseURI
+      ).href,
+      manifestSha256: PYSIDE6_MANIFEST_SHA256,
+      loaderUrl: new URL(
+        `${PYSIDE6_ASSET_DIR}pyside6-loader.mjs`, document.baseURI
+      ).href
     },
     ...(interruptSab != null ? { interruptSab } : {})
   }

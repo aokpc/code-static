@@ -42,6 +42,11 @@ import {
 } from '../../core/integrity.ts'
 import { installX11Bridge } from '../display/x11-bridge.js'
 import { resolveTkinterMode } from '../display/tkinter-mode.js'
+import { resolvePySide6Mode } from '../display/pyside6-mode.js'
+import {
+  installQtDisplay,
+  uninstallQtDisplay
+} from '../display/qt-display-bridge.js'
 import { setLocaleOverride, t } from '../../i18n/index.ts'
 import { waitNotebookInput } from '../../shell/stdin-channel.ts'
 import { DisplayBridge } from '../display/python-shim/bridge.js'
@@ -343,7 +348,9 @@ def _make_warn_import(_orig_import, _sys, _targets):
             _top = name.split('.')[0]
             if _top in _targets and _top not in _warned and _is_user_caller() and not (
                     _top == 'tkinter'
-                    and __import__('os').environ.get('AVFS_TKINTER') == 'native'):
+                    and __import__('os').environ.get('AVFS_TKINTER') == 'native') and not (
+                    _top == 'PySide6'
+                    and __import__('os').environ.get('AVFS_PYSIDE6') == 'native'):
                 _warned.add(_top)
                 print(
                     f"warning: '{_top}' is a browser-ide shim "
@@ -661,6 +668,103 @@ function applyTkinterMode(mode) {
   }
 }
 
+// 本家 PySide6（Qt 6.12.1 QtCore/QtGui/QtWidgets）。分離配布
+// パッケージ（GPL-3.0-only、public/pyside6/）を native 指定の
+// 実行でのみ取得する。ローダーも同所配置で動的 import し、
+// manifest の SHA-256 pin 照合 → wheel 照合 → 展開 → import 確認
+// までローダーが行う。表示は display.qtDisplay の SAB チャネルを
+// Qt プラグイン（avfs）が直接話す。日本語フォント（Noto Sans
+// CJK JP / Mono JP サブセット）は r2 から wheel 同梱で、import 時に
+// 既定設定されるためホスト側配置・env 設定は不要（JIS 第一水準核
+// ＋補遺、サブセット外は豆腐、IME 未対応）。
+let nativePySide6Installed = false
+async function installNativePySide6(guest, options = {}) {
+  if (nativePySide6Installed || pyodide == null) return
+  const assets = options.pyside6Assets ?? {}
+  if (assets.manifestUrl == null || assets.loaderUrl == null) {
+    throw new Error('PySide6 native assets are not configured')
+  }
+  const loader = await import(/* @vite-ignore */ assets.loaderUrl)
+  // シム（/avfs-shims/PySide6）が本家より先に解決されないよう、
+  // 有効化の間だけ sys.path から外し、import 済みシムも落とす。
+  // 有効化後は本家が sys.modules に残るため path を戻してよい
+  // （QtQml 等のシム専用モジュールは本家パッケージ配下に無く
+  // import エラーになるのが正しい native 挙動）
+  pyodide.runPython(
+    'import sys\n' +
+    'for _name in [n for n in list(sys.modules) if ' +
+    'n == "PySide6" or n.startswith("PySide6.") or ' +
+    'n == "shiboken6" or n.startswith("shiboken6.")]:\n' +
+    '    sys.modules.pop(_name, None)\n' +
+    'while "/avfs-shims" in sys.path:\n' +
+    '    sys.path.remove("/avfs-shims")')
+  let result
+  try {
+    result = await loader.enablePySide6(pyodide, {
+      manifestUrl: assets.manifestUrl,
+      manifestSha256: assets.manifestSha256
+    })
+  } finally {
+    pyodide.runPython(
+      'import sys\n' +
+      'if "/avfs-shims" not in sys.path:\n' +
+      '    sys.path.insert(0, "/avfs-shims")')
+  }
+  nativePySide6Installed = true
+  // 対応ソース tarball はホスティング上限のため分割配置。
+  // manifest の URL（単一ファイル名）ではなく結合手順 README を案内する
+  const sourceReadme = new URL(
+    'corresponding-source/README.md', assets.manifestUrl).href
+  guest.emitStderr(new TextEncoder().encode(
+    'PySide6 native (GPL-3.0-only) enabled: Qt ' +
+    `${result.qtVersion ?? '?'}, corresponding source: ${sourceReadme}\n`))
+}
+
+const PYSIDE6_DISABLED_MESSAGE =
+  'PySide6 is disabled by default. To use the real PySide6 ' +
+  '(Qt 6.12.1), set browser-ide.runtime.python.pyside6 to ' +
+  '"native" in settings and run again. For the built-in shim, ' +
+  'set it to "shim". / PySide6は既定で無効です。本家を使うには' +
+  '設定 browser-ide.runtime.python.pyside6 を "native" にして' +
+  '再実行してください（自前シムは "shim"）。'
+
+// disabled 時は import PySide6 で有効化を促すメッセージを出して
+// ImportError で止める。meta_path finder なので importlib 経由も
+// 止まる。shim/native では finder を外す（warm 再利用で前 run の
+// 状態を持ち越さないよう毎 run 張り替える）
+function applyPySide6ImportGate(mode) {
+  pyodide.runPython(
+    'import sys\n' +
+    'class _AvfsPySide6Gate:\n' +
+    '    def find_spec(self, fullname, path=None, target=None):\n' +
+    '        if fullname == "PySide6" or ' +
+    'fullname.startswith("PySide6."):\n' +
+    `            _msg = ${JSON.stringify(PYSIDE6_DISABLED_MESSAGE)}\n` +
+    '            print(_msg, file=sys.stderr)\n' +
+    '            raise ImportError(_msg)\n' +
+    '        return None\n' +
+    'sys.meta_path[:] = [f for f in sys.meta_path ' +
+    'if type(f).__name__ != "_AvfsPySide6Gate"]\n' +
+    (mode === 'disabled'
+      ? 'sys.meta_path.insert(0, _AvfsPySide6Gate())\n'
+      : '') +
+    'del _AvfsPySide6Gate')
+}
+
+function applyPySide6Mode(mode) {
+  pyodide.runPython(
+    'import os\n' +
+    `os.environ["AVFS_PYSIDE6"] = ${JSON.stringify(mode)}\n` +
+    (mode === 'native'
+      ? 'os.environ["QT_QPA_PLATFORM"] = "avfs"\n'
+      : ''))
+  const ENV = pyodide._module?.ENV
+  if (ENV != null && mode === 'native') {
+    ENV.QT_QPA_PLATFORM = 'avfs'
+  }
+  applyPySide6ImportGate(mode)
+}
+
 /**
  * 表示チャネル付き実行でブリッジと表示シムを有効化する。
  * display は {channel, buffers, tkinter?, x11Channels?}（manager 経由）か
@@ -696,6 +800,37 @@ async function activateDisplay(guest, display, options = {}, env = {}) {
   }
   guest.tkinterMode = tkinterMode
   applyTkinterMode(tkinterMode)
+  // PySide6 切替: 既定 disabled（import で有効化を促して止める）。
+  // native は設定
+  // browser-ide.runtime.python.pyside6（options.pyside6）/
+  // env.AVFS_PYSIDE6 / display.pyside6 で明示し、Qt 表示チャネル
+  // （display-tab が発行）が必須。資産取得・有効化に失敗したら
+  // 警告して shim へ落とす（実行自体は続行する）
+  let pyside6Mode = resolvePySide6Mode({ env, options, display })
+  if (pyside6Mode === 'native' && display.qtDisplay == null) {
+    guest.emitStderr(new TextEncoder().encode(
+      'warning: pyside6=native but no Qt display channel in ' +
+      'display spec; falling back to PySide6 shim\n'))
+    pyside6Mode = 'shim'
+  }
+  if (pyside6Mode === 'native') {
+    try {
+      // env/gate を先に確定する（ローダーの verify import で
+      // シム警告や disabled gate に当たらないように）
+      applyPySide6Mode('native')
+      // ブリッジは QApplication 生成前に設置する
+      installQtDisplay(display.qtDisplay)
+      await installNativePySide6(guest, options)
+    } catch (e) {
+      guest.emitStderr(new TextEncoder().encode(
+        `warning: native PySide6 unavailable (${e}); ` +
+        'falling back to PySide6 shim\n'))
+      pyside6Mode = 'shim'
+      uninstallQtDisplay()
+    }
+  }
+  guest.pyside6Mode = pyside6Mode
+  applyPySide6Mode(pyside6Mode)
   const channel = display.channel ?? display
   const pool = display.buffers?.[0] ??
     { handle: display.poolHandle ?? 1, sab: display.poolSab }
@@ -723,6 +858,7 @@ function deactivateDisplay(guest, { closeBridge = true } = {}) {
     else guest.displayBridge.destroyAllWindows()
   } catch { /* 無視 */ }
   if (closeBridge) guest.displayBridge = null
+  if (guest.pyside6Mode === 'native') uninstallQtDisplay()
 }
 
 /**
@@ -1510,6 +1646,17 @@ async function prepareGuest(guest, msg) {
   currentGuest = guest
   await ensurePyodide(msg.options ?? {})
   ensureMounted()
+  // PySide6 切替は表示なし実行でも効かせる（disabled の import
+  // gate と AVFS_PYSIDE6）。表示付き実行では activateDisplay が
+  // 最終モード（フォールバック含む）で上書きする。Jupyter は
+  // セルごとの options（現在の設定）で張り替えるため、native
+  // 有効化自体はカーネル再起動後の session-init で行われる
+  guest.pyside6Mode = resolvePySide6Mode({
+    env: msg.env ?? {},
+    options: msg.options ?? {},
+    display: { pyside6: msg.displayPySide6 ?? undefined }
+  })
+  applyPySide6Mode(guest.pyside6Mode)
   pyodide.setStdout({
     isatty: guest.stdinIsTty,
     write: (buffer) => {
@@ -1677,7 +1824,9 @@ self.addEventListener('message', async (event) => {
         channel: msg.displayChannel,
         buffers: msg.displayBuffers ?? [],
         tkinter: msg.displayTkinter ?? undefined,
-        x11Channels: msg.displayX11Channels ?? undefined
+        x11Channels: msg.displayX11Channels ?? undefined,
+        pyside6: msg.displayPySide6 ?? undefined,
+        qtDisplay: msg.displayQtDisplay ?? undefined
       }, msg.options ?? {}, msg.env ?? {})
     }
     const cwd = msg.cwd ?? '/home/user/workspace'
@@ -1711,12 +1860,14 @@ self.addEventListener('message', async (event) => {
   } finally {
     await finishGuest(guest)
     currentGuest = null
-    // 本家 tkinter は Tcl interp と X 接続がプロセス寿命で残り、
-    // 次 run の新チャネルへ張り替えられない。native 使用後は
-    // warm pool へ戻さず worker を終了させる
+    // 本家 tkinter / PySide6 は interp・dlopen 済み side module と
+    // 表示接続がプロセス寿命で残り、次 run の新チャネルへ
+    // 張り替えられない。native 使用後は warm pool へ戻さず
+    // worker を終了させる
     self.postMessage({
       type: 'exit', code, heapBytes: heapBytes(),
-      reusable: guest.tkinterMode !== 'native'
+      reusable: guest.tkinterMode !== 'native' &&
+        guest.pyside6Mode !== 'native'
     })
   }
 })

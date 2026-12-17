@@ -26,6 +26,7 @@ export const ja = {
   'config.runtimePoolClang': 'avfs基盤で同時に実行できるclangプロセス数の上限（既定2）。変更はリロード後に反映されます',
   'config.runtimePythonWarmPool': 'avfs Pythonのwarm pool個数（既定2、0で無効）。事前起動したPyodideを再利用して起動を速くします。常駐メモリは2個で約+130〜150MB。変更はリロード後に反映されます',
   'config.runtimePythonTkinter': 'tkinterの実装。native: 本家Tcl/Tk 9.0.5（既定。Xft+fontconfig+Noto Sans CJK JPサブセットで日本語表示可、JIS第一水準核＋補遺まででサブセット外は豆腐、IME未対応）。初回のみ資産約9.6MBを取得し、使用後はPython workerを再利用しないため次回起動が遅くなります。資産取得に失敗した場合はshimへフォールバックします。shim: 自前シム（日本語グリフ内蔵、追加取得なし）。変更は次回Python実行から反映されます',
+  'config.runtimePythonPySide6': 'PySide6の実装。disabled: 無効（既定。import PySide6で有効化を促すメッセージを出して止まります）。shim: 自前シム（QtQml/QtQuick含む、追加取得なし）。native: 本家PySide6 6.12.1（QtCore/QtGui/QtWidgetsのみ、Qml/Quick対象外。分離配布パッケージを有効化時のみ取得し、対応ソースも同所にあります。日本語フォント同梱でJIS第一水準核＋補遺まで、サブセット外は豆腐、IME未対応）。nativeは初回のみwheel約13.4MBを取得し、使用後はPython workerを再利用しないため次回起動が遅くなります。変更は次回Python実行から反映されます（Jupyterはカーネル再起動後）',
   'config.runtimePoolPython': 'avfs基盤で同時に実行できるPythonプロセス数の上限（既定0=自動: コア数・メモリから2〜6）。変更はリロード後に反映されます',
   'config.runtimeMemoryBudget': 'avfs Pythonのメモリ予算（MB、既定512）。実行中プロセスの推定メモリ合計が超える場合はキューで待ちます。変更はリロード後に反映されます',
   'config.runtimeFsBackend': '/home（ワークスペース・rootfs・site-packages等）の保存実体。opfs: OPFS（既定、不可時はIndexedDBへ自動フォールバック）。indexeddb: IndexedDB（ロールバック用）。旧ワークスペース（browser-ide-home）は移行されず旧版側に残り、実体を切り替えてもファイルは自動では戻りません。変更はリロード後に反映されます',

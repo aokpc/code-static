@@ -40,6 +40,8 @@ import type {
 import type { XConnection, XWaylandShim } from '../avfs/display/xwayland-shim.js'
 import type { X11Channel } from '../avfs/display/x11-bridge.js'
 import type { TkinterMode } from '../avfs/display/tkinter-mode.js'
+import type { PySide6Mode } from '../avfs/display/pyside6-mode.js'
+import type { QtWorkerDisplay } from '../avfs/display/qt-display-bridge.js'
 
 export const DISPLAY_WIDTH = 640
 export const DISPLAY_HEIGHT = 400
@@ -63,6 +65,9 @@ export interface DisplayAttachment {
     /** 本家 tkinter（native）用。python のみ */
     tkinter?: TkinterMode
     x11Channels?: X11Channel[]
+    /** 本家 PySide6（native）用。python のみ */
+    pyside6?: PySide6Mode
+    qtDisplay?: QtWorkerDisplay
   }
   /** ゲスト環境変数へ足す値 */
   env: Record<string, string>
@@ -80,6 +85,18 @@ export function setTkinterMode(value: string): void {
 
 export function getTkinterMode(): TkinterMode {
   return tkinterMode
+}
+// PySide6 実装切替（設定 browser-ide.runtime.python.pyside6）。
+// native は本家 Qt（分離配布パッケージを遅延取得・worker 破棄）。
+// 既定は disabled（import 時に有効化を促して止める）
+let pyside6Mode: PySide6Mode = 'disabled'
+
+export function setPySide6Mode(value: string): void {
+  pyside6Mode = value === 'native' || value === 'shim' ? value : 'disabled'
+}
+
+export function getPySide6Mode(): PySide6Mode {
+  return pyside6Mode
 }
 // 仮想ディスプレイ解像度（設定 browser-ide.runtime.display.width/height
 // で固定。タブサイズには追従せず、表示は CSS で拡縮する）
@@ -287,9 +304,28 @@ export async function attachDisplay(
         const pump = attachX11Pump(xShim, x11Channels)
         disposers.push(() => pump.close())
       }
+      // 本家 PySide6（native）は Qt プラグイン用に別 SAB チャネル
+      // （Wayland ワイヤ + pool 64MB）を spawn 前に配布する。
+      // プラグイン内 C++ が Worker ブロック中に直接話すため
+      let qtDisplay: QtWorkerDisplay | undefined
+      if (pyside6Mode === 'native') {
+        const { createQtDisplay } = await import(
+          '../avfs/display/qt-display-bridge.js'
+        )
+        const qt = createQtDisplay(comp, trans)
+        qtDisplay = qt.spec.workerDisplay
+        disposers.push(() => qt.close())
+      }
       return {
-        display: { channel, buffers, tkinter: tkinterMode, x11Channels },
-        env: { ...displayEnv(), AVFS_TKINTER: tkinterMode },
+        display: {
+          channel, buffers, tkinter: tkinterMode, x11Channels,
+          pyside6: pyside6Mode, qtDisplay
+        },
+        env: {
+          ...displayEnv(),
+          AVFS_TKINTER: tkinterMode,
+          AVFS_PYSIDE6: pyside6Mode
+        },
         dispose
       }
     }

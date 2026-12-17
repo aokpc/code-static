@@ -266,9 +266,18 @@ is unverified for the IDE side.
   `pip install opencv-python` (the official Pyodide package,
   ~11 MB) image processing comes from real OpenCV with only the
   display functions replaced by the shim. Without it, display
-  only. PySide6 (QtCore / QtGui / QtWidgets / QtQml / QtQuick)
-  implements a subset of the APIs; anything outside the shim is
-  unavailable. A plain `python gui.py` shows up in the display
+  only. PySide6 is disabled by default: importing it prints a
+  message prompting you to enable it in settings and stops. Set
+  `browser-ide.runtime.python.pyside6=shim` for the subset shim
+  (including QtQml / QtQuick), or `=native` for real
+  PySide6 6.12.1 (QtCore / QtGui / QtWidgets only, no
+  Qml/Quick): a separately distributed GPL-3.0-only package
+  (`public/pyside6/`, corresponding source alongside it) whose
+  ~9.9 MB wheel is downloaded only for native runs, after which
+  the Python worker is discarded. Japanese text uses a Noto Sans
+  CJK JP subset (JIS level-1 core plus supplement; outside the
+  subset shows as tofu, no IME). Download or enable failures
+  fall back to the shim. A plain `python gui.py` shows up in the display
   tab. tkinter uses real Tcl/Tk 9.0.5 by default (Xft +
   fontconfig + a Noto Sans CJK JP subset for Japanese text, JIS
   level-1 core plus supplement; characters outside the subset

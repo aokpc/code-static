@@ -1655,7 +1655,9 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
               poolSab: displayAttached.display.buffers[0]?.sab,
               poolHandle: displayAttached.display.buffers[0]?.handle ?? 1,
               tkinter: displayAttached.display.tkinter,
-              x11Channels: displayAttached.display.x11Channels
+              x11Channels: displayAttached.display.x11Channels,
+              pyside6: displayAttached.display.pyside6,
+              qtDisplay: displayAttached.display.qtDisplay
             }
           : null,
         options: pythonWorkerOptions()

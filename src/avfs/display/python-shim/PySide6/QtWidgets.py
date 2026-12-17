@@ -20,7 +20,7 @@ import _avfs_display as _disp
 from _avfs_unimplemented import (
     _UnimplementedFallback,
     module_unimplemented as _module_unimplemented)
-import tkinter as _tk_shim
+_tk_shim = _disp.tk_shim()
 
 from .QtCore import (
     QModelIndex, QObject, QRect, QSize, QThread, Qt, Signal,

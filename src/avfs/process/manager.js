@@ -816,6 +816,8 @@ export class ProcessManager {
       displayPort: spec.display?.port ?? null,
       displayTkinter: spec.display?.tkinter ?? null,
       displayX11Channels: spec.display?.x11Channels ?? null,
+      displayPySide6: spec.display?.pyside6 ?? null,
+      displayQtDisplay: spec.display?.qtDisplay ?? null,
       options: spec.options ?? {}
     }, spec.display?.port != null
       ? [channel.port1, spec.display.port]

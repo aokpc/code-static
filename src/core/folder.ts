@@ -11,6 +11,7 @@ import {
   openDisplayPanel,
   setDisplayEnabled,
   setDisplayResolution,
+  setPySide6Mode,
   setTkinterMode
 } from '../display/display-tab'
 import {
@@ -312,6 +313,7 @@ export function installTestHook(): void {
     setDisplayEnabled,
     setDisplayResolution,
     setTkinterMode,
+    setPySide6Mode,
     openDisplayPanel,
     closeDisplayPanel,
     displaySamplePixel,
