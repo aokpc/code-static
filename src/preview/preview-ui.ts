@@ -7,6 +7,7 @@
 // PreviewServerApi 経由でのみ連携する。この拡張を無効化しても
 // 配信セッションは止まらない（パネルと通知が消えるだけ）。
 import { currentLocale, t } from '../i18n'
+import previewTabScript from './preview-tab.webview.js?raw'
 import * as vscode from 'vscode'
 import {
   PreviewHostConnectionError,
@@ -115,31 +116,7 @@ function previewTabHtml(session: PreviewSessionInfo): string {
   <button type="button" id="browser-ide-preview-external">${escapeHtml(t('common.openInNewTab'))}</button>
 </header>
 <iframe id="browser-ide-preview-iframe"${credentialless} src="${escapeHtml(session.url)}"></iframe>
-<script>
-  const vscode = acquireVsCodeApi()
-  const iframe = document.getElementById('browser-ide-preview-iframe')
-  const status = document.getElementById('status')
-  document.getElementById('browser-ide-preview-reload').addEventListener('click', () => {
-    const url = new URL(iframe.src)
-    url.searchParams.set('__lr', String(Date.now()))
-    iframe.src = url.href
-  })
-  document.getElementById('browser-ide-preview-external').addEventListener('click', () => {
-    vscode.postMessage({ type: 'openExternal' })
-  })
-  window.addEventListener('message', (event) => {
-    // VSCode Webviewホスト（親）からの指示だけ受ける。プレビュー
-    // iframe内のコンテンツからの偽装status/reloadを無視する
-    if (event.source !== window.parent) return
-    const data = event.data
-    if (data && data.type === 'status') status.textContent = data.text
-    if (data && data.type === 'reload') {
-      const url = new URL(iframe.src)
-      url.searchParams.set('__lr', String(Date.now()))
-      iframe.src = url.href
-    }
-  })
-</script>
+<script type="module">${previewTabScript}</script>
 </body>
 </html>`
 }

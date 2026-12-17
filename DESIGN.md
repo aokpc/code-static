@@ -4492,3 +4492,27 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   check-i18n / build、ヘッドレス Chrome（ローカル dist、実CDN）で
   set_mode・draw・sprite・font・flip、実クリックとキー入力、
   close からの QUIT 終了を確認
+
+## UIスクリプトのファイル化（2026-12-17）
+
+- Webview内スクリプトを埋め込み文字列から独立ファイル
+  （`*.webview.js`）へ切り出し、ホスト側TSが Vite の `?raw`
+  import で読み込んで HTML へ埋め込む形へ変更（ユーザー指示）。
+  対象: 表示タブ、Arduinoシリアルモニタ／プロッタ、diagram.json
+  エディタ、エミュレータ部品ビュー、部品カタログ、collabチャット、
+  プレビュータブ、PDFビューア、Worker console捕捉prelude
+- 設定値（i18n文字列等）はスクリプト本体へ補間せず、
+  `src/core/webview-script.ts` の `webviewConfigScript()` で
+  `window.__browserIdeConfig` へ渡す。スクリプトは
+  `<script type="module">` で実行し、末尾の `export {}` で
+  モジュールスコープにする（部品カタログは `window.CATALOG` /
+  `window.rowPins` へ公開して共有）
+- 型検証: `tsconfig.webview.json`（checkJs）＋
+  `src/webview-globals.d.ts`（acquireVsCodeApi等）を追加し、
+  `npm run typecheck` で本体と合わせて検査する。埋め込み文字列
+  時代に閉じ括弧欠落が配信まで素通りした前例（表示タブズーム）
+  の再発防止。パース回帰テストも全ファイル対象へ更新
+- ファイル化しなかったもの: 設定値注入の1行script（config自体）、
+  Worker生成Blobのimport 2行（URL補間のみ）、preview-host
+  サブモジュールのlivereload snippet（別リポジトリ単体配信）、
+  public/*.html（元々独立ファイル）

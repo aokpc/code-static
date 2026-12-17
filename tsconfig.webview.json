@@ -1,0 +1,1 @@
+{"compilerOptions":{"allowJs":true,"checkJs":true,"lib":["ESNext","DOM","DOM.Iterable"],"module":"ESNext","moduleResolution":"bundler","noEmit":true,"strict":false,"target":"ESNext","types":[]},"include":["src/**/*.webview.js","src/core/worker-console-prelude.js","src/webview-globals.d.ts"]}

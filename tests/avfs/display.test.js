@@ -447,13 +447,30 @@ test('x11 channels: プール発行と pump の生成・close', () => {
   pump.close()
 })
 
-test('display tab: 埋め込みスクリプトが構文として成立する', () => {
-  // テンプレート文字列内のスクリプトは typecheck の対象外で、
-  // 閉じ括弧の欠落が配信まで素通りした前例があるためパースで守る
-  const src = readFileSync(
+test('webview scripts: ファイル化されたスクリプトが構文として成立する', () => {
+  // Webview内スクリプトは .webview.js ファイルで管理し ?raw import で
+  // 埋め込む。checkJs（tsconfig.webview.json）に加え、配信形
+  // （type=module）としてパースできることをここでも守る
+  const files = [
+    'src/display/display-tab.webview.js',
+    'src/arduino/serial-monitor.webview.js',
+    'src/arduino/serial-plotter.webview.js',
+    'src/arduino/diagram-editor.webview.js',
+    'src/arduino/emulator-view.webview.js',
+    'src/arduino/part-catalog.webview.js',
+    'src/collab/collab-chat.webview.js',
+    'src/preview/preview-tab.webview.js',
+    'src/pdf/pdf-viewer.webview.js',
+    'src/core/worker-console-prelude.js'
+  ]
+  for (const file of files) {
+    const js = readFileSync(new URL('../../' + file, import.meta.url), 'utf8')
+    assert.doesNotThrow(
+      () => new Script(js.replace(/\nexport \{\}\n?$/, '\n')),
+      file)
+  }
+  // ホスト側が埋め込み文字列ではなく ?raw import で読んでいること
+  const host = readFileSync(
     new URL('../../src/display/display-tab.ts', import.meta.url), 'utf8')
-  const match = src.match(/<script>([\s\S]*?)<\/script>/)
-  assert.ok(match, 'script block not found')
-  const js = match[1].replace(/\$\{[^}]*\}/g, '0')
-  assert.doesNotThrow(() => new Script(js))
+  assert.match(host, /display-tab\.webview\.js\?raw/)
 })
