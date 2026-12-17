@@ -149,7 +149,7 @@ ELFは通常のAF_INETソケットが使えます。
 
 ## Google Drive連携
 
-ワークスペースをGoogle Driveと同期できます。接続だけでは
+ワークスペース内の `gdrive` フォルダ（`workspace/gdrive`）をGoogle Driveと同期できます。`gdrive` 外のファイルは同期されません。接続だけでは
 アップロードされません（明示保存が既定です）。
 
 - 接続: 左下のアカウントメニュー「Google Driveにサインイン」、
@@ -160,7 +160,7 @@ ELFは通常のAF_INETソケットが使えます。
   切断はアカウントメニュー、または
   「Browser IDE: Google Drive接続を解除」
 - 同期先: Drive内に専用フォルダ `browser-ide` が作られ、
-  ワークスペース直下と同期されます（フォルダ名は設定
+  `workspace/gdrive` 配下と同期されます（Drive側フォルダ名は設定
   `browser-ide.drive.folderName` で変更可）。
   アクセス範囲はこの専用フォルダと、後述のPickerで選んだ
   ファイルだけです（Drive全体は読みません）
@@ -181,13 +181,13 @@ ELFは通常のAF_INETソケットが使えます。
   内容を確定して保存し、再度アップロード／同期してください。
   「ローカルを採用」「Drive側を採用」で片側に寄せることも
   できます
-- 除外: 初回接続時にワークスペース直下へ `.gdignore` が
+- 除外: 初回接続時に `workspace/gdrive` が作られ、その直下へ `.gdignore` が
   作られます（.gitignore互換の書式）。同期したくないものは
   ここへ書いてください。`.git` / `node_modules` /
   `__pycache__` は常時除外です。空フォルダは同期されません
 - 取り込み: 「Browser IDE: Google Driveからファイルを取り込み」
   で、PickerからDrive上の既存ファイルを個別に選んで
-  ワークスペースへコピーできます
+  `workspace/gdrive` へコピーできます
 - 変更履歴: エクスプローラ下部の「Google Drive 変更履歴」に、
   開いているファイルの過去の版が新しい順に出ます。
   クリックで差分表示、右クリックでその版への復元・

@@ -433,7 +433,7 @@ integration.
 
 ### Google Drive integration
 
-Syncs the workspace with a dedicated Google Drive folder. Connect
+Syncs the `gdrive` folder in the workspace (`workspace/gdrive`, fixed) with a dedicated Google Drive folder. Files outside `gdrive` are not synced. Connect
 from the account menu at the bottom left ("Sign in to Google Drive")
 or the command "Browser IDE: Connect to Google Drive". Sign-in runs
 in a dedicated auth page popup, and the scope is `drive.file` only
@@ -455,11 +455,13 @@ setting (default `browser-ide`).
   and unsynced files, with diffs and editor gutter change markers.
   Conflicts are never overwritten; click one to open the 3-way merge
   editor and resolve it (or adopt the local / Drive side)
-- On first connect, a `.gdignore` file (.gitignore-compatible) is
-  created at the workspace root and drives exclusion matching.
+- On first connect, `workspace/gdrive` is created and a `.gdignore`
+  file (.gitignore-compatible) is created inside it to drive
+  exclusion matching.
   `.git` / `node_modules` / `__pycache__` are always excluded.
   Empty folders are not synced
-- Picker import (copy existing files you select individually) and a
+- Picker import (copy existing files you select individually into
+  `workspace/gdrive`) and a
   change-history view (diff, restore, copy, and pin past revisions)
   are supported. Google native formats such as Google Docs are not
   read or written

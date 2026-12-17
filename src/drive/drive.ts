@@ -1,7 +1,11 @@
 // Google Drive連携（drive.fileスコープ＋Google Picker）。
 //
-// 形は「IDEがDrive内に専用フォルダを作成し、ワークスペース
-// （/home/user/workspace）配下をそのフォルダと同期する」方式。
+// 形は「IDEがDrive内に専用フォルダを作成し、ワークスペース内の
+// gdriveフォルダ（/home/user/workspace/gdrive、固定）配下だけを
+// そのフォルダと同期する」方式（2026-12-17ユーザー指示）。
+// ローカル対象は設定で変更できない。対象を可変にすると、対象切替時に
+// 旧対象のファイルが「ローカルで削除」と判定されDrive側へ削除伝播する
+// 危険があるため固定とする。
 // drive.fileでは既存フォルダのマウントはできず、Pickerで選んだ
 // ファイルだけが個別に読めるため、既存ファイルの取り込みはPicker経由。
 // 権限はOAuthクライアント単位なので、同一クライアントを使う
@@ -74,6 +78,9 @@ const FOLDER_MIME = 'application/vnd.google-apps.folder'
 const BASELINE_KEY = 'browser-ide.drive.baseline.v1'
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 const GDIGNORE_NAME = '.gdignore'
+/** ローカル同期対象（固定）。表示上は workspace/gdrive */
+const DRIVE_LOCAL_DIR = `${REAL_WORKSPACE_DIR}/gdrive`
+const DRIVE_LOCAL_DIR_DISPLAY = `${WORKSPACE_DIR}/gdrive`
 const GDIGNORE_DEFAULT = `# Google Drive同期の除外設定（.gitignore互換書式）
 # Drive sync exclusions (.gitignore-compatible syntax)
 # .git / node_modules / __pycache__ は安全性のため常時除外され、
@@ -133,6 +140,8 @@ interface BaselineEntry {
 
 interface Baseline {
   folderId: string
+  /** ローカル対象の識別子。旧対象（workspace全体）の基準状態は使わない */
+  localRoot?: string
   entries: Record<string, BaselineEntry>
 }
 
@@ -816,10 +825,14 @@ function isGdignored(rel: string): boolean {
   return ignored
 }
 
+async function ensureLocalDir(): Promise<void> {
+  await zenfsPromises.mkdir(DRIVE_LOCAL_DIR, { recursive: true })
+}
+
 async function loadGdignore(): Promise<void> {
   try {
     const bytes = await zenfsPromises.readFile(
-      `${REAL_WORKSPACE_DIR}/${GDIGNORE_NAME}`
+      `${DRIVE_LOCAL_DIR}/${GDIGNORE_NAME}`
     )
     gdignoreRules = parseGdignore(new TextDecoder().decode(bytes))
   } catch {
@@ -827,9 +840,12 @@ async function loadGdignore(): Promise<void> {
   }
 }
 
-/** 初回連携時: .gdignoreが無ければ既定の除外設定で作成する。 */
+/** 初回連携時: gdriveを作成し、.gdignoreが無ければ既定で作成する。
+ * 旧対象（workspace直下）に.gdignoreがあれば内容を引き継ぐ
+ * （旧ファイル自体は消さない）。 */
 async function ensureGdignore(): Promise<void> {
-  const path = `${REAL_WORKSPACE_DIR}/${GDIGNORE_NAME}`
+  await ensureLocalDir()
+  const path = `${DRIVE_LOCAL_DIR}/${GDIGNORE_NAME}`
   const exists = await zenfsPromises
     .stat(path)
     .then(() => true)
@@ -838,7 +854,15 @@ async function ensureGdignore(): Promise<void> {
     await loadGdignore()
     return
   }
-  await writeBytes(path, new TextEncoder().encode(GDIGNORE_DEFAULT))
+  const legacy = await zenfsPromises
+    .readFile(`${REAL_WORKSPACE_DIR}/${GDIGNORE_NAME}`)
+    .catch(() => null)
+  await writeBytes(
+    path,
+    legacy
+      ? new Uint8Array(legacy)
+      : new TextEncoder().encode(GDIGNORE_DEFAULT)
+  )
   await loadGdignore()
   log(`.gdignoreを作成しました（Drive同期の除外設定）`)
   void vscode.window.showInformationMessage(t('drive.gdignoreCreated'))
@@ -850,7 +874,8 @@ async function listLocalTree(): Promise<Map<string, LocalFile>> {
   // strict: 一覧取得の失敗を「空」と誤認すると、同期がDrive側を
   // ゴミ箱へ送り、SCMが全件「ローカルで削除」表示になる。
   // 失敗時は例外で同期・SCM更新自体を中止する
-  for await (const entry of walkZenfs(REAL_WORKSPACE_DIR, EXCLUDE_DIRS, {
+  await ensureLocalDir()
+  for await (const entry of walkZenfs(DRIVE_LOCAL_DIR, EXCLUDE_DIRS, {
     strict: true
   })) {
     if (!entry.file) continue
@@ -865,7 +890,7 @@ async function listLocalTree(): Promise<Map<string, LocalFile>> {
 
 async function readLocal(rel: string): Promise<Uint8Array> {
   return new Uint8Array(
-    await zenfsPromises.readFile(`${REAL_WORKSPACE_DIR}/${rel}`)
+    await zenfsPromises.readFile(`${DRIVE_LOCAL_DIR}/${rel}`)
   )
 }
 
@@ -874,16 +899,29 @@ function loadBaseline(rootId: string): Baseline {
     const parsed = JSON.parse(
       localStorage.getItem(BASELINE_KEY) ?? 'null'
     ) as Baseline | null
-    if (parsed && parsed.folderId === rootId && parsed.entries) return parsed
+    if (
+      parsed &&
+      parsed.folderId === rootId &&
+      parsed.entries &&
+      parsed.localRoot === DRIVE_LOCAL_DIR_DISPLAY
+    )
+      return parsed
+    // 旧対象（workspace全体）の基準状態を引き継ぐと、gdrive外へ
+    // 移ったファイルが「ローカルで削除」と判定されDrive側へ
+    // 削除伝播するため、基準状態を捨てて初回同期として扱う
+    // （Drive側ファイルはgdriveへダウンロードされる）
   } catch {
     // 壊れた基準状態は捨てて初回同期として扱う
   }
-  return { folderId: rootId, entries: {} }
+  return { folderId: rootId, localRoot: DRIVE_LOCAL_DIR_DISPLAY, entries: {} }
 }
 
 function saveBaseline(baseline: Baseline): void {
   try {
-    localStorage.setItem(BASELINE_KEY, JSON.stringify(baseline))
+    localStorage.setItem(
+      BASELINE_KEY,
+      JSON.stringify({ ...baseline, localRoot: DRIVE_LOCAL_DIR_DISPLAY })
+    )
   } catch {
     log('基準状態を保存できませんでした（次回同期で競合判定が厳しくなります）')
   }
@@ -1001,6 +1039,9 @@ async function syncNow(
   progress?: ProgressReporter
 ): Promise<SyncResult> {
   progress?.report({ message: t('drive.progressListing') })
+  // 接続を経ずに同期した場合（トークン復元等）も対象フォルダと
+  // .gdignoreを用意する
+  await ensureGdignore()
   const rootId = await ensureFolder()
   const baseline = loadBaseline(rootId)
   const [local, remote] = await Promise.all([
@@ -1052,7 +1093,7 @@ async function syncNow(
   }
   const downloadToLocal = async (rel: string, remoteFile: RemoteFile) => {
     const bytes = await downloadFile(remoteFile)
-    await writeBytes(`${REAL_WORKSPACE_DIR}/${rel}`, bytes)
+    await writeBytes(`${DRIVE_LOCAL_DIR}/${rel}`, bytes)
     remote.files.set(rel, remoteFile)
     result.downloaded++
     log(`ダウンロード: ${rel}`)
@@ -1114,7 +1155,7 @@ async function syncNow(
             remoteBytes
           ).catch(() => null)
           if (merged) {
-            await writeBytes(`${REAL_WORKSPACE_DIR}/${rel}`, merged)
+            await writeBytes(`${DRIVE_LOCAL_DIR}/${rel}`, merged)
             await uploadFromLocal(rel, r.id)
             result.merged++
             log(`自動マージ（両側変更、変更箇所が重ならない）: ${rel}`)
@@ -1131,7 +1172,7 @@ async function syncNow(
       } else if (l.hash === b.localHash) {
         if (mode === 'sync') {
           // Drive側で削除され、ローカルは未変更: 削除を伝播
-          await deletePath(`${REAL_WORKSPACE_DIR}/${rel}`)
+          await deletePath(`${DRIVE_LOCAL_DIR}/${rel}`)
           result.deleted++
           log(`ローカル削除（Drive側で削除済み）: ${rel}`)
         } else {
@@ -1159,7 +1200,7 @@ async function syncNow(
     // 両側に無い場合は基準から落とすだけ
   }
 
-  saveBaseline({ folderId: rootId, entries: nextEntries })
+  saveBaseline({ folderId: rootId, localRoot: DRIVE_LOCAL_DIR_DISPLAY, entries: nextEntries })
   return result
 }
 
@@ -1438,6 +1479,7 @@ async function importCommand(): Promise<void> {
   if (result.cancelled || !result.docs || result.docs.length === 0) return
   let imported = 0
   const skippedNative: string[] = []
+  await ensureLocalDir()
   try {
     // 上書き確認を先に済ませ、ダウンロードだけを進捗通知で包む
     const targets: Array<{ doc: (typeof result.docs)[number]; name: string; dest: string }> = []
@@ -1448,7 +1490,7 @@ async function importCommand(): Promise<void> {
         continue
       }
       const name = doc.name.split('/').pop() ?? doc.name
-      const dest = `${REAL_WORKSPACE_DIR}/${name}`
+      const dest = `${DRIVE_LOCAL_DIR}/${name}`
       const exists = await zenfsPromises
         .stat(dest)
         .then(() => true)
@@ -1717,6 +1759,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
       t('drive.progressHistoryDownload', { name: target.name }),
       () => downloadRevision(target, revision)
     )
+    await ensureLocalDir()
     const baseName = target.rel ?? target.name.split('/').pop() ?? target.name
     if (pickedAction.action === 'restore') {
       const choice = await vscode.window.showWarningMessage(
@@ -1725,7 +1768,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
         t('drive.skip')
       )
       if (choice !== t('drive.overwrite')) return
-      await writeBytes(`${REAL_WORKSPACE_DIR}/${baseName}`, bytes)
+      await writeBytes(`${DRIVE_LOCAL_DIR}/${baseName}`, bytes)
       log(`履歴から復元: ${baseName} @ ${time}`)
       void vscode.window.showInformationMessage(
         t('drive.historyRestored', { name: baseName, time })
@@ -1739,7 +1782,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
         dot > 0
           ? `${baseName.slice(0, dot)}.rev-${stamp}${baseName.slice(dot)}`
           : `${baseName}.rev-${stamp}`
-      await writeBytes(`${REAL_WORKSPACE_DIR}/${copyName}`, bytes)
+      await writeBytes(`${DRIVE_LOCAL_DIR}/${copyName}`, bytes)
       log(`履歴をコピー保存: ${copyName} @ ${time}`)
       void vscode.window.showInformationMessage(
         t('drive.historyCopied', { name: copyName })
@@ -1847,7 +1890,7 @@ function makeResource(rel: string, kind: ScmKind): DriveResourceState {
   return {
     rel,
     kind,
-    resourceUri: vscode.Uri.file(`${REAL_WORKSPACE_DIR}/${rel}`),
+    resourceUri: vscode.Uri.file(`${DRIVE_LOCAL_DIR}/${rel}`),
     decorations: {
       tooltip: kindLabel(kind),
       strikeThrough: kind === 'localDeleted' || kind === 'remoteDeleted'
@@ -2194,7 +2237,7 @@ async function resolveConflictInner(
   }
   if (choice === 'remote') {
     const bytes = await downloadFile(remoteFile)
-    await writeBytes(`${REAL_WORKSPACE_DIR}/${rel}`, bytes)
+    await writeBytes(`${DRIVE_LOCAL_DIR}/${rel}`, bytes)
     baseline.entries[rel] = {
       id: remoteFile.id,
       localHash: await sha256Hex(bytes),
@@ -2291,7 +2334,7 @@ async function openMergeCommand(rel: string): Promise<void> {
       uri: contentUri(remoteFile, rel).toString(),
       title: t('drive.mergeInputRemote', { name })
     },
-    output: vscode.Uri.file(`${REAL_WORKSPACE_DIR}/${rel}`).toString()
+    output: vscode.Uri.file(`${DRIVE_LOCAL_DIR}/${rel}`).toString()
   })
   log(`マージエディタを開きました: ${rel}`)
   const choice = await vscode.window.showInformationMessage(
@@ -2307,14 +2350,14 @@ async function openMergeCommand(rel: string): Promise<void> {
 }
 
 async function openDiffCommand(rel: string): Promise<void> {
-  const localUri = vscode.Uri.file(`${REAL_WORKSPACE_DIR}/${rel}`)
+  const localUri = vscode.Uri.file(`${DRIVE_LOCAL_DIR}/${rel}`)
   const remoteFile = cachedRemote?.files.get(rel)
   if (!remoteFile || !tokenValid()) {
     await vscode.window.showTextDocument(localUri)
     return
   }
   const exists = await zenfsPromises
-    .stat(`${REAL_WORKSPACE_DIR}/${rel}`)
+    .stat(`${DRIVE_LOCAL_DIR}/${rel}`)
     .then(() => true)
     .catch(() => false)
   if (!exists) {
@@ -2331,7 +2374,7 @@ async function openDiffCommand(rel: string): Promise<void> {
 
 function relFromUri(uri: vscode.Uri): string | null {
   if (uri.scheme !== 'file') return null
-  for (const root of [REAL_WORKSPACE_DIR, WORKSPACE_DIR]) {
+  for (const root of [DRIVE_LOCAL_DIR, DRIVE_LOCAL_DIR_DISPLAY]) {
     if (uri.path.startsWith(`${root}/`)) return uri.path.slice(root.length + 1)
   }
   return null
@@ -2363,7 +2406,7 @@ async function restoreRevisionTarget(
       t('drive.skip')
     )
     if (choice !== t('drive.overwrite')) return
-    await writeBytes(`${REAL_WORKSPACE_DIR}/${baseName}`, bytes)
+    await writeBytes(`${DRIVE_LOCAL_DIR}/${baseName}`, bytes)
     void vscode.window.showInformationMessage(
       t('drive.historyRestored', { name: baseName, time })
     )
@@ -2374,7 +2417,7 @@ async function restoreRevisionTarget(
       dot > 0
         ? `${baseName.slice(0, dot)}.rev-${stamp}${baseName.slice(dot)}`
         : `${baseName}.rev-${stamp}`
-    await writeBytes(`${REAL_WORKSPACE_DIR}/${copyName}`, bytes)
+    await writeBytes(`${DRIVE_LOCAL_DIR}/${copyName}`, bytes)
     void vscode.window.showInformationMessage(
       t('drive.historyCopied', { name: copyName })
     )
@@ -2493,7 +2536,7 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
   driveScm = api.scm.createSourceControl(
     'google-drive',
     'Google Drive',
-    api.Uri.file(REAL_WORKSPACE_DIR)
+    api.Uri.file(DRIVE_LOCAL_DIR)
   )
   driveScm.inputBox.visible = false
   updateDriveActionButton()
@@ -2619,7 +2662,10 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
       }
     ),
     onVfsChange((path) => {
-      if (path.startsWith(`${REAL_WORKSPACE_DIR}/`) || path.startsWith(`${WORKSPACE_DIR}/`)) {
+      if (
+        path.startsWith(`${DRIVE_LOCAL_DIR}/`) ||
+        path.startsWith(`${DRIVE_LOCAL_DIR_DISPLAY}/`)
+      ) {
         scheduleScmRefresh(false)
         scheduleAutoSave()
       }
@@ -2715,7 +2761,7 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
         await api.commands.executeCommand(
           'vscode.diff',
           contentUri(entry.target, rel, entry.revision.id),
-          api.Uri.file(`${REAL_WORKSPACE_DIR}/${rel}`),
+          api.Uri.file(`${DRIVE_LOCAL_DIR}/${rel}`),
           t('drive.scmRevisionDiffTitle', {
             file: rel.split('/').pop() ?? rel,
             time

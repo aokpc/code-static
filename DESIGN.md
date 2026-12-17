@@ -4542,3 +4542,21 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   （同一オリジンモードのpreviewではない）
 - セッション登録はCache Storageへ `{root, allowScripts}` で永続化。
   旧形式（root文字列）はJS拒否として読む
+
+## Google Drive同期対象をworkspace/gdriveへ変更（2026-12-17）
+
+- ユーザー指示により、ローカル同期対象をワークスペース全体から
+  `workspace/gdrive`（実体 `/home/user/workspace/gdrive`）配下のみへ
+  変更した。対象は固定で、設定では変更できない（対象切替時の
+  削除伝播事故を防ぐため）。Drive側専用フォルダ名の設定
+  `browser-ide.drive.folderName` は従来どおり
+- `gdrive` が無い場合は接続時・一覧取得時に作成する。
+  `.gdignore` は `workspace/gdrive/.gdignore` へ移し、旧
+  `workspace/.gdignore` があれば内容を引き継ぐ（旧ファイルは消さない）。
+  SCM表示・quickDiffガター・変更履歴・Picker取込先・履歴復元先も
+  `workspace/gdrive` 配下に合わせた
+- 既存の基準状態（baseline）は `localRoot` 識別子を持たない旧形式を
+  破棄し、初回同期として扱う。旧対象のファイルが「ローカルで削除」と
+  判定されてDrive側へ削除伝播することはない（Drive側ファイルは
+  `gdrive` へダウンロードされ、両側に同名があれば通常の競合・
+  自動マージ判定になる）
