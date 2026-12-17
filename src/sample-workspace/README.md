@@ -110,6 +110,8 @@ canvasをクリックしている間はキー・マウスがプログラム側�
   PySide6 6.12.1（QtCore/QtGui/QtWidgetsのみ、Qml/Quick対象外、
   GPL-3.0-onlyの分離配布パッケージを初回のみ約13.4MB取得）を
   有効化できます。取得失敗時は無効のままです。
+  native有効時はPySide6の型情報がPython言語拡張（Pyright）へ
+  渡され、補完・診断が効きます（無効時は渡されません）。
   tkinterは本家Tcl/Tk固定（日本語フォント同梱）です
   （初回のみ約9.6MB取得。取得失敗時はimportが失敗します）。
   画像処理は `pip install opencv-python` を入れて `import cv2` で

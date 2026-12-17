@@ -281,7 +281,7 @@ VSCodeキーバインドは効かないため、タブ操作はタブバーク�
 GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
 
 - **Python GUI**: tkinterは本家Tcl/Tk、Qtは本家PySide6で動く
-  （自前シムは撤去済み。型スタブは供給しない）。
+  （自前シムは撤去済み）。
   画像表示系は実OpenCVと競合しないよう `cv2_imshow` として
   分離提供する（`from cv2_imshow import imshow, waitKey`、pip不要）。
   画像処理は `pip install opencv-python`（Pyodide公式パッケージ、
@@ -306,7 +306,10 @@ GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
   worker を再利用しない。日本語は Noto Sans CJK JP サブセット
   （JIS 第一水準核＋補遺まで・サブセット外は豆腐・IME未対応）。
   取得・有効化に失敗した場合は無効のまま
-  （import は有効化案内で止まる）。
+  （import は有効化案内で止まる）。native有効時は公式.pyi
+  （QtCore/QtGui/QtWidgets、約224KB）を遅延取得してPyrightへ
+  供給し、補完・診断が効く（disabledでは供給しない。
+  設定切替時はPyrightが自動再起動して反映される）。
   いずれも `python gui.py` の通常実行で表示タブへ出る。
   tkinterは本家Tcl/Tk 9.0.5固定（Xft+fontconfig+
   Noto Sans CJK JPサブセットで日本語表示可、

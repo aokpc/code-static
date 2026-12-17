@@ -265,8 +265,7 @@ GL rendering and GLX/DRI3 are not supported; Safari on a real device
 is unverified for the IDE side.
 
 - **Python GUI**: tkinter runs on real Tcl/Tk and Qt on real
-  PySide6 (the built-in shims have been removed; no type stubs
-  are supplied). Image display is provided as `cv2_imshow`
+  PySide6 (the built-in shims have been removed). Image display is provided as `cv2_imshow`
   (`from cv2_imshow import imshow, waitKey`, no pip needed) so it
   never conflicts with real OpenCV: image processing uses real
   OpenCV via `pip install opencv-python` (the official Pyodide
@@ -292,7 +291,11 @@ is unverified for the IDE side.
   Noto Sans CJK JP subset (JIS level-1 core plus supplement;
   outside the subset shows as tofu, no IME). Download or
   enable failures leave it disabled (import stops with the
-  enablement message). A plain `python gui.py` shows up in the
+  enablement message). When native is enabled, the official .pyi
+  stubs (QtCore/QtGui/QtWidgets, ~224 KB) are downloaded lazily
+  and supplied to Pyright for completion and diagnostics (not
+  supplied while disabled; toggling the setting restarts Pyright
+  automatically). A plain `python gui.py` shows up in the
   display tab. tkinter always uses real Tcl/Tk 9.0.5 (Xft +
   fontconfig + a Noto Sans CJK JP subset for Japanese text, JIS
   level-1 core plus supplement; characters outside the subset

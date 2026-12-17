@@ -315,6 +315,17 @@ export function registerLspServer(
   disposables.push(
     api.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('browser-ide.memory')) armIdleStop()
+      // PySide6有効化切替はPyright初期投入（型スタブ有無）に効くため、
+      // 起動中なら再起動して反映する。未起動なら次回起動時に反映される
+      if (
+        definition.id === 'pyright' &&
+        event.affectsConfiguration('browser-ide.runtime.python.pyside6') &&
+        session.running &&
+        isEnabled(definition)
+      ) {
+        void session.restart()
+        return
+      }
       if (!event.affectsConfiguration('browser-ide.lsp')) return
       if (!isEnabled(definition)) {
         session.stop()

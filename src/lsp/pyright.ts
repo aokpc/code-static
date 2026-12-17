@@ -26,8 +26,14 @@ import {
 // scripts/gen-shim-stubs.py で生成する。実 cv2 は pip install
 // opencv-python 済みなら site-packages 側の実スタブが解決する
 // （表示系シムは cv2 と競合しない cv2_imshow として分離）。
-// tkinter / PySide6は本家のみで、スタブは供給しない
+// tkinterは本家のみでスタブ供給なし。PySide6はnative有効時のみ
+// 公式.pyiを供給する（pyside6-stubs.ts）
 import cv2ImshowStub from './shim-stubs/cv2_imshow.pyi?raw'
+import {
+  PYSIDE6_STUBS_DIR,
+  collectPySide6StubFiles,
+  isPySide6NativeEnabled
+} from './pyside6-stubs'
 
 /** シムスタブを置く仮想FS上のルート（実FSには存在しない） */
 const SHIM_STUBS_DIR = '/__browser_ide_shim_stubs__'
@@ -155,6 +161,8 @@ async function startPyright(
   ])
   Object.assign(files, await collectSitePackagesFiles())
   Object.assign(files, SHIM_STUB_FILES)
+  // PySide6本家はnative有効時のみ公式.pyiを供給（disabledでは空）
+  Object.assign(files, await collectPySide6StubFiles())
 
   onProgress(t('pyright.downloading'))
   const workerText = await fetchWorkerText(onProgress)
@@ -258,7 +266,12 @@ async function startPyright(
         diagnosticMode: 'openFilesOnly',
         // ワークスペースルート直下のモジュールもimportできるようにする。
         // シムスタブは末尾（ワークスペースやpip実パッケージを優先）
-        extraPaths: [...workspaceRoots(), SITE_PACKAGES_DIR, SHIM_STUBS_DIR]
+        extraPaths: [
+          ...workspaceRoots(),
+          SITE_PACKAGES_DIR,
+          SHIM_STUBS_DIR,
+          ...(isPySide6NativeEnabled() ? [PYSIDE6_STUBS_DIR] : [])
+        ]
       }
       // sectionが 'python' でも 'python.analysis' でも読める形で返す
       return { analysis, ...analysis }
