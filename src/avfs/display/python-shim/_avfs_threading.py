@@ -29,6 +29,8 @@ import traceback
 import weakref
 from collections import namedtuple
 
+from _avfs_unimplemented import _UnimplementedFallback
+
 try:
     from pyodide.ffi import can_run_sync, run_sync
 except Exception:  # Pyodide 外（通常 CPython）では使えない
@@ -139,7 +141,7 @@ def _next_ident():
     return next(_ident_counter)
 
 
-class Thread:
+class Thread(_UnimplementedFallback):
     _counter = itertools.count(1)
 
     def __init__(self, group=None, target=None, name=None, args=(),
@@ -399,7 +401,8 @@ def _validate_acquire(blocking, timeout):
         raise ValueError("timeout value must be strictly positive")
 
 
-class Lock:
+class Lock(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'acquire_lock', 'release_lock'})
     """FIFO 公平な協調ロック。release が次の待機者へ直接引き渡す。"""
 
     def __init__(self):
@@ -456,7 +459,8 @@ class Lock:
         self.release()
 
 
-class RLock:
+class RLock(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'acquire_lock', 'release_lock'})
     def __init__(self):
         self._owner = None
         self._count = 0
@@ -537,7 +541,7 @@ class RLock:
         self.release()
 
 
-class Condition:
+class Condition(_UnimplementedFallback):
     def __init__(self, lock=None):
         self._lock = RLock() if lock is None else lock
         self._waiters = collections.deque()
@@ -604,7 +608,7 @@ class Condition:
     notifyAll = notify_all
 
 
-class Event:
+class Event(_UnimplementedFallback):
     def __init__(self):
         self._flag = False
         self._waiters = []
@@ -639,7 +643,8 @@ class Event:
 _main_thread = _MainThread()
 
 
-class Semaphore:
+class Semaphore(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'acquire_lock', 'release_lock'})
     def __init__(self, value=1):
         if value < 0:
             raise ValueError("semaphore initial value must be >= 0")
@@ -702,7 +707,7 @@ class BrokenBarrierError(RuntimeError):
     pass
 
 
-class Barrier:
+class Barrier(_UnimplementedFallback):
     def __init__(self, parties, action=None, timeout=None):
         if parties < 1:
             raise ValueError("parties must be > 0")

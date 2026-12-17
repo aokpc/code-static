@@ -4160,3 +4160,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   任意属性を許して未対応APIの診断が消えるため、生成スクリプトで
   除外した（QGuiApplication は明示 import で解決）。未対応APIは
   従来どおりスタブに含まれず、エディタ上では診断が出る
+- 検証: 単体テスト追加（警告初回のみ・hasattr非干渉・各シム）。
+  ヘッドレスChrome（ローカルdist、実CDN）で tkinter/PySide6/cv2/
+  threading の未実装呼び出しが警告 print + None で続行し、
+  pageerror なしを確認

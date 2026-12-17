@@ -17,6 +17,9 @@ QScrollArea）、タブ（QTabBar / QTabWidget）。描画は tkinter
 import time
 
 import _avfs_display as _disp
+from _avfs_unimplemented import (
+    _UnimplementedFallback,
+    module_unimplemented as _module_unimplemented)
 import tkinter as _tk_shim
 
 from .QtCore import (
@@ -43,6 +46,15 @@ qApp = None
 
 
 class QLayout(QObject):
+    _unimplemented_methods = frozenset({
+        'activate', 'addItem', 'alignment', 'contentsMargins',
+        'expandingDirections', 'indexOf', 'invalidate',
+        'isEnabled', 'itemAt', 'menuBar', 'parentWidget',
+        'geometry', 'removeItem', 'removeWidget', 'setAlignment',
+        'setEnabled', 'setGeometry', 'setMenuBar', 'setSizeConstraint',
+        'update',
+        'sizeConstraint', 'takeAt', 'widget',
+    })
     def __init__(self, parent=None):
         super().__init__(parent if isinstance(parent, QObject) else None)
         self._items = []  # (widget or layout, stretch)
@@ -436,6 +448,55 @@ class QGridLayout(QBoxLayout):
 
 
 class QWidget(QObject):
+    # text / value / isChecked / currentIndex は QtQml の hasattr
+    # 判定に使うため入れない（実装済みウィジェットでのみ存在）。
+    _unimplemented_methods = frozenset({
+        'accessibleDescription', 'accessibleName', 'activateWindow',
+        'actions', 'addAction', 'addActions', 'adjustSize',
+        'backgroundRole', 'baseSize', 'childAt', 'childrenRect',
+        'childrenRegion', 'clearFocus', 'clearMask', 'contentsMargins',
+        'contentsRect', 'contextMenuPolicy', 'createWinId', 'cursor',
+        'effectiveWinId', 'ensurePolished', 'find', 'focusPolicy',
+        'focusWidget', 'foregroundRole', 'frameGeometry', 'frameSize',
+        'grab', 'grabKeyboard', 'grabMouse', 'grabShortcut',
+        'graphicsEffect', 'graphicsProxyWidget', 'hasFocus',
+        'hasMouseTracking', 'heightForWidth', 'inputMethodHints',
+        'insertAction', 'insertActions', 'isActiveWindow',
+        'isAncestorOf', 'isEnabledTo', 'isFullScreen', 'isHidden',
+        'isMaximized', 'isMinimized', 'isModal', 'isVisibleTo',
+        'isWindowModified', 'layoutDirection', 'locale', 'lower',
+        'mapFrom', 'mapFromGlobal', 'mapFromParent', 'mapTo',
+        'mapToGlobal', 'mapToParent', 'mask',
+        'nativeParentWidget', 'nextInFocusChain',
+        'normalGeometry', 'overrideWindowFlags', 'overrideWindowState',
+        'paintEngine', 'previousInFocusChain', 'releaseKeyboard',
+        'releaseMouse', 'releaseShortcut', 'removeAction', 'render',
+        'restoreGeometry', 'saveGeometry', 'scroll',
+        'setAccessibleDescription', 'setAccessibleName', 'setActions',
+        'setAttribute', 'setBackgroundRole', 'setBaseSize',
+        'setContentsMargins', 'setContextMenuPolicy', 'setCursor',
+        'setFocusPolicy', 'setForegroundRole',
+        'setGraphicsEffect', 'setHidden', 'setIcon', 'icon',
+        'setInputMethodHints', 'setLayoutDirection', 'setLocale',
+        'setMask',
+        'setMouseTracking', 'setParent', 'setShortcutAutoRepeat',
+        'setShortcutEnabled', 'setSizeIncrement', 'setStatusTip',
+        'setStyle', 'setTabOrder', 'setToolTip', 'setToolTipDuration',
+        'setUpdatesEnabled', 'setWhatsThis',
+        'setWindowFilePath', 'setWindowFlags', 'setWindowIcon',
+        'setWindowIconText', 'setWindowModality', 'setWindowModified',
+        'setWindowOpacity', 'setWindowRole', 'setWindowState',
+        'showFullScreen', 'showMaximized', 'showMinimized', 'showNormal',
+        'sizeIncrement', 'stackUnder',
+        'statusTip', 'style', 'testAttribute', 'toolTip',
+        'toolTipDuration', 'underMouse', 'unsetCursor',
+        'unsetLayoutDirection', 'unsetLocale',
+        'updateGeometry', 'updatesEnabled', 'visibleRegion',
+        'whatsThis', 'winId', 'window', 'windowFilePath', 'windowFlags',
+        'windowHandle', 'windowIcon', 'windowIconText',
+        'windowModality', 'windowOpacity', 'windowRole', 'windowState',
+        'windowType',
+    })
     def __init__(self, parent=None):
         super().__init__(parent if isinstance(parent, QObject) else None)
         self._parent_widget = parent if isinstance(parent, QWidget) else None
@@ -1097,6 +1158,22 @@ class QLineEdit(QWidget):
 
 
 class QApplication(QObject):
+    _unimplemented_methods = frozenset({
+        'aboutQt', 'activeModalWidget', 'activePopupWidget',
+        'activeWindow', 'alert', 'allWidgets', 'applicationDisplayName',
+        'applicationName', 'applicationVersion', 'beep', 'clipboard',
+        'closeAllWindows', 'desktop', 'focusWidget', 'font',
+        'keyboardModifiers', 'layoutDirection', 'mouseButtons',
+        'organizationDomain', 'organizationName', 'palette',
+        'primaryScreen', 'quitOnLastWindowClosed', 'screens',
+        'setActiveWindow', 'setApplicationDisplayName',
+        'setApplicationName', 'setApplicationVersion',
+        'setDesktopSettingsAware', 'setFont', 'setLayoutDirection',
+        'setOrganizationDomain', 'setOrganizationName', 'setPalette',
+        'setQuitOnLastWindowClosed', 'setStyle',
+        'setWindowIcon', 'style', 'styleSheet', 'topLevelAt',
+        'topLevelWidgets', 'widgetAt', 'windowIcon',
+    })
     def __init__(self, argv=None):
         super().__init__()
         global _app, qApp
@@ -1385,7 +1462,8 @@ def _selector_matches(selector, widget):
         any(c.__name__ == sel for c in type(widget).__mro__[1:])
 
 
-class QSizePolicy:
+class QSizePolicy(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'controlType', 'expandingDirections', 'hasHeightForWidth', 'hasWidthForHeight', 'heightForWidth', 'horizontalStretch', 'setControlType', 'setHeightForWidth', 'setHorizontalStretch', 'setRetainSizeWhenHidden', 'setVerticalStretch', 'transpose', 'verticalStretch'})
     Fixed = 0
     Minimum = 1
     Maximum = 4
@@ -2190,7 +2268,8 @@ class QListView(QAbstractItemView):
         self._select(row, 0)
 
 
-class QHeaderView:
+class QHeaderView(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'count', 'defaultAlignment', 'defaultSectionSize', 'hiddenSectionCount', 'hideSection', 'highlightSections', 'isSectionHidden', 'isSortIndicatorShown', 'length', 'logicalIndex', 'logicalIndexAt', 'maximumSectionSize', 'minimumSectionSize', 'moveSection', 'offset', 'orientation', 'resizeSection', 'resizeSections', 'restoreState', 'saveState', 'sectionPosition', 'sectionResizeMode', 'sectionSize', 'sectionSizeHint', 'sectionViewportPosition', 'sectionsClickable', 'sectionsHidden', 'sectionsMovable', 'sectionsMoved', 'setCascadingSectionResizes', 'setDefaultAlignment', 'setDefaultSectionSize', 'setHighlightSections', 'setMaximumSectionSize', 'setMinimumSectionSize', 'setSectionsClickable', 'setSectionsMovable', 'setSortIndicator', 'setSortIndicatorShown', 'showSection', 'sortIndicatorOrder', 'sortIndicatorSection', 'stretchLastSection', 'swapSections', 'visualIndex', 'visualIndexAt'})
     """QTableView.horizontalHeader() 用の受理のみスタブ。"""
 
     def __init__(self):
@@ -2334,7 +2413,8 @@ class QTableView(QAbstractItemView):
         self._select(row, column)
 
 
-class QTableWidgetItem:
+class QTableWidgetItem(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'background', 'checkState', 'clone', 'font', 'foreground', 'icon', 'isSelected', 'setBackground', 'setCheckState', 'setFont', 'setForeground', 'setIcon', 'setSelected', 'setSizeHint', 'setStatusTip', 'setToolTip', 'setWhatsThis', 'statusTip', 'tableWidget', 'toolTip', 'type', 'whatsThis'})
     """QTableWidget のセル項目。text と data(role) を保持する。"""
 
     def __init__(self, text=""):
@@ -4260,3 +4340,25 @@ class QTabWidget(QWidget):
 
     def _handle_key(self, keysym, char):
         self._tab_bar._handle_key(keysym, char)
+
+_UNIMPLEMENTED_CLASSES = frozenset({
+    'QAbstractButton', 'QAbstractSpinBox', 'QCalendarWidget',
+    'QColorDialog', 'QColumnView', 'QCommandLinkButton', 'QDateEdit',
+    'QDateTimeEdit', 'QDial', 'QDockWidget', 'QDoubleSpinBox',
+    'QErrorMessage', 'QFileDialog', 'QFileSystemModel', 'QFontComboBox',
+    'QFontDialog', 'QFormLayout', 'QGraphicsItem', 'QGraphicsScene',
+    'QGraphicsView', 'QInputDialog', 'QItemDelegate', 'QKeySequenceEdit',
+    'QListWidget', 'QListWidgetItem', 'QMdiArea', 'QMdiSubWindow',
+    'QPlainTextEdit', 'QProgressDialog',
+    'QSplashScreen', 'QSplitter', 'QStackedLayout',
+    'QStackedWidget', 'QStyledItemDelegate', 'QSystemTrayIcon',
+    'QTextBrowser', 'QTimeEdit',
+    'QToolBar', 'QToolBox', 'QToolButton', 'QToolTip', 'QTreeView',
+    'QTreeWidget', 'QTreeWidgetItem', 'QUndoStack', 'QWizard',
+    'QWizardPage',
+})
+
+
+def __getattr__(name):
+    return _module_unimplemented(__name__, (), name,
+                                 classes=_UNIMPLEMENTED_CLASSES)

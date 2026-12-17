@@ -227,11 +227,21 @@ def render_module(tree: ast.Module, module_name: str) -> str:
                 ]
             lines.extend(class_lines)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if is_public(node.name):
+            # モジュール __getattr__（未実装警告応答）はスタブへ入れない。
+            # 入れると Pyright が任意属性を許し未対応APIの診断が消える。
+            if is_public(node.name) and node.name not in (
+                    "__getattr__", "__dir__"):
                 lines.append(render_signature(node))
                 lines.append("")
         elif isinstance(node, ast.Assign):
             lines.extend(render_assign(node, ""))
+    if module_name == "PySide6.QtGui":
+        # QGuiApplication は実体では module __getattr__ の遅延別名。
+        # スタブでは明示 import で解決させる。
+        lines += [
+            "from .QtWidgets import QApplication as QGuiApplication",
+            "",
+        ]
     text = "\n".join(lines).rstrip("\n") + "\n"
     # Signal型参照があるモジュールではQtCoreからimportする
     if ": Signal" in text and "class Signal" not in text:

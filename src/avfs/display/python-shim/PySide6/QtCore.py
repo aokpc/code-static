@@ -25,6 +25,10 @@ import sys
 import time
 import traceback
 
+from _avfs_unimplemented import (
+    _UnimplementedFallback,
+    module_unimplemented as _module_unimplemented)
+
 
 class Qt:
     # AlignmentFlag
@@ -360,7 +364,16 @@ class Signal:
         return store[self._name]
 
 
-class QObject:
+class QObject(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({
+        'blockSignals', 'deleteLater', 'dumpObjectInfo',
+        'dumpObjectTree', 'dynamicPropertyNames', 'event',
+        'eventFilter', 'findChild', 'findChildren', 'inherits',
+        'installEventFilter', 'isWidgetType', 'killTimer',
+        'metaObject', 'objectName', 'property',
+        'removeEventFilter', 'setObjectName', 'setProperty',
+        'signalsBlocked', 'startTimer', 'timerEvent', 'tr',
+    })
     def __init__(self, parent=None):
         self._parent = parent
         self._children = []
@@ -665,7 +678,8 @@ def _any_qthread_running():
     return any(t.isRunning() for t in list(_running_qthreads))
 
 
-class QPoint:
+class QPoint(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'isNull', 'manhattanLength', 'setX', 'setY', 'transposed'})
     def __init__(self, x=0, y=0):
         self._x, self._y = int(x), int(y)
 
@@ -680,7 +694,8 @@ class QPoint:
             (self._x, self._y) == (other._x, other._y)
 
 
-class QSize:
+class QSize(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'boundedTo', 'expandedTo', 'isEmpty', 'isValid', 'scaled', 'setHeight', 'setWidth', 'transpose'})
     def __init__(self, width=0, height=0):
         self._w, self._h = int(width), int(height)
 
@@ -695,7 +710,8 @@ class QSize:
             (self._w, self._h) == (other._w, other._h)
 
 
-class QRect:
+class QRect(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'adjusted', 'bottomLeft', 'bottomRight', 'center', 'intersected', 'isEmpty', 'isNull', 'isValid', 'moveBottom', 'moveLeft', 'moveRight', 'moveTo', 'moveTop', 'normalized', 'setBottom', 'setHeight', 'setLeft', 'setRect', 'setRight', 'setTop', 'setWidth', 'setX', 'setY', 'size', 'topLeft', 'topRight', 'united'})
     def __init__(self, x=0, y=0, width=0, height=0):
         if isinstance(x, QPoint) and isinstance(y, QSize):
             x, y, width, height = x.x(), x.y(), y.width(), y.height()
@@ -733,7 +749,8 @@ class QRect:
             self._y <= y < self._y + self._h
 
 
-class QEvent:
+class QEvent(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'clone', 'isInputEvent', 'isPointerEvent', 'isSinglePointEvent', 'registerEventType', 'setAccepted', 'spontaneous'})
     def __init__(self, type_=0):
         self._type = type_
         self._accepted = True
@@ -1057,7 +1074,8 @@ def _fire_due_timers(qthread=None):
     return fired
 
 
-class QUrl:
+class QUrl(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'authority', 'fileName', 'fragment', 'fromEncoded', 'hasFragment', 'hasQuery', 'host', 'isLocalFile', 'isRelative', 'password', 'path', 'port', 'query', 'resolved', 'scheme', 'setFragment', 'setHost', 'setPassword', 'setPath', 'setPort', 'setQuery', 'setScheme', 'setUrl', 'setUserInfo', 'setUserName', 'toEncoded', 'userInfo', 'userName'})
     """最小 QUrl。ローカルパスと文字列保持のみ。"""
 
     def __init__(self, url=""):
@@ -1098,7 +1116,8 @@ class QUrl:
         return isinstance(other, QUrl) and self._url == other._url
 
 
-class QModelIndex:
+class QModelIndex(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'child', 'flags', 'internalId', 'siblingAtColumn', 'siblingAtRow'})
     """モデル内位置。無効インデックスは row/column = -1。
 
     実 Qt と違いモデルへの弱参照ではなく強参照を持つ（シム規模では
@@ -1227,3 +1246,20 @@ class QAbstractListModel(QAbstractItemModel):
 
 class QAbstractTableModel(QAbstractItemModel):
     pass
+
+_UNIMPLEMENTED_CLASSES = frozenset({
+    'QAbstractEventDispatcher', 'QAbstractProxyModel', 'QBuffer',
+    'QByteArray', 'QCommandLineParser', 'QCoreApplication', 'QDataStream',
+    'QDateTimeEdit', 'QDir', 'QElapsedTimer', 'QEventLoop', 'QFile',
+    'QFileInfo', 'QFileSystemWatcher', 'QIODevice', 'QLibraryInfo',
+    'QLocale', 'QMimeData', 'QMutex', 'QProcess', 'QRandomGenerator',
+    'QRegularExpression', 'QSemaphore', 'QSettings',
+    'QSortFilterProxyModel', 'QStringListModel', 'QTemporaryDir',
+    'QTemporaryFile', 'QTextStream', 'QTranslator', 'QUuid',
+    'QWaitCondition', 'QXmlStreamReader', 'QXmlStreamWriter',
+})
+
+
+def __getattr__(name):
+    return _module_unimplemented(__name__, (), name,
+                                 classes=_UNIMPLEMENTED_CLASSES)

@@ -22,6 +22,8 @@ import math
 import time
 
 import _avfs_display as _disp
+from _avfs_unimplemented import (
+    _UnimplementedFallback, module_unimplemented as _module_unimplemented)
 
 __version__ = "0.0.0-avfs-shim"
 
@@ -1028,7 +1030,12 @@ class Event:
         self.height = 0
 
 
-class StringVar:
+class StringVar(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({
+        'trace', 'trace_variable', 'trace_vdelete', 'trace_vinfo',
+        'initialize',
+    })
+
     def __init__(self, master=None, value=""):
         self._value = value
         self._traces = []
@@ -1056,7 +1063,35 @@ BooleanVar = StringVar
 _default_root = None
 
 
-class Widget:
+class Widget(_UnimplementedFallback):
+    # 実在するが未実装の Tk ウィジェットメソッド。呼び出すと警告
+    # print して None を返す（_avfs_unimplemented 参照）。
+    _unimplemented_methods = frozenset({
+        'bind_all', 'bind_class', 'bindtags', 'clipboard_append',
+        'clipboard_clear', 'clipboard_get', 'event_add',
+        'event_delete', 'event_generate', 'event_info',
+        'focus_displayof', 'focus_force', 'focus_get', 'focus_lastfor',
+        'getboolean', 'getdouble', 'getint', 'grab_current', 'grab_status',
+        'grid_bbox', 'grid_info',
+        'grid_location', 'grid_remove', 'grid_size',
+        'grid_slaves', 'image_names', 'image_types', 'lift', 'lower',
+        'nametowidget', 'pack_info', 'pack_slaves',
+        'place_info', 'place_slaves', 'register', 'selection_clear',
+        'selection_get', 'selection_handle', 'selection_own',
+        'selection_own_get', 'send', 'tkraise', 'wait_variable',
+        'wait_visibility', 'winfo_atom', 'winfo_atomname', 'winfo_cells',
+        'winfo_class', 'winfo_colormapfull', 'winfo_containing',
+        'winfo_depth', 'winfo_fpixels', 'winfo_geometry', 'winfo_id',
+        'winfo_interps', 'winfo_ismapped', 'winfo_manager', 'winfo_name',
+        'winfo_parent', 'winfo_pathname', 'winfo_pixels', 'winfo_pointerx',
+        'winfo_pointerxy', 'winfo_pointery', 'winfo_rgb', 'winfo_rootx',
+        'winfo_rooty', 'winfo_screen', 'winfo_screencells',
+        'winfo_screendepth', 'winfo_screenheight', 'winfo_screenmmheight',
+        'winfo_screenmmwidth', 'winfo_screenwidth', 'winfo_server',
+        'winfo_viewable', 'winfo_visual', 'winfo_visualid',
+        'winfo_visualsavailable', 'winfo_vrootheight', 'winfo_vrootwidth',
+        'winfo_vrootx', 'winfo_vrooty', 'winfo_x', 'winfo_y',
+    })
     _is_window = False
 
     def __init__(self, master=None, **kw):
@@ -1472,6 +1507,11 @@ class Button(Widget):
 
 
 class Entry(Widget):
+    _unimplemented_methods = frozenset({
+        'bbox', 'icursor', 'index', 'scan_dragto', 'scan_mark',
+        'selection_adjust', 'selection_from', 'selection_present',
+        'selection_range', 'selection_to', 'xview',
+    })
     def __init__(self, master=None, **kw):
         super().__init__(master, **kw)
         self._text = ""
@@ -1764,6 +1804,15 @@ class Scrollbar(Widget):
 
 
 class Canvas(_Scrollable, Widget):
+    _unimplemented_methods = frozenset({
+        'addtag', 'create_bitmap', 'create_window', 'dchars', 'dtag',
+        'find_above', 'find_below', 'find_closest', 'find_enclosed',
+        'find_overlapping', 'find_withtag', 'gettags', 'icursor',
+        'index', 'insert', 'itemcget', 'postscript', 'scan_dragto',
+        'scan_mark', 'scale', 'select_adjust', 'select_clear',
+        'select_from', 'select_item', 'select_to', 'tag_bind',
+        'tag_lower', 'tag_raise', 'tag_unbind', 'type',
+    })
     def __init__(self, master=None, **kw):
         super().__init__(master, **kw)
         self._items = {}  # id -> dict
@@ -2060,6 +2109,19 @@ def _alive_roots():
 
 
 class Tk(Widget):
+    _unimplemented_methods = frozenset({
+        'bell', 'iconbitmap', 'iconname', 'iconphoto',
+        'iconposition', 'iconwindow', 'overrideredirect', 'state',
+        'wm_aspect', 'wm_attributes', 'wm_client',
+        'wm_colormapwindows', 'wm_command', 'wm_deiconify',
+        'wm_focusmodel', 'wm_forget', 'wm_frame', 'wm_geometry',
+        'wm_grid', 'wm_group', 'wm_iconbitmap', 'wm_iconify',
+        'wm_iconmask', 'wm_iconname', 'wm_iconphoto',
+        'wm_iconposition', 'wm_iconwindow', 'wm_manage', 'wm_maxsize',
+        'wm_minsize', 'wm_overrideredirect', 'wm_positionfrom',
+        'wm_protocol', 'wm_resizable', 'wm_sizefrom', 'wm_state',
+        'wm_title', 'wm_transient', 'wm_withdraw',
+    })
     """ルートウィンドウ。複数作ると各々独立した surface になる。"""
 
     _is_window = True
@@ -3066,6 +3128,19 @@ class Scale(Widget):
 
 
 class Text(_Scrollable, Entry):
+    _unimplemented_methods = frozenset({
+        'compare', 'count', 'debug', 'dump', 'edit_modified',
+        'edit_redo', 'edit_reset', 'edit_separator', 'edit_undo',
+        'image_cget', 'image_configure', 'image_create', 'image_names',
+        'index', 'mark_gravity', 'mark_names', 'mark_next',
+        'mark_previous', 'mark_set', 'mark_unset', 'peer_create',
+        'replace', 'scan_dragto', 'scan_mark', 'search', 'tag_add',
+        'tag_bind', 'tag_cget', 'tag_config', 'tag_configure',
+        'tag_delete', 'tag_lower', 'tag_names', 'tag_nextrange',
+        'tag_prevrange', 'tag_raise', 'tag_ranges', 'tag_remove',
+        'tag_unbind', 'window_cget', 'window_configure',
+        'window_create', 'window_names', 'yview_pickplace',
+    })
     """複数行テキスト。yview は行単位、xview は文字単位でスクロール。"""
 
     def __init__(self, master=None, **kw):
@@ -3220,6 +3295,10 @@ class Text(_Scrollable, Entry):
 
 
 class Listbox(_Scrollable, Widget):
+    _unimplemented_methods = frozenset({
+        'bbox', 'itemcget', 'itemconfig', 'scan_dragto', 'scan_mark',
+        'selection_anchor',
+    })
     """リスト。yview は行単位、xview は文字単位。クリックで選択。"""
 
     def __init__(self, master=None, **kw):
@@ -3419,7 +3498,12 @@ class Messagebox:
 messagebox = Messagebox
 
 
-class PhotoImage:
+class PhotoImage(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({
+        'blank', 'cget', 'configure', 'copy', 'data', 'get', 'read',
+        'redither', 'transparency_get', 'transparency_set', 'write',
+    })
+
     """PPM/PGM/PNG 最小デコーダ付き画像。data=（base64）/ file= 対応。"""
 
     def __init__(self, master=None, data=None, file=None, width=None,
@@ -3591,6 +3675,12 @@ def _decode_png(raw):
 
 
 class Menu(Widget):
+    _unimplemented_methods = frozenset({
+        'add', 'clone', 'entrycget', 'index', 'insert_cascade',
+        'insert_checkbutton', 'insert_command', 'insert_radiobutton',
+        'insert_separator', 'invoke', 'post', 'type', 'unpost',
+        'xposition', 'yposition',
+    })
     """メニューバー＋多段ドロップダウン。root.config(menu=...) で付ける。
 
     開いている経路は root._menu_path（[バー項目, 段1項目, 段2項目, ...]）
@@ -3836,7 +3926,12 @@ class Menu(Widget):
                 return False
         return False
 
-class _TtkStyle:
+class _TtkStyle(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({
+        'element_create', 'element_names', 'element_options', 'layout',
+        'lookup', 'map', 'theme_names', 'theme_settings',
+    })
+
     def __init__(self, master=None):
         self._styles = {}
 
@@ -3847,7 +3942,13 @@ class _TtkStyle:
         return "default"
 
 
-class _Ttk:
+class _Ttk(_UnimplementedFallback):
+    _unimplemented_owner = 'tkinter.ttk'
+    _unimplemented_methods = frozenset({
+        'LabeledScale', 'Menubutton', 'Notebook', 'OptionMenu',
+        'Panedwindow', 'Progressbar', 'Separator', 'Sizegrip',
+        'Spinbox', 'Treeview',
+    })
     """ttk 最小（Button/Label/Entry/Frame/Checkbutton/Combobox/Scrollbar）。"""
 
     Style = _TtkStyle
@@ -3900,3 +4001,19 @@ class _Ttk:
 
 
 ttk = _Ttk()
+
+# 実在するが未実装のモジュール属性。クラスは代替クラス、関数は警告
+# 関数で応答する。それ以外は AttributeError（hasattr 対策）。
+_UNIMPLEMENTED_CLASSES = frozenset({
+    'BitmapImage', 'LabelFrame', 'Menubutton', 'OptionMenu',
+    'PanedWindow', 'Spinbox', 'TclError', 'Variable',
+})
+_UNIMPLEMENTED_FUNCS = frozenset({
+    'createfilehandler', 'deletefilehandler', 'mainloop',
+})
+
+
+def __getattr__(name):
+    return _module_unimplemented(
+        __name__, _UNIMPLEMENTED_FUNCS, name,
+        classes=_UNIMPLEMENTED_CLASSES)

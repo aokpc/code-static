@@ -13,3 +13,16 @@ from _avfs_threading import (  # noqa: F401
     _dangling,
     _register_atexit,
 )
+
+# CPython 終了処理が呼ぶ内部API（無いと atexit で AttributeError）
+_shutdown = _avfs_join_non_daemon
+
+# 実在するが未実装の旧別名等。警告 print + None で応答し、それ以外は
+# AttributeError（hasattr 対策）。
+from _avfs_unimplemented import module_unimplemented as _module_unimplemented
+
+_UNIMPLEMENTED_FUNCS = frozenset({'activeCount', 'currentThread'})
+
+
+def __getattr__(name):
+    return _module_unimplemented(__name__, _UNIMPLEMENTED_FUNCS, name)

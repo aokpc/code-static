@@ -8,6 +8,9 @@ QMouseEvent / QWheelEvent、QAction、QStandardItem / QStandardItemModel
 別名を遅延解決する（循環 import 回避）。
 """
 
+from _avfs_unimplemented import (
+    _UnimplementedFallback,
+    module_unimplemented as _module_unimplemented)
 from .QtCore import (
     QAbstractItemModel, QEvent, QModelIndex, QObject, QPoint, QRect,
     Qt, Signal,
@@ -46,7 +49,8 @@ def _to_rgb(color):
     return (0, 0, 0)
 
 
-class QColor:
+class QColor(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'alpha', 'alphaF', 'blueF', 'convertTo', 'cyan', 'darker', 'fromHsl', 'fromHsv', 'fromRgb', 'getHsl', 'getHsv', 'getRgb', 'greenF', 'hslHue', 'hslLightness', 'hslSaturation', 'hsvHue', 'hsvSaturation', 'hue', 'lighter', 'magenta', 'redF', 'rgb', 'rgba', 'saturation', 'setAlpha', 'setAlphaF', 'setBlue', 'setBlueF', 'setCmyk', 'setGreen', 'setGreenF', 'setHsl', 'setHsv', 'setRed', 'setRedF', 'setRgb', 'setRgba', 'toHsl', 'toHsv', 'toRgb', 'value', 'yellow'})
     def __init__(self, *args):
         if len(args) == 1:
             self._rgb = _to_rgb(args[0])
@@ -76,7 +80,8 @@ class QColor:
         return isinstance(other, QColor) and self._rgb == other._rgb
 
 
-class QPen:
+class QPen(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'capStyle', 'dashOffset', 'dashPattern', 'isCosmetic', 'isSolid', 'joinStyle', 'miterLimit', 'setCapStyle', 'setCosmetic', 'setDashOffset', 'setDashPattern', 'setJoinStyle', 'setMiterLimit', 'setStyle', 'setWidthF', 'style', 'widthF'})
     def __init__(self, color=None, width=1):
         if isinstance(color, QPen):
             self._color, self._width = color._color, color._width
@@ -98,7 +103,8 @@ class QPen:
         self._width = int(width)
 
 
-class QBrush:
+class QBrush(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'gradient', 'isOpaque', 'matrix', 'setMatrix', 'setStyle', 'setTexture', 'setTextureImage', 'setTransform', 'style', 'texture', 'textureImage', 'transform'})
     def __init__(self, color=None):
         self._color = QColor(color) if color is not None else None
 
@@ -109,7 +115,8 @@ class QBrush:
         self._color = QColor(color)
 
 
-class QFont:
+class QFont(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'capitalization', 'exactMatch', 'fixedPitch', 'fromString', 'isCopyOf', 'italic', 'kerning', 'letterSpacing', 'overline', 'pixelSize', 'resolve', 'setCapitalization', 'setFixedPitch', 'setItalic', 'setKerning', 'setLetterSpacing', 'setOverline', 'setPixelSize', 'setStretch', 'setStrikeOut', 'setStyle', 'setStyleHint', 'setStyleName', 'setStyleStrategy', 'setUnderline', 'setWordSpacing', 'stretch', 'strikeOut', 'style', 'styleHint', 'styleName', 'styleStrategy', 'toString', 'underline', 'wordSpacing'})
     """受理のみ（描画は固定ビットマップフォント）。"""
 
     class Weight:
@@ -160,7 +167,8 @@ class QFont:
         return self._weight
 
 
-class QPalette:
+class QPalette(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'alternateBase', 'base', 'brightText', 'button', 'buttonText', 'dark', 'highlight', 'highlightedText', 'light', 'link', 'linkVisited', 'mid', 'midlight', 'placeholderText', 'resolve', 'setBrush', 'shadow', 'text', 'toolTipBase', 'toolTipText', 'window', 'windowText'})
     """色役割の保持のみ（描画は既定色中心）。"""
 
     class ColorRole:
@@ -281,7 +289,8 @@ class QKeyEvent(QEvent):
         return self._modifiers
 
 
-class QPainter:
+class QPainter(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'background', 'backgroundMode', 'boundingRect', 'brushOrigin', 'clipBoundingRect', 'clipPath', 'clipRegion', 'combinedTransform', 'compositionMode', 'device', 'deviceTransform', 'drawArc', 'drawChord', 'drawConvexPolygon', 'drawImage', 'drawPath', 'drawPicture', 'drawPie', 'drawPixmap', 'drawPoint', 'drawPoints', 'drawPolygon', 'drawPolyline', 'drawRoundedRect', 'drawStaticText', 'drawTiledPixmap', 'eraseRect', 'fillPath', 'font', 'fontInfo', 'fontMetrics', 'hasClipping', 'layoutDirection', 'opacity', 'paintEngine', 'renderHints', 'resetTransform', 'restore', 'rotate', 'save', 'scale', 'setBackground', 'setBackgroundMode', 'setBrushOrigin', 'setClipPath', 'setClipRect', 'setClipRegion', 'setClipping', 'setCompositionMode', 'setLayoutDirection', 'setOpacity', 'setRenderHint', 'setRenderHints', 'setTransform', 'setViewport', 'setViewTransformEnabled', 'setWindow', 'setWorldMatrixEnabled', 'setWorldTransform', 'shear', 'strokePath', 'testRenderHint', 'transform', 'translate', 'viewport', 'viewTransformEnabled', 'window', 'worldMatrixEnabled', 'worldTransform'})
     """paintEvent 内で使う最小 QPainter。
 
     QWidget.paintEvent の実行中だけ有効（ウィジェットの絶対位置を
@@ -397,6 +406,15 @@ class QPainter:
 
 
 class QAction(QObject):
+    _unimplemented_methods = frozenset({
+        'actionGroup', 'associatedObjects', 'autoRepeat', 'font',
+        'hover', 'icon', 'iconText', 'isHovered',
+        'isIconVisibleInMenu', 'priority', 'setActionGroup',
+        'setAutoRepeat', 'setFont', 'setIcon', 'setIconText',
+        'setIconVisibleInMenu', 'setPriority', 'setStatusTip',
+        'setToolTip', 'setWhatsThis', 'showStatusText', 'statusTip',
+        'toggle', 'toolTip', 'whatsThis',
+    })
     """メニュー/ツールバー用アクション（実 PySide6 でも QtGui 配置）。
 
     triggered(checked) / toggled(checked) シグナル、checkable、
@@ -494,7 +512,8 @@ class QAction(QObject):
         self.triggered.emit(self._checked)
 
 
-class QStandardItem:
+class QStandardItem(_UnimplementedFallback):
+    _unimplemented_methods = frozenset({'accessibleDescription', 'accessibleText', 'appendColumn', 'appendRow', 'appendRows', 'background', 'child', 'clearData', 'clone', 'columnCount', 'font', 'foreground', 'hasChildren', 'icon', 'insertColumn', 'insertColumns', 'insertRow', 'insertRows', 'isAutoTristate', 'isDragEnabled', 'isDropEnabled', 'isEnabled', 'isSelectable', 'isTristate', 'isUserTristate', 'parent', 'removeColumn', 'removeColumns', 'removeRow', 'removeRows', 'rowCount', 'setAccessibleDescription', 'setAccessibleText', 'setAutoTristate', 'setBackground', 'setChild', 'setColumnCount', 'setDragEnabled', 'setDropEnabled', 'setEnabled', 'setFlags', 'setFont', 'setForeground', 'setIcon', 'setRowCount', 'setSelectable', 'setSizeHint', 'setStatusTip', 'setToolTip', 'setTristate', 'setUserTristate', 'setWhatsThis', 'sizeHint', 'sortChildren', 'statusTip', 'takeChild', 'takeColumn', 'takeRow', 'toolTip', 'type', 'whatsThis'})
     """QStandardItemModel のセル。text と role 別データを保持する。"""
 
     def __init__(self, text=""):
@@ -833,10 +852,24 @@ class QStandardItemModel(QAbstractItemModel):
         return None
 
 
+_UNIMPLEMENTED_CLASSES = frozenset({
+    'QBitmap', 'QClipboard', 'QCursor', 'QDesktopServices',
+    'QDoubleValidator', 'QDrag', 'QDropEvent', 'QFontDatabase',
+    'QFontMetrics', 'QGradient', 'QIcon', 'QImage', 'QInputMethod',
+    'QIntValidator', 'QKeySequence', 'QLinearGradient', 'QMovie',
+    'QPainterPath', 'QPicture', 'QPixmap', 'QPolygon', 'QPolygonF',
+    'QRadialGradient', 'QRegion', 'QRegularExpressionValidator',
+    'QShortcut', 'QTextBlock', 'QTextCursor', 'QTextDocument',
+    'QTextFormat', 'QTextFrame', 'QTextLayout', 'QTextOption',
+    'QTransform', 'QValidator', 'QVector2D', 'QVector3D',
+})
+
+
 def __getattr__(name):
     # QGuiApplication は QApplication（QtWidgets）の別名。
     # QtWidgets が QtGui を import するため遅延解決する。
     if name == "QGuiApplication":
         from .QtWidgets import QApplication
         return QApplication
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return _module_unimplemented(__name__, (), name,
+                                 classes=_UNIMPLEMENTED_CLASSES)

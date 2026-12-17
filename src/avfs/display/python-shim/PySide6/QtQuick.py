@@ -5,6 +5,7 @@ QQuickWindow の別名。QML 自体の対応範囲は QtQml.py を参照。
 シーングラフ、シェーダ、Canvas 等は無い。
 """
 
+from _avfs_unimplemented import module_unimplemented as _module_unimplemented
 from .QtCore import QUrl
 from .QtQml import QQmlApplicationEngine
 from .QtWidgets import QMainWindow, QWidget
@@ -74,3 +75,14 @@ class QQuickView(QWidget):
             self._root.show()
             return
         super().show()
+
+_UNIMPLEMENTED_CLASSES = frozenset({
+    'QQuickFramebufferObject', 'QQuickImageProvider', 'QQuickPaintedItem',
+    'QQuickRenderControl', 'QQuickTextureFactory',
+    'QSGGeometry', 'QSGNode', 'QSGTexture',
+})
+
+
+def __getattr__(name):
+    return _module_unimplemented(__name__, (), name,
+                                 classes=_UNIMPLEMENTED_CLASSES)

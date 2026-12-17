@@ -26,6 +26,7 @@ import json
 import math
 import os
 
+from _avfs_unimplemented import module_unimplemented as _module_unimplemented
 from .QtCore import QObject, Qt, QUrl, Signal
 from .QtGui import QStandardItem, QStandardItemModel
 from .QtWidgets import (
@@ -1972,3 +1973,17 @@ class QQmlComponent(QObject):
 def qmlRegisterType(*args, **kwargs):
     """型登録は受理のみ（カスタム型の QML 実体化は非対応）。"""
     return 0
+
+_UNIMPLEMENTED_CLASSES = frozenset({
+    'QJSEngine', 'QJSValue', 'QQmlAbstractUrlInterceptor',
+    'QQmlExpression',
+    'QQmlFile', 'QQmlFileSelector', 'QQmlImageProviderBase',
+    'QQmlIncubator', 'QQmlListProperty', 'QQmlNetworkAccessManagerFactory',
+    'QQmlParserStatus', 'QQmlProperty', 'QQmlPropertyMap',
+    'QQmlPropertyValueSource', 'QQmlScriptString', 'QQmlType',
+})
+
+
+def __getattr__(name):
+    return _module_unimplemented(__name__, (), name,
+                                 classes=_UNIMPLEMENTED_CLASSES)

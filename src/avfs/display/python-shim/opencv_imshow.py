@@ -18,7 +18,8 @@ ImportError になる（シム単体で表示したい場合は従来どおり
 
 import cv2 as _cv2
 
-if not hasattr(_cv2, "cvtColor"):
+# cv2 シムの未実装応答（__getattr__）に吸われないよう実体で判定
+if getattr(_cv2, "_avfs_real_cv2", None) is None:
     raise ImportError(
         "opencv_imshow: real OpenCV is not installed. "
         "Run: pip install opencv-python")

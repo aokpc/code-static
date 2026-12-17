@@ -17,6 +17,7 @@ bytes / bytearray / array('B') + shape 指定でもよい:
 """
 
 import _avfs_display as _disp
+from _avfs_unimplemented import module_unimplemented as _module_unimplemented
 
 __version__ = "0.0.0-avfs-shim"
 
@@ -448,7 +449,7 @@ def _merge_real_cv2():
     # 既に実 cv2（または合成済みモジュール）が読み込まれていれば再利用
     existing = sys.modules.get("cv2")
     if existing is not None and existing is not sys.modules.get(__name__) \
-            and hasattr(existing, "cvtColor"):
+            and "cvtColor" in vars(existing):
         real = existing
     else:
         if _find_real_cv2() is None:
@@ -494,3 +495,44 @@ def _merge_real_cv2():
 
 
 _merge_real_cv2()
+
+# 実 OpenCV が無い場合に未実装関数を警告 print + None で応答する。
+# 実 OpenCV 合成時は実属性が globals に入るため __getattr__ へ来ない。
+# リストに無い名前は AttributeError（hasattr 対策）。定数は、未実装
+# 関数へ渡される前提で同じく警告関数を返す。
+_UNIMPLEMENTED_FUNCS = frozenset({
+    'Canny', 'CascadeClassifier', 'GaussianBlur', 'HoughCircles',
+    'HoughLines', 'HoughLinesP', 'Laplacian', 'Sobel', 'Scharr',
+    'VideoCapture', 'VideoWriter', 'absdiff', 'adaptiveThreshold',
+    'addWeighted', 'approxPolyDP', 'arcLength', 'bilateralFilter',
+    'bitwise_and', 'bitwise_not', 'bitwise_or', 'bitwise_xor', 'blur',
+    'boundingRect', 'boxFilter', 'buildPyramid', 'calcHist',
+    'calcOpticalFlowPyrLK', 'calibrateCamera', 'circle', 'contourArea',
+    'convertScaleAbs', 'convexHull', 'cornerHarris', 'countNonZero',
+    'createCLAHE', 'cvtColor', 'detailEnhance', 'dilate', 'drawContours',
+    'edgePreservingFilter', 'ellipse', 'equalizeHist', 'erode',
+    'estimateAffine2D', 'fastNlMeansDenoising', 'filter2D', 'findContours',
+    'findHomography', 'fitLine', 'flip', 'getOptimalNewCameraMatrix',
+    'getPerspectiveTransform', 'getRotationMatrix2D',
+    'getStructuringElement', 'goodFeaturesToTrack', 'imdecode', 'imencode',
+    'imread', 'imwrite', 'inRange', 'initUndistortRectifyMap', 'line',
+    'matchTemplate', 'mean', 'meanStdDev', 'medianBlur', 'merge',
+    'minAreaRect', 'minEnclosingCircle', 'minMaxLoc', 'moments',
+    'morphologyEx', 'normalize', 'polylines', 'putText', 'pyrDown',
+    'pyrUp', 'rectangle', 'remap', 'resize', 'rotate', 'seamlessClone',
+    'sepFilter2D', 'solvePnP', 'split', 'stylization', 'threshold',
+    'transpose', 'undistort', 'warpAffine', 'warpPerspective',
+    'COLOR_BGR2GRAY', 'COLOR_BGR2HSV', 'COLOR_BGR2RGB', 'COLOR_GRAY2BGR',
+    'COLOR_HSV2BGR', 'COLOR_RGB2BGR', 'COLOR_RGB2GRAY',
+    'FONT_HERSHEY_SIMPLEX', 'IMREAD_COLOR', 'IMREAD_GRAYSCALE',
+    'IMREAD_UNCHANGED', 'INTER_AREA', 'INTER_CUBIC', 'INTER_LINEAR',
+    'LINE_AA', 'MORPH_CLOSE', 'MORPH_OPEN', 'RETR_EXTERNAL', 'RETR_TREE',
+    'THRESH_BINARY', 'THRESH_BINARY_INV', 'THRESH_OTSU', 'CHAIN_APPROX_SIMPLE',
+})
+_UNIMPLEMENTED_CLASSES = frozenset({'CascadeClassifier'})
+
+
+def __getattr__(name):
+    return _module_unimplemented(
+        __name__, _UNIMPLEMENTED_FUNCS - _UNIMPLEMENTED_CLASSES, name,
+        classes=_UNIMPLEMENTED_CLASSES)

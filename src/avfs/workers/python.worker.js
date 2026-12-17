@@ -44,6 +44,7 @@ import { DisplayBridge } from '../display/python-shim/bridge.js'
 import { SpawnClient } from '../process/spawn.js'
 import { SUBPROCESS_PY, makeSubprocessHost } from './python-subprocess.js'
 import threadingShimPy from '../display/python-shim/_avfs_threading.py?raw'
+import unimplementedShimPy from '../display/python-shim/_avfs_unimplemented.py?raw'
 import threadingPy from '../display/python-shim/threading.py?raw'
 import lowThreadPy from '../display/python-shim/_thread.py?raw'
 import queuePy from '../display/python-shim/queue.py?raw'
@@ -261,6 +262,8 @@ function installThreadingShims() {
   try {
     pyodide.FS.mkdirTree('/avfs-shims')
     pyodide.FS.writeFile('/avfs-shims/_avfs_threading.py', threadingShimPy)
+    pyodide.FS.writeFile(
+      '/avfs-shims/_avfs_unimplemented.py', unimplementedShimPy)
     pyodide.FS.writeFile('/avfs-shims/threading.py', threadingPy)
     pyodide.FS.writeFile('/avfs-shims/_thread.py', lowThreadPy)
     pyodide.FS.writeFile('/avfs-shims/queue.py', queuePy)
@@ -311,6 +314,10 @@ function activateThreadingShim(guest) {
     "for _name in ('threading', '_thread', '_avfs_threading', 'queue'):\n" +
     '    sys.modules.pop(_name, None)\n' +
     'import threading as _avfs_threading_module\n' +
+    '_unimpl = sys.modules.get("_avfs_unimplemented")\n' +
+    'if _unimpl is not None:\n' +
+    '    _unimpl._warned.clear()\n' +
+    'del _unimpl\n' +
     'for _mod in list(sys.modules.values()):\n' +
     '    if _mod is not None and getattr(_mod, "threading", None) ' +
     'is _real_threading:\n' +
@@ -335,6 +342,7 @@ function installDisplayShims() {
     pyodide.FS.mkdirTree('/avfs-shims/PySide6')
     const files = {
       '_avfs_display.py': avfsDisplayPy,
+      '_avfs_unimplemented.py': unimplementedShimPy,
       'cv2.py': cv2Py,
       'tkinter.py': tkinterPy,
       'opencv_imshow.py': opencvImshowPy,
