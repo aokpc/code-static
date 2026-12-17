@@ -390,17 +390,96 @@ function displayPanelHtml(): string {
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
 <style>
-  html, body { margin: 0; height: 100%; background: #202830;
-    display: flex; align-items: center; justify-content: center; }
-  canvas { width: 100%; height: 100%; object-fit: contain;
-    outline: none; background: #202830; }
+  html, body { margin: 0; height: 100%; background: #202830; }
+  body { overflow: auto; }
+  /* フィット（倍率1）では canvas の CSS 寸法をタブ内接矩形に
+     一致させ、拡大時は stage ごと広がってスクロールで全域へ届く */
+  #stage { min-width: 100%; min-height: 100%;
+    width: max-content; height: max-content;
+    display: grid; place-items: center; }
+  canvas { outline: none; background: #202830; }
+  #zoom-controls { position: fixed; left: 8px; bottom: 8px; z-index: 1;
+    display: flex; align-items: center; gap: 2px;
+    background: rgba(32, 40, 48, 0.85); border: 1px solid #4a5560;
+    border-radius: 6px; padding: 2px;
+    font: 12px system-ui, sans-serif; color: #d6dde5;
+    user-select: none; }
+  #zoom-controls button { appearance: none; border: 0; border-radius: 4px;
+    background: transparent; color: inherit; cursor: pointer;
+    min-width: 26px; height: 24px; padding: 0 6px;
+    font: inherit; line-height: 1; }
+  #zoom-controls button:hover:not(:disabled) { background: #3a4652; }
+  #zoom-controls button:disabled { opacity: 0.4; cursor: default; }
+  #zoom-level { min-width: 44px; text-align: center;
+    font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
+<div id="stage">
 <canvas id="display" width="${displayWidth}" height="${displayHeight}" tabindex="0"></canvas>
+</div>
+<div id="zoom-controls">
+  <button id="zoom-out" type="button"
+    title="${t('display.zoomOut')}"
+    aria-label="${t('display.zoomOut')}">−</button>
+  <span id="zoom-level" role="status"
+    aria-label="${t('display.zoomLevel')}">100%</span>
+  <button id="zoom-in" type="button"
+    title="${t('display.zoomIn')}"
+    aria-label="${t('display.zoomIn')}">＋</button>
+  <button id="zoom-fit" type="button"
+    title="${t('display.zoomFit')}"
+    aria-label="${t('display.zoomFit')}">${t('display.zoomFit').split('（')[0].split(' (')[0]}</button>
+</div>
 <script>
   const vscode = acquireVsCodeApi()
   const canvas = document.getElementById('display')
+  // 表示倍率。1 = フィット（タブの大きさに一致する内接表示）。
+  // 拡大は 10/9 倍、縮小は 9/10 倍ずつ。入力座標変換は
+  // canvas の実表示矩形（getBoundingClientRect）基準のため、
+  // 倍率によらず論理座標へ正しく写る
+  const ZOOM_MIN = 0.1
+  const ZOOM_MAX = 10
+  let zoom = 1
+  const zoomLevel = document.getElementById('zoom-level')
+  const zoomOutButton = document.getElementById('zoom-out')
+  const zoomInButton = document.getElementById('zoom-in')
+  const applyZoom = (keepCenter) => {
+    const vw = document.documentElement.clientWidth
+    const vh = document.documentElement.clientHeight
+    const fit = Math.min(vw / canvas.width, vh / canvas.height)
+    // ズーム前後でビューポート中心の論理位置を保つ
+    let cx = 0.5
+    let cy = 0.5
+    if (keepCenter) {
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        cx = (vw / 2 - rect.left) / rect.width
+        cy = (vh / 2 - rect.top) / rect.height
+      }
+    }
+    canvas.style.width = (canvas.width * fit * zoom) + 'px'
+    canvas.style.height = (canvas.height * fit * zoom) + 'px'
+    zoomLevel.textContent = Math.round(zoom * 100) + '%'
+    zoomOutButton.disabled = zoom <= ZOOM_MIN
+    zoomInButton.disabled = zoom >= ZOOM_MAX
+    if (keepCenter) {
+      const rect = canvas.getBoundingClientRect()
+      window.scrollTo(
+        rect.left + window.scrollX + rect.width * cx - vw / 2,
+        rect.top + window.scrollY + rect.height * cy - vh / 2)
+    }
+  }
+  const setZoom = (next) => {
+    zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next))
+    applyZoom(true)
+    canvas.focus()
+  }
+  zoomOutButton.addEventListener('click', () => setZoom(zoom * 9 / 10))
+  zoomInButton.addEventListener('click', () => setZoom(zoom * 10 / 9))
+  document.getElementById('zoom-fit').addEventListener('click', () => {
+    zoom = 1
+    applyZoom(false)
   let direct = false
   try {
     const host = window.top.__browserIdeDisplayHost

@@ -244,6 +244,43 @@ test('display: canvas 入力リスナー登録・座標変換・detach', () => {
   }
 })
 
+test('display: ズーム表示（実表示矩形が解像度超）でも座標変換が正しい', () => {
+  const compositor = new Compositor({ width: 640, height: 400 })
+  const listeners = new Map()
+  // フィット表示 640×400 を 10/9 倍した実表示矩形（左上は
+  // スクロールで画面外）。中心 client 座標は論理中心へ写る
+  const w = 640 * 10 / 9
+  const h = 400 * 10 / 9
+  const canvas = {
+    width: 640,
+    height: 400,
+    style: {},
+    getContext: () => stubCtx(),
+    getBoundingClientRect: () => ({
+      left: -w / 2 + 320, top: -h / 2 + 200, width: w, height: h
+    }),
+    addEventListener(type, handler) {
+      if (!listeners.has(type)) listeners.set(type, [])
+      listeners.get(type).push(handler)
+    },
+    removeEventListener(type, handler) {
+      const list = listeners.get(type) ?? []
+      listeners.set(type, list.filter((fn) => fn !== handler))
+    },
+    focus() {}
+  }
+  compositor.attachCanvas(canvas)
+  const motions = []
+  compositor.pointerMotion = (x, y) => motions.push([x, y])
+  for (const handler of listeners.get('mousemove')) {
+    handler({ clientX: 320, clientY: 200 })
+  }
+  assert.equal(motions.length, 1)
+  assert.ok(Math.abs(motions[0][0] - 320) < 1e-9, `x=${motions[0][0]}`)
+  assert.ok(Math.abs(motions[0][1] - 200) < 1e-9, `y=${motions[0][1]}`)
+  compositor.detachCanvas()
+})
+
 test('カーソル: 右移動で旧位置の左端まで消去範囲に入る（残像回帰）', async () => {
   // 既定カーソルの stroke は矩形左端の外へはみ出すため、消去
   // （dirty）範囲が矩形ちょうどだと左端列が残像になった
