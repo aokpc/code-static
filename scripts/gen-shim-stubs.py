@@ -229,6 +229,12 @@ def render_module(tree: ast.Module, module_name: str) -> str:
                 lines.append("")
         elif isinstance(node, ast.Assign):
             lines.extend(render_assign(node, ""))
+        elif isinstance(node, ast.AnnAssign) and isinstance(
+                node.target, ast.Name):
+            if is_public(node.target.id) and node.annotation is not None:
+                lines.append(
+                    f"{node.target.id}: {ast.unparse(node.annotation)}")
+                lines.append("")
     if module_name == "PySide6.QtGui":
         # QGuiApplication は実体では module __getattr__ の遅延別名。
         # スタブでは明示 import で解決させる。

@@ -1,14 +1,18 @@
 """cv2.imshow / waitKey 互換の表示専用ライブラリ（cv2_imshow）。
 
 実 OpenCV（`pip install opencv-python`）の cv2 とは競合しないよう、
-表示系だけを別モジュールとして提供する。画像処理は実 cv2、表示は
-こちらを使う:
+表示系だけを別モジュールとして提供する。import 時に実 cv2 が
+導入済みなら、cv2 の highgui 系関数をこちらの実装へ自動で
+書き換えるため、通常の cv2.imshow / cv2.waitKey がそのまま使える:
 
     import cv2
-    from cv2_imshow import imshow, waitKey
+    import cv2_imshow         # cv2.imshow 等を自動で書き換える
     img = cv2.cvtColor(...)   # 画像処理は実 OpenCV
-    imshow("win", img)        # 表示は Wayland コンポジタ核
-    waitKey(0)
+    cv2.imshow("win", img)    # 表示は Wayland コンポジタ核
+    cv2.waitKey(0)
+
+書き換え対象は PATCHED_CV2_FUNCTIONS の15関数。元の関数は
+original_cv2_functions へ退避し、restore_cv2() で戻せる。
 
 実 OpenCV が無くても表示だけなら使える（画像処理関数は含まれない。
 必要なら `pip install opencv-python`）。
@@ -408,10 +412,106 @@ def getWindowProperty(winname, prop_id):
         return 1.0 if win is not None and win["win_id"] is not None else 0.0
     return -1.0
 
-__all__ = [
+# import 時に実 cv2 へ自動で書き換える highgui 系関数の一覧。
+# cv2_imshow が実装する表示系だけを対象とし、画像処理関数は触らない。
+PATCHED_CV2_FUNCTIONS: tuple = (
     "imshow", "waitKey", "waitKeyEx", "namedWindow", "destroyWindow",
     "destroyAllWindows", "setMouseCallback", "resizeWindow",
     "moveWindow", "setWindowTitle", "getWindowProperty",
     "createTrackbar", "getTrackbarPos", "setTrackbarPos",
     "setTrackbarMax",
+)
+
+# 書き換え前の実 cv2 関数。属性が無かった場合はキー自体を持たない。
+original_cv2_functions: dict = {}
+_patched_cv2_module = None
+_MISSING = object()
+
+
+def patch_cv2(cv2_module=None):
+    """実 cv2 の highgui 系関数を cv2_imshow の実装へ書き換える。
+
+    cv2_module 省略時は import cv2 を試みる。未導入なら False を返し、
+    cv2_imshow 単体表示はそのまま使える。元の関数は
+    original_cv2_functions と cv2.__avfs_original_highgui__ へ退避する。
+    """
+    global _patched_cv2_module
+    if cv2_module is None:
+        try:
+            import cv2 as cv2_module
+        except ModuleNotFoundError:
+            return False
+    if _patched_cv2_module is cv2_module and all(
+            getattr(cv2_module, name, None) is globals()[name]
+            for name in PATCHED_CV2_FUNCTIONS):
+        return True
+    if _patched_cv2_module is not None and \
+            _patched_cv2_module is not cv2_module:
+        restore_cv2()
+    originals = {}
+    for name in PATCHED_CV2_FUNCTIONS:
+        original = getattr(cv2_module, name, _MISSING)
+        # 既にシム実装へ差し替わっている場合は退避済みの元関数を保つ
+        if original is globals()[name] and name in original_cv2_functions:
+            original = original_cv2_functions[name]
+        if original is not _MISSING:
+            originals[name] = original
+        setattr(cv2_module, name, globals()[name])
+    original_cv2_functions.clear()
+    original_cv2_functions.update(originals)
+    cv2_module.__avfs_original_highgui__ = dict(originals)
+    cv2_module.__avfs_highgui_patched__ = True
+    _patched_cv2_module = cv2_module
+    return True
+
+
+def restore_cv2(cv2_module=None):
+    """patch_cv2() で書き換えた実 cv2 関数を元へ戻す。"""
+    global _patched_cv2_module
+    if cv2_module is None:
+        cv2_module = _patched_cv2_module
+    if cv2_module is None:
+        return False
+    originals = getattr(cv2_module, "__avfs_original_highgui__", None)
+    if originals is None:
+        if cv2_module is not _patched_cv2_module:
+            return False
+        originals = dict(original_cv2_functions)
+    for name in PATCHED_CV2_FUNCTIONS:
+        if name in originals:
+            setattr(cv2_module, name, originals[name])
+        elif getattr(cv2_module, name, None) is globals()[name]:
+            delattr(cv2_module, name)
+    for attr in ("__avfs_original_highgui__", "__avfs_highgui_patched__"):
+        if hasattr(cv2_module, attr):
+            delattr(cv2_module, attr)
+    if cv2_module is _patched_cv2_module:
+        _patched_cv2_module = None
+        original_cv2_functions.clear()
+    return True
+
+
+def _patch_installed_cv2():
+    """import 時の自動書き換え。実 cv2 未導入・読込失敗でも単体表示は残す。"""
+    try:
+        return patch_cv2()
+    except Exception as exc:  # 実 cv2 の依存不足等。表示専用としては続行
+        import sys
+        print(
+            "warning: 'cv2_imshow' could not patch real OpenCV "
+            f"({type(exc).__name__}: {exc}); cv2_imshow display "
+            "functions remain available",
+            file=sys.stderr)
+        return False
+
+
+_patch_installed_cv2()
+
+__all__ = [
+    "imshow", "waitKey", "waitKeyEx", "namedWindow", "destroyWindow",
+    "destroyAllWindows", "setMouseCallback", "resizeWindow",
+    "moveWindow", "setWindowTitle", "getWindowProperty",
+    "createTrackbar", "getTrackbarPos", "setTrackbarPos",
+    "setTrackbarMax", "PATCHED_CV2_FUNCTIONS",
+    "original_cv2_functions", "patch_cv2", "restore_cv2",
 ]

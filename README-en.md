@@ -266,12 +266,20 @@ is unverified for the IDE side.
 
 - **Python GUI**: tkinter runs on real Tcl/Tk and Qt on real
   PySide6 (the built-in shims have been removed). Image display is provided as `cv2_imshow`
-  (`from cv2_imshow import imshow, waitKey`, no pip needed) so it
-  never conflicts with real OpenCV: image processing uses real
-  OpenCV via `pip install opencv-python` (the official Pyodide
-  package, ~11 MB) and `import cv2` (its imshow/waitKey are not
-  usable). Import warnings explain this split and prompt the pip
-  install. `opencv_imshow` is a compatibility alias. pygame runs
+  (no pip needed for display alone) so it never conflicts with real
+  OpenCV: image processing uses real OpenCV via
+  `pip install opencv-python` (the official Pyodide package,
+  ~11 MB) and `import cv2`. When real cv2 is installed,
+  `import cv2_imshow` automatically patches cv2's 15 highgui
+  functions (imshow / waitKey / waitKeyEx / namedWindow /
+  destroyWindow / destroyAllWindows / setMouseCallback /
+  resizeWindow / moveWindow / setWindowTitle / getWindowProperty /
+  createTrackbar / getTrackbarPos / setTrackbarPos /
+  setTrackbarMax), so `cv2.imshow` / `cv2.waitKey` work as usual.
+  Originals are saved in `cv2_imshow.original_cv2_functions` and
+  can be restored with `cv2_imshow.restore_cv2()`. Import warnings
+  explain this split and prompt the pip install.
+  `opencv_imshow` is a compatibility alias. pygame runs
   on the official Pyodide
   pygame-ce 2.5.7 package (~1.5 MB wheel, preloaded when the code
   touches pygame) with a wrapper that wires only display / event /

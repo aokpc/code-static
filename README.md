@@ -283,11 +283,18 @@ GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
 - **Python GUI**: tkinterは本家Tcl/Tk、Qtは本家PySide6で動く
   （自前シムは撤去済み）。
   画像表示系は実OpenCVと競合しないよう `cv2_imshow` として
-  分離提供する（`from cv2_imshow import imshow, waitKey`、pip不要）。
-  画像処理は `pip install opencv-python`（Pyodide公式パッケージ、
-  約11MB）を入れて `import cv2` で実OpenCVを使う（実cv2の
-  imshow/waitKeyは使えない）。import時の警告がこの使い分けと
-  pip installを案内する。`opencv_imshow` は互換エイリアス。
+  分離提供する（pip不要で単体表示も可）。画像処理は
+  `pip install opencv-python`（Pyodide公式パッケージ、約11MB）を
+  入れて `import cv2` で実OpenCVを使う。実cv2導入済みの状態で
+  `import cv2_imshow` すると、cv2のhighgui系15関数
+  （imshow / waitKey / waitKeyEx / namedWindow / destroyWindow /
+  destroyAllWindows / setMouseCallback / resizeWindow / moveWindow /
+  setWindowTitle / getWindowProperty / createTrackbar /
+  getTrackbarPos / setTrackbarPos / setTrackbarMax）を内部で
+  自動書き換えるため、`cv2.imshow` / `cv2.waitKey` がそのまま使える。
+  元の関数は `cv2_imshow.original_cv2_functions` へ退避し、
+  `cv2_imshow.restore_cv2()` で戻せる。import時の警告がこの
+  使い分けとpip installを案内する。`opencv_imshow` は互換エイリアス。
   pygameはPyodide公式パッケージpygame-ce 2.5.7（wheel約1.5MB、
   コードがpygameに触れる場合に先行取得）で動き、表示・イベント・
   キー・マウスだけを表示タブへ配線するラッパを被せる

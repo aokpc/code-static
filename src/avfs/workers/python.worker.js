@@ -308,10 +308,12 @@ function makeThreadBridge() {
  * 常時先行 import することによる毎回警告を避けるため、シム本体では
  * なく builtins.__import__ のラッパで検出する）。
  * 表示系シムは実 cv2 と競合しないよう cv2_imshow として分離した:
- * - import cv2_imshow: 表示専用シムである旨と、画像処理は
- *   `pip install opencv-python` して import cv2 を使う旨を案内
- * - import cv2 成功: 実 OpenCV である旨と、表示は cv2_imshow を
- *   使う旨を案内（実 cv2 の imshow/waitKey は使えない）
+ * - import cv2_imshow: 表示専用シムである旨と、実 cv2 導入済みなら
+ *   cv2 の highgui 系関数を自動で書き換えた旨を案内。未導入なら
+ *   画像処理は `pip install opencv-python` して import cv2 を使う旨
+ * - import cv2 成功: 実 OpenCV である旨と、表示には cv2_imshow を
+ *   import して cv2.imshow / waitKey 等を書き換える旨を案内
+ *   （既に書き換え済みならその旨）
  * - import cv2 失敗（未導入）: pip install と、表示だけなら
  *   cv2_imshow が使える旨を案内してから例外を再送出
  * 警告文は未実装API警告（_avfs_unimplemented.py）と同形式の英語固定
@@ -355,25 +357,44 @@ def _make_warn_import(_orig_import, _sys, _targets):
                 print(
                     "warning: 'cv2' (real OpenCV) is not installed; "
                     "run 'pip install opencv-python' for image "
-                    'processing, or use cv2_imshow for display only '
-                    '(from cv2_imshow import imshow, waitKey)',
+                    'processing, or use cv2_imshow for display only; '
+                    'after installing, import cv2_imshow to patch '
+                    'cv2.imshow/waitKey for display',
                     file=_sys.stderr)
             raise
         if _target:
             _warned.add(_top)
             if _top == 'cv2':
-                print(
-                    "warning: 'cv2' is real OpenCV; imshow/waitKey "
-                    'are not available in it, use cv2_imshow for '
-                    'display (from cv2_imshow import imshow, waitKey)',
-                    file=_sys.stderr)
+                _cv2 = _sys.modules.get('cv2')
+                if getattr(_cv2, '__avfs_highgui_patched__', False):
+                    print(
+                        "warning: 'cv2' is real OpenCV; its "
+                        'imshow/waitKey and other highgui functions '
+                        'have been patched by cv2_imshow for display',
+                        file=_sys.stderr)
+                else:
+                    print(
+                        "warning: 'cv2' is real OpenCV; its "
+                        'imshow/waitKey are not usable as-is, '
+                        'import cv2_imshow to patch them for display',
+                        file=_sys.stderr)
             elif _top in ('cv2_imshow', 'opencv_imshow'):
-                print(
-                    f"warning: '{_top}' is a browser-ide shim "
-                    'implementation for display only '
-                    '(imshow/waitKey); for image processing run '
-                    "'pip install opencv-python' and use import cv2",
-                    file=_sys.stderr)
+                _cv2 = _sys.modules.get('cv2')
+                if getattr(_cv2, '__avfs_highgui_patched__', False):
+                    print(
+                        f"warning: '{_top}' is a browser-ide shim "
+                        'implementation for display only '
+                        '(imshow/waitKey); cv2 highgui functions '
+                        'have been patched automatically',
+                        file=_sys.stderr)
+                else:
+                    print(
+                        f"warning: '{_top}' is a browser-ide shim "
+                        'implementation for display only '
+                        '(imshow/waitKey); real OpenCV was not '
+                        'patched, for image processing run '
+                        "'pip install opencv-python' and use import cv2",
+                        file=_sys.stderr)
             else:
                 print(
                     f"warning: '{_top}' is a browser-ide shim "

@@ -4623,3 +4623,31 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   しない）。取得失敗時は警告してスタブなしでPyrightを起動する
 - 設定切替時は起動中のPyrightを自動再起動して反映する
   （未起動なら次回起動時に反映）
+
+## cv2_imshow import時の実cv2自動書き換え（2026-12-17）
+
+- ユーザー指示により、`import cv2_imshow` 時に実 cv2 が導入済みなら
+  cv2 の highgui 系関数を cv2_imshow の実装へ内部で自動書き換える
+  形にした。`import cv2` の後に `import cv2_imshow` しても、
+  先に `import cv2_imshow` してから `import cv2` しても
+  （前者は内部で cv2 を読み込むため）`cv2.imshow` / `cv2.waitKey`
+  が表示タブへ出る
+- 書き換え対象は `PATCHED_CV2_FUNCTIONS` の15関数:
+  imshow / waitKey / waitKeyEx / namedWindow / destroyWindow /
+  destroyAllWindows / setMouseCallback / resizeWindow / moveWindow /
+  setWindowTitle / getWindowProperty / createTrackbar /
+  getTrackbarPos / setTrackbarPos / setTrackbarMax。
+  画像処理関数は触らない
+- 元の関数は `cv2_imshow.original_cv2_functions` と
+  `cv2.__avfs_original_highgui__` へ退避し、
+  `cv2_imshow.restore_cv2()` で戻せる。再 patch も可能で、
+  二重 patch で退避済み元関数を上書きしない
+- 実 cv2 未導入時は書き換え対象が無く、cv2_imshow 単体表示は
+  従来どおり使える。実 cv2 の読込失敗時も警告のうえ単体表示を残す
+- 警告文面を整合させた: `import cv2_imshow` は書き換え済みか
+  未導入かを出し分け、`import cv2` は書き換え済みならその旨、
+  未書き換えなら `import cv2_imshow` での書き換えを案内する
+- 型スタブへ `PATCHED_CV2_FUNCTIONS` /
+  `original_cv2_functions` / `patch_cv2` / `restore_cv2` を追加
+  （生成スクリプトが注釈付き代入も拾うよう拡張）。
+  README / README-en / 初期FS README へ反映した
