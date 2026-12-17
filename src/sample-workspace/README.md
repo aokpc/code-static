@@ -44,6 +44,8 @@
   packages.debian.orgへのリンクと手動導入案内を表示します。
   nano / find / tar / zip / unzip / vi / vim は初回実行時に
   遅延取得して実行できます（設定 `browser-ide.apt.lazyCliTools` で無効化可）
+- デモ: `demos` でデモプログラム群を遅延取得して
+  `workspace/demos` へ展開できます（一覧は `demos/README.md`）
 - git: `git init && git add . && git commit -m init`。SCMビューでも
   ステージ・コミット・diff確認ができます。clone/pushは公共CORSプロキシ経由
 - その他: `which <名前>` でコマンドの解決先表示、alias・パイプ・

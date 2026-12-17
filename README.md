@@ -395,6 +395,14 @@ child_process / worker_threads子にはソケットチャネルが
   初期FSに実体は無く、初回実行時に単一deb（約2.9MB、SHA-256照合付き）
   を取得してrootfsへ展開する。2回目以降・オフライン時は展開済み実体を使う。
   設定 `browser-ide.apt.lazyCliTools` で無効化できる
+- デモプログラム群: シェルで `demos` と打つと、追加実装機能
+  （cv2.imshow / tkinter / Qt / socket / serial / pygame /
+  threading / subprocess / Node http・net/dgram・child_process /
+  C Wayland・socket・termios / ELF Wayland、複合テスト含む）の
+  デモzip（約1.0MB、SHA-256照合付き）を遅延取得して
+  `workspace/demos` へ展開する。初期FSに実体は無く、2回目以降は
+  キャッシュ（再取得は `demos --force`）。一覧と実行方法は
+  `workspace/demos/README.md`
 
 ### Arduino（ATmega328Pのみ、Uno/Nano）
 

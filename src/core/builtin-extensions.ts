@@ -124,6 +124,7 @@ import {
   setLazyCliToolsEnabled
 } from '../deb/lazy-cli-tools'
 import { manCommand } from '../deb/man'
+import { demosCommand } from '../demos/lazy-demos'
 import {
   aptCommandHandler,
   avfsPipelineHandler,
@@ -799,6 +800,12 @@ const elfExtension: BuiltinExtension = {
           t('help.dpkg')
         ],
         handler: dpkgCommandHandler
+      }),
+      registerExternalCommand({
+        // デモプログラム群 zip の遅延ロード（初期FSには実体なし）
+        names: ['demos'],
+        helpLines: [t('help.demos')],
+        handler: demosCommand
       }),
       registerExternalCommand({
         names: ['man'],

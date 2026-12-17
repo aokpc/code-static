@@ -4831,3 +4831,24 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - deb の出所・ライセンス: `public/cli-tools/README.md`
   （copyright は deb 内 `usr/share/doc/` に保持）
 
+## デモプログラム群の遅延ロード（2026-12-18）
+
+- 追加実装機能を個別にテストできるデモ群を `demos/` に置き、
+  zip（`public/demos/browser-ide-demos-1.0.0.zip`、1,048,252 B、
+  SHA-256 pinを `src/core/toolchain.ts` に固定）として遅延ロード
+  行きにした。初期FSには実体を置かない。
+- シェル `demos` コマンド（`src/demos/lazy-demos.ts`）が初回実行時に
+  zipを取得・SHA-256照合し、`workspace/demos` へ展開する。
+  展開済み判定は `demos/.browser-ide-demos.json` の
+  version/sha256一致で、一致すれば取得しない（キャッシュ）。
+  `demos --force` で再取得。zip-slip対策としてエントリ名を検証し、
+  事前コンパイル済みELFには実行ビットを付ける。
+- 内容: Python（cv2.imshow/tkinter/Qt/socket/serial/pygame/
+  threading/subprocess）、Node（http/net・dgram/child_process）、
+  C（Wayland/socket/termios、guestスタブ前提）、ELF
+  （wayland-demo-app事前コンパイル、x86-64静的、Wayland直接
+  プロトコル実装でlibwayland不要）、複合（ctypes+C shared、
+  tkinter→Qt subprocess、UDP 40000ハブ方式の4シェルGUI、
+  TCP待ち受け/接続切替CLIのC/Node/Python/ELF）。
+- 生成は `scripts/build-demos-zip.py`（決定的zip）。ELF再ビルドは
+  各ソース冒頭の手順（gcc -static）。

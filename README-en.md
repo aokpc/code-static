@@ -378,6 +378,13 @@ not receive the socket channel. Java sockets are unsupported.
   on first run a single .deb (about 2.9 MB, SHA-256 verified) is
   downloaded and extracted into the rootfs. Later and offline runs use
   the extracted copy. Disable with `browser-ide.apt.lazyCliTools`
+- Demo programs: run `demos` in the shell to lazy-download a demo
+  zip (about 1.0 MB, SHA-256 verified) covering the added features
+  (cv2.imshow / tkinter / Qt / socket / serial / pygame / threading /
+  subprocess / Node http, net/dgram, child_process / C Wayland,
+  socket, termios / ELF Wayland, plus composite tests) into
+  `workspace/demos`. Nothing is in the initial FS; later runs use the
+  cache (`demos --force` to refetch). See `workspace/demos/README.md`
 
 ### Arduino (ATmega328P only, Uno/Nano)
 
