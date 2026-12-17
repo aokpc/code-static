@@ -33,12 +33,14 @@ export declare function attachSabChannel(
     close(): void
   }
   close(): void
+  done: Promise<void>
 }
 export declare class SabRingReader {
   constructor(sab: SharedArrayBuffer)
   readonly available: number
   readonly closed: boolean
   readAvailable(max?: number): Uint8Array
+  close(): void
   waitReadable(): Promise<void>
 }
 export declare class SabRingWriter {

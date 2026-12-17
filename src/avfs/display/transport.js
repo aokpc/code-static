@@ -192,6 +192,12 @@ export class SabRingReader {
     return this.#take(max)
   }
 
+  /** 読み側から閉じる。待機中の waitReadable を起こす（終了処理用）。 */
+  close() {
+    Atomics.store(this.views.header, 2, 1)
+    Atomics.notify(this.views.header, 0)
+  }
+
   /** 非同期にデータ到着を待つ（コンポジタ側ポンプ用）。 */
   async waitReadable() {
     const { header } = this.views
@@ -297,9 +303,10 @@ export function attachSabChannel(compositor, channel) {
     }
   }
   let stopped = false
-  ;(async () => {
+  const done = (async () => {
     while (!stopped) {
       await reader.waitReadable()
+      if (stopped) break
       const chunk = reader.readAvailable()
       if (chunk.length > 0) connection.receive(chunk)
       if (reader.closed && reader.available === 0) break
@@ -308,8 +315,15 @@ export function attachSabChannel(compositor, channel) {
   })()
   return {
     connection,
+    // ポンプ終了の Promise（検証用。close() 後は必ず解決する）
+    done,
     close() {
       stopped = true
+      // c2s 待ちのポンプを起こす。これが無いと Worker 終了後も
+      // ポンプが接続と pool SAB（64MB 級）への参照を保持し続け、
+      // 実行のたびにリークする（Safari では SAB が実メモリを
+      // 占有しやすく、tkinter→Qt の連続実行で顕在化した）
+      reader.close()
       writer.close()
       connection.close()
     }

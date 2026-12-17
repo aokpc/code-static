@@ -110,7 +110,9 @@ let compositorModule: CompositorModule | null = null
 let shim: XWaylandShim | null = null
 let panel: vscode.WebviewPanel | null = null
 let fallbackCanvas: HTMLCanvasElement | null = null
-let fallbackTimer: ReturnType<typeof setInterval> | null = null
+let fallbackTimer: ReturnType<typeof setTimeout> | null = null
+let fallbackDirty = false
+let fallbackLastDataUrl: string | null = null
 let attachmentCount = 0
 
 export function setDisplayEnabled(value: boolean): void {
@@ -298,10 +300,14 @@ export async function attachDisplay(
     if (runtime === 'python') {
       // Python ブリッジは単一 pool SAB を全ウィンドウで切り分ける。
       // ダブルバッファのため 1 ウィンドウで寸法×8 バイト要る。
-      // 640×400 で約2MB、1920×1080 で約16MB。拡大リサイズ時の
-      // 新旧バッファ併存も見て 64MB 確保する（未使用ページは
-      // 実メモリを消費しない）。
-      const poolSab = new SharedArrayBuffer(64 * 1024 * 1024)
+      // 解像度比例（画素×64B、下限16MB・上限64MB）にする:
+      // Safari は SAB の未使用分も実メモリを占有しやすく、
+      // 一律64MB×2（Qt分）確保がメモリ急増の一因だった。
+      // 既定640×400では約16MB。pool 不足時の拡大リサイズは
+      // 旧寸法維持で継続する（bridge 側の既存挙動）。
+      const poolBytes = Math.min(64 * 1024 * 1024,
+        Math.max(16 * 1024 * 1024, displayWidth * displayHeight * 64))
+      const poolSab = new SharedArrayBuffer(poolBytes)
       const buffers = [{ handle: 1, sab: poolSab }]
       const channel = trans.createSabChannel({ buffers })
       const attached = trans.attachSabChannel(comp, channel)
@@ -319,14 +325,14 @@ export async function attachDisplay(
       const pump = attachX11Pump(xShim, x11Channels)
       disposers.push(() => pump.close())
       // 本家 PySide6（native）は Qt プラグイン用に別 SAB チャネル
-      // （Wayland ワイヤ + pool 64MB）を spawn 前に配布する。
+      // （Wayland ワイヤ + pool）を spawn 前に配布する。
       // プラグイン内 C++ が Worker ブロック中に直接話すため
       let qtDisplay: QtWorkerDisplay | undefined
       if (pyside6Mode === 'native') {
         const { createQtDisplay } = await import(
           '../avfs/display/qt-display-bridge.js'
         )
-        const qt = createQtDisplay(comp, trans)
+        const qt = createQtDisplay(comp, trans, { poolBytes })
         qtDisplay = qt.spec.workerDisplay
         disposers.push(() => qt.close())
       }
@@ -382,6 +388,8 @@ export async function attachDisplay(
     })()
     disposers.push(() => {
       xClosed = true
+      // c2s 待ちの読みループを起こして参照を解放させる
+      xReader.close()
       xWriter.close()
       xConn.close()
     })
@@ -489,9 +497,12 @@ function displayPanelHtml(): string {
 }
 
 function stopFallback(): void {
-  if (fallbackTimer != null) clearInterval(fallbackTimer)
+  if (fallbackTimer != null) clearTimeout(fallbackTimer)
   fallbackTimer = null
+  fallbackDirty = false
+  fallbackLastDataUrl = null
   fallbackCanvas = null
+  if (compositor != null) compositor.onRender = null
 }
 
 function startFallback(): void {
@@ -501,15 +512,26 @@ function startFallback(): void {
   fallbackCanvas.height = displayHeight
   compositor.attachCanvas(fallbackCanvas)
   compositor.setRenderingEnabled(true)
+  // フレームは描画があった時だけ送る（最大10fpsへ間引き）。
+  // 旧実装は無条件に100ms間隔で toDataURL(PNG)＋postMessage して
+  // いたため、無操作でもペイントとメモリ churn が続いた
+  // （Safari の直接 canvas 接続が使えない環境では常時この経路）。
   const sendFrame = (): void => {
+    fallbackTimer = null
+    if (!fallbackDirty) return
+    fallbackDirty = false
     if (panel == null || fallbackCanvas == null) return
-    void panel.webview.postMessage({
-      type: 'frame',
-      dataUrl: fallbackCanvas.toDataURL('image/png')
-    })
+    const dataUrl = fallbackCanvas.toDataURL('image/png')
+    if (dataUrl === fallbackLastDataUrl) return
+    fallbackLastDataUrl = dataUrl
+    void panel.webview.postMessage({ type: 'frame', dataUrl })
   }
-  sendFrame()
-  fallbackTimer = setInterval(sendFrame, 100)
+  const scheduleFrame = (): void => {
+    fallbackDirty = true
+    fallbackTimer ??= setTimeout(sendFrame, 100)
+  }
+  compositor.onRender = scheduleFrame
+  scheduleFrame()
 }
 
 /**

@@ -1798,6 +1798,9 @@ class ClientConnection {
       this.compositor.cursor = null
     }
     this.objects.clear()
+    // pool SAB へのビューを残さない（接続オブジェクト自体が
+    // どこかに保持されても大きな SAB を道連れにしない）
+    this.buffers.clear()
     this.compositor.clients.delete(this)
   }
 

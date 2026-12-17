@@ -172,6 +172,27 @@ test('display: SAB チャネル経由でも検知と描画が成立する', asyn
   attached.close()
 })
 
+test('display: SAB チャネル close でポンプが終了し pool 参照を解放する', async () => {
+  const compositor = new Compositor({ width: 800, height: 600 })
+  compositor.ctx = stubCtx()
+  const poolSab = new SharedArrayBuffer(1024 * 1024)
+  const channel = createSabChannel({ buffers: [{ handle: 1, sab: poolSab }] })
+  const attached = attachSabChannel(compositor, channel)
+  assert.equal(compositor.clients.size, 1)
+  assert.equal(attached.connection.buffers.size, 1)
+  // Worker 側が c2s を閉じないまま終了した想定。close() が
+  // ポンプを起こさないと接続と pool SAB がリークし続ける
+  attached.close()
+  const done = await Promise.race([
+    attached.done.then(() => 'done'),
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 1000))
+  ])
+  assert.equal(done, 'done', 'close 後ポンプが終了する')
+  assert.equal(compositor.clients.size, 0, '接続が除去される')
+  assert.equal(attached.connection.buffers.size, 0,
+    'pool SAB へのビューが解放される')
+})
+
 test('display: XWayland は MapWindow で検知し、接続だけでは開かない', async () => {
   const compositor = new Compositor({ width: 800, height: 600 })
   compositor.ctx = stubCtx()

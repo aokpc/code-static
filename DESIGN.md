@@ -4651,3 +4651,25 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   `original_cv2_functions` / `patch_cv2` / `restore_cv2` を追加
   （生成スクリプトが注釈付き代入も拾うよう拡張）。
   README / README-en / 初期FS README へ反映した
+
+## Safariメモリ急増・無操作時ペイント負荷の調査と修正（2026-12-17）
+
+- ユーザー実測: Safari無操作で全体30% CPU（ペイント62.2%）、
+  tkinterテスト→Qtテストでメモリ3GBへ急増（Chrome約950MB）
+- 原因1（リーク）: `attachSabChannel` のポンプは c2s リング待ちで
+  止まっており、`close()` が待ちを起こさなかった。Worker終了後も
+  ポンプが接続と pool SAB への参照を保持し、Python実行のたびに
+  pool SAB がリークした。`SabRingReader.close()` で待ちを起こし、
+  `ClientConnection.close()` で buffers を解放するよう修正。
+  ELF用X11読みループも同様に起こす。回帰テスト追加
+- 原因2（常時ペイント）: 表示タブのフォールバック経路
+  （直接canvas接続が使えない環境）が無条件に100ms間隔で
+  toDataURL(PNG)＋postMessageしていた。描画があった時だけ
+  最大10fpsで送り、同一フレームは送らない形へ変更
+- 原因3（SAB実メモリ）: Python pool SAB が一律64MB、Qt native時
+  さらに64MBで、Safariでは未使用分も占有しやすい。解像度比例
+  （画素×64B、下限16MB・上限64MB。既定640×400で約16MB）へ変更し、
+  Qt pool も同寸にした。pool不足時の拡大リサイズは旧寸法維持
+- 残る疑い: SafariのWorker破棄後のwasm/SABメモリ返却遅延、
+  OPFS同期ハンドル、warm pool事前起動（Python×2）の常駐分。
+  実機でtkinter→Qt順の推移確認が必要
