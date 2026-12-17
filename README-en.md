@@ -260,11 +260,14 @@ is unverified for the IDE side.
 
 - **Python GUI**: tkinter runs on real Tcl/Tk and Qt on real
   PySide6 (the built-in shims have been removed; no type stubs
-  are supplied). `cv2.imshow` / `cv2.waitKey` are the built-in
-  display shim; after `pip install opencv-python` (the official
-  Pyodide package, ~11 MB) image processing comes from real
-  OpenCV with only the display functions replaced by the shim.
-  Without it, display only. pygame runs on the official Pyodide
+  are supplied). Image display is provided as `cv2_imshow`
+  (`from cv2_imshow import imshow, waitKey`, no pip needed) so it
+  never conflicts with real OpenCV: image processing uses real
+  OpenCV via `pip install opencv-python` (the official Pyodide
+  package, ~11 MB) and `import cv2` (its imshow/waitKey are not
+  usable). Import warnings explain this split and prompt the pip
+  install. `opencv_imshow` is a compatibility alias. pygame runs
+  on the official Pyodide
   pygame-ce 2.5.7 package (~1.5 MB wheel, preloaded when the code
   touches pygame) with a wrapper that wires only display / event /
   key / mouse to the display tab; drawing, sprites and fonts are

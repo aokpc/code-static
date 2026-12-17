@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""組み込みPythonシム（cv2）の型スタブ（.pyi）を生成する。
+"""組み込みPythonシム（cv2_imshow）の型スタブ（.pyi）を生成する。
 
 シム本体（src/avfs/display/python-shim/）は無注釈のため、そのまま
 Pyrightへ渡しても型情報が薄い。ASTから公開API（_で始まらない
@@ -26,7 +26,7 @@ OUT_DIR = ROOT / "src/lsp/shim-stubs"
 
 # (シム相対パス, スタブ相対パス)
 TARGETS = [
-    ("cv2.py", "cv2.pyi"),
+    ("cv2_imshow.py", "cv2_imshow.pyi"),
 ]
 
 HEADER = (

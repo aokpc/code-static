@@ -22,19 +22,19 @@ import {
   isWorkerConsoleMessage,
   workerConsolePrelude
 } from '../core/console-channel'
-// 組み込みシム（cv2）の型スタブ。シム本体の公開APIから
-// scripts/gen-shim-stubs.py で生成する。cv2はpip install
-// opencv-python済みならsite-packages側の実スタブ（extraPathsで先）
-// が優先され、未導入時はこちらのシムスタブになる。tkinter /
-// PySide6は本家のみで、スタブは供給しない
-import cv2Stub from './shim-stubs/cv2.pyi?raw'
+// 組み込みシム（cv2_imshow）の型スタブ。シム本体の公開APIから
+// scripts/gen-shim-stubs.py で生成する。実 cv2 は pip install
+// opencv-python 済みなら site-packages 側の実スタブが解決する
+// （表示系シムは cv2 と競合しない cv2_imshow として分離）。
+// tkinter / PySide6は本家のみで、スタブは供給しない
+import cv2ImshowStub from './shim-stubs/cv2_imshow.pyi?raw'
 
 /** シムスタブを置く仮想FS上のルート（実FSには存在しない） */
 const SHIM_STUBS_DIR = '/__browser_ide_shim_stubs__'
 
 const SHIM_STUB_FILES: Record<string, string> = Object.fromEntries(
   Object.entries({
-    [`${SHIM_STUBS_DIR}/cv2.pyi`]: cv2Stub
+    [`${SHIM_STUBS_DIR}/cv2_imshow.pyi`]: cv2ImshowStub
   }).flatMap(([path, stub]) => [
     [path, stub],
     // 空の.pyを併置しないとstub-only扱いで

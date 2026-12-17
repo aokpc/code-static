@@ -23,7 +23,8 @@
 // - threading シム（display/python-shim/ の threading 系）は
 //   表示チャネルの有無によらず常時設置する。JSPI 前提で、JSPI 無し
 //   環境ではブロッキング操作・Thread.start が RuntimeError になる。
-// - 表示シム（cv2 / opencv_imshow）は表示チャネル付き実行でのみ
+// - 表示シム（cv2_imshow。実 cv2 と競合しない別モジュール、
+//   opencv_imshow は互換エイリアス）は表示チャネル付き実行でのみ
 //   有効化する。設置先は /avfs-shims（threading と同居）。ブリッジ
 //   （builtins.__avfs_display_bridge__）は表示実行の間だけ差し込み
 //   終了時に外すため、表示なし実行でシムを import しても
@@ -60,7 +61,7 @@ import lowThreadPy from '../display/python-shim/_thread.py?raw'
 import queuePy from '../display/python-shim/queue.py?raw'
 import socketPy from '../display/python-shim/socket.py?raw'
 import avfsDisplayPy from '../display/python-shim/_avfs_display.py?raw'
-import cv2Py from '../display/python-shim/cv2.py?raw'
+import cv2ImshowPy from '../display/python-shim/cv2_imshow.py?raw'
 import opencvImshowPy from '../display/python-shim/opencv_imshow.py?raw'
 import pygamePy from '../display/python-shim/pygame.py?raw'
 
@@ -299,20 +300,27 @@ function makeThreadBridge() {
 }
 
 /**
- * 自前実装シム（cv2 / threading）の import 警告。
+ * 自前実装シム（cv2_imshow / threading）の import 警告と、
+ * 実 OpenCV（cv2）への案内。
  * ユーザーコードからの直接 import 時に print（標準エラー）で警告し、
  * モジュールごとに実行内初回のみ出す。シム内部・標準ライブラリ・
  * site-packages 経由の import では出さない（threading を Worker が
  * 常時先行 import することによる毎回警告を避けるため、シム本体では
  * なく builtins.__import__ のラッパで検出する）。
- * cv2 は実 OpenCV 合成時も highgui 系がシムのため警告対象。
+ * 表示系シムは実 cv2 と競合しないよう cv2_imshow として分離した:
+ * - import cv2_imshow: 表示専用シムである旨と、画像処理は
+ *   `pip install opencv-python` して import cv2 を使う旨を案内
+ * - import cv2 成功: 実 OpenCV である旨と、表示は cv2_imshow を
+ *   使う旨を案内（実 cv2 の imshow/waitKey は使えない）
+ * - import cv2 失敗（未導入）: pip install と、表示だけなら
+ *   cv2_imshow が使える旨を案内してから例外を再送出
  * 警告文は未実装API警告（_avfs_unimplemented.py）と同形式の英語固定
  * （シム側 print と同じく i18n カタログ対象外）。
  */
 function installShimImportWarning(threadingShim) {
   const targets = threadingShim
-    ? "('cv2', 'threading')"
-    : "('cv2',)"
+    ? "('cv2', 'cv2_imshow', 'opencv_imshow', 'threading')"
+    : "('cv2', 'cv2_imshow', 'opencv_imshow')"
   pyodide.runPython(`
 import builtins as _b
 import sys as _sys
@@ -336,11 +344,37 @@ def _make_warn_import(_orig_import, _sys, _targets):
         return _filename.startswith(
             ('/home/', '/mnt/', '/tmp/', '/workspace/'))
     def _warn_import(name, globals=None, locals=None, fromlist=(), level=0):
-        _result = _orig_import(name, globals, locals, fromlist, level)
-        if level == 0:
-            _top = name.split('.')[0]
-            if _top in _targets and _top not in _warned and _is_user_caller():
+        _top = name.split('.')[0] if level == 0 else None
+        _target = (
+            _top in _targets and _top not in _warned and _is_user_caller())
+        try:
+            _result = _orig_import(name, globals, locals, fromlist, level)
+        except ModuleNotFoundError:
+            if _target and _top == 'cv2':
                 _warned.add(_top)
+                print(
+                    "warning: 'cv2' (real OpenCV) is not installed; "
+                    "run 'pip install opencv-python' for image "
+                    'processing, or use cv2_imshow for display only '
+                    '(from cv2_imshow import imshow, waitKey)',
+                    file=_sys.stderr)
+            raise
+        if _target:
+            _warned.add(_top)
+            if _top == 'cv2':
+                print(
+                    "warning: 'cv2' is real OpenCV; imshow/waitKey "
+                    'are not available in it, use cv2_imshow for '
+                    'display (from cv2_imshow import imshow, waitKey)',
+                    file=_sys.stderr)
+            elif _top in ('cv2_imshow', 'opencv_imshow'):
+                print(
+                    f"warning: '{_top}' is a browser-ide shim "
+                    'implementation for display only '
+                    '(imshow/waitKey); for image processing run '
+                    "'pip install opencv-python' and use import cv2",
+                    file=_sys.stderr)
+            else:
                 print(
                     f"warning: '{_top}' is a browser-ide shim "
                     'implementation, not the real module',
@@ -565,7 +599,7 @@ function installDisplayShims() {
     const files = {
       '_avfs_display.py': avfsDisplayPy,
       '_avfs_unimplemented.py': unimplementedShimPy,
-      'cv2.py': cv2Py,
+      'cv2_imshow.py': cv2ImshowPy,
       'opencv_imshow.py': opencvImshowPy,
       // pygame.py は実 pygame-ce（Pyodide 公式パッケージ）への
       // ラッパ。表示チャネル付き実行でのみ設置され、display /

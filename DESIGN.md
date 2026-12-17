@@ -4560,3 +4560,43 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   判定されてDrive側へ削除伝播することはない（Drive側ファイルは
   `gdrive` へダウンロードされ、両側に同名があれば通常の競合・
   自動マージ判定になる）
+
+## cv2表示系をcv2_imshowへ分離（2026-12-17）
+
+- ユーザー指示により、表示系シムを `cv2` ではなく
+  `cv2_imshow` ライブラリとして提供し、実 opencv-python の
+  cv2 と競合しない形にした。従来の合成方式（シム cv2 が実 cv2 を
+  読み込んで highgui 系を差し替える）は廃止
+- `import cv2` は実 OpenCV（`pip install opencv-python`）に
+  委ねる。表示は `from cv2_imshow import imshow, waitKey`。
+  実 OpenCV が無くても cv2_imshow の表示だけは使える。
+  `opencv_imshow` は cv2_imshow の互換エイリアス
+  （実 cv2 のパッチはしない）
+- 警告文面（英語固定、i18n カタログ対象外）:
+  - `import cv2_imshow`: 表示専用シムである旨と、画像処理は
+    `pip install opencv-python` して `import cv2` を使う旨
+  - `import cv2` 成功: 実 OpenCV である旨と、表示は
+    cv2_imshow を使う旨（実 cv2 の imshow/waitKey は使えない）
+  - `import cv2` 失敗（未導入）: pip install と、表示だけなら
+    cv2_imshow が使える旨を案内してから例外を再送出
+- 型スタブは `cv2.pyi` を廃止し `cv2_imshow.pyi` を生成・供給
+  （実 cv2 は site-packages 側の実スタブが解決する）。
+  README / README-en / 初期FS README へ反映した
+
+## PySide6有効化後の型スタブ供給（2026-12-17）
+
+- ユーザー指示により、設定 `browser-ide.runtime.python.pyside6=native`
+  の場合にPySide6の型情報をPyrightへ供給するようにした
+- 入手方法の検討: 本家wheelには.pyiが同梱されていない。旧シムスタブ
+  （shim撤去で削除）はシム公開APIの部分集合で実APIとの差異が大きい
+  ため再利用せず、同版PySide6-Essentials 6.12.1公式wheelから
+  QtCore / QtGui / QtWidgets の.pyiを抽出（本家パッケージの収録範囲に
+  合わせた3モジュールのみ。`__init__.pyi` はその公開範囲に合わせて
+  作成）し、`public/pyside6/<版>/stubs.zip`（224,395 B、SHA-256固定）
+  として同所配置した
+- native有効時のみ遅延取得・SHA-256検証・展開してPyright仮想FSへ
+  初期投入し、extraPathsへ追加する。disabled既定では取得も供給も
+  しない（import自体が有効化案内で止まるため、補完だけ効く状態に
+  しない）。取得失敗時は警告してスタブなしでPyrightを起動する
+- 設定切替時は起動中のPyrightを自動再起動して反映する
+  （未起動なら次回起動時に反映）

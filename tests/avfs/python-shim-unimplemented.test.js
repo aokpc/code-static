@@ -1,6 +1,6 @@
 // シム未実装APIの警告応答（__getattr__）単体検証。
 // 表示チャネルは使わず、ローカル python3 でシムを直接 import する。
-// 対象は残存シム（cv2 / threading）のみ。tkinter / PySide6 シムは
+// 対象は残存シム（cv2_imshow / threading）のみ。tkinter / PySide6 シムは
 // 撤去済み（本家のみ）。
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -17,19 +17,21 @@ test('未実装メソッドは警告 print + None で続行できる', () => {
 import sys
 sys.path.insert(0, ${JSON.stringify(shimDir)})
 
-# cv2: 実 OpenCV 無しでは画像処理関数が警告 + None。未知・内部名は
-# AttributeError（hasattr が常に True にならない）
-import cv2
-assert cv2.cvtColor(None, cv2.COLOR_BGR2GRAY) is None
-assert cv2.cvtColor(None, cv2.COLOR_BGR2GRAY) is None  # 警告は初回のみ
-assert hasattr(cv2, 'cvtColor')
-assert not hasattr(cv2, 'nosuchFuncXYZ')
-assert not hasattr(cv2, '_nosuch_internal')
-try:
-    import opencv_imshow
-    raise AssertionError('opencv_imshow should fail without real cv2')
-except ImportError:
-    pass
+# cv2_imshow: 表示専用シム。実 cv2 と競合せず、画像処理関数は
+# 含まれない（未知・内部名は AttributeError）
+import cv2_imshow
+assert callable(cv2_imshow.imshow)
+assert callable(cv2_imshow.waitKey)
+assert not hasattr(cv2_imshow, 'cvtColor')
+assert not hasattr(cv2_imshow, 'nosuchFuncXYZ')
+assert not hasattr(cv2_imshow, '_nosuch_internal')
+# シム設置先に cv2 は居ない（実 OpenCV へ委ねる）
+import importlib.util
+assert importlib.util.find_spec('cv2') is None or \
+    'python-shim' not in (importlib.util.find_spec('cv2').origin or '')
+# opencv_imshow は互換エイリアス
+import opencv_imshow
+assert opencv_imshow.imshow is cv2_imshow.imshow
 
 # threading: 旧別名・Lock 旧名が警告 + None
 import _avfs_threading as threading_shim
@@ -59,15 +61,16 @@ test('警告はメソッドごとに初回のみ標準エラーへ出る', () =>
   const code = `
 import sys
 sys.path.insert(0, ${JSON.stringify(shimDir)})
-import cv2
-cv2.cvtColor(None, 0)
-cv2.cvtColor(None, 0)
-cv2.GaussianBlur(None, (3, 3), 0)
+import _avfs_threading as threading_shim
+lock = threading_shim.Lock()
+lock.acquire_lock()
+lock.acquire_lock()
+lock.release_lock()
 `
   const result = spawnSync('python3', ['-c', code], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
   const warnings = result.stderr.trim().split('\n')
   assert.equal(warnings.length, 2, result.stderr)
-  assert.match(warnings[0], /cv2\.cvtColor is not implemented/)
-  assert.match(warnings[1], /cv2\.GaussianBlur is not implemented/)
+  assert.match(warnings[0], /acquire_lock is not implemented/)
+  assert.match(warnings[1], /release_lock is not implemented/)
 })

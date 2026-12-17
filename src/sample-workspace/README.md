@@ -98,7 +98,8 @@ Python / Java / C / ELF のGUIプログラムは、Wayland仮想ディスプレ�
 canvasをクリックしている間はキー・マウスがプログラム側へ行くので、
 タブ操作はタブバーをクリックしてから行ってください。
 
-- Python: `cv2.imshow` は組み込みシムで動きます（pip不要）。
+- Python: 画像表示は `from cv2_imshow import imshow, waitKey`
+  で動きます（pip不要）。
   `python gui.py` の通常実行で表示されます。
   PySide6は既定で無効で、importすると有効化を促すメッセージを
   出して止まります。設定
@@ -108,8 +109,9 @@ canvasをクリックしている間はキー・マウスがプログラム側�
   有効化できます。取得失敗時は無効のままです。
   tkinterは本家Tcl/Tk固定（日本語フォント同梱）です
   （初回のみ約9.6MB取得。取得失敗時はimportが失敗します）。
-  cv2は `pip install opencv-python` を入れると画像処理が実OpenCVに
-  なります（表示系はシムのまま）。入れていない場合は画像表示のみです。
+  画像処理は `pip install opencv-python` を入れて `import cv2` で
+  実OpenCVを使います（実cv2のimshow/waitKeyは使えません。
+  表示はcv2_imshow）。import時の警告が使い分けを案内します。
   pygameも使えます（Pyodide公式pygame-ce 2.5.7、初回のみ約1.5MB取得。
   表示・イベント・キー・マウスは表示タブへ配線されます。
   音声・OpenGL・fullscreenは未対応、日本語フォント同梱なし）
