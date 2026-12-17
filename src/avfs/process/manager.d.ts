@@ -28,6 +28,11 @@ export interface ProcessManagerOptions {
     env?: Record<string, string>
     dispose?: () => void
   } | null>
+  /** exec/posix_spawn 委譲子の Python へ WebSerial チャネルを発行する */
+  serialFactory?: () => Promise<{
+    serial: SpawnSpec['serial']
+    dispose?: () => void
+  } | null>
   /**
    * 委譲子（組み込みコマンド名・実行ファイル）の Worker options。
    * null を返した実行系は組み込みとして扱わず commandRunner /
@@ -132,6 +137,9 @@ export interface SpawnSpec {
   } | null
   /** プロセス終了時に呼ばれる後始末（表示チャネル解放等） */
   _displayDispose?: (() => void) | null
+  /** WebSerial 中継チャネル（Python serial シム用） */
+  serial?: { sab: SharedArrayBuffer; rxSab: SharedArrayBuffer } | null
+  _serialDispose?: (() => void) | null
   [key: string]: unknown
 }
 

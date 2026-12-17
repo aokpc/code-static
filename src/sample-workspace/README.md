@@ -119,6 +119,11 @@ canvasをクリックしている間はキー・マウスがプログラム側�
   実OpenCVを使います（表示は `import cv2_imshow` でcv2側の
   imshow/waitKey等を自動書き換え）。import時の警告が使い分けを
   案内します。
+  シリアル通信は pyserial 互換シムで使えます（pip不要）。
+  `serial.Serial('webserial', 9600, timeout=1)` のopen時に
+  通知ボタンからポートを選択します。許可済みポートは
+  `serial.tools.list_ports.comports()` の `webserial:0` 等で
+  開けます。Chrome / Edgeデスクトップのみです。
   pygameも使えます（Pyodide公式pygame-ce 2.5.7、初回のみ約1.5MB取得。
   表示・イベント・キー・マウスは表示タブへ配線されます。
   音声・OpenGL・fullscreenは未対応、日本語フォント同梱なし）

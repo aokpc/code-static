@@ -287,7 +287,17 @@ is unverified for the IDE side.
   real pygame-ce. Mixer audio, OpenGL, fullscreen, grab and IME
   are unsupported (`pygame.init()` returns `(2, 2)`),
   `Surface.convert()` / `convert_alpha()` raise (use `copy()`),
-  and no Japanese font is bundled. PySide6 is disabled by default:
+  and no Japanese font is bundled. Serial communication works
+  through a pyserial-compatible shim (no pip needed; real pyserial
+  cannot open ports in a browser, so the shim relays to WebSerial).
+  Opening `serial.Serial('webserial', 9600)` shows a notification
+  button that opens the port picker. Granted ports can be opened
+  without the picker via the device names from
+  `serial.tools.list_ports.comports()` (`webserial:0`, etc.).
+  One real port per process; WebSerial requires desktop
+  Chrome / Edge. xonxoff / dsrdtr and mark / space parity are
+  unsupported. `serial_for_url('loop://')` is a loopback.
+  PySide6 is disabled by default:
   importing it prints a message prompting you to enable it in
   settings and stops. Set
   `browser-ide.runtime.python.pyside6=native` to enable real

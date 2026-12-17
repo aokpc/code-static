@@ -7,6 +7,7 @@
 // スナップショット入出力を使う（内部上限は固定値。設定ではない）。
 // xwayland モードは Worker 実行（Xプロトコル MessagePort 中継）。
 import { t } from '../i18n'
+import { attachSerial } from '../serial/web-serial-host'
 import { aptCommand, dpkgCommand, findRootfsCommand } from '../deb/deb'
 import { npmCommand } from '../node/npm'
 import { NodeHostBridge, type NestedNodeOptions } from '../node/host-bridge'
@@ -763,6 +764,18 @@ async function attachDisplayToSpec(spec: SpawnSpec): Promise<void> {
   }
 }
 
+/** WebSerial チャネルを Python spec へ付ける（serial シム用）。 */
+function attachSerialToSpec(spec: SpawnSpec): void {
+  if (spec.runtime !== 'python' || spec.serial != null) return
+  try {
+    const attached = attachSerial()
+    spec.serial = attached.serial
+    spec._serialDispose = attached.dispose
+  } catch (e) {
+    console.warn('[browser-ide] serial attach failed:', e)
+  }
+}
+
 /** spec を1プロセス実行し、ターミナルへ接続する共通部。 */
 async function runAvfsSpec(
   ctx: ExternalContext,
@@ -776,6 +789,7 @@ async function runAvfsSpec(
   spec.onTermiosChange = (state) => writer.onTermios(state)
   spec.onProgress ??= (message) => ctx.writeErr(`\r\x1b[K${message}`)
   await attachDisplayToSpec(spec)
+  attachSerialToSpec(spec)
   const handle = await manager.spawn(spec)
   let interrupted = false
   let lastReplInterrupt = 0
@@ -903,6 +917,7 @@ async function runAvfsPython(ctx: ExternalContext): Promise<number> {
     progressShown = true
   }
   await attachDisplayToSpec(spec)
+  attachSerialToSpec(spec)
   const handle = await manager.spawn(spec)
   const isRepl = ctx.args.length === 0
   let interrupted = false
@@ -1416,7 +1431,10 @@ export const avfsPipelineHandler: PipelineHandler = {
             : new TextDecoder().decode(data)
         )
     })
-    for (const spec of specs) await attachDisplayToSpec(spec)
+    for (const spec of specs) {
+      await attachDisplayToSpec(spec)
+      attachSerialToSpec(spec)
+    }
     const pipeline = await manager.pipeline(specs)
     let interrupted = false
     ctx.attachProcess({
@@ -1551,6 +1569,7 @@ interface AvfsNotebookKernel {
   chain: Promise<unknown>
   nextId: number
   displayDispose: (() => void) | null
+  serialDispose: (() => void) | null
   // subprocess 委譲（ProcessManager.serveDelegatedSpawn）。
   // parentSpec の出力先はセルごとに差し替える（inherit 出力用）
   spawnDispose: (() => void) | null
@@ -1574,6 +1593,7 @@ function shutdownAvfsKernel(): void {
   avfsKernel = null
   kernel.stdinWriter.close()
   kernel.displayDispose?.()
+  kernel.serialDispose?.()
   kernel.spawnDispose?.()
   kernel.netDispose?.()
   kernel.worker.terminate()
@@ -1597,6 +1617,7 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
   // 表示チャネル（第5段階）はカーネル存続期間で保持し、
   // セル間でウィンドウを共有する。再起動時はウィンドウだけ畳む
   const displayAttached = await attachDisplay('python').catch(() => null)
+  const serialAttached = attachSerial()
   // subprocess 委譲チャネル。カーネルは pool 外のため manager の
   // spawn を通らず、ここで委譲だけ発行する。子の inherit 出力は
   // spawnParentSpec 経由で実行中セルの出力へ流す
@@ -1621,6 +1642,7 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
     chain: Promise.resolve(),
     nextId: 1,
     displayDispose: displayAttached?.dispose ?? null,
+    serialDispose: serialAttached.dispose,
     spawnDispose: delegated.dispose,
     netDispose: netChannel.dispose,
     spawnParentSpec
@@ -1647,6 +1669,8 @@ async function ensureAvfsKernel(cwd: string): Promise<AvfsNotebookKernel> {
         spawnPipes: delegated.spawnPipes,
         netSab: netChannel.netSab,
         netSlots: netChannel.netSlots,
+        serialSab: serialAttached.serial.sab,
+        serialRxSab: serialAttached.serial.rxSab,
         cwd: normalizeWorkspaceAlias(cwd),
         display: displayAttached != null
           ? {

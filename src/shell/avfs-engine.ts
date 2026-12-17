@@ -38,6 +38,7 @@ import {
   getPySide6Mode
 } from '../display/display-tab'
 import { createModuleWorker } from '../core/worker-blob'
+import { attachSerial } from '../serial/web-serial-host'
 import {
   CLANG_CORE_WASM_SHA256,
   CLANG_CORE_WASM_URL,
@@ -634,6 +635,8 @@ export function getAvfsManager(): Promise<ProcessManagerType> {
         createModuleWorker(url.toString()),
       // exec/posix_spawn 委譲子にも表示チャネルを発行する（第5段階）
       displayFactory: (runtime: string) => attachDisplay(runtime),
+      // 委譲子の Python にも WebSerial チャネルを発行する
+      serialFactory: async () => attachSerial(),
       // 委譲子（subprocess の python / clang / java 等）の資産
       // オプション。clang / java は初回に資産取得（進捗は子の
       // stderr へ）。java 無効時は null でシェル経路（無効表示）へ

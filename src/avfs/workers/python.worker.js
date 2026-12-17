@@ -37,6 +37,7 @@
 //   run / Popen / capture_output / shell=True 等が使える。
 //   Jupyter セッションも session-init の spawnSab で同じ経路）。
 import { AsyncFsClient, SyncFsClient } from '../vfs/clients.js'
+import { syncCall } from '../vfs/protocol.js'
 import { StdinReader } from '../vfs/protocol.js'
 import { mountPyodideFs, probePyodideFs } from '../runtimes/python.js'
 import {
@@ -67,6 +68,10 @@ import avfsDisplayPy from '../display/python-shim/_avfs_display.py?raw'
 import cv2ImshowPy from '../display/python-shim/cv2_imshow.py?raw'
 import opencvImshowPy from '../display/python-shim/opencv_imshow.py?raw'
 import pygamePy from '../display/python-shim/pygame.py?raw'
+import serialInitPy from '../display/python-shim/serial/__init__.py?raw'
+import serialUtilPy from '../display/python-shim/serial/serialutil.py?raw'
+import serialToolsInitPy from '../display/python-shim/serial/tools/__init__.py?raw'
+import serialListPortsPy from '../display/python-shim/serial/tools/list_ports.py?raw'
 
 const SITE_PACKAGES_DIR = '/home/user/.local/lib/python3.14/site-packages'
 
@@ -324,8 +329,8 @@ function makeThreadBridge() {
  */
 function installShimImportWarning(threadingShim) {
   const targets = threadingShim
-    ? "('cv2', 'cv2_imshow', 'opencv_imshow', 'threading')"
-    : "('cv2', 'cv2_imshow', 'opencv_imshow')"
+    ? "('cv2', 'cv2_imshow', 'opencv_imshow', 'threading', 'serial')"
+    : "('cv2', 'cv2_imshow', 'opencv_imshow', 'serial')"
   pyodide.runPython(`
 import builtins as _b
 import sys as _sys
@@ -612,6 +617,90 @@ function deactivateSocketShim(guest) {
   } catch { /* 無視 */ }
   try { guest.netBridge?.closeAll() } catch { /* 無視 */ }
   guest.netBridge = null
+}
+
+// serial シム（pyserial 互換。実体はホスト側 WebSerial 中継。
+// src/avfs/serial/web-serial.js）。socket シムと同方式で
+// /avfs-shims/serial へ設置し、site-packages の実 pyserial より
+// 優先する（実 pyserial はブラウザ内でポートを開けない）。
+// チャネル無し実行でも import と loop:// は使える。
+let serialShimInstalled = false
+function installSerialShim() {
+  if (serialShimInstalled || pyodide == null) return true
+  try {
+    pyodide.FS.mkdirTree('/avfs-shims/serial/tools')
+    const files = {
+      'serial/__init__.py': serialInitPy,
+      'serial/serialutil.py': serialUtilPy,
+      'serial/tools/__init__.py': serialToolsInitPy,
+      'serial/tools/list_ports.py': serialListPortsPy
+    }
+    for (const [name, text] of Object.entries(files)) {
+      pyodide.FS.writeFile(`/avfs-shims/${name}`, text)
+    }
+  } catch (e) {
+    currentGuest?.emitStderr(new TextEncoder().encode(
+      `warning: serial shim unavailable (${e})\n`))
+    return false
+  }
+  serialShimInstalled = true
+  return true
+}
+
+function makeSerialBridge(guest) {
+  if (guest.serialSab == null || guest.serialRxSab == null) return null
+  const reader = new StdinReader(guest.serialRxSab)
+  const waitHeader = new Int32Array(new SharedArrayBuffer(4))
+  return {
+    // [json文字列, Uint8Array] を返す（Python 側 _call 参照）
+    call(op, json, data) {
+      const request = { op, ...JSON.parse(json || '{}') }
+      const binary = data == null
+        ? null
+        : data instanceof Uint8Array ? data : new Uint8Array(data)
+      const res = syncCall(guest.serialSab, request, binary)
+      return [JSON.stringify(res.json), res.binary]
+    },
+    readAvailable(length) {
+      return reader.readAvailable(length)
+    },
+    available() {
+      return reader.available
+    },
+    discardRx() {
+      reader.readAvailable(reader.available)
+    },
+    waitMs(ms) {
+      Atomics.wait(waitHeader, 0, 0, Math.max(0, ms | 0))
+    }
+  }
+}
+
+function activateSerialShim(guest, { fresh = false } = {}) {
+  if (!installSerialShim()) return
+  if (guest.serialBridge != null && !fresh) return
+  guest.serialBridge = makeSerialBridge(guest)
+  pyodide.globals.set('__avfs_serial_bridge__', guest.serialBridge)
+  pyodide.runPython(
+    'import builtins, sys\n' +
+    "if '/avfs-shims' not in sys.path:\n" +
+    "    sys.path.insert(0, '/avfs-shims')\n" +
+    'builtins.__avfs_serial_bridge__ = __avfs_serial_bridge__\n' +
+    'del __avfs_serial_bridge__\n' +
+    'for _name in [n for n in list(sys.modules) if ' +
+    'n == "serial" or n.startswith("serial.")]:\n' +
+    '    _mod = sys.modules[_name]\n' +
+    '    if not str(getattr(_mod, "__file__", "")).startswith(' +
+    '"/avfs-shims/"):\n' +
+    '        del sys.modules[_name]')
+}
+
+function deactivateSerialShim(guest) {
+  try {
+    pyodide?.runPython(
+      'import builtins\nbuiltins.__avfs_serial_bridge__ = None')
+  } catch { /* 無視 */ }
+  guest.serialBridge = null
 }
 
 // 表示シム設置（初回のみファイル配置。有効化は実行ごとに sys.path 操作）
@@ -1650,6 +1739,10 @@ function makeGuest(msg, session) {
       ? new NetClient({ sab: msg.netSab, slots: msg.netSlots ?? [] })
       : null,
     netBridge: null,
+    // WebSerial 中継（manager / カーネルが発行。pyserial シム用）
+    serialSab: msg.serialSab ?? null,
+    serialRxSab: msg.serialRxSab ?? null,
+    serialBridge: null,
     suppressStdout: false,
     fsSync: new SyncFsClient(msg.sab, msg.cwd ?? '/home/user/workspace'),
     fsAsync: msg.fsPort != null
@@ -1739,6 +1832,7 @@ async function finishGuest(guest) {
   // セル間で保持し、カーネル再起動時にウィンドウだけ畳む
   if (!guest.session) deactivateDisplay(guest)
   if (!guest.session) deactivateSocketShim(guest)
+  if (!guest.session) deactivateSerialShim(guest)
   abortThreads(guest)
   // abort 例外で各スタックが巻き戻る猶予
   await new Promise((resolve) => setTimeout(resolve, 0))
@@ -1774,6 +1868,7 @@ self.addEventListener('message', async (event) => {
       activateThreadingShim(sessionGuest)
       activateSubprocess(sessionGuest)
       activateSocketShim(sessionGuest)
+      activateSerialShim(sessionGuest)
       await activateDisplay(
         sessionGuest, msg.display ?? null, msg.options ?? {}, msg.env ?? {})
       self.postMessage({ type: 'session-ready', heapBytes: heapBytes() })
@@ -1815,6 +1910,7 @@ self.addEventListener('message', async (event) => {
         activateThreadingShim(guest)
         activateSubprocess(guest)
         activateSocketShim(guest, { fresh: true })
+        activateSerialShim(guest, { fresh: true })
         deactivateDisplay(guest, { closeBridge: false })
         // 再起動後も表示シムを使えるようブリッジを張り直す
         if (guest.displayBridge != null) {
@@ -1859,6 +1955,7 @@ self.addEventListener('message', async (event) => {
     activateThreadingShim(guest)
     activateSubprocess(guest)
     activateSocketShim(guest)
+    activateSerialShim(guest)
     if (msg.displayChannel != null) {
       await activateDisplay(guest, {
         channel: msg.displayChannel,

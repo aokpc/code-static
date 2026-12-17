@@ -4722,3 +4722,38 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - 検証: pages.dev 本番で dpkg -i（99ファイル、19リンク）後、
   nano --version、find、tar作成/一覧、zip作成、unzip -l/-p、
   vi/vim --version が全て終了コード0
+
+## pyserial（serial）シム（2026-12-18）
+
+- 調査実測: 実 pyserial 3.5 は pure Python で wheel 配置自体は
+  可能、`import serial` も成功する（serialposix が選ばれる）が、
+  `/dev/tty*` の実 fd 前提のためブラウザ内ではポートを開けず、
+  `serial.tools.list_ports` は emscripten 未対応で ImportError。
+  WebSerial との接続経路は実 pyserial 側に無い
+- 対応: socket シムと同方式の自前シムを `/avfs-shims/serial` へ
+  設置し、site-packages の実 pyserial より優先する。実体は
+  ホスト側 WebSerial（既存 Arduino WebSerial 資産と同じ
+  navigator.serial）へ SAB 同期 RPC + 受信リングで中継する
+  （`src/avfs/serial/web-serial.js`、配線は
+  `src/serial/web-serial-host.ts`）。Python 実行・Jupyter・
+  subprocess 委譲子へチャネルを発行する
+- API: `Serial`（open/close/read/readline/read_until/write/flush/
+  reset_*_buffer/in_waiting/dtr/rts/break_condition/cts/dsr/ri/cd/
+  send_break、timeout・inter_byte_timeout 意味論）、
+  `serial_for_url('loop://')`、`serial.tools.list_ports.comports()`
+  （許可済みポートを `webserial:<番号>` で列挙）。型スタブは
+  gen-shim-stubs.py で生成し Pyright へ供給。import 警告対象
+- ポート選択: open 時に通知ボタンを出し、クリックで
+  requestPort ピッカーを開く（ユーザー操作必須のため）。
+  ポート名は任意文字列でよく、許可済みは `webserial:<番号>` で
+  ピッカー無しに開ける。設定変更（baudrate 等）は同じポートを
+  閉じて開き直す
+- 制限: 同時に開ける実ポートはプロセスあたり1つ、WebSerial は
+  Chrome / Edge デスクトップのみ（Safari / Firefox は
+  navigator.serial 自体が無い）、xonxoff / dsrdtr と mark / space
+  パリティ未対応、fileno() は -1（select / asyncio 不可）、
+  Arduino モニタ接続中は同じポートを同時に開けない
+- 検証: `tests/avfs/python-serial.test.js`（偽 SerialPort で
+  list/open/write/受信/signals/close/再open、非対応ブラウザ、
+  ホスト CPython + 偽ブリッジでシム API）。実機ポートでの
+  送受信は未検証

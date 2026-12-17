@@ -413,6 +413,8 @@ export const en: Messages = {
   'arduino.sketchTooLarge': 'Sketch is too large: {bytes} bytes > limit {limit} bytes',
   'arduino.syncFailed': 'Cannot sync with the bootloader. Check the board selection (Uno 115200 / Nano old 57600) and connection',
   'arduino.verifyFailed': 'Verify failed: address 0x{address}',
+  'serial.selectPortPrompt': 'Python is trying to open a serial port',
+  'serial.selectPort': 'Select port',
   'arduino.webSerialUnsupported': 'This browser does not support WebSerial. Open in Chrome / Edge (desktop)',
   'arduino.portClosed': 'Serial port closed',
   'arduino.portDisconnected': 'Serial port disconnected',

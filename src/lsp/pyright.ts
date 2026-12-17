@@ -29,6 +29,11 @@ import {
 // tkinterは本家のみでスタブ供給なし。PySide6はnative有効時のみ
 // 公式.pyiを供給する（pyside6-stubs.ts）
 import cv2ImshowStub from './shim-stubs/cv2_imshow.pyi?raw'
+import serialStub from './shim-stubs/serial/__init__.pyi?raw'
+import serialUtilStub from './shim-stubs/serial/serialutil.pyi?raw'
+import serialToolsStub from './shim-stubs/serial/tools/__init__.pyi?raw'
+import serialListPortsStub
+  from './shim-stubs/serial/tools/list_ports.pyi?raw'
 import {
   PYSIDE6_STUBS_DIR,
   collectPySide6StubFiles,
@@ -40,7 +45,12 @@ const SHIM_STUBS_DIR = '/__browser_ide_shim_stubs__'
 
 const SHIM_STUB_FILES: Record<string, string> = Object.fromEntries(
   Object.entries({
-    [`${SHIM_STUBS_DIR}/cv2_imshow.pyi`]: cv2ImshowStub
+    [`${SHIM_STUBS_DIR}/cv2_imshow.pyi`]: cv2ImshowStub,
+    [`${SHIM_STUBS_DIR}/serial/__init__.pyi`]: serialStub,
+    [`${SHIM_STUBS_DIR}/serial/serialutil.pyi`]: serialUtilStub,
+    [`${SHIM_STUBS_DIR}/serial/tools/__init__.pyi`]: serialToolsStub,
+    [`${SHIM_STUBS_DIR}/serial/tools/list_ports.pyi`]:
+      serialListPortsStub
   }).flatMap(([path, stub]) => [
     [path, stub],
     // 空の.pyを併置しないとstub-only扱いで

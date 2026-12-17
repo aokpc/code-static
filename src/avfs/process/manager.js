@@ -331,6 +331,7 @@ export class ProcessManager {
   #spawnPipeCount
   #spawnPipeCapacity
   #displayFactory
+  #serialFactory
   #runtimeOptions
   #commandRunner
   #delegatedRunning = 0
@@ -381,6 +382,7 @@ export class ProcessManager {
     spawnPipeCount = undefined,
     spawnPipeCapacity = undefined,
     displayFactory = null,
+    serialFactory = null,
     runtimeOptions = null,
     commandRunner = null
   }) {
@@ -399,6 +401,7 @@ export class ProcessManager {
     this.#spawnPipeCount = spawnPipeCount
     this.#spawnPipeCapacity = spawnPipeCapacity
     this.#displayFactory = displayFactory
+    this.#serialFactory = serialFactory
     this.#runtimeOptions = runtimeOptions
     this.#commandRunner = commandRunner
   }
@@ -731,6 +734,7 @@ export class ProcessManager {
       try { spec.onWorkerExit?.(pid) } catch { /* 無視 */ }
       try { spec.onExit?.(code, pid) } catch { /* 無視 */ }
       try { spec._displayDispose?.() } catch { /* 無視 */ }
+      try { spec._serialDispose?.() } catch { /* 無視 */ }
       worker.removeEventListener?.('message', onMessage)
       worker.removeEventListener?.('error', onError)
       if (protectedPaths.length > 0) {
@@ -817,6 +821,8 @@ export class ProcessManager {
       displayX11Channels: spec.display?.x11Channels ?? null,
       displayPySide6: spec.display?.pyside6 ?? null,
       displayQtDisplay: spec.display?.qtDisplay ?? null,
+      serialSab: spec.serial?.sab ?? null,
+      serialRxSab: spec.serial?.rxSab ?? null,
       options: spec.options ?? {}
     }, spec.display?.port != null
       ? [channel.port1, spec.display.port]
@@ -1455,6 +1461,16 @@ export class ProcessManager {
                 childSpec._displayDispose = attached.dispose ?? null
               }
             } catch { /* 表示なしで続行 */ }
+          }
+          if (childSpec.runtime === 'python' &&
+              typeof this.#serialFactory === 'function') {
+            try {
+              const attached = await this.#serialFactory()
+              if (attached?.serial != null) {
+                childSpec.serial = attached.serial
+                childSpec._serialDispose = attached.dispose ?? null
+              }
+            } catch { /* シリアルなしで続行 */ }
           }
           if (stdinRing != null) childSpec.stdinPipe = true
           else if (stdinData != null) childSpec.stdinData = stdinData

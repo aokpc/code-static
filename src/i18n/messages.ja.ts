@@ -412,6 +412,8 @@ export const ja = {
   'arduino.sketchTooLarge': 'スケッチが大きすぎます: {bytes}バイト > 上限{limit}バイト',
   'arduino.syncFailed': 'ブートローダと同期できません。ボード選択（Uno 115200 / Nano旧 57600）と接続を確認してください',
   'arduino.verifyFailed': 'ベリファイ失敗: アドレス0x{address}',
+  'serial.selectPortPrompt': 'Pythonがシリアルポートを開こうとしています',
+  'serial.selectPort': 'ポートを選択',
   'arduino.webSerialUnsupported': 'WebSerial非対応です。Chrome / Edge（デスクトップ）で開いてください',
   'arduino.portClosed': 'シリアルポートを閉じました',
   'arduino.portDisconnected': 'シリアルポートが切断されました',

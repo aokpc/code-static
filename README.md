@@ -303,6 +303,15 @@ GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
   `pygame.init()` は `(2, 2)` を返す。
   `Surface.convert()` / `convert_alpha()` はエラーになる
   （代替は `copy()`）。日本語フォントは同梱しない。
+  シリアル通信は pyserial 互換シムで使える（pip不要。
+  実 pyserial はブラウザ内でポートを開けないため、実体は
+  WebSerial へ中継する）。`serial.Serial('webserial', 9600)` の
+  open 時に通知ボタンからポート選択ピッカーを開く。許可済み
+  ポートは `serial.tools.list_ports.comports()` の device
+  （`webserial:0` 等）でピッカー無しに開ける。同時に開ける
+  実ポートはプロセスあたり1つ、WebSerial は Chrome / Edge
+  デスクトップのみ。xonxoff / dsrdtr と mark / space パリティは
+  未対応。`serial_for_url('loop://')` はループバック。
   PySide6 は既定で無効で、`import PySide6` すると設定での
   有効化を促すメッセージを出して止まる。設定
   `browser-ide.runtime.python.pyside6=native` で本家
