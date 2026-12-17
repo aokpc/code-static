@@ -4219,3 +4219,43 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   test:avfs 119 pass / 1 skip、typecheck / check-i18n（1030キー）/
   build通過。ヘッドレスChromeで自作 static ELF からワークスペース・
   rootfs 上層の各リンク読み書きと execve を確認
+
+## ELF経路の実tkinter（python3-tk）検証（2026-12-17）
+
+- 結論: 成立しない。Linux用Python＋python3-tkをELF（blink）経路で
+  動かす方式は、importとTkウィンドウ生成までは到達するが、
+  ラベル描画とmainloopで落ちるため実用にならない。自前tkinter
+  シム維持が妥当で、READMEへユーザー向け手順は書かない
+- 実測（本番pages.dev、ヘッドレスChrome、永続プロファイル）:
+  - `apt install python3-tk`（Debian stable）: 依存閉包60
+    パッケージ、.deb計24.3MB、展開83.1MB。レジストリ登録51件で
+    完了（残りは同梱扱い）。VM経由のworkers.dev取得は1〜2分/
+    パッケージと遅く、実応答をローカル中継したミラーでも
+    展開込みで約15分（並行負荷あり）。取得先設定
+    `browser-ide.apt.mirrorUrl`は起動時のみ反映される
+  - `/usr/bin/python3.13 --version`: Python 3.13.5、5.7秒
+    （2回目。初回9.8秒）。`import tkinter`: TkVersion 8.6、
+    30.3秒（2回目。初回193.6秒、rootfs staging込み）
+  - 速度: fib(20) 2.21秒、単純ループ20万回 60.24秒、
+    RSS約19MB。blink解釈実行のため通常Python処理も実用速度
+    ではない（fib(25)＋200万回ループは600秒で未完）
+  - `tk.Tk()`生成は成功（14〜20秒）。しかし
+    - Label作成でfontconfig経由のフォント解決に入り
+      SIGXCPU（終了コード152）。`FONTCONFIG_FILE`を
+      ワークスペースの最小fonts.confへ向けても同じ
+    - ラベルなしでもmainloopで
+      `Tcl_WaitForEvent: unable to start notifier thread`
+      SIGABRT（134）。DebianのTclはスレッド有効ビルドで、
+      notifierスレッドをpthreadで起こせないblinkでは
+      イベントループが回らない
+    - 表示タブへsurfaceはmapされず、入力・終了の確認には
+      至らなかった
+  - フォント: 依存でfonts-dejavu-core/monoは入るが、
+    `/etc/fonts`配下がEIO（kind未定義）で読めず
+    fontconfig既定設定が読めない。日本語は
+    fonts-noto-cjk（.deb 55MB）が別途必要で、成立性以前に
+    サイズが大きい
+- 判断: 壁は3つ（Tcl notifierスレッド、fontconfig/SIGXCPU、
+  blink実行速度）。いずれもELF基盤側の課題で、tkinter用途の
+  ためだけに直す規模ではない。実Tkが欲しい場合もwishは
+  同じnotifier問題に当たる見込み。Pyodide側シムが正規経路
