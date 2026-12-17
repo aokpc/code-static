@@ -4104,6 +4104,22 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   foldersとファイル内容が上書きされないことを確認。pageerrorなし。
   typecheck / check-i18n（1030キー）/ build通過
 
+## シンボリックリンク解決の環境別検証（2026-12-17）
+
+- ELF以外の実行環境で、相対・絶対・チェーン・ディレクトリ・
+  `..`を含むリンク、リンク経由書き込み、リンク作成、リンク切れ・
+  循環リンクのエラーを本番pages.devのヘッドレスChromeで検証した
+- シェル（cat/ls/cd・リダイレクト追記）、Python（open/import）、
+  Node.js（fs/require/ESM import）、C/WASI（fopen/readlink/lstat/
+  symlink）、Java（Files.readString/createSymbolicLink）は全て
+  リンク先へ解決し、書き込みもリンク先へ反映された。リンク切れは
+  ENOENT相当、循環はELOOP相当（Python/Cはwasi errno 44/32、
+  JavaはNoSuchFileException/FileSystemException）で妥当
+- 見つかった問題: `ls -la`が循環リンクのstat（ELOOP）で中断し、
+  以降のエントリが表示されなかった。シェル側でstat失敗を
+  エントリ単位で握り、循環リンクはリンク自体（`名前 -> 先`）を
+  表示するよう修正した（`ls -l 循環リンク`単体も同様）
+
 ## tkinter Frame.propagate 実装（2026-12-17）
 
 - tkinterシムに `pack_propagate` / `grid_propagate` / `propagate`
@@ -4118,3 +4134,29 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   grid 180x80のFrameが幅620の子ラベルに引きずられず指定サイズを
   保つことを表示確認。pageerrorなし。
   typecheck / check-i18n（1030キー）/ build通過
+
+## シム未実装APIの警告応答（2026-12-17）
+
+- tkinter / PySide6 / cv2 / threading シムで、未実装メソッド呼び出しが
+  AttributeError でプログラム全体を落とす代わりに、print で警告
+  （標準エラー、`warning: <クラス>.<メソッド> is not implemented in
+  the browser-ide shim; ignoring`）して None を返し続行できるように
+  した。共通基盤は `python-shim/_avfs_unimplemented.py`
+- 無差別に吸い込むと hasattr が常に True になり機能検出やシム内部の
+  分岐（QtQml の `hasattr(widget, 'text')` 等）が誤動作するため、
+  応答するのは各シムが「実在するが未実装」と明示した既知リストの
+  名前だけに限る。リストに無い名前・`_` 始まり・dunder は従来どおり
+  AttributeError。モジュール属性も同様で、未実装クラス名
+  （tk.Spinbox、QFileDialog、cv2.CascadeClassifier 等）は生成・
+  静的メソッド呼び出しで警告する代替クラスを返す
+- 警告は (所有者, 名前) ごとに初回のみ。Worker が実行ごとに
+  警告済み集合を空にするため、再実行では再び警告が出る
+- cv2 は実 OpenCV 合成時は実属性が優先され警告応答へ来ない。
+  opencv_imshow / 合成判定の hasattr は実体判定へ変え、未実装応答に
+  吸われないようにした。threading は公開APIがほぼ揃っているため
+  旧別名（currentThread 等）と Lock 旧名が対象。あわせて CPython
+  終了処理が呼ぶ `threading._shutdown` 互換を追加した
+- 型スタブ: モジュール `__getattr__` をスタブへ入れると Pyright が
+  任意属性を許して未対応APIの診断が消えるため、生成スクリプトで
+  除外した（QGuiApplication は明示 import で解決）。未対応APIは
+  従来どおりスタブに含まれず、エディタ上では診断が出る
