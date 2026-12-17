@@ -4697,3 +4697,28 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - 残る冷起動要因: warm Workerのアイドル破棄（10分）、再利用20回・
   ヒープ256MB超のリサイクル、Safariのメモリ圧迫によるWorker終了。
   これらは補充で隠れる範囲であり、実機で間隔を変えて確認する
+
+## nano/find/tar/zip/unzip/vi/vim 単一deb化（2026-12-18）
+
+- 指示: aptで探して単一debパッケージにする。初期FS組み込みは別検討
+  のため組み込まない
+- Debian 13 (trixie) stable amd64 の依存閉包は16パッケージ、
+  deb合計7,675,556 B、展開後約27.9MB
+  （nano 8.4、findutils 4.10.0、tar 1.35、zip 3.0、unzip 6.0、
+  vim-tiny 9.1.1230 + vim-common、libncursesw6、libtinfo6、
+  libpcre2-8-0、libselinux1、libacl1、libbz2-1.0、libc6、
+  libgcc-s1、gcc-14-base）
+- 単一化可。削減版は libc6 / libgcc-s1（同梱資産で満たされる）、
+  gcc-14-base（ドキュメントのみ）、locale/man/info等を除き、
+  copyrightは保持。展開後約7.2MB、gzip deb約2.9MB。
+  全入り版はxzで約7.4MB
+- vi / vim リンクは alternatives の maintainer script が作るため
+  data.tar には無い。単一deb側で vim.tiny へのリンクを明示する
+- 圧縮はgzip。xz版はIDE側で xz-decompress のCDN取得が要り、
+  取得失敗（実測 HTTP 504）で dpkg -i が止まった
+- 生成: `scripts/build-cli-tools-deb.py`（索引から閉包解決、
+  SHA-256照合、マージ）。成果物はリポジトリへ入れず
+  `~/workspace/your_files/browser-ide-cli-tools_1.0+debian13_amd64.deb`
+- 検証: pages.dev 本番で dpkg -i（99ファイル、19リンク）後、
+  nano --version、find、tar作成/一覧、zip作成、unzip -l/-p、
+  vi/vim --version が全て終了コード0
