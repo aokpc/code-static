@@ -63,6 +63,7 @@ import avfsDisplayPy from '../display/python-shim/_avfs_display.py?raw'
 import cv2Py from '../display/python-shim/cv2.py?raw'
 import tkinterPy from '../display/python-shim/tkinter.py?raw'
 import opencvImshowPy from '../display/python-shim/opencv_imshow.py?raw'
+import pygamePy from '../display/python-shim/pygame.py?raw'
 import pysideInitPy from '../display/python-shim/PySide6/__init__.py?raw'
 import pysideQtCorePy from '../display/python-shim/PySide6/QtCore.py?raw'
 import pysideQtGuiPy from '../display/python-shim/PySide6/QtGui.py?raw'
@@ -579,6 +580,10 @@ function installDisplayShims() {
       'cv2.py': cv2Py,
       'tkinter.py': tkinterPy,
       'opencv_imshow.py': opencvImshowPy,
+      // pygame.py は実 pygame-ce（Pyodide 公式パッケージ）への
+      // ラッパ。表示チャネル付き実行でのみ設置され、display /
+      // event / key / mouse の入出力面だけを差し替える
+      'pygame.py': pygamePy,
       'PySide6/__init__.py': pysideInitPy,
       'PySide6/QtCore.py': pysideQtCorePy,
       'PySide6/QtGui.py': pysideQtGuiPy,
@@ -596,6 +601,22 @@ function installDisplayShims() {
   }
   displayShimsInstalled = true
   return true
+}
+
+/**
+ * pygame-ce は import 時に同期ロードできない（pygame.py ラッパが
+ * 実物を読み込む）ため、コードが pygame に触れる場合は先に取得する。
+ * 取得失敗時は警告のみで実行を続ける（import pygame が失敗する）。
+ */
+async function preloadPygame(guest, text) {
+  if (text == null || !/\bpygame\b/.test(text)) return
+  try {
+    await pyodide.loadPackage('pygame-ce')
+  } catch (e) {
+    guest.emitStderr(new TextEncoder().encode(
+      `warning: pygame-ce load failed (${e}); ` +
+      'import pygame will fail\n'))
+  }
 }
 
 // 本家 tkinter（Tcl/Tk 9.0.5 + Xft/fontconfig + Noto Sans CJK JP
@@ -1555,6 +1576,7 @@ async function runNotebookCell(guest, msg) {
     return text
   }))
   if (msg.code.trim() === '') return { displays: [] }
+  await preloadPygame(guest, msg.code)
   try {
     await pyodide.loadPackagesFromImports(msg.code, {
       messageCallback: (message) =>
@@ -1841,6 +1863,22 @@ self.addEventListener('message', async (event) => {
       pyodide.FS.chdir(cwd)
       code = await runPip(guest, job.argv, cwd)
     } else {
+      // pygame 検知時の先行取得（-c のコード、スクリプト本文、
+      // モジュール名）。スクリプトは共有 FS から読む
+      let pygameProbe = job.code ?? ''
+      if (job.mode === 'script' && job.argv?.[0] != null) {
+        try {
+          const scriptPath = job.argv[0].startsWith('/')
+            ? job.argv[0]
+            : `${cwd.replace(/\/$/, '')}/${job.argv[0]}`
+          pygameProbe = pyodide.FS.readFile(scriptPath, {
+            encoding: 'utf8'
+          }).slice(0, 1024 * 1024)
+        } catch { /* 読めなければ検知なしで続行 */ }
+      } else if (job.mode === 'module') {
+        pygameProbe = job.argv?.[0] ?? ''
+      }
+      await preloadPygame(guest, pygameProbe)
       pyodide.globals.set('__browser_ide_mode', job.mode)
       pyodide.globals.set('__browser_ide_argv', pyodide.toPy(job.argv))
       pyodide.globals.set('__browser_ide_cwd', cwd)

@@ -107,7 +107,10 @@ canvasをクリックしている間はキー・マウスがプログラム側�
   設定 `browser-ide.runtime.python.tkinter=shim` で
   常時シムへ切り替えられます。
   cv2は `pip install opencv-python` を入れると画像処理が実OpenCVに
-  なります（表示系はシムのまま）。入れていない場合は画像表示のみです
+  なります（表示系はシムのまま）。入れていない場合は画像表示のみです。
+  pygameも使えます（Pyodide公式pygame-ce 2.5.7、初回のみ約1.5MB取得。
+  表示・イベント・キー・マウスは表示タブへ配線されます。
+  音声・OpenGL・fullscreenは未対応、日本語フォント同梱なし）
 - Java: `java Main` の通常実行で、AWT/Swingウィンドウが
   表示タブへ出ます（専用コマンドはありません）。
   Ctrl+Cで強制終了できます。コンソールだけのプログラムを

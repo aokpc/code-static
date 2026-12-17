@@ -4441,3 +4441,32 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   ヘッドレス Chrome（ローカル dist）で初期100%→拡大111%→
   123%→縮小111%→フィット100%復帰、矩形比10/9、左下配置、
   ズーム後 canvas クリックでフォーカス維持、pageerror なし
+
+## pygame-ce 配線（2026-12-17）
+
+- 本体 async-vfs-runtime（公開リポジトリ commit f888159）で検証済みの
+  pygame配線を code-static へ反映。Pyodide 公式パッケージ
+  pygame-ce 2.5.7（SDL 2.32.10、wheel 約1.5MB、CDN取得・資産同梱不要）
+- SDL ビデオ初期化は Worker 内で fatal error になるため、
+  `src/avfs/display/python-shim/pygame.py` ラッパが表示チャネル付き
+  実行でのみ `import pygame` を受け、実 pygame-ce を読み込んで
+  display / event / key / mouse の入出力面だけを差し替える。
+  `display.set_mode` は実 Surface＋Wayland ウィンドウ、
+  `flip`/`update` は BGRA を commit して入力を取り込み、
+  `event.get`/`poll`/`wait` はブリッジ入力を pygame Event へ変換する。
+  表示チャネルが無い実行ではラッパ自体が設置されず、実 pygame-ce が
+  そのまま import される（Surface のみの利用可）
+- worker はコードが pygame に触れる場合（-c のコード、スクリプト本文、
+  モジュール名、ノートブックセル）に `loadPackage('pygame-ce')` を
+  先行取得する。取得失敗時は警告のみで実行を続ける
+- 実 pygame-ce ラッパのため、import 警告・未実装警告の対象には
+  含めない（自前実装ではない。差し替え面は display/event/key/mouse
+  のみで、描画・sprite・font・transform・time は実物）
+- 制限: mixer 音声未対応（`pygame.init()` は `(2, 2)`）、
+  `Surface.convert()` / `convert_alpha()` エラー（代替 `copy()`）、
+  OpenGL / fullscreen / grab / IME 未対応、日本語フォント同梱なし
+- 検証: `tests/avfs/python-pygame.test.js`（偽の実 pygame-ce＋
+  ブリッジで差し替え面と入力変換を確認）、typecheck /
+  check-i18n / build、ヘッドレス Chrome（ローカル dist、実CDN）で
+  set_mode・draw・sprite・font・flip、実クリックとキー入力、
+  close からの QUIT 終了を確認

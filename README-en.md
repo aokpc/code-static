@@ -266,7 +266,14 @@ is unverified for the IDE side.
   `pip install opencv-python` (the official Pyodide package,
   ~11 MB) image processing comes from real OpenCV with only the
   display functions replaced by the shim. Without it, display
-  only. PySide6 is disabled by default: importing it prints a
+  only. pygame runs on the official Pyodide pygame-ce 2.5.7
+  package (~1.5 MB wheel, preloaded when the code touches pygame)
+  with a wrapper that wires only display / event / key / mouse to
+  the display tab; drawing, sprites and fonts are real pygame-ce.
+  Mixer audio, OpenGL, fullscreen, grab and IME are unsupported
+  (`pygame.init()` returns `(2, 2)`), `Surface.convert()` /
+  `convert_alpha()` raise (use `copy()`), and no Japanese font
+  is bundled. PySide6 is disabled by default: importing it prints a
   message prompting you to enable it in settings and stops. Set
   `browser-ide.runtime.python.pyside6=shim` for the subset shim
   (including QtQml / QtQuick), or `=native` for real

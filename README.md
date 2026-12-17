@@ -283,6 +283,14 @@ GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
   `pip install opencv-python`（Pyodide公式パッケージ、約11MB）を
   入れると画像処理関数は実OpenCV・表示系だけシムへ差し替えた
   合成モジュールになる。入れていない場合は表示系のみ。
+  pygameはPyodide公式パッケージpygame-ce 2.5.7（wheel約1.5MB、
+  コードがpygameに触れる場合に先行取得）で動き、表示・イベント・
+  キー・マウスだけを表示タブへ配線するラッパを被せる
+  （描画・sprite・font等は実pygame-ceのまま）。
+  mixer音声・OpenGL・fullscreen・grab・IMEは未対応で、
+  `pygame.init()` は `(2, 2)` を返す。
+  `Surface.convert()` / `convert_alpha()` はエラーになる
+  （代替は `copy()`）。日本語フォントは同梱しない。
   PySide6 は既定で無効で、`import PySide6` すると設定での
   有効化を促すメッセージを出して止まる。設定
   `browser-ide.runtime.python.pyside6=shim` で対応APIサブセットの
