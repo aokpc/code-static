@@ -92,7 +92,10 @@ C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
 Python / Java / C / ELF のGUIプログラムは、Wayland仮想ディスプレイ
 （表示タブ）の中へ表示されます。解像度は設定
 `browser-ide.runtime.display.width` /
-`browser-ide.runtime.display.height`（既定640×400）で固定できます。
+`browser-ide.runtime.display.height`（既定640×400）で設定できます。
+表示タブ左下の拡大/縮小ボタンは比率維持で解像度そのものを
+10/9倍/9/10倍に変え、フィットボタンは高さを基準に解像度幅を
+タブ表示領域の比率へ合わせます（設定へも書き戻されます）。
 タブはウィンドウが開いたときに自動で立ち上がり、閉じても
 プログラムは止まりません（新規ウィンドウを開くと再表示されます）。
 canvasをクリックしている間はキー・マウスがプログラム側へ行くので、

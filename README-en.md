@@ -244,8 +244,14 @@ processes. It is enabled by `browser-ide.runtime.display.enabled`
 (default true), and the resolution is fixed by
 `browser-ide.runtime.display.width` /
 `browser-ide.runtime.display.height` (default 640x400; changes apply
-immediately and are re-notified to connected clients, while the tab
-only scales the picture). The tab does not open on connection alone;
+immediately and are re-notified to connected clients). The picture is
+only scaled to fit the tab, but the zoom in/out buttons at the
+bottom-left of the display tab change the resolution itself by
+10/9x / 9/10x keeping the aspect ratio, and the fit button matches
+the resolution width to the tab aspect based on the current height
+(width = height x tab width / tab height). Both write back to the
+settings; limits are width 320-3840 and height 240-2160.
+The tab does not open on connection alone;
 it opens when a window is created (Wayland map / X11 MapWindow).
 Closing the tab only stops rendering - processes keep running and no
 close request is sent - and it reopens when a new window appears, not

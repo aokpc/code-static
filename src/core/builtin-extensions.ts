@@ -56,7 +56,7 @@ import { registerPdfViewer } from '../pdf/pdf-viewer'
 import {
   registerDisplay,
   setDisplayEnabled,
-  setDisplayResolution,
+  setDisplayResolutionFromConfig,
   setPySide6Mode
 } from '../display/display-tab'
 import { registerDrive } from '../drive/drive'
@@ -490,7 +490,7 @@ const coreExtension: BuiltinExtension = {
           .get<string>('pyside6', 'disabled')
       )
       setDisplayEnabled(displayConfig.get<boolean>('enabled', true))
-      setDisplayResolution(
+      setDisplayResolutionFromConfig(
         displayConfig.get<number>('width', 640),
         displayConfig.get<number>('height', 400)
       )

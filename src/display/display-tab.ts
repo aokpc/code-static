@@ -42,13 +42,22 @@ import type { X11Channel } from '../avfs/display/x11-bridge.js'
 import type { PySide6Mode } from '../avfs/display/pyside6-mode.js'
 import type { QtWorkerDisplay } from '../avfs/display/qt-display-bridge.js'
 import displayTabScript from './display-tab.webview.js?raw'
+import {
+  DISPLAY_HEIGHT,
+  DISPLAY_WIDTH,
+  clampDisplayResolution,
+  fitDisplayResolution,
+  scaleDisplayResolution
+} from './resolution.js'
 
-export const DISPLAY_WIDTH = 640
-export const DISPLAY_HEIGHT = 400
-export const DISPLAY_MIN_WIDTH = 320
-export const DISPLAY_MAX_WIDTH = 3840
-export const DISPLAY_MIN_HEIGHT = 240
-export const DISPLAY_MAX_HEIGHT = 2160
+export {
+  DISPLAY_HEIGHT,
+  DISPLAY_MAX_HEIGHT,
+  DISPLAY_MAX_WIDTH,
+  DISPLAY_MIN_HEIGHT,
+  DISPLAY_MIN_WIDTH,
+  DISPLAY_WIDTH
+} from './resolution.js'
 export const WAYLAND_SOCKET_PATH = '/run/user/1000/wayland-0'
 export const X11_SOCKET_PATH = '/tmp/.X11-unix/X0'
 
@@ -88,8 +97,9 @@ export function setPySide6Mode(value: string): void {
 export function getPySide6Mode(): PySide6Mode {
   return pyside6Mode
 }
-// 仮想ディスプレイ解像度（設定 browser-ide.runtime.display.width/height
-// で固定。タブサイズには追従せず、表示は CSS で拡縮する）
+// 仮想ディスプレイ解像度（設定 browser-ide.runtime.display.width/height。
+// 表示はタブへ内接表示するだけだが、表示タブ左下の拡大/縮小/フィット
+// ボタンは解像度そのものを変えて設定へ書き戻す）
 let displayWidth = DISPLAY_WIDTH
 let displayHeight = DISPLAY_HEIGHT
 let api: typeof vscode | null = null
@@ -120,20 +130,37 @@ export function displayResolution(): { width: number; height: number } {
  * 即時反映する（wl_output mode 再通知・X ルート追従・canvas 実寸変更）。
  * 実行中 Java GUI のルート寸法は起動時固定のため次回起動から効く。
  */
+let configResolutionTimer: ReturnType<typeof setTimeout> | null = null
+
 export function setDisplayResolution(width: number, height: number): void {
-  const clamp = (v: number, min: number, max: number, fallback: number) =>
-    Number.isFinite(v)
-      ? Math.min(max, Math.max(min, Math.round(v)))
-      : fallback
-  displayWidth = clamp(width, DISPLAY_MIN_WIDTH, DISPLAY_MAX_WIDTH,
-    DISPLAY_WIDTH)
-  displayHeight = clamp(height, DISPLAY_MIN_HEIGHT, DISPLAY_MAX_HEIGHT,
-    DISPLAY_HEIGHT)
+  if (configResolutionTimer != null) {
+    clearTimeout(configResolutionTimer)
+    configResolutionTimer = null
+  }
+  const next = clampDisplayResolution(width, height)
+  displayWidth = next.width
+  displayHeight = next.height
   compositor?.resize(displayWidth, displayHeight)
   if (fallbackCanvas != null) {
     fallbackCanvas.width = displayWidth
     fallbackCanvas.height = displayHeight
   }
+}
+
+/**
+ * 設定変更通知からの解像度反映。ボタン操作の書き戻しは幅・高さの
+ * 2回の update になるため、片方だけ反映された中間値
+ * （例 640×444）で比率が一時的に崩れないよう少し待って
+ * 最新値だけを適用する。ボタン側の即時反映が優先される。
+ */
+export function setDisplayResolutionFromConfig(
+  width: number, height: number
+): void {
+  if (configResolutionTimer != null) clearTimeout(configResolutionTimer)
+  configResolutionTimer = setTimeout(() => {
+    configResolutionTimer = null
+    setDisplayResolution(width, height)
+  }, 250)
 }
 
 /**
@@ -403,6 +430,9 @@ interface DisplayPanelMessage {
   code?: string
   deltaY?: number
   id?: number
+  action?: string
+  tabWidth?: number
+  tabHeight?: number
 }
 
 function displayPanelHtml(): string {
@@ -414,25 +444,25 @@ function displayPanelHtml(): string {
 <style>
   html, body { margin: 0; height: 100%; background: #202830; }
   body { overflow: auto; }
-  /* フィット（倍率1）では canvas の CSS 寸法をタブ内接矩形に
-     一致させ、拡大時は stage ごと広がってスクロールで全域へ届く */
-  #stage { min-width: 100%; min-height: 100%;
-    width: max-content; height: max-content;
+  /* canvas はタブ内接矩形へ CSS で拡縮表示するだけ。解像度自体は
+     左下ボタン（拡大/縮小/フィット）で変更する */
+  #stage { width: 100%; height: 100%;
     display: grid; place-items: center; }
-  canvas { outline: none; background: #202830; }
-  #zoom-controls { position: fixed; left: 8px; bottom: 8px; z-index: 1;
+  canvas { outline: none; background: #202830;
+    max-width: 100%; max-height: 100%; }
+  #resolution-controls { position: fixed; left: 8px; bottom: 8px; z-index: 1;
     display: flex; align-items: center; gap: 2px;
     background: rgba(32, 40, 48, 0.85); border: 1px solid #4a5560;
     border-radius: 6px; padding: 2px;
     font: 12px system-ui, sans-serif; color: #d6dde5;
     user-select: none; }
-  #zoom-controls button { appearance: none; border: 0; border-radius: 4px;
+  #resolution-controls button { appearance: none; border: 0; border-radius: 4px;
     background: transparent; color: inherit; cursor: pointer;
     min-width: 26px; height: 24px; padding: 0 6px;
     font: inherit; line-height: 1; }
-  #zoom-controls button:hover:not(:disabled) { background: #3a4652; }
-  #zoom-controls button:disabled { opacity: 0.4; cursor: default; }
-  #zoom-level { min-width: 44px; text-align: center;
+  #resolution-controls button:hover:not(:disabled) { background: #3a4652; }
+  #resolution-controls button:disabled { opacity: 0.4; cursor: default; }
+  #resolution-level { min-width: 64px; text-align: center;
     font-variant-numeric: tabular-nums; }
 </style>
 </head>
@@ -440,16 +470,16 @@ function displayPanelHtml(): string {
 <div id="stage">
 <canvas id="display" width="${displayWidth}" height="${displayHeight}" tabindex="0"></canvas>
 </div>
-<div id="zoom-controls">
-  <button id="zoom-out" type="button"
+<div id="resolution-controls">
+  <button id="resolution-out" type="button"
     title="${t('display.zoomOut')}"
     aria-label="${t('display.zoomOut')}">−</button>
-  <span id="zoom-level" role="status"
-    aria-label="${t('display.zoomLevel')}">100%</span>
-  <button id="zoom-in" type="button"
+  <span id="resolution-level" role="status"
+    aria-label="${t('display.resolution')}">${displayWidth}×${displayHeight}</span>
+  <button id="resolution-in" type="button"
     title="${t('display.zoomIn')}"
     aria-label="${t('display.zoomIn')}">＋</button>
-  <button id="zoom-fit" type="button"
+  <button id="resolution-fit" type="button"
     title="${t('display.zoomFit')}"
     aria-label="${t('display.zoomFit')}">${t('display.zoomFit').split('（')[0].split(' (')[0]}</button>
 </div>
@@ -482,7 +512,45 @@ function startFallback(): void {
   fallbackTimer = setInterval(sendFrame, 100)
 }
 
+/**
+ * 表示タブ左下ボタンによる解像度変更。拡大/縮小は比率維持で
+ * 10/9 倍 / 9/10 倍、フィットは高さを基準に幅をタブ表示領域の
+ * 比率へ合わせる。即時反映し、設定へも書き戻す（設定変更通知で
+ * 同値が再適用されるだけ）。
+ */
+function applyResolutionAction(msg: DisplayPanelMessage): void {
+  const current = { width: displayWidth, height: displayHeight }
+  let next = current
+  if (msg.action === 'zoom-in') {
+    next = scaleDisplayResolution(current, 10 / 9)
+  } else if (msg.action === 'zoom-out') {
+    next = scaleDisplayResolution(current, 9 / 10)
+  } else if (msg.action === 'fit') {
+    next = fitDisplayResolution(
+      current, msg.tabWidth ?? 0, msg.tabHeight ?? 0)
+  } else {
+    return
+  }
+  if (next.width === current.width && next.height === current.height) return
+  setDisplayResolution(next.width, next.height)
+  if (api != null) {
+    const config = api.workspace.getConfiguration(
+      'browser-ide.runtime.display')
+    const target = api.ConfigurationTarget.Global
+    if (next.width !== current.width) {
+      void config.update('width', next.width, target)
+    }
+    if (next.height !== current.height) {
+      void config.update('height', next.height, target)
+    }
+  }
+}
+
 function handlePanelMessage(msg: DisplayPanelMessage): void {
+  if (msg.type === 'resolution') {
+    applyResolutionAction(msg)
+    return
+  }
   if (compositor == null) return
   if (msg.type === 'ready-fallback') {
     startFallback()

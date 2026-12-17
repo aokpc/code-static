@@ -23,6 +23,10 @@ import {
 } from '../../src/avfs/display/qt-display-bridge.js'
 import { createX11Channels, X11_STATE } from '../../src/avfs/display/x11-bridge.js'
 import { attachX11Pump } from '../../src/avfs/display/x11-pump.js'
+import {
+  fitDisplayResolution,
+  scaleDisplayResolution
+} from '../../src/display/resolution.js'
 
 function stubCtx() {
   return {
@@ -251,11 +255,11 @@ test('display: canvas 入力リスナー登録・座標変換・detach', () => {
   }
 })
 
-test('display: ズーム表示（実表示矩形が解像度超）でも座標変換が正しい', () => {
+test('display: 実表示矩形が解像度と異なっても座標変換が正しい', () => {
   const compositor = new Compositor({ width: 640, height: 400 })
   const listeners = new Map()
-  // フィット表示 640×400 を 10/9 倍した実表示矩形（左上は
-  // スクロールで画面外）。中心 client 座標は論理中心へ写る
+  // 内接表示の実表示矩形が解像度より大きい場合。中心 client
+  // 座標は論理中心へ写る（解像度変更後も矩形基準で正しい）
   const w = 640 * 10 / 9
   const h = 400 * 10 / 9
   const canvas = {
@@ -286,6 +290,54 @@ test('display: ズーム表示（実表示矩形が解像度超）でも座標�
   assert.ok(Math.abs(motions[0][0] - 320) < 1e-9, `x=${motions[0][0]}`)
   assert.ok(Math.abs(motions[0][1] - 200) < 1e-9, `y=${motions[0][1]}`)
   compositor.detachCanvas()
+})
+
+test('display: 拡大/縮小は比率維持で解像度そのものを変える', () => {
+  // 640×400 → 拡大 10/9 倍 → 711×444 → 縮小 9/10 倍で元へ戻る
+  const up = scaleDisplayResolution({ width: 640, height: 400 }, 10 / 9)
+  assert.deepEqual(up, { width: 711, height: 444 })
+  assert.deepEqual(scaleDisplayResolution(up, 9 / 10),
+    { width: 640, height: 400 })
+  assert.deepEqual(
+    scaleDisplayResolution({ width: 640, height: 400 }, 9 / 10),
+    { width: 576, height: 360 })
+  // 上下限では比率を崩さず限界まで。限界では無変更
+  assert.deepEqual(
+    scaleDisplayResolution({ width: 3840, height: 2160 }, 10 / 9),
+    { width: 3840, height: 2160 })
+  assert.deepEqual(
+    scaleDisplayResolution({ width: 320, height: 240 }, 9 / 10),
+    { width: 320, height: 240 })
+  // 片方だけ限界でも比率維持のため無変更
+  assert.deepEqual(
+    scaleDisplayResolution({ width: 320, height: 400 }, 9 / 10),
+    { width: 320, height: 400 })
+  // 限界へ当たる拡大は限界までの倍率に切り詰める
+  const capped = scaleDisplayResolution(
+    { width: 3600, height: 2000 }, 10 / 9)
+  assert.equal(capped.width, 3840)
+  assert.ok(Math.abs(capped.height - 2133) <= 1, `height=${capped.height}`)
+})
+
+test('display: フィットは高さ基準で解像度幅をタブ比率へ合わせる', () => {
+  // 幅 = 高さ ×（タブ幅/タブ高さ）。高さは変えない
+  assert.deepEqual(
+    fitDisplayResolution({ width: 640, height: 400 }, 1600, 800),
+    { width: 800, height: 400 })
+  assert.deepEqual(
+    fitDisplayResolution({ width: 640, height: 400 }, 800, 800),
+    { width: 400, height: 400 })
+  // 幅の上下限で切り詰める
+  assert.deepEqual(
+    fitDisplayResolution({ width: 640, height: 400 }, 4000, 400),
+    { width: 3840, height: 400 })
+  assert.deepEqual(
+    fitDisplayResolution({ width: 640, height: 400 }, 100, 1000),
+    { width: 320, height: 400 })
+  // 不正なタブ寸法は無変更
+  assert.deepEqual(
+    fitDisplayResolution({ width: 640, height: 400 }, 0, 800),
+    { width: 640, height: 400 })
 })
 
 test('カーソル: 右移動で旧位置の左端まで消去範囲に入る（残像回帰）', async () => {

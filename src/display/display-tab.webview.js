@@ -3,61 +3,59 @@
 // HTMLへ埋め込む。設定値はホストが window.__browserIdeConfig へ渡す。
 const vscode = acquireVsCodeApi()
 const canvas = document.getElementById('display')
-// 表示倍率。1 = フィット（タブの大きさに一致する内接表示）。
-// 拡大は 10/9 倍、縮小は 9/10 倍ずつ。入力座標変換は
-// canvas の実表示矩形（getBoundingClientRect）基準のため、
-// 倍率によらず論理座標へ正しく写る
-const ZOOM_MIN = 0.1
-const ZOOM_MAX = 10
-let zoom = 1
-const zoomLevel = document.getElementById('zoom-level')
-const zoomOutButton = document.getElementById('zoom-out')
-const zoomInButton = document.getElementById('zoom-in')
-const applyZoom = (keepCenter) => {
+// canvas はタブ内接矩形へ CSS で拡縮表示するだけ。左下の
+// 拡大/縮小/フィットは表示倍率ではなく仮想ディスプレイの
+// 解像度そのものを変える（ホストへ依頼し、設定へ書き戻される）:
+// - 拡大/縮小: 比率維持で 10/9 倍 / 9/10 倍
+// - フィット: 高さを基準に 幅 = 高さ ×（タブ表示領域の幅/高さ）
+// 入力座標変換は canvas の実表示矩形（getBoundingClientRect）
+// 基準のため、解像度によらず論理座標へ正しく写る
+const resolutionLevel = document.getElementById('resolution-level')
+const resolutionOutButton = document.getElementById('resolution-out')
+const resolutionInButton = document.getElementById('resolution-in')
+const resolutionFitButton = document.getElementById('resolution-fit')
+// 解像度上下限（ホスト側 resolution.js / 設定の minimum・maximum と同値）
+const MIN_WIDTH = 320
+const MAX_WIDTH = 3840
+const MIN_HEIGHT = 240
+const MAX_HEIGHT = 2160
+const applyFitDisplay = () => {
   const vw = document.documentElement.clientWidth
   const vh = document.documentElement.clientHeight
   const fit = Math.min(vw / canvas.width, vh / canvas.height)
-  // ズーム前後でビューポート中心の論理位置を保つ
-  let cx = 0.5
-  let cy = 0.5
-  if (keepCenter) {
-    const rect = canvas.getBoundingClientRect()
-    if (rect.width > 0 && rect.height > 0) {
-      cx = (vw / 2 - rect.left) / rect.width
-      cy = (vh / 2 - rect.top) / rect.height
-    }
-  }
-  canvas.style.width = (canvas.width * fit * zoom) + 'px'
-  canvas.style.height = (canvas.height * fit * zoom) + 'px'
-  zoomLevel.textContent = Math.round(zoom * 100) + '%'
-  zoomOutButton.disabled = zoom <= ZOOM_MIN
-  zoomInButton.disabled = zoom >= ZOOM_MAX
-  if (keepCenter) {
-    const rect = canvas.getBoundingClientRect()
-    window.scrollTo(
-      rect.left + window.scrollX + rect.width * cx - vw / 2,
-      rect.top + window.scrollY + rect.height * cy - vh / 2)
-  }
+  canvas.style.width = (canvas.width * fit) + 'px'
+  canvas.style.height = (canvas.height * fit) + 'px'
+  resolutionLevel.textContent = canvas.width + '×' + canvas.height
+  // 比率維持の拡大/縮小はどちらか一方でも限界なら無変更になる
+  resolutionOutButton.disabled =
+    canvas.width <= MIN_WIDTH || canvas.height <= MIN_HEIGHT
+  resolutionInButton.disabled =
+    canvas.width >= MAX_WIDTH || canvas.height >= MAX_HEIGHT
+  const fitWidth = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH,
+    Math.round(canvas.height * vw / vh)))
+  resolutionFitButton.disabled = fitWidth === canvas.width
 }
-const setZoom = (next) => {
-  zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, next))
-  applyZoom(true)
+const requestResolution = (action) => {
+  vscode.postMessage({
+    type: 'resolution',
+    action,
+    tabWidth: document.documentElement.clientWidth,
+    tabHeight: document.documentElement.clientHeight
+  })
   canvas.focus()
 }
-zoomOutButton.addEventListener('click', () => setZoom(zoom * 9 / 10))
-zoomInButton.addEventListener('click', () => setZoom(zoom * 10 / 9))
-document.getElementById('zoom-fit').addEventListener('click', () => {
-  zoom = 1
-  applyZoom(false)
-  window.scrollTo(0, 0)
-  canvas.focus()
-})
+resolutionOutButton.addEventListener('click', () =>
+  requestResolution('zoom-out'))
+resolutionInButton.addEventListener('click', () =>
+  requestResolution('zoom-in'))
+resolutionFitButton.addEventListener('click', () =>
+  requestResolution('fit'))
 // タブサイズ変更・解像度変更（canvas 実寸変更）へ追従する
-new ResizeObserver(() => applyZoom(false))
+new ResizeObserver(() => applyFitDisplay())
   .observe(document.documentElement)
-new MutationObserver(() => applyZoom(false))
+new MutationObserver(() => applyFitDisplay())
   .observe(canvas, { attributes: true, attributeFilter: ['width', 'height'] })
-applyZoom(false)
+applyFitDisplay()
 let direct = false
 try {
   const host = window.top.__browserIdeDisplayHost
@@ -105,7 +103,14 @@ if (!direct) {
     const msg = event.data
     if (msg && msg.type === 'frame' && typeof msg.dataUrl === 'string') {
       const img = new Image()
-      img.onload = () => canvas.getContext('2d').drawImage(img, 0, 0)
+      img.onload = () => {
+        if (canvas.width !== img.naturalWidth ||
+            canvas.height !== img.naturalHeight) {
+          canvas.width = img.naturalWidth
+          canvas.height = img.naturalHeight
+        }
+        canvas.getContext('2d').drawImage(img, 0, 0)
+      }
       img.src = msg.dataUrl
     }
   })
