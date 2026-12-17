@@ -9,8 +9,12 @@
 // - 同一オリジン版（hostUrlが空）: IDEのSW（coi-serviceworker.js）が
 //   ./preview/<id>/... へのリクエストを横取りし、IDEページへpostMessageで
 //   ファイル内容を問い合わせてZenFSから読む。/workspace も /mnt 実フォルダも
-//   そのまま配信でき、保存が即反映される。ただし配信コンテンツのJSは
-//   IDEと同一オリジンで動く（信頼できる自分のコード用）。
+//   そのまま配信でき、保存が即反映される。配信コンテンツのJSは
+//   既定で拒否する（SWがCSPを付け、ライブリロードスクリプトだけ
+//   nonceで通す）。設定
+//   browser-ide.preview.sameOrigin.allowScripts を明示的に有効化した
+//   場合のみJS実行を許可する（IDEと同一オリジンで動くため、
+//   信頼できる自分のコード用）。
 // - 別オリジン版（既定 https://code-static-prev-host.pages.dev/）: preview-host/ を
 //   別ドメインに置き、IDEからpostMessageでファイル群を送って
 //   プレビューホスト側のCache Storageへ格納し、そちらのSWが配信する。
@@ -41,6 +45,8 @@ export interface PreviewSessionInfo {
   mode: 'same' | 'host'
   hostUrl: string
   url: string
+  /** このセッションの表示でJS実行が許可されるか（別オリジン版は常にtrue）。 */
+  scriptsAllowed: boolean
 }
 
 export interface PreviewStartOptions {
@@ -97,7 +103,9 @@ interface FileStat {
   mtimeMs: number
 }
 
-interface PreviewSession extends PreviewSessionInfo {
+interface PreviewSession extends Omit<PreviewSessionInfo, 'scriptsAllowed'> {
+  /** 同一オリジン配信（フォールバック含む）でJS実行を許可するか（設定値）。 */
+  allowSameOriginScripts: boolean
   /** 別オリジン版の差分同期用スナップショット（相対パス -> size/mtime）。 */
   snapshot: Map<string, FileStat>
   /** 同一オリジン版としてSWへ登録済みか（フォールバック登録の解除用） */
@@ -116,7 +124,20 @@ const updateListeners = new Set<(session: PreviewSessionInfo) => void>()
 
 function toInfo(session: PreviewSession): PreviewSessionInfo {
   const { id, root, mode, hostUrl, url } = session
-  return { id, root, mode, hostUrl, url }
+  return {
+    id,
+    root,
+    mode,
+    hostUrl,
+    url,
+    scriptsAllowed: mode === 'host' || session.allowSameOriginScripts
+  }
+}
+
+function allowSameOriginScriptsSetting(api: typeof vscode): boolean {
+  return api.workspace
+    .getConfiguration('browser-ide.preview')
+    .get<boolean>('sameOrigin.allowScripts', false)
 }
 
 function fireSessionsChanged(): void {
@@ -292,7 +313,12 @@ async function swController(): Promise<ServiceWorker | null> {
 async function registerSameOrigin(session: PreviewSession): Promise<void> {
   const controller = await swController()
   if (!controller) throw new Error(t('preview.swInactive'))
-  controller.postMessage({ type: 'preview-register', id: session.id, root: session.root })
+  controller.postMessage({
+    type: 'preview-register',
+    id: session.id,
+    root: session.root,
+    allowScripts: session.allowSameOriginScripts
+  })
   session.sameOriginRegistered = true
 }
 
@@ -628,6 +654,7 @@ async function startSessionInner(
     mode: hostUrl ? 'host' : 'same',
     hostUrl,
     url: hostUrl ? `${hostUrl}preview/${id}/` : sameOriginUrl(id),
+    allowSameOriginScripts: allowSameOriginScriptsSetting(api),
     snapshot: new Map(),
     sameOriginRegistered: false,
     pendingPaths: new Set(),
@@ -719,7 +746,10 @@ async function prepareExternal(
     return {
       url: sameOriginUrl(session.id),
       warning:
-        t('preview.externalTooLarge')
+        t('preview.externalTooLarge') +
+        (session.allowSameOriginScripts
+          ? ''
+          : ` ${t('preview.scriptsBlockedWarning')}`)
     }
   }
   const payload = {
@@ -767,6 +797,25 @@ export function registerPreviewServer(api: typeof vscode = vscode): vscode.Dispo
   activeApi = serverApi
   const disposables: vscode.Disposable[] = [
     onVfsChange((path) => onFileChanged(path)),
+    api.workspace.onDidChangeConfiguration((event) => {
+      if (
+        !event.affectsConfiguration(
+          'browser-ide.preview.sameOrigin.allowScripts'
+        )
+      ) {
+        return
+      }
+      const allow = allowSameOriginScriptsSetting(api)
+      for (const session of sessions.values()) {
+        if (session.allowSameOriginScripts === allow) continue
+        session.allowSameOriginScripts = allow
+        // SW側のCSP判定を更新し、UIへ再描画・再読み込みを促す
+        if (session.sameOriginRegistered) {
+          void registerSameOrigin(session).catch(() => {})
+        }
+        fireSessionUpdated(session)
+      }
+    }),
     api.commands.registerCommand('browser-ide.preview.stop', async () => {
       const list = serverApi.list()
       if (list.length === 0) {

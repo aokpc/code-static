@@ -12,6 +12,11 @@ document.getElementById('browser-ide-preview-reload').addEventListener('click', 
 document.getElementById('browser-ide-preview-external').addEventListener('click', () => {
   vscode.postMessage({ type: 'openExternal' })
 })
+document
+  .getElementById('browser-ide-preview-open-settings')
+  ?.addEventListener('click', () => {
+    vscode.postMessage({ type: 'openSettings' })
+  })
 window.addEventListener('message', (event) => {
   // VSCode Webviewホスト（親）からの指示だけ受ける。プレビュー
   // iframe内のコンテンツからの偽装status/reloadを無視する

@@ -4516,3 +4516,29 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   Worker生成Blobのimport 2行（URL補間のみ）、preview-host
   サブモジュールのlivereload snippet（別リポジトリ単体配信）、
   public/*.html（元々独立ファイル）
+
+## 同一オリジンプレビューのJS実行拒否（2026-12-17）
+
+- 同一オリジン版プレビュー（`browser-ide.preview.hostUrl` 空欄、
+  および別オリジンホスト接続失敗・新規タブ転送上限からの
+  フォールバック）は、既定で配信コンテンツのJavaScript実行を
+  拒否する（ユーザー指示）。SW（coi-serviceworker.js）が応答へ
+  ヘッダCSP `script-src 'nonce-…'; script-src-attr 'none';
+  worker-src 'none'; object-src 'none'` を付け、インライン/外部/
+  イベントハンドラ/javascript: URL/Workerを止める。ライブリロード
+  スクリプトだけは応答ごとに生成するnonceで通すため、保存時の
+  自動更新は拒否中も効く
+- 許可は明示的な設定変更のみ: 新設
+  `browser-ide.preview.sameOrigin.allowScripts`（boolean、既定false）。
+  有効化すると従来どおりJSがIDEと同一オリジンで動く（信頼できる
+  自分のコード専用）。設定変更は配信中セッションへ即時反映し
+  （SW登録更新＋プレビュータブ再描画）、再配信は不要
+- 警告と導線: 同一オリジン版の開始時に警告通知（「設定を開く」
+  ボタン付き）を出し、プレビュータブにも警告バナー＋設定ボタンを
+  常時表示する。どちらも設定画面を当該設定キーで開く
+  （workbench.action.openSettings）
+- 別オリジン版（既定のpreview host）は従来どおりJS実行可能で、
+  この設定の影響を受けない。Node.js http疑似サーバ配信も対象外
+  （同一オリジンモードのpreviewではない）
+- セッション登録はCache Storageへ `{root, allowScripts}` で永続化。
+  旧形式（root文字列）はJS拒否として読む

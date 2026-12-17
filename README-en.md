@@ -482,9 +482,12 @@ serving.
   COEP/CORP headers so it embeds under Safari too
 - Clearing the setting selects same-origin mode: the IDE service worker
   intercepts and serves directly from ZenFS.
-  **Served JS then runs on the IDE origin and can reach the workspace.
-  Only for your own trusted code.** Serving stops while the IDE tab is
-  closed
+  **JavaScript execution in served content is refused by default**
+  (blocked via CSP, with a warning and a link to settings; only live
+  reload passes via nonce). To run JS, explicitly enable the setting
+  `browser-ide.preview.sameOrigin.allowScripts`. Served JS then runs on
+  the IDE origin and can reach the workspace, so only for your own
+  trusted code. Serving stops while the IDE tab is closed
 - If the host is unreachable, falling back to same-origin mode is
   offered. New-tab viewing in cross-origin mode is limited to 700 KB
   total. In both modes anyone with the URL can view the content, so do

@@ -1061,6 +1061,12 @@ const previewServerExtension: BuiltinExtension = {
             default: 'https://code-static-prev-host.pages.dev/',
             description:
               t('config.previewHost')
+          },
+          'browser-ide.preview.sameOrigin.allowScripts': {
+            type: 'boolean',
+            default: false,
+            description:
+              t('config.previewSameOriginAllowScripts')
           }
         }
       }
