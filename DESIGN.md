@@ -4259,3 +4259,43 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   blink実行速度）。いずれもELF基盤側の課題で、tkinter用途の
   ためだけに直す規模ではない。実Tkが欲しい場合もwishは
   同じnotifier問題に当たる見込み。Pyodide側シムが正規経路
+
+## tkinter本家配線＋日本語フォント反映（2026-12-17）
+
+- async-vfs-runtime本体・公開リポジトリ（87f5cd3）のtkinter本家
+  配線と、日本語フォント実装（forks/tkinter/FONT-JA.md、dist-font/
+  隔離成果物）をcode-staticへ引き継いだ。noxft版は取り込まず
+  Xft版のみ採用（日本語可・AA有りで上位互換）
+- 取り込み: `src/avfs/display/{x11-bridge,x11-pump,tkinter-mode}.js`
+  （+型宣言）。ホスト側組み立て（本体python-display.js相当）は
+  既存のdisplay-tab.ts python分岐へ統合し、native時のみX11 SAB
+  チャネルプール（4本）をspawn前に発行してattachX11Pumpで既存
+  XWaylandシムへ中継する。managerはdisplayTkinter/
+  displayX11Channelsをworkerへ受け渡す。Jupyterセッションも同じ
+  経路（カーネル生成時のモードで固定、切替はカーネル再起動後）
+- 資産: `public/tkinter/`へ同梱（同一オリジン、native実行時のみ
+  遅延取得＋SHA-256照合）。`_tkinter...so` 4,537,442バイト、
+  `tk-assets.zip` 5,047,481バイト（fonts/にNoto Sans CJK JP /
+  Mono JPサブセット4面＋fonts.conf＋OFLライセンス含む）。
+  合計約9.58MB、各ファイルともCloudflare Pages 25MiB/ファイル
+  制限内。実行時envはDISPLAY/TCL_LIBRARY/TK_LIBRARYに加え
+  `FONTCONFIG_FILE=/tkassets/fonts/fonts.conf`とLANG既定ja
+- 設定 `browser-ide.runtime.python.tkinter`（shim/native、ja/en
+  i18n）。既定はshimを維持する判断: 日本語表示はnativeでも
+  成立するが（JIS第一水準核＋補遺5,003点、サブセット外は豆腐、
+  IME未対応、serifはsansへ寄せ）、資産約9.6MBの初回取得と
+  native使用後worker破棄（次回Python起動が冷起動）という
+  コストを全tkinter利用者へ課す理由がないため。本家API・ttk・
+  Tclが必要な利用者が明示的に切り替える
+- native使用後のworkerはwarm poolへ戻さない（reusable:false。
+  Tcl interpとX接続残留のため）。資産取得・照合失敗時と
+  X11チャネル無し時は警告してshimへ落とし実行を続行する。
+  import時の自前実装警告はnativeでは出さない
+- 検証: 単体テスト追加（tkinter-mode優先順位、X11チャネル/
+  pump生成・close）。ヘッドレスChrome（ローカルdist、実CDN）で
+  native実行し、Label/Button/Entry/ttkの日本語描画、Button
+  実クリック（ラベル更新）、Entry実キー入力（初期値+abc123）、
+  タイトルバー×closeで終了コード0、pageerrorなし（既知の
+  `Cannot read properties of null (reading 'parent')`のみ）。
+  続けてshimへ戻して通常実行が終了コード0で完走することも確認
+  （worker再生成＋shim回帰）

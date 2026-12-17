@@ -37,7 +37,11 @@
 import { AsyncFsClient, SyncFsClient } from '../vfs/clients.js'
 import { StdinReader } from '../vfs/protocol.js'
 import { mountPyodideFs, probePyodideFs } from '../runtimes/python.js'
-import { importVerifiedModule } from '../../core/integrity.ts'
+import {
+  fetchBytesCapped, importVerifiedModule, verifySha256
+} from '../../core/integrity.ts'
+import { installX11Bridge } from '../display/x11-bridge.js'
+import { resolveTkinterMode } from '../display/tkinter-mode.js'
 import { setLocaleOverride, t } from '../../i18n/index.ts'
 import { waitNotebookInput } from '../../shell/stdin-channel.ts'
 import { DisplayBridge } from '../display/python-shim/bridge.js'
@@ -335,7 +339,9 @@ def _make_warn_import(_orig_import, _sys, _targets):
         _result = _orig_import(name, globals, locals, fromlist, level)
         if level == 0:
             _top = name.split('.')[0]
-            if _top in _targets and _top not in _warned and _is_user_caller():
+            if _top in _targets and _top not in _warned and _is_user_caller() and not (
+                    _top == 'tkinter'
+                    and __import__('os').environ.get('AVFS_TKINTER') == 'native'):
                 _warned.add(_top)
                 print(
                     f"warning: '{_top}' is a browser-ide shim "
@@ -421,14 +427,111 @@ function installDisplayShims() {
   return true
 }
 
+// 本家 tkinter（Tcl/Tk 9.0.5 + Xft/fontconfig + Noto Sans CJK JP
+// サブセット）。資産は native 指定の実行でのみ遅延取得し SHA-256
+// 照合する（public/tkinter/、.so 約4.5MB + tk-assets.zip 約5.0MB。
+// HTTP/SW キャッシュで2回目以降は速い）。X11 接続は
+// display.x11Channels の SAB プールを x11-bridge 経由でホスト側
+// XWayland シムへ中継する。日本語は JIS 第一水準核＋補遺まで
+// （サブセット外は豆腐、IME 未対応、serif は sans へ寄せ）。
+let nativeTkinterInstalled = false
+async function installNativeTkinter(options = {}) {
+  if (nativeTkinterInstalled || pyodide == null) return
+  const assets = options.tkinterAssets ?? {}
+  if (assets.soUrl == null || assets.zipUrl == null) {
+    throw new Error('tkinter native assets are not configured')
+  }
+  const [so, zip] = await Promise.all([
+    fetchBytesCapped(assets.soUrl, 16 * 1024 * 1024, 'tkinter _tkinter.so')
+      .then(async (bytes) => {
+        await verifySha256(bytes, assets.soSha256, 'tkinter _tkinter.so')
+        return bytes
+      }),
+    fetchBytesCapped(assets.zipUrl, 16 * 1024 * 1024, 'tkinter tk-assets.zip')
+      .then(async (bytes) => {
+        await verifySha256(bytes, assets.zipSha256, 'tkinter tk-assets.zip')
+        return bytes
+      })
+  ])
+  pyodide.FS.writeFile(
+    '/lib/python3.14/site-packages/' +
+    '_tkinter.cpython-314-wasm32-emscripten.so', so)
+  pyodide.FS.writeFile('/tmp/tk-assets.zip', zip)
+  pyodide.runPython(
+    'import zipfile\n' +
+    'zipfile.ZipFile("/tmp/tk-assets.zip").extractall("/tkassets")')
+  nativeTkinterInstalled = true
+}
+
+// tkinter の実装切替を sys.path 順序で確定する。native は
+// /tkassets（本家 tkinter パッケージ）を、shim は /avfs-shims
+// （tkinter.py）を先頭に置く。warm pool 再利用で前 run の順序が
+// 残っていても毎 run ここで並べ替える。
+function applyTkinterMode(mode) {
+  pyodide.runPython(
+    'import os, sys\n' +
+    `os.environ["AVFS_TKINTER"] = ${JSON.stringify(mode)}\n` +
+    'for _p in ("/tkassets", "/avfs-shims"):\n' +
+    '    while _p in sys.path:\n' +
+    '        sys.path.remove(_p)\n' +
+    (mode === 'native'
+      ? 'os.environ["DISPLAY"] = ":0"\n' +
+        'os.environ["TCL_LIBRARY"] = "/tkassets/tcl9.0"\n' +
+        'os.environ["TK_LIBRARY"] = "/tkassets/tk9.0"\n' +
+        'os.environ["FONTCONFIG_FILE"] = ' +
+        '"/tkassets/fonts/fonts.conf"\n' +
+        'os.environ.setdefault("LANG", "ja_JP.UTF-8")\n' +
+        'sys.path[0:0] = ["/tkassets", "/avfs-shims"]\n'
+      : 'sys.path[0:0] = ["/avfs-shims"]\n') +
+    'del _p')
+  // C 側 getenv（Tk の DISPLAY / TCL_LIBRARY / FONTCONFIG_FILE 参照）
+  // へも反映する。os.environ は Emscripten environ と同期するはずだが、
+  // warm pool 再利用時の取りこぼしを避けて ENV へ直接書く。
+  const ENV = pyodide._module?.ENV
+  if (ENV != null && mode === 'native') {
+    ENV.DISPLAY = ':0'
+    ENV.TCL_LIBRARY = '/tkassets/tcl9.0'
+    ENV.TK_LIBRARY = '/tkassets/tk9.0'
+    ENV.FONTCONFIG_FILE = '/tkassets/fonts/fonts.conf'
+    ENV.LANG ??= 'ja_JP.UTF-8'
+  }
+}
+
 /**
  * 表示チャネル付き実行でブリッジと表示シムを有効化する。
- * display は {channel, buffers}（manager 経由）か
- * {c2s, s2c, poolSab, poolHandle}（Jupyter セッション経由）。
+ * display は {channel, buffers, tkinter?, x11Channels?}（manager 経由）か
+ * {c2s, s2c, poolSab, poolHandle, tkinter?, x11Channels?}
+ * （Jupyter セッション経由）。options は tkinter 切替と資産情報。
  */
-function activateDisplay(guest, display) {
+async function activateDisplay(guest, display, options = {}, env = {}) {
   if (display == null || guest.displayBridge != null) return
   if (!installDisplayShims()) return
+  // tkinter 切替: 既定 shim。native は設定
+  // browser-ide.runtime.python.tkinter（options.tkinter）/
+  // env.AVFS_TKINTER / display.tkinter で明示し、X11 チャネル
+  // プール（display-tab が発行）が必須。資産取得に失敗したら
+  // 警告して shim へ落とす（実行自体は続行する）
+  let tkinterMode = resolveTkinterMode({ env, options, display })
+  if (tkinterMode === 'native' && display.x11Channels == null) {
+    guest.emitStderr(new TextEncoder().encode(
+      'warning: tkinter=native but no X11 channels in display spec; ' +
+      'falling back to tkinter shim\n'))
+    tkinterMode = 'shim'
+  }
+  if (tkinterMode === 'native') {
+    try {
+      // ブリッジは _tkinter import 前に設置し、run ごとに差し替える
+      installX11Bridge(display.x11Channels)
+      await installNativeTkinter(options)
+    } catch (e) {
+      guest.emitStderr(new TextEncoder().encode(
+        `warning: native tkinter unavailable (${e}); ` +
+        'falling back to tkinter shim\n'))
+      tkinterMode = 'shim'
+    }
+  }
+  guest.tkinterMode = tkinterMode
+  applyTkinterMode(tkinterMode)
   const channel = display.channel ?? display
   const pool = display.buffers?.[0] ??
     { handle: display.poolHandle ?? 1, sab: display.poolSab }
@@ -440,9 +543,7 @@ function activateDisplay(guest, display) {
   })
   pyodide.globals.set('__avfs_display_bridge__', guest.displayBridge)
   pyodide.runPython(
-    'import builtins, sys\n' +
-    "if '/avfs-shims' not in sys.path:\n" +
-    "    sys.path.insert(0, '/avfs-shims')\n" +
+    'import builtins\n' +
     'builtins.__avfs_display_bridge__ = __avfs_display_bridge__\n' +
     'del __avfs_display_bridge__')
 }
@@ -1315,7 +1416,8 @@ self.addEventListener('message', async (event) => {
       await prepareGuest(sessionGuest, msg)
       activateThreadingShim(sessionGuest)
       activateSubprocess(sessionGuest)
-      activateDisplay(sessionGuest, msg.display ?? null)
+      await activateDisplay(
+        sessionGuest, msg.display ?? null, msg.options ?? {}, msg.env ?? {})
       self.postMessage({ type: 'session-ready', heapBytes: heapBytes() })
     } catch (e) {
       self.postMessage({
@@ -1398,10 +1500,12 @@ self.addEventListener('message', async (event) => {
     activateThreadingShim(guest)
     activateSubprocess(guest)
     if (msg.displayChannel != null) {
-      activateDisplay(guest, {
+      await activateDisplay(guest, {
         channel: msg.displayChannel,
-        buffers: msg.displayBuffers ?? []
-      })
+        buffers: msg.displayBuffers ?? [],
+        tkinter: msg.displayTkinter ?? undefined,
+        x11Channels: msg.displayX11Channels ?? undefined
+      }, msg.options ?? {}, msg.env ?? {})
     }
     const cwd = msg.cwd ?? '/home/user/workspace'
     const env = { HOME: '/home/user', ...(msg.env ?? {}) }
@@ -1434,8 +1538,12 @@ self.addEventListener('message', async (event) => {
   } finally {
     await finishGuest(guest)
     currentGuest = null
+    // 本家 tkinter は Tcl interp と X 接続がプロセス寿命で残り、
+    // 次 run の新チャネルへ張り替えられない。native 使用後は
+    // warm pool へ戻さず worker を終了させる
     self.postMessage({
-      type: 'exit', code, heapBytes: heapBytes(), reusable: true
+      type: 'exit', code, heapBytes: heapBytes(),
+      reusable: guest.tkinterMode !== 'native'
     })
   }
 })

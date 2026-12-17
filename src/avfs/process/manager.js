@@ -793,6 +793,8 @@ export class ProcessManager {
       displayBuffers: spec.display?.buffers ?? null,
       displayXChannel: spec.display?.xChannel ?? null,
       displayPort: spec.display?.port ?? null,
+      displayTkinter: spec.display?.tkinter ?? null,
+      displayX11Channels: spec.display?.x11Channels ?? null,
       options: spec.options ?? {}
     }, spec.display?.port != null
       ? [channel.port1, spec.display.port]

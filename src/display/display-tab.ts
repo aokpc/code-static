@@ -38,6 +38,8 @@ import type {
   SabRingReader as SabRingReaderType
 } from '../avfs/display/transport.js'
 import type { XConnection, XWaylandShim } from '../avfs/display/xwayland-shim.js'
+import type { X11Channel } from '../avfs/display/x11-bridge.js'
+import type { TkinterMode } from '../avfs/display/tkinter-mode.js'
 
 export const DISPLAY_WIDTH = 640
 export const DISPLAY_HEIGHT = 400
@@ -58,6 +60,9 @@ export interface DisplayAttachment {
     buffers: Array<{ handle: number; sab: SharedArrayBuffer }>
     xChannel?: SabChannel
     port?: MessagePort
+    /** 本家 tkinter（native）用。python のみ */
+    tkinter?: TkinterMode
+    x11Channels?: X11Channel[]
   }
   /** ゲスト環境変数へ足す値 */
   env: Record<string, string>
@@ -65,6 +70,17 @@ export interface DisplayAttachment {
 }
 
 let enabled = true
+// tkinter 実装切替（設定 browser-ide.runtime.python.tkinter）。
+// native は本家 Tcl/Tk（資産遅延取得・worker 破棄）で既定は shim
+let tkinterMode: TkinterMode = 'shim'
+
+export function setTkinterMode(value: string): void {
+  tkinterMode = value === 'native' ? 'native' : 'shim'
+}
+
+export function getTkinterMode(): TkinterMode {
+  return tkinterMode
+}
 // 仮想ディスプレイ解像度（設定 browser-ide.runtime.display.width/height
 // で固定。タブサイズには追従せず、表示は CSS で拡縮する）
 let displayWidth = DISPLAY_WIDTH
@@ -256,9 +272,24 @@ export async function attachDisplay(
       const channel = trans.createSabChannel({ buffers })
       const attached = trans.attachSabChannel(comp, channel)
       disposers.push(() => attached.close())
+      // 本家 tkinter（native）は X11 SAB チャネルプールを spawn 前に
+      // 配布する（connect() は Worker が C でブロック中に走るため）。
+      // pump が既存 XWayland シムへ中継する
+      let x11Channels: X11Channel[] | undefined
+      if (tkinterMode === 'native') {
+        const xShim = await ensureShim(comp)
+        const [{ createX11Channels }, { attachX11Pump }] =
+          await Promise.all([
+            import('../avfs/display/x11-bridge.js'),
+            import('../avfs/display/x11-pump.js')
+          ])
+        x11Channels = createX11Channels(4)
+        const pump = attachX11Pump(xShim, x11Channels)
+        disposers.push(() => pump.close())
+      }
       return {
-        display: { channel, buffers },
-        env: displayEnv(),
+        display: { channel, buffers, tkinter: tkinterMode, x11Channels },
+        env: { ...displayEnv(), AVFS_TKINTER: tkinterMode },
         dispose
       }
     }

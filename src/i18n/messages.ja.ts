@@ -25,6 +25,7 @@ export const ja = {
   'config.runtimePoolWasi': 'avfs基盤で同時に実行できるWASIプロセス数の上限（既定8）。変更はリロード後に反映されます',
   'config.runtimePoolClang': 'avfs基盤で同時に実行できるclangプロセス数の上限（既定2）。変更はリロード後に反映されます',
   'config.runtimePythonWarmPool': 'avfs Pythonのwarm pool個数（既定2、0で無効）。事前起動したPyodideを再利用して起動を速くします。常駐メモリは2個で約+130〜150MB。変更はリロード後に反映されます',
+  'config.runtimePythonTkinter': 'tkinterの実装。shim: 自前シム（既定、日本語グリフ内蔵、追加取得なし）。native: 本家Tcl/Tk 9.0.5（Xft+fontconfig+Noto Sans CJK JPサブセットで日本語表示可、JIS第一水準核＋補遺まででサブセット外は豆腐、IME未対応）。nativeは初回のみ資産約9.6MBを取得し、使用後はPython workerを再利用しないため次回起動が遅くなります。変更は次回Python実行から反映されます',
   'config.runtimePoolPython': 'avfs基盤で同時に実行できるPythonプロセス数の上限（既定0=自動: コア数・メモリから2〜6）。変更はリロード後に反映されます',
   'config.runtimeMemoryBudget': 'avfs Pythonのメモリ予算（MB、既定512）。実行中プロセスの推定メモリ合計が超える場合はキューで待ちます。変更はリロード後に反映されます',
   'config.runtimeFsBackend': '/home（ワークスペース・rootfs・site-packages等）の保存実体。opfs: OPFS（既定、不可時はIndexedDBへ自動フォールバック）。indexeddb: IndexedDB（ロールバック用）。旧ワークスペース（browser-ide-home）は移行されず旧版側に残り、実体を切り替えてもファイルは自動では戻りません。変更はリロード後に反映されます',

@@ -13,6 +13,9 @@ import {
 } from '../../src/avfs/display/transport.js'
 import { DisplayBridge } from '../../src/avfs/display/python-shim/bridge.js'
 import { XWaylandShim } from '../../src/avfs/display/xwayland-shim.js'
+import { resolveTkinterMode } from '../../src/avfs/display/tkinter-mode.js'
+import { createX11Channels, X11_STATE } from '../../src/avfs/display/x11-bridge.js'
+import { attachX11Pump } from '../../src/avfs/display/x11-pump.js'
 
 function stubCtx() {
   return {
@@ -354,4 +357,29 @@ test('display bridge: pool 不足のリサイズは旧寸法を保って false',
   // 大きすぎる描画要求も切り捨てて落ちない
   bridge.drawWindow(1, new Uint8Array(4000 * 3000 * 4).fill(5), 4000, 3000)
   assert.deepEqual([win.width, win.height], [300, 150])
+})
+
+test('tkinter mode: 既定 shim、options > env > display の優先順位', () => {
+  assert.equal(resolveTkinterMode(), 'shim')
+  assert.equal(resolveTkinterMode({ display: { tkinter: 'native' } }), 'native')
+  assert.equal(resolveTkinterMode({
+    env: { AVFS_TKINTER: 'shim' }, display: { tkinter: 'native' }
+  }), 'shim')
+  assert.equal(resolveTkinterMode({
+    options: { tkinter: 'native' }, env: { AVFS_TKINTER: 'shim' }
+  }), 'native')
+  assert.equal(resolveTkinterMode({ options: { tkinter: 'bogus' } }), 'shim')
+})
+
+test('x11 channels: プール発行と pump の生成・close', () => {
+  const compositor = new Compositor({ width: 640, height: 400 })
+  compositor.ctx = stubCtx()
+  const shim = new XWaylandShim(compositor)
+  const channels = createX11Channels(4)
+  assert.equal(channels.length, 4)
+  for (const ch of channels) {
+    assert.equal(new Int32Array(ch.control)[0], X11_STATE.FREE)
+  }
+  const pump = attachX11Pump(shim, channels)
+  pump.close()
 })

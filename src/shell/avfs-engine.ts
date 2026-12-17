@@ -33,7 +33,7 @@ import {
   type RunningProcess,
   type ShellIO
 } from './shell'
-import { attachDisplay } from '../display/display-tab'
+import { attachDisplay, getTkinterMode } from '../display/display-tab'
 import { createModuleWorker } from '../core/worker-blob'
 import {
   CLANG_CORE_WASM_SHA256,
@@ -44,6 +44,8 @@ import {
   PYODIDE_CDN_BASE,
   PYODIDE_MJS_SHA256,
   SYSROOT_TAR_SHA256,
+  TKINTER_ASSETS,
+  TKINTER_ASSET_DIR,
   SYSROOT_TAR_URL
 } from '../core/toolchain'
 import { verifySha256 } from '../core/integrity'
@@ -134,6 +136,21 @@ export function pythonWorkerOptions(
     pyodideIndexURL: PYODIDE_CDN_BASE,
     pyodideSha256: PYODIDE_MJS_SHA256,
     locale: currentLocale(),
+    // tkinter 実装切替（設定 browser-ide.runtime.python.tkinter）。
+    // 資産 URL/照合値は渡すだけ（取得は native 実行時のみ Worker 側）
+    tkinter: getTkinterMode(),
+    tkinterAssets: {
+      soUrl: new URL(
+        `${TKINTER_ASSET_DIR}${TKINTER_ASSETS[0].name}`, document.baseURI
+      ).href,
+      soSha256: TKINTER_ASSETS[0].sha256,
+      soBytes: TKINTER_ASSETS[0].bytes,
+      zipUrl: new URL(
+        `${TKINTER_ASSET_DIR}${TKINTER_ASSETS[1].name}`, document.baseURI
+      ).href,
+      zipSha256: TKINTER_ASSETS[1].sha256,
+      zipBytes: TKINTER_ASSETS[1].bytes
+    },
     ...(interruptSab != null ? { interruptSab } : {})
   }
 }

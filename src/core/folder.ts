@@ -10,7 +10,8 @@ import {
   displayState,
   openDisplayPanel,
   setDisplayEnabled,
-  setDisplayResolution
+  setDisplayResolution,
+  setTkinterMode
 } from '../display/display-tab'
 import {
   ensureClangAssets,
@@ -310,6 +311,7 @@ export function installTestHook(): void {
     displayState,
     setDisplayEnabled,
     setDisplayResolution,
+    setTkinterMode,
     openDisplayPanel,
     closeDisplayPanel,
     displaySamplePixel,

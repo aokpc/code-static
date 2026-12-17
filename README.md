@@ -285,7 +285,13 @@ GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
   合成モジュールになる。入れていない場合は表示系のみ。
   `tkinter` とPySide6（QtCore / QtGui / QtWidgets /
   QtQml / QtQuick）は対応APIのサブセットで、シム未対応のAPIは
-  使えない。いずれも `python gui.py` の通常実行で表示タブへ出る
+  使えない。いずれも `python gui.py` の通常実行で表示タブへ出る。
+  tkinterだけは設定 `browser-ide.runtime.python.tkinter=native` で
+  本家Tcl/Tk 9.0.5（Xft+fontconfig+Noto Sans CJK JPサブセットで
+  日本語表示可、JIS第一水準核＋補遺まで・サブセット外は豆腐・
+  IME未対応）へ切り替えられる。初回のみ資産約9.6MBを取得し、
+  使用後はPython workerを再利用しないため次回起動が遅くなる。
+  既定はシム（追加取得なし・worker再利用可）
 - **Java GUI**: `java` コマンドが自動判定する（専用の
   `java-gui` コマンドは無い）。表示タブ有効時の `java` はGUI経路に
   なり、AWT/SwingウィンドウがXWayland経由で表示タブへ出る。

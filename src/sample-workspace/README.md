@@ -96,6 +96,9 @@ canvasをクリックしている間はキー・マウスがプログラム側�
 - Python: `cv2.imshow` / `tkinter` / PySide6 は組み込みシムで
   動きます（pip不要）。`python gui.py` の通常実行で表示されます。
   Tk / Qtは実物ではなく、対応APIはサブセットです。
+  tkinterは設定 `browser-ide.runtime.python.tkinter=native` で
+  本家Tcl/Tk（日本語フォント同梱）へ切り替えられます
+  （初回のみ約9.6MB取得）。既定はシムです。
   cv2は `pip install opencv-python` を入れると画像処理が実OpenCVに
   なります（表示系はシムのまま）。入れていない場合は画像表示のみです
 - Java: `java Main` の通常実行で、AWT/Swingウィンドウが

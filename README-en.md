@@ -268,7 +268,14 @@ is unverified for the IDE side.
   only. `tkinter` and
   PySide6 (QtCore / QtGui / QtWidgets / QtQml / QtQuick) implement a
   subset of the APIs; anything outside the shim is unavailable.
-  A plain `python gui.py` shows up in the display tab
+  A plain `python gui.py` shows up in the display tab.
+  tkinter alone can switch to real Tcl/Tk 9.0.5 with
+  `browser-ide.runtime.python.tkinter=native` (Xft + fontconfig +
+  a Noto Sans CJK JP subset for Japanese text, JIS level-1 core
+  plus supplement; characters outside the subset show as tofu,
+  no IME). It downloads ~9.6 MB of assets on first use and
+  discards the Python worker afterwards, so the next Python
+  start is slower. The shim remains the default
 - **Java GUI**: the `java` command decides automatically (there is
   no separate `java-gui` command). With the display tab enabled,
   `java` takes the GUI path and AWT/Swing windows appear via

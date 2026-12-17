@@ -56,7 +56,8 @@ import { registerPdfViewer } from '../pdf/pdf-viewer'
 import {
   registerDisplay,
   setDisplayEnabled,
-  setDisplayResolution
+  setDisplayResolution,
+  setTkinterMode
 } from '../display/display-tab'
 import { registerDrive } from '../drive/drive'
 import { registerJupyter } from '../jupyter/notebook'
@@ -287,6 +288,13 @@ const coreExtension: BuiltinExtension = {
             description:
               t('config.runtimePythonWarmPool')
           },
+          'browser-ide.runtime.python.tkinter': {
+            type: 'string',
+            enum: ['shim', 'native'],
+            default: 'shim',
+            description:
+              t('config.runtimePythonTkinter')
+          },
           'browser-ide.runtime.pool.python': {
             type: 'number',
             default: 0,
@@ -475,6 +483,11 @@ const coreExtension: BuiltinExtension = {
       )
       const displayConfig = api.workspace.getConfiguration(
         'browser-ide.runtime.display'
+      )
+      setTkinterMode(
+        api.workspace
+          .getConfiguration('browser-ide.runtime.python')
+          .get<string>('tkinter', 'shim')
       )
       setDisplayEnabled(displayConfig.get<boolean>('enabled', true))
       setDisplayResolution(

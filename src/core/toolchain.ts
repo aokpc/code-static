@@ -101,6 +101,33 @@ export const JAVA_ASSETS: ReadonlyArray<{
 ]
 export const JAVA_SCRIPT_SHA256 = JAVA_ASSETS[0].sha256
 
+/**
+ * 本家 tkinter（Tcl/Tk 9.0.5 + Xft/fontconfig + Noto Sans CJK JP
+ * サブセット）資産。public/tkinter/ 同一オリジン配置で、設定
+ * browser-ide.runtime.python.tkinter=native の実行時のみ遅延取得し
+ * SHA-256 照合する。各ファイルとも Cloudflare Pages の
+ * 25MiB/ファイル制限内（.so 約4.5MB / zip 約5.0MB）。
+ */
+export const TKINTER_ASSET_DIR = 'tkinter/'
+export const TKINTER_ASSETS: ReadonlyArray<{
+  name: string
+  bytes: number
+  sha256: string
+}> = [
+  {
+    name: '_tkinter.cpython-314-wasm32-emscripten.so',
+    bytes: 4_537_442,
+    sha256:
+      '20c96418476b4d7b0ff4ce41d7383e5749f5d803a82f4cf212ba3f4fde1ad651'
+  },
+  {
+    name: 'tk-assets.zip',
+    bytes: 5_047_481,
+    sha256:
+      '8032953927b682db33a350e87b143d5d68270e48b1cbba32c906c3a7ed7fda6b'
+  }
+]
+
 /** .deb展開（data.tar.xz / .zst）。 */
 export const XZ_DECOMPRESS_URL =
   'https://cdn.jsdelivr.net/npm/xz-decompress@0.2.3/+esm'
