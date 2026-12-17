@@ -266,7 +266,9 @@ async function mountRootfsOverlays() {
     await ensureMountPoint(`/${top}`)
     const provider = new OverlayProvider({
       lower: staticTree(ROOTFS_BASICS[top] ?? {}),
-      upper: new SubtreeVfs(vfs, `${ROOTFS_DIR}/${top}`, rootSession)
+      upper: new SubtreeVfs(vfs, `${ROOTFS_DIR}/${top}`, rootSession),
+      mountPrefix: `/${top}`,
+      external: { vfs, session: rootSession }
     })
     await provider.init()
     vfs.mount(`/${top}`, provider)
@@ -325,7 +327,9 @@ async function mountSysroot(tarBytes) {
   }
   const provider = new OverlayProvider({
     lower,
-    upper: new SubtreeVfs(vfs, `${ROOTFS_DIR}/usr`, rootSession)
+    upper: new SubtreeVfs(vfs, `${ROOTFS_DIR}/usr`, rootSession),
+    mountPrefix: '/usr',
+    external: { vfs, session: rootSession }
   })
   await provider.init()
   vfs.unmount('/usr')

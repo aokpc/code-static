@@ -104,6 +104,8 @@ export class OverlayProvider {
   #lower // Map rel -> node（親ディレクトリ合成済み）
   #upper
   #session
+  #mountPrefix // ゲスト絶対パスでのマウント先（例 '/usr'）。絶対リンク解決用
+  #external // マウント外を指す絶対リンクの委譲先 {vfs, session}
   #handles = new Map()
   #nextHandle = 1
   #lowerIno = new Map()
@@ -111,10 +113,16 @@ export class OverlayProvider {
   onExternalChange = null
 
   /**
-   * @param {{lower: Map, upper?: AsyncVFS}} options
+   * @param {{lower: Map, upper?: AsyncVFS, mountPrefix?: string,
+   *   external?: {vfs: AsyncVFS, session: object}}} options
    * lower は parseTar / staticTree の戻り値。upper 省略時はメモリ上層。
+   * mountPrefix は絶対シンボリックリンクの解決に使う。マウント外を
+   * 指すリンクは external（コア VFS）へ委譲する。external が無い
+   * 場合は絶対リンクをマウント相対として扱う（単体利用時の従来互換）。
    */
-  constructor({ lower, upper }) {
+  constructor({ lower, upper, mountPrefix = null, external = null }) {
+    this.#mountPrefix = mountPrefix == null ? null : normalizePath(mountPrefix)
+    this.#external = external
     this.#lower = new Map(lower)
     // 親ディレクトリを合成する
     for (const rel of [...this.#lower.keys()]) {
@@ -184,44 +192,21 @@ export class OverlayProvider {
     }
   }
 
-  async #mergedStat(rel, follow) {
+  /** 末尾リンクを辿らないマージ済み lstat（解決済みパス前提）。 */
+  async #lstatMerged(rel) {
     const p = normalizePath(rel)
     const upper = await this.#upperStat(p)
-    if (upper != null) {
-      if (follow && upper.kind === 'symlink') {
-        // 上層 symlink の解決は上層に任せる（下層を指す場合はここで辿る）
-        try {
-          return await this.#upper.stat(this.#session, p)
-        } catch (e) {
-          if (e.code !== 'ENOENT') throw e
-          const target = await this.#upper.readlink(this.#session, p)
-          const targetRel = target.startsWith('/')
-            ? normalizePath(target)
-            : normalizePath(`${dirname(p)}/${target}`)
-          return this.#mergedStat(targetRel, true)
-        }
-      }
-      return upper
-    }
+    if (upper != null) return upper
     const node = this.#lowerNode(p)
     if (node == null) throw fsError('ENOENT', rel)
     // whiteout は下層エントリを隠すためだけにある。下層に無い
     // パスでは上層への問い合わせ自体を省略できる（ヘッダ探索の
     // 大量の ENOENT で効く）
     if (await this.#isWhiteout(p)) throw fsError('ENOENT', rel)
-    if (follow && node.kind === 'symlink') {
-      const targetRel = node.target.startsWith('/')
-        ? normalizePath(node.target)
-        : normalizePath(`${dirname(p)}/${node.target}`)
-      return this.#mergedStat(targetRel, true)
-    }
     return this.#lowerStat(p, node)
   }
 
-  async stat(rel) { return this.#mergedStat(rel, true) }
-  async lstat(rel) { return this.#mergedStat(rel, false) }
-
-  async readlink(rel) {
+  async #readlinkMerged(rel) {
     const p = normalizePath(rel)
     const upper = await this.#upperStat(p)
     if (upper != null) return this.#upper.readlink(this.#session, p)
@@ -230,6 +215,109 @@ export class OverlayProvider {
     if (await this.#isWhiteout(p)) throw fsError('ENOENT', rel)
     if (node.kind !== 'symlink') throw fsError('EINVAL', rel)
     return node.target
+  }
+
+  /** マウント外のゲスト絶対パスへ委譲すべきことを示すエラー。 */
+  #redirect(guestPath) {
+    const e = fsError('ENOENT', guestPath)
+    e.redirectPath = normalizePath(guestPath)
+    return e
+  }
+
+  /**
+   * パス解決。途中コンポーネントの symlink（上層・下層とも）を辿り、
+   * followLast の場合は末尾リンクも辿る。絶対リンクは mountPrefix
+   * 配下ならマウント相対へ直し、マウント外なら #redirect を投げる
+   * （呼び出し側が external へ委譲する）。戻り値は解決済み rel。
+   */
+  async #resolve(rel, followLast = true) {
+    let parts = normalizePath(rel).split('/').filter(Boolean)
+    const resolved = []
+    let links = 0
+    while (parts.length > 0) {
+      const part = parts.shift()
+      if (part === '.') continue
+      if (part === '..') {
+        resolved.pop()
+        continue
+      }
+      const candidate = '/' + [...resolved, part].join('/')
+      const isLast = parts.length === 0
+      const st = await this.#lstatMerged(candidate)
+      if (st.kind === 'symlink' && (followLast || !isLast)) {
+        if (++links > 40) throw fsError('ELOOP', rel)
+        const target = await this.#readlinkMerged(candidate)
+        if (target.startsWith('/')) {
+          const prefix = this.#mountPrefix
+          if (prefix == null) {
+            // 単体利用時: 絶対リンクはマウント相対として扱う
+            resolved.length = 0
+            parts = [...target.split('/').filter(Boolean), ...parts]
+          } else if (target === prefix || target.startsWith(prefix + '/')) {
+            resolved.length = 0
+            parts = [
+              ...target.slice(prefix.length).split('/').filter(Boolean),
+              ...parts
+            ]
+          } else {
+            throw this.#redirect(
+              parts.length > 0 ? `${target}/${parts.join('/')}` : target)
+          }
+        } else {
+          parts = [...target.split('/').filter((s) => s !== ''), ...parts]
+        }
+        continue
+      }
+      if (!isLast && st.kind !== 'directory') throw fsError('ENOTDIR', rel)
+      resolved.push(part)
+    }
+    return '/' + resolved.join('/')
+  }
+
+  /** 親ディレクトリだけ解決した rel（作成・削除・rename 用）。 */
+  async #resolveParent(rel) {
+    const p = normalizePath(rel)
+    if (p === '/') return p
+    try {
+      const parent = await this.#resolve(dirname(p), true)
+      return (parent === '/' ? '' : parent) + '/' + basename(p)
+    } catch (e) {
+      if (e.redirectPath != null) {
+        throw this.#redirect(`${e.redirectPath}/${basename(p)}`)
+      }
+      throw e
+    }
+  }
+
+  /** redirect を external へ委譲し、無ければ ENOENT にする。 */
+  async #externalCall(e, method, ...args) {
+    if (e.redirectPath == null || this.#external == null) throw e
+    return this.#external.vfs[method](
+      this.#external.session, e.redirectPath, ...args)
+  }
+
+  async stat(rel) {
+    try {
+      return await this.#lstatMerged(await this.#resolve(rel, true))
+    } catch (e) {
+      return this.#externalCall(e, 'stat')
+    }
+  }
+
+  async lstat(rel) {
+    try {
+      return await this.#lstatMerged(await this.#resolve(rel, false))
+    } catch (e) {
+      return this.#externalCall(e, 'lstat')
+    }
+  }
+
+  async readlink(rel) {
+    try {
+      return await this.#readlinkMerged(await this.#resolve(rel, false))
+    } catch (e) {
+      return this.#externalCall(e, 'readlink')
+    }
   }
 
   async #mergedChildren(rel) {
@@ -259,9 +347,15 @@ export class OverlayProvider {
   }
 
   async readdir(rel, cursor = 0, limit = 1000) {
-    const st = await this.stat(rel)
+    let resolved
+    try {
+      resolved = await this.#resolve(rel, true)
+    } catch (e) {
+      return this.#externalCall(e, 'readdir', cursor, limit)
+    }
+    const st = await this.#lstatMerged(resolved)
     if (st.kind !== 'directory') throw fsError('ENOTDIR', rel)
-    const names = [...(await this.#mergedChildren(rel)).entries()]
+    const names = [...(await this.#mergedChildren(resolved)).entries()]
       .sort(([a], [b]) => a.localeCompare(b))
     const slice = names.slice(cursor, cursor + limit)
     const next = cursor + slice.length
@@ -331,8 +425,51 @@ export class OverlayProvider {
     }
   }
 
+  async #openExternal(guestPath, flags) {
+    if (this.#external == null) throw fsError('ENOENT', guestPath)
+    const handle = await this.#external.vfs.open(
+      this.#external.session, guestPath, flags)
+    const st = await this.#external.vfs.fstat(this.#external.session, handle)
+    const id = this.#nextHandle++
+    this.#handles.set(id, { type: 'external', handle, rel: guestPath })
+    return { handle: id, ino: st.ino, size: st.size }
+  }
+
   async open(rel, flags = {}) {
-    const p = normalizePath(rel)
+    let p
+    try {
+      p = await this.#resolve(rel, true)
+    } catch (e) {
+      if (e.redirectPath != null) return this.#openExternal(e.redirectPath, flags)
+      if (e.code !== 'ENOENT' || !flags.create) throw e
+      // 新規作成: 親を解決してから上層へ作る。末尾がリンク切れ
+      // symlink の場合はリンク先へ作る（POSIX の O_CREAT 意味論）
+      try {
+        p = await this.#resolveParent(rel)
+      } catch (e2) {
+        if (e2.redirectPath != null) {
+          return this.#openExternal(e2.redirectPath, flags)
+        }
+        throw e2
+      }
+      const lst = await this.#lstatMerged(p).catch(() => null)
+      if (lst?.kind === 'symlink') {
+        const target = await this.#readlinkMerged(p)
+        if (target.startsWith('/')) {
+          const prefix = this.#mountPrefix
+          if (prefix != null &&
+              target !== prefix && !target.startsWith(prefix + '/')) {
+            return this.#openExternal(target, flags)
+          }
+          const targetRel = prefix == null
+            ? normalizePath(target)
+            : normalizePath(target.slice(prefix.length) || '/')
+          return this.open(targetRel, flags)
+        }
+        return this.open(normalizePath(`${dirname(p)}/${target}`), flags)
+      }
+      if (lst != null && flags.exclusive) throw fsError('EEXIST', rel)
+    }
     const wantWrite = flags.write === true || flags.append === true
     const upper = await this.#upperStat(p)
     if (upper == null) {
@@ -351,27 +488,11 @@ export class OverlayProvider {
         this.#handles.set(id, { type: 'lower-dir', rel: p })
         return { handle: id, ino: this.#lowerIno.get(p) ?? 0, size: 0 }
       } else if (!wantWrite && !flags.truncate) {
-        // 下層を直接読む（symlink は解決先を読む）
-        let data
-        let ino = this.#lowerIno.get(p) ?? 0
-        if (node.kind === 'symlink') {
-          const targetRel = node.target.startsWith('/')
-            ? normalizePath(node.target)
-            : normalizePath(`${dirname(p)}/${node.target}`)
-          const targetUpper = await this.#upperStat(targetRel)
-          if (targetUpper != null) return this.open(targetRel, flags)
-          const targetNode = this.#lowerNode(targetRel)
-          if (targetNode == null || targetNode.kind !== 'file') {
-            throw fsError('ENOENT', rel)
-          }
-          data = targetNode.data
-          ino = this.#lowerIno.get(targetRel) ?? ino
-        } else {
-          data = node.data
-        }
+        // 下層を直接読む（symlink は #resolve で解決済み）
+        const data = node.data
         const id = this.#nextHandle++
         this.#handles.set(id, { type: 'lower', rel: p, data })
-        return { handle: id, ino, size: data.length }
+        return { handle: id, ino: this.#lowerIno.get(p) ?? 0, size: data.length }
       } else {
         await this.#copyUp(p) // copy-on-write
       }
@@ -395,17 +516,29 @@ export class OverlayProvider {
     const desc = this.#desc(handle)
     if (desc.type === 'lower') return desc.data.slice(offset, offset + length)
     if (desc.type === 'lower-dir') throw fsError('EISDIR', desc.rel)
+    if (desc.type === 'external') {
+      return this.#external.vfs.pread(
+        this.#external.session, desc.handle, offset, length)
+    }
     return this.#upper.pread(this.#session, desc.handle, offset, length)
   }
 
   async pwrite(handle, offset, bytes) {
     const desc = this.#desc(handle)
+    if (desc.type === 'external') {
+      return this.#external.vfs.pwrite(
+        this.#external.session, desc.handle, offset, bytes)
+    }
     if (desc.type !== 'upper') throw fsError('EROFS', desc.rel)
     return this.#upper.pwrite(this.#session, desc.handle, offset, bytes)
   }
 
   async truncateHandle(handle, length) {
     const desc = this.#desc(handle)
+    if (desc.type === 'external') {
+      return this.#external.vfs.truncateHandle(
+        this.#external.session, desc.handle, length)
+    }
     if (desc.type !== 'upper') throw fsError('EROFS', desc.rel)
     return this.#upper.truncateHandle(this.#session, desc.handle, length)
   }
@@ -413,11 +546,17 @@ export class OverlayProvider {
   async fsync(handle) {
     const desc = this.#desc(handle)
     if (desc.type === 'upper') await this.#upper.fsync(this.#session, desc.handle)
+    if (desc.type === 'external') {
+      await this.#external.vfs.fsync(this.#external.session, desc.handle)
+    }
   }
 
   async fstat(handle) {
     const desc = this.#desc(handle)
     if (desc.type === 'upper') return this.#upper.fstat(this.#session, desc.handle)
+    if (desc.type === 'external') {
+      return this.#external.vfs.fstat(this.#external.session, desc.handle)
+    }
     return this.lstat(desc.rel)
   }
 
@@ -425,10 +564,18 @@ export class OverlayProvider {
     const desc = this.#desc(handle)
     this.#handles.delete(handle)
     if (desc.type === 'upper') await this.#upper.close(this.#session, desc.handle)
+    if (desc.type === 'external') {
+      await this.#external.vfs.close(this.#external.session, desc.handle)
+    }
   }
 
   async mkdir(rel, mode = 0o755) {
-    const p = normalizePath(rel)
+    let p
+    try {
+      p = await this.#resolveParent(rel)
+    } catch (e) {
+      return this.#externalCall(e, 'mkdir', mode)
+    }
     try {
       await this.lstat(p)
       throw fsError('EEXIST', rel)
@@ -448,7 +595,12 @@ export class OverlayProvider {
   }
 
   async unlink(rel) {
-    const p = normalizePath(rel)
+    let p
+    try {
+      p = await this.#resolveParent(rel)
+    } catch (e) {
+      return this.#externalCall(e, 'unlink')
+    }
     const st = await this.lstat(p)
     if (st.kind === 'directory') throw fsError('EISDIR', rel)
     const upper = await this.#upperStat(p)
@@ -457,7 +609,12 @@ export class OverlayProvider {
   }
 
   async rmdir(rel) {
-    const p = normalizePath(rel)
+    let p
+    try {
+      p = await this.#resolveParent(rel)
+    } catch (e) {
+      return this.#externalCall(e, 'rmdir')
+    }
     const st = await this.lstat(p)
     if (st.kind !== 'directory') throw fsError('ENOTDIR', rel)
     const children = await this.#mergedChildren(p)
@@ -475,8 +632,15 @@ export class OverlayProvider {
   }
 
   async rename(fromRel, toRel) {
-    const from = normalizePath(fromRel)
-    const to = normalizePath(toRel)
+    let from
+    let to
+    try {
+      from = await this.#resolveParent(fromRel)
+      to = await this.#resolveParent(toRel)
+    } catch (e) {
+      if (e.redirectPath != null) throw fsError('EXDEV', toRel)
+      throw e
+    }
     const srcStat = await this.lstat(from)
     // 宛先の既存エントリ処理
     try {
@@ -500,21 +664,36 @@ export class OverlayProvider {
   }
 
   async link(targetRel, rel) {
-    const p = normalizePath(rel)
+    let p
+    let target
+    try {
+      p = await this.#resolveParent(rel)
+      target = await this.#resolve(targetRel, true)
+    } catch (e) {
+      if (e.redirectPath != null) throw fsError('EXDEV', rel)
+      throw e
+    }
     try {
       await this.lstat(p)
       throw fsError('EEXIST', rel)
     } catch (e) {
       if (e.code !== 'ENOENT') throw e
     }
-    await this.#copyUp(normalizePath(targetRel))
+    await this.#copyUp(target)
     await this.#ensureUpperParents(p)
     await this.#removeWhiteout(p)
-    await this.#upper.link(this.#session, normalizePath(targetRel), p)
+    await this.#upper.link(this.#session, target, p)
   }
 
   async symlink(target, rel) {
-    const p = normalizePath(rel)
+    let p
+    try {
+      p = await this.#resolveParent(rel)
+    } catch (e) {
+      if (e.redirectPath == null || this.#external == null) throw e
+      return this.#external.vfs.symlink(
+        this.#external.session, target, e.redirectPath)
+    }
     try {
       await this.lstat(p)
       throw fsError('EEXIST', rel)
@@ -527,13 +706,23 @@ export class OverlayProvider {
   }
 
   async chmod(rel, mode) {
-    const p = normalizePath(rel)
+    let p
+    try {
+      p = await this.#resolve(rel, true)
+    } catch (e) {
+      return this.#externalCall(e, 'chmod', mode)
+    }
     await this.#copyUp(p)
     await this.#upper.chmod(this.#session, p, mode)
   }
 
   async utimes(rel, atimeMs, mtimeMs) {
-    const p = normalizePath(rel)
+    let p
+    try {
+      p = await this.#resolve(rel, true)
+    } catch (e) {
+      return this.#externalCall(e, 'utimes', atimeMs, mtimeMs)
+    }
     await this.#copyUp(p)
     await this.#upper.utimes(this.#session, p, atimeMs, mtimeMs)
   }

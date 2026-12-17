@@ -143,6 +143,62 @@ test('overlay: tar 下層の展開', async () => {
   assert.equal(dec.decode(await vfs.readFile(s, '/mnt/rootfs/usr/lib/libc.so')), 'SO')
 })
 
+test('overlay: 絶対・中間ディレクトリ・マウント外リンクの解決', async () => {
+  const vfs = new AsyncVFS({ backend: new MemoryBackend() })
+  await vfs.init()
+  const s = vfs.createSession()
+  await vfs.mkdir(s, '/etc')
+  const ph = await vfs.open(s, '/etc/passwd', { write: true, create: true })
+  await vfs.write(s, ph, enc.encode('passwd-content'))
+  await vfs.close(s, ph)
+  const lower = staticTree({
+    '/bin/real': { data: 'real-content' },
+    '/bin/abs-link': { kind: 'symlink', target: '/usr/bin/real' },
+    '/bin/out-link': { kind: 'symlink', target: '/etc/passwd' },
+    '/bin/dir-link': { kind: 'symlink', target: '/usr/share' },
+    '/share/data.txt': { data: 'share-data' },
+    '/bin/share-rel': { kind: 'symlink', target: '../share' },
+    '/bin/loop1': { kind: 'symlink', target: 'loop2' },
+    '/bin/loop2': { kind: 'symlink', target: 'loop1' },
+    '/bin/dangling': { kind: 'symlink', target: 'nowhere' }
+  })
+  const provider = new OverlayProvider({
+    lower, mountPrefix: '/usr', external: { vfs, session: s }
+  })
+  await provider.init()
+  await vfs.mkdir(s, '/usr')
+  vfs.mount('/usr', provider)
+  // 下層の絶対リンク（マウント内・マウント外）と中間ディレクトリリンク
+  assert.equal(dec.decode(await vfs.readFile(s, '/usr/bin/abs-link')),
+    'real-content')
+  assert.equal(dec.decode(await vfs.readFile(s, '/usr/bin/out-link')),
+    'passwd-content')
+  assert.equal(dec.decode(await vfs.readFile(s, '/usr/bin/dir-link/data.txt')),
+    'share-data')
+  assert.equal(dec.decode(await vfs.readFile(s, '/usr/bin/share-rel/data.txt')),
+    'share-data')
+  assert.equal((await vfs.lstat(s, '/usr/bin/abs-link')).kind, 'symlink')
+  assert.equal(await vfs.readlink(s, '/usr/bin/abs-link'), '/usr/bin/real')
+  assert.deepEqual(
+    (await vfs.readdir(s, '/usr/bin/dir-link')).entries.map((e) => e.name),
+    ['data.txt'])
+  await assert.rejects(vfs.stat(s, '/usr/bin/loop1'),
+    (e) => e.code === 'ELOOP')
+  await assert.rejects(vfs.readFile(s, '/usr/bin/dangling'),
+    (e) => e.code === 'ENOENT')
+  // ディレクトリリンク配下への書き込みはリンク先へ
+  const wh = await vfs.open(s, '/usr/bin/share-rel/new.txt',
+    { write: true, create: true })
+  await vfs.write(s, wh, enc.encode('new'))
+  await vfs.close(s, wh)
+  assert.equal(dec.decode(await vfs.readFile(s, '/usr/share/new.txt')), 'new')
+  // リンク切れ symlink への O_CREAT はリンク先を作る
+  const dh = await vfs.open(s, '/usr/bin/dangling',
+    { write: true, create: true })
+  await vfs.write(s, dh, enc.encode('created'))
+  await vfs.close(s, dh)
+  assert.equal(dec.decode(await vfs.readFile(s, '/usr/bin/nowhere')), 'created')
+})
 
 // ---------- チャンク化保存（第1.5段階で移管） ----------
 

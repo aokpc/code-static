@@ -4195,3 +4195,27 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   typecheck / check-i18n（1030キー）/ build通過。ヘッドレスChrome
   （ローカルdist、実CDN）で Python 4件・Node require 9件・ESM 2件の
   警告と、警告対象をimportしない実行で警告が出ないことを確認
+
+## ELF・rootfs overlay のシンボリックリンク解決修正（2026-12-17）
+
+- ELF 実行でリンクが解決できない報告を受け切り分けた。ワークスペース
+  内の相対・絶対・チェーン・ディレクトリリンク、リンク経由書き込み、
+  実行ファイル自体がリンクの場合、execve でリンク先を実行する場合は
+  いずれも解決できていた（リンク切れは ENOENT、循環は ELOOP）
+- 失敗していたのは rootfs overlay 下層（tar / 静的ツリー）のリンク:
+  絶対リンクはマウント相対パスとして誤解決され ENOENT になり、
+  中間コンポーネントのディレクトリリンク（相対・絶対とも）も
+  辿られず配下が ENOENT になっていた。blink 側は lstat/readlink で
+  自力解決するため一部は隠れていたが、capability の stat/open や
+  シェル・Python・Node 経由では失敗していた
+- OverlayProvider にパス解決を実装した。途中コンポーネントの
+  symlink（上層・下層とも）を辿り、絶対リンクは mountPrefix 配下
+  ならマウント相対へ直し、マウント外（/usr 配下から /etc 等）は
+  コア VFS へ委譲する。リンク切れ symlink への O_CREAT はリンク先
+  を作り、循環は ELOOP。デーモンの rootfs overlay と clang sysroot
+  overlay の両方へ mountPrefix / external を渡す
+- 検証: overlay 単体テスト追加（絶対・マウント外・中間ディレクトリ
+  リンク、循環、リンク切れ作成、リンク配下書き込み）。
+  test:avfs 119 pass / 1 skip、typecheck / check-i18n（1030キー）/
+  build通過。ヘッドレスChromeで自作 static ELF からワークスペース・
+  rootfs 上層の各リンク読み書きと execve を確認
