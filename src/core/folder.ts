@@ -12,7 +12,6 @@ import {
   setDisplayEnabled,
   setDisplayResolution,
   setPySide6Mode,
-  setTkinterMode
 } from '../display/display-tab'
 import {
   ensureClangAssets,
@@ -312,7 +311,6 @@ export function installTestHook(): void {
     displayState,
     setDisplayEnabled,
     setDisplayResolution,
-    setTkinterMode,
     setPySide6Mode,
     openDisplayPanel,
     closeDisplayPanel,

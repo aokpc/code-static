@@ -57,8 +57,7 @@ import {
   registerDisplay,
   setDisplayEnabled,
   setDisplayResolution,
-  setPySide6Mode,
-  setTkinterMode
+  setPySide6Mode
 } from '../display/display-tab'
 import { registerDrive } from '../drive/drive'
 import { registerJupyter } from '../jupyter/notebook'
@@ -289,16 +288,9 @@ const coreExtension: BuiltinExtension = {
             description:
               t('config.runtimePythonWarmPool')
           },
-          'browser-ide.runtime.python.tkinter': {
-            type: 'string',
-            enum: ['shim', 'native'],
-            default: 'native',
-            description:
-              t('config.runtimePythonTkinter')
-          },
           'browser-ide.runtime.python.pyside6': {
             type: 'string',
-            enum: ['disabled', 'shim', 'native'],
+            enum: ['disabled', 'native'],
             default: 'disabled',
             description:
               t('config.runtimePythonPySide6')
@@ -491,11 +483,6 @@ const coreExtension: BuiltinExtension = {
       )
       const displayConfig = api.workspace.getConfiguration(
         'browser-ide.runtime.display'
-      )
-      setTkinterMode(
-        api.workspace
-          .getConfiguration('browser-ide.runtime.python')
-          .get<string>('tkinter', 'native')
       )
       setPySide6Mode(
         api.workspace

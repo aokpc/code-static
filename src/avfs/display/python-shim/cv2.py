@@ -154,29 +154,24 @@ def _redraw(winname):
         return
     frame = bytearray(dw * total_h * 4)
     frame[:len(img)] = img
-    # トラックバー領域（tkinter シムのラスタでラベル描画）
-    try:
-        import tkinter as _tk
-        if getattr(_tk, "__version__", "") != "0.0.0-avfs-shim":
-            raise ImportError
-        raster = _tk._Raster(dw, _TRACKBAR_H * len(win["trackbars"]))
-        raster.clear((60, 60, 60))
-        for idx, tb in enumerate(win["trackbars"]):
-            y0 = idx * _TRACKBAR_H
-            label = f"{tb['name']} {tb['value']}"
-            raster.text(6, y0 + 6, label, (255, 255, 255))
-            label_w = _tk._text_size(label)[0] + 14
-            track_x, track_w = label_w, max(dw - label_w - 10, 10)
-            tb["_track_x"], tb["_track_w"] = track_x, track_w
-            raster.fill_rect(track_x, y0 + 12, track_w, 4, (160, 160, 160))
-            if tb["count"] > 0:
-                knob = track_x + track_w * tb["value"] // tb["count"]
-            else:
-                knob = track_x
-            raster.fill_rect(knob - 4, y0 + 6, 8, 16, (240, 240, 240))
-        frame[len(img):] = raster.buf
-    except Exception:
-        pass
+    # トラックバー領域（自前矩形描画。ラベル文字は出さない）
+    def _fill(x, y, w, h, color):
+        r, g, b = color
+        row = bytes((b, g, r, 255)) * max(w, 0)
+        for yy in range(max(y, 0), min(y + h, total_h)):
+            i = (yy * dw + max(x, 0)) * 4
+            frame[i:i + len(row)] = row
+    _fill(0, dh, dw, total_h - dh, (60, 60, 60))
+    for idx, tb in enumerate(win["trackbars"]):
+        y0 = dh + idx * _TRACKBAR_H
+        track_x, track_w = 10, max(dw - 20, 10)
+        tb["_track_x"], tb["_track_w"] = track_x, track_w
+        _fill(track_x, y0 + 12, track_w, 4, (160, 160, 160))
+        if tb["count"] > 0:
+            knob = track_x + track_w * tb["value"] // tb["count"]
+        else:
+            knob = track_x
+        _fill(knob - 4, y0 + 6, 8, 16, (240, 240, 240))
     _disp.draw_window(win["win_id"], frame, dw, total_h)
 
 

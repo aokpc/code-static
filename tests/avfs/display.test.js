@@ -13,7 +13,6 @@ import {
 } from '../../src/avfs/display/transport.js'
 import { DisplayBridge } from '../../src/avfs/display/python-shim/bridge.js'
 import { XWaylandShim } from '../../src/avfs/display/xwayland-shim.js'
-import { resolveTkinterMode } from '../../src/avfs/display/tkinter-mode.js'
 import { resolvePySide6Mode } from '../../src/avfs/display/pyside6-mode.js'
 import {
   createQtDisplay,
@@ -402,27 +401,16 @@ test('display bridge: pool 不足のリサイズは旧寸法を保って false',
   assert.deepEqual([win.width, win.height], [300, 150])
 })
 
-test('tkinter mode: 既定 native、options > env > display の優先順位', () => {
-  assert.equal(resolveTkinterMode(), 'native')
-  assert.equal(resolveTkinterMode({ display: { tkinter: 'native' } }), 'native')
-  assert.equal(resolveTkinterMode({
-    env: { AVFS_TKINTER: 'shim' }, display: { tkinter: 'native' }
-  }), 'shim')
-  assert.equal(resolveTkinterMode({
-    options: { tkinter: 'native' }, env: { AVFS_TKINTER: 'shim' }
-  }), 'native')
-  assert.equal(resolveTkinterMode({ options: { tkinter: 'bogus' } }), 'native')
-})
-
 test('pyside6 mode: 既定 disabled、options > env > display の優先順位', () => {
   assert.equal(resolvePySide6Mode(), 'disabled')
-  assert.equal(resolvePySide6Mode({ options: { pyside6: 'shim' } }), 'shim')
+  // 保存済み shim 値は disabled へ寄る（シム撤去済み）
+  assert.equal(resolvePySide6Mode({ options: { pyside6: 'shim' } }), 'disabled')
   assert.equal(resolvePySide6Mode({ display: { pyside6: 'native' } }), 'native')
   assert.equal(resolvePySide6Mode({
     env: { AVFS_PYSIDE6: 'shim' }, display: { pyside6: 'native' }
-  }), 'shim')
+  }), 'disabled')
   assert.equal(resolvePySide6Mode({
-    options: { pyside6: 'native' }, env: { AVFS_PYSIDE6: 'shim' }
+    options: { pyside6: 'native' }, env: { AVFS_PYSIDE6: 'disabled' }
   }), 'native')
   assert.equal(resolvePySide6Mode({ options: { pyside6: 'bogus' } }), 'disabled')
 })

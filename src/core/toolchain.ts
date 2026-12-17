@@ -103,8 +103,7 @@ export const JAVA_SCRIPT_SHA256 = JAVA_ASSETS[0].sha256
 
 /**
  * 本家 tkinter（Tcl/Tk 9.0.5 + Xft/fontconfig + Noto Sans CJK JP
- * サブセット）資産。public/tkinter/ 同一オリジン配置で、設定
- * browser-ide.runtime.python.tkinter=native の実行時のみ遅延取得し
+ * サブセット）資産。public/tkinter/ 同一オリジン配置で、表示実行時のみ遅延取得し
  * SHA-256 照合する。各ファイルとも Cloudflare Pages の
  * 25MiB/ファイル制限内（.so 約4.5MB / zip 約5.0MB）。
  */

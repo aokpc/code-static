@@ -23,12 +23,13 @@
 // - threading シム（display/python-shim/ の threading 系）は
 //   表示チャネルの有無によらず常時設置する。JSPI 前提で、JSPI 無し
 //   環境ではブロッキング操作・Thread.start が RuntimeError になる。
-// - 表示シム（cv2 / tkinter / PySide6（QThread 含む）/
-//   opencv_imshow、第5段階）は表示チャネル付き実行でのみ有効化する。
-//   設置先は /avfs-shims（threading と同居）。ブリッジ
+// - 表示シム（cv2 / opencv_imshow）は表示チャネル付き実行でのみ
+//   有効化する。設置先は /avfs-shims（threading と同居）。ブリッジ
 //   （builtins.__avfs_display_bridge__）は表示実行の間だけ差し込み
 //   終了時に外すため、表示なし実行でシムを import しても
 //   DisplayUnavailable になる（warm 再利用でも漏れない）。
+//   tkinter は本家 Tcl/Tk 固定、PySide6 は本家のみ（既定 disabled、
+//   設定で native 有効化）。自前シムは撤去済み。
 // - subprocess は ProcessManager の exec / posix_spawn 委譲
 //   （SpawnClient）で実プロセスを起動するシムを常時設置する
 //   （workers/python-subprocess.js。legacy ホスト委譲の再実装で、
@@ -41,7 +42,6 @@ import {
   fetchBytesCapped, importVerifiedModule, verifySha256
 } from '../../core/integrity.ts'
 import { installX11Bridge } from '../display/x11-bridge.js'
-import { resolveTkinterMode } from '../display/tkinter-mode.js'
 import { resolvePySide6Mode } from '../display/pyside6-mode.js'
 import {
   installQtDisplay,
@@ -61,15 +61,8 @@ import queuePy from '../display/python-shim/queue.py?raw'
 import socketPy from '../display/python-shim/socket.py?raw'
 import avfsDisplayPy from '../display/python-shim/_avfs_display.py?raw'
 import cv2Py from '../display/python-shim/cv2.py?raw'
-import tkinterPy from '../display/python-shim/tkinter.py?raw'
 import opencvImshowPy from '../display/python-shim/opencv_imshow.py?raw'
 import pygamePy from '../display/python-shim/pygame.py?raw'
-import pysideInitPy from '../display/python-shim/PySide6/__init__.py?raw'
-import pysideQtCorePy from '../display/python-shim/PySide6/QtCore.py?raw'
-import pysideQtGuiPy from '../display/python-shim/PySide6/QtGui.py?raw'
-import pysideQtWidgetsPy from '../display/python-shim/PySide6/QtWidgets.py?raw'
-import pysideQtQmlPy from '../display/python-shim/PySide6/QtQml.py?raw'
-import pysideQtQuickPy from '../display/python-shim/PySide6/QtQuick.py?raw'
 
 const SITE_PACKAGES_DIR = '/home/user/.local/lib/python3.14/site-packages'
 
@@ -306,21 +299,20 @@ function makeThreadBridge() {
 }
 
 /**
- * 自前実装シム（tkinter / PySide6 / cv2 / threading）の import 警告。
+ * 自前実装シム（cv2 / threading）の import 警告。
  * ユーザーコードからの直接 import 時に print（標準エラー）で警告し、
  * モジュールごとに実行内初回のみ出す。シム内部・標準ライブラリ・
- * site-packages 経由の import では出さない（PySide6 が内部で
- * tkinter シムを読む等の二重警告と、threading を Worker が常時
- * 先行 import することによる毎回警告を避けるため、シム本体ではなく
- * builtins.__import__ のラッパで検出する）。
+ * site-packages 経由の import では出さない（threading を Worker が
+ * 常時先行 import することによる毎回警告を避けるため、シム本体では
+ * なく builtins.__import__ のラッパで検出する）。
  * cv2 は実 OpenCV 合成時も highgui 系がシムのため警告対象。
  * 警告文は未実装API警告（_avfs_unimplemented.py）と同形式の英語固定
  * （シム側 print と同じく i18n カタログ対象外）。
  */
 function installShimImportWarning(threadingShim) {
   const targets = threadingShim
-    ? "('tkinter', 'PySide6', 'cv2', 'threading')"
-    : "('tkinter', 'PySide6', 'cv2')"
+    ? "('cv2', 'threading')"
+    : "('cv2',)"
   pyodide.runPython(`
 import builtins as _b
 import sys as _sys
@@ -347,11 +339,7 @@ def _make_warn_import(_orig_import, _sys, _targets):
         _result = _orig_import(name, globals, locals, fromlist, level)
         if level == 0:
             _top = name.split('.')[0]
-            if _top in _targets and _top not in _warned and _is_user_caller() and not (
-                    _top == 'tkinter'
-                    and __import__('os').environ.get('AVFS_TKINTER') == 'native') and not (
-                    _top == 'PySide6'
-                    and __import__('os').environ.get('AVFS_PYSIDE6') == 'native'):
+            if _top in _targets and _top not in _warned and _is_user_caller():
                 _warned.add(_top)
                 print(
                     f"warning: '{_top}' is a browser-ide shim "
@@ -573,23 +561,16 @@ let displayShimsInstalled = false
 function installDisplayShims() {
   if (displayShimsInstalled || pyodide == null) return true
   try {
-    pyodide.FS.mkdirTree('/avfs-shims/PySide6')
+    pyodide.FS.mkdirTree('/avfs-shims')
     const files = {
       '_avfs_display.py': avfsDisplayPy,
       '_avfs_unimplemented.py': unimplementedShimPy,
       'cv2.py': cv2Py,
-      'tkinter.py': tkinterPy,
       'opencv_imshow.py': opencvImshowPy,
       // pygame.py は実 pygame-ce（Pyodide 公式パッケージ）への
       // ラッパ。表示チャネル付き実行でのみ設置され、display /
       // event / key / mouse の入出力面だけを差し替える
-      'pygame.py': pygamePy,
-      'PySide6/__init__.py': pysideInitPy,
-      'PySide6/QtCore.py': pysideQtCorePy,
-      'PySide6/QtGui.py': pysideQtGuiPy,
-      'PySide6/QtWidgets.py': pysideQtWidgetsPy,
-      'PySide6/QtQml.py': pysideQtQmlPy,
-      'PySide6/QtQuick.py': pysideQtQuickPy
+      'pygame.py': pygamePy
     }
     for (const [name, text] of Object.entries(files)) {
       pyodide.FS.writeFile(`/avfs-shims/${name}`, text)
@@ -655,32 +636,28 @@ async function installNativeTkinter(options = {}) {
   nativeTkinterInstalled = true
 }
 
-// tkinter の実装切替を sys.path 順序で確定する。native は
-// /tkassets（本家 tkinter パッケージ）を、shim は /avfs-shims
-// （tkinter.py）を先頭に置く。warm pool 再利用で前 run の順序が
-// 残っていても毎 run ここで並べ替える。
-function applyTkinterMode(mode) {
+// 本家 tkinter の env と sys.path を確定する。/tkassets（本家
+// tkinter パッケージ）を先頭に置く。warm pool 再利用で前 run の
+// 順序が残っていても毎 run ここで並べ替える。
+function applyNativeTkinterEnv() {
   pyodide.runPython(
     'import os, sys\n' +
-    `os.environ["AVFS_TKINTER"] = ${JSON.stringify(mode)}\n` +
     'for _p in ("/tkassets", "/avfs-shims"):\n' +
     '    while _p in sys.path:\n' +
     '        sys.path.remove(_p)\n' +
-    (mode === 'native'
-      ? 'os.environ["DISPLAY"] = ":0"\n' +
-        'os.environ["TCL_LIBRARY"] = "/tkassets/tcl9.0"\n' +
-        'os.environ["TK_LIBRARY"] = "/tkassets/tk9.0"\n' +
-        'os.environ["FONTCONFIG_FILE"] = ' +
-        '"/tkassets/fonts/fonts.conf"\n' +
-        'os.environ.setdefault("LANG", "ja_JP.UTF-8")\n' +
-        'sys.path[0:0] = ["/tkassets", "/avfs-shims"]\n'
-      : 'sys.path[0:0] = ["/avfs-shims"]\n') +
+    'os.environ["DISPLAY"] = ":0"\n' +
+    'os.environ["TCL_LIBRARY"] = "/tkassets/tcl9.0"\n' +
+    'os.environ["TK_LIBRARY"] = "/tkassets/tk9.0"\n' +
+    'os.environ["FONTCONFIG_FILE"] = ' +
+    '"/tkassets/fonts/fonts.conf"\n' +
+    'os.environ.setdefault("LANG", "ja_JP.UTF-8")\n' +
+    'sys.path[0:0] = ["/tkassets", "/avfs-shims"]\n' +
     'del _p')
   // C 側 getenv（Tk の DISPLAY / TCL_LIBRARY / FONTCONFIG_FILE 参照）
   // へも反映する。os.environ は Emscripten environ と同期するはずだが、
   // warm pool 再利用時の取りこぼしを避けて ENV へ直接書く。
   const ENV = pyodide._module?.ENV
-  if (ENV != null && mode === 'native') {
+  if (ENV != null) {
     ENV.DISPLAY = ':0'
     ENV.TCL_LIBRARY = '/tkassets/tcl9.0'
     ENV.TK_LIBRARY = '/tkassets/tk9.0'
@@ -706,31 +683,17 @@ async function installNativePySide6(guest, options = {}) {
     throw new Error('PySide6 native assets are not configured')
   }
   const loader = await import(/* @vite-ignore */ assets.loaderUrl)
-  // シム（/avfs-shims/PySide6）が本家より先に解決されないよう、
-  // 有効化の間だけ sys.path から外し、import 済みシムも落とす。
-  // 有効化後は本家が sys.modules に残るため path を戻してよい
-  // （QtQml 等のシム専用モジュールは本家パッケージ配下に無く
-  // import エラーになるのが正しい native 挙動）
+  // warm 再利用で前 run の PySide6 が残っていても張り替える
   pyodide.runPython(
     'import sys\n' +
     'for _name in [n for n in list(sys.modules) if ' +
     'n == "PySide6" or n.startswith("PySide6.") or ' +
     'n == "shiboken6" or n.startswith("shiboken6.")]:\n' +
-    '    sys.modules.pop(_name, None)\n' +
-    'while "/avfs-shims" in sys.path:\n' +
-    '    sys.path.remove("/avfs-shims")')
-  let result
-  try {
-    result = await loader.enablePySide6(pyodide, {
-      manifestUrl: assets.manifestUrl,
-      manifestSha256: assets.manifestSha256
-    })
-  } finally {
-    pyodide.runPython(
-      'import sys\n' +
-      'if "/avfs-shims" not in sys.path:\n' +
-      '    sys.path.insert(0, "/avfs-shims")')
-  }
+    '    sys.modules.pop(_name, None)')
+  const result = await loader.enablePySide6(pyodide, {
+    manifestUrl: assets.manifestUrl,
+    manifestSha256: assets.manifestSha256
+  })
   nativePySide6Installed = true
   // 対応ソース tarball はホスティング上限のため分割配置。
   // manifest の URL（単一ファイル名）ではなく結合手順 README を案内する
@@ -744,14 +707,13 @@ async function installNativePySide6(guest, options = {}) {
 const PYSIDE6_DISABLED_MESSAGE =
   'PySide6 is disabled by default. To use the real PySide6 ' +
   '(Qt 6.12.1), set browser-ide.runtime.python.pyside6 to ' +
-  '"native" in settings and run again. For the built-in shim, ' +
-  'set it to "shim". / PySide6は既定で無効です。本家を使うには' +
-  '設定 browser-ide.runtime.python.pyside6 を "native" にして' +
-  '再実行してください（自前シムは "shim"）。'
+  '"native" in settings and run again. / PySide6は既定で無効です。' +
+  '本家を使うには設定 browser-ide.runtime.python.pyside6 を ' +
+  '"native" にして再実行してください。'
 
 // disabled 時は import PySide6 で有効化を促すメッセージを出して
 // ImportError で止める。meta_path finder なので importlib 経由も
-// 止まる。shim/native では finder を外す（warm 再利用で前 run の
+// 止まる。native では finder を外す（warm 再利用で前 run の
 // 状態を持ち越さないよう毎 run 張り替える）
 function applyPySide6ImportGate(mode) {
   pyodide.runPython(
@@ -788,56 +750,51 @@ function applyPySide6Mode(mode) {
 
 /**
  * 表示チャネル付き実行でブリッジと表示シムを有効化する。
- * display は {channel, buffers, tkinter?, x11Channels?}（manager 経由）か
- * {c2s, s2c, poolSab, poolHandle, tkinter?, x11Channels?}
- * （Jupyter セッション経由）。options は tkinter 切替と資産情報。
+ * display は {channel, buffers, x11Channels?}（manager 経由）か
+ * {c2s, s2c, poolSab, poolHandle, x11Channels?}
+ * （Jupyter セッション経由）。options は資産情報。
  */
 async function activateDisplay(guest, display, options = {}, env = {}) {
   if (display == null || guest.displayBridge != null) return
   if (!installDisplayShims()) return
-  // tkinter 切替: 既定 native。設定
-  // browser-ide.runtime.python.tkinter（options.tkinter）/
-  // env.AVFS_TKINTER / display.tkinter で切り替え、X11 チャネル
-  // プール（display-tab が発行）が必須。資産取得に失敗したら
-  // 警告して shim へ落とす（実行自体は続行する）
-  let tkinterMode = resolveTkinterMode({ env, options, display })
-  if (tkinterMode === 'native' && display.x11Channels == null) {
+  // tkinter は本家固定。X11 チャネルプール（display-tab が発行）が
+  // 必須。資産取得に失敗したら警告し、import tkinter は失敗する
+  // （自前シムへのフォールバックは無い。実行自体は続行する）
+  guest.tkinterNative = false
+  if (display.x11Channels == null) {
     guest.emitStderr(new TextEncoder().encode(
-      'warning: tkinter=native but no X11 channels in display spec; ' +
-      'falling back to tkinter shim\n'))
-    tkinterMode = 'shim'
-  }
-  if (tkinterMode === 'native') {
+      'warning: no X11 channels in display spec; ' +
+      'tkinter is unavailable\n'))
+  } else {
     try {
       // ブリッジは _tkinter import 前に設置し、run ごとに差し替える
       installX11Bridge(display.x11Channels)
       await installNativeTkinter(options)
+      guest.tkinterNative = true
     } catch (e) {
       guest.emitStderr(new TextEncoder().encode(
         `warning: native tkinter unavailable (${e}); ` +
-        'falling back to tkinter shim\n'))
-      tkinterMode = 'shim'
+        'import tkinter will fail\n'))
     }
   }
-  guest.tkinterMode = tkinterMode
-  applyTkinterMode(tkinterMode)
+  applyNativeTkinterEnv()
   // PySide6 切替: 既定 disabled（import で有効化を促して止める）。
-  // native は設定
-  // browser-ide.runtime.python.pyside6（options.pyside6）/
-  // env.AVFS_PYSIDE6 / display.pyside6 で明示し、Qt 表示チャネル
-  // （display-tab が発行）が必須。資産取得・有効化に失敗したら
-  // 警告して shim へ落とす（実行自体は続行する）
+  // native は設定 browser-ide.runtime.python.pyside6
+  // （options.pyside6）/ env.AVFS_PYSIDE6 / display.pyside6 で
+  // 明示し、Qt 表示チャネル（display-tab が発行）が必須。
+  // 資産取得・有効化に失敗したら警告して disabled へ落とす
+  // （import は有効化案内で止まる。実行自体は続行する）
   let pyside6Mode = resolvePySide6Mode({ env, options, display })
   if (pyside6Mode === 'native' && display.qtDisplay == null) {
     guest.emitStderr(new TextEncoder().encode(
       'warning: pyside6=native but no Qt display channel in ' +
-      'display spec; falling back to PySide6 shim\n'))
-    pyside6Mode = 'shim'
+      'display spec; PySide6 stays disabled\n'))
+    pyside6Mode = 'disabled'
   }
   if (pyside6Mode === 'native') {
     try {
       // env/gate を先に確定する（ローダーの verify import で
-      // シム警告や disabled gate に当たらないように）
+      // disabled gate に当たらないように）
       applyPySide6Mode('native')
       // ブリッジは QApplication 生成前に設置する
       installQtDisplay(display.qtDisplay)
@@ -845,8 +802,8 @@ async function activateDisplay(guest, display, options = {}, env = {}) {
     } catch (e) {
       guest.emitStderr(new TextEncoder().encode(
         `warning: native PySide6 unavailable (${e}); ` +
-        'falling back to PySide6 shim\n'))
-      pyside6Mode = 'shim'
+        'PySide6 stays disabled\n'))
+      pyside6Mode = 'disabled'
       uninstallQtDisplay()
     }
   }
@@ -1845,7 +1802,6 @@ self.addEventListener('message', async (event) => {
       await activateDisplay(guest, {
         channel: msg.displayChannel,
         buffers: msg.displayBuffers ?? [],
-        tkinter: msg.displayTkinter ?? undefined,
         x11Channels: msg.displayX11Channels ?? undefined,
         pyside6: msg.displayPySide6 ?? undefined,
         qtDisplay: msg.displayQtDisplay ?? undefined
@@ -1904,7 +1860,7 @@ self.addEventListener('message', async (event) => {
     // worker を終了させる
     self.postMessage({
       type: 'exit', code, heapBytes: heapBytes(),
-      reusable: guest.tkinterMode !== 'native' &&
+      reusable: !guest.tkinterNative &&
         guest.pyside6Mode !== 'native'
     })
   }

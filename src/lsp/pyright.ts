@@ -22,17 +22,11 @@ import {
   isWorkerConsoleMessage,
   workerConsolePrelude
 } from '../core/console-channel'
-// 組み込みシム（PySide6 / cv2）の型スタブ。シム本体の公開APIから
-// scripts/gen-shim-stubs.py で生成する。PySide6はwasm版が無くpipで
-// 入らないため、エディタ側のimport解決・補完・hoverはここで供給する。
-// cv2はpip install opencv-python済みならsite-packages側の実スタブ
-// （extraPathsで先）が優先され、未導入時はこちらのシムスタブになる
-import pysideInitStub from './shim-stubs/PySide6/__init__.pyi?raw'
-import pysideQtCoreStub from './shim-stubs/PySide6/QtCore.pyi?raw'
-import pysideQtGuiStub from './shim-stubs/PySide6/QtGui.pyi?raw'
-import pysideQtWidgetsStub from './shim-stubs/PySide6/QtWidgets.pyi?raw'
-import pysideQtQmlStub from './shim-stubs/PySide6/QtQml.pyi?raw'
-import pysideQtQuickStub from './shim-stubs/PySide6/QtQuick.pyi?raw'
+// 組み込みシム（cv2）の型スタブ。シム本体の公開APIから
+// scripts/gen-shim-stubs.py で生成する。cv2はpip install
+// opencv-python済みならsite-packages側の実スタブ（extraPathsで先）
+// が優先され、未導入時はこちらのシムスタブになる。tkinter /
+// PySide6は本家のみで、スタブは供給しない
 import cv2Stub from './shim-stubs/cv2.pyi?raw'
 
 /** シムスタブを置く仮想FS上のルート（実FSには存在しない） */
@@ -40,12 +34,6 @@ const SHIM_STUBS_DIR = '/__browser_ide_shim_stubs__'
 
 const SHIM_STUB_FILES: Record<string, string> = Object.fromEntries(
   Object.entries({
-    [`${SHIM_STUBS_DIR}/PySide6/__init__.pyi`]: pysideInitStub,
-    [`${SHIM_STUBS_DIR}/PySide6/QtCore.pyi`]: pysideQtCoreStub,
-    [`${SHIM_STUBS_DIR}/PySide6/QtGui.pyi`]: pysideQtGuiStub,
-    [`${SHIM_STUBS_DIR}/PySide6/QtWidgets.pyi`]: pysideQtWidgetsStub,
-    [`${SHIM_STUBS_DIR}/PySide6/QtQml.pyi`]: pysideQtQmlStub,
-    [`${SHIM_STUBS_DIR}/PySide6/QtQuick.pyi`]: pysideQtQuickStub,
     [`${SHIM_STUBS_DIR}/cv2.pyi`]: cv2Stub
   }).flatMap(([path, stub]) => [
     [path, stub],

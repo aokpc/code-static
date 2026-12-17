@@ -258,42 +258,39 @@ Guests receive `DISPLAY=:0`,
 GL rendering and GLX/DRI3 are not supported; Safari on a real device
 is unverified for the IDE side.
 
-- **Python GUI**: tkinter runs on real Tcl/Tk by default and Qt
-  on a built-in shim (no pip install needed; type stubs are
-  supplied to Pyright, so completion and diagnostics work).
-  `cv2.imshow` /
-  `cv2.waitKey` are the built-in display shim; after
-  `pip install opencv-python` (the official Pyodide package,
-  ~11 MB) image processing comes from real OpenCV with only the
-  display functions replaced by the shim. Without it, display
-  only. pygame runs on the official Pyodide pygame-ce 2.5.7
-  package (~1.5 MB wheel, preloaded when the code touches pygame)
-  with a wrapper that wires only display / event / key / mouse to
-  the display tab; drawing, sprites and fonts are real pygame-ce.
-  Mixer audio, OpenGL, fullscreen, grab and IME are unsupported
-  (`pygame.init()` returns `(2, 2)`), `Surface.convert()` /
-  `convert_alpha()` raise (use `copy()`), and no Japanese font
-  is bundled. PySide6 is disabled by default: importing it prints a
-  message prompting you to enable it in settings and stops. Set
-  `browser-ide.runtime.python.pyside6=shim` for the subset shim
-  (including QtQml / QtQuick), or `=native` for real
+- **Python GUI**: tkinter runs on real Tcl/Tk and Qt on real
+  PySide6 (the built-in shims have been removed; no type stubs
+  are supplied). `cv2.imshow` / `cv2.waitKey` are the built-in
+  display shim; after `pip install opencv-python` (the official
+  Pyodide package, ~11 MB) image processing comes from real
+  OpenCV with only the display functions replaced by the shim.
+  Without it, display only. pygame runs on the official Pyodide
+  pygame-ce 2.5.7 package (~1.5 MB wheel, preloaded when the code
+  touches pygame) with a wrapper that wires only display / event /
+  key / mouse to the display tab; drawing, sprites and fonts are
+  real pygame-ce. Mixer audio, OpenGL, fullscreen, grab and IME
+  are unsupported (`pygame.init()` returns `(2, 2)`),
+  `Surface.convert()` / `convert_alpha()` raise (use `copy()`),
+  and no Japanese font is bundled. PySide6 is disabled by default:
+  importing it prints a message prompting you to enable it in
+  settings and stops. Set
+  `browser-ide.runtime.python.pyside6=native` to enable real
   PySide6 6.12.1 (QtCore / QtGui / QtWidgets only, no
   Qml/Quick): a separately distributed GPL-3.0-only package
   (`public/pyside6/`, corresponding source alongside it) whose
-  ~9.9 MB wheel is downloaded only for native runs, after which
-  the Python worker is discarded. Japanese text uses a Noto Sans
-  CJK JP subset (JIS level-1 core plus supplement; outside the
-  subset shows as tofu, no IME). Download or enable failures
-  fall back to the shim. A plain `python gui.py` shows up in the display
-  tab. tkinter uses real Tcl/Tk 9.0.5 by default (Xft +
+  ~13.4 MB wheel is downloaded only for native runs, after
+  which the Python worker is discarded. Japanese text uses a
+  Noto Sans CJK JP subset (JIS level-1 core plus supplement;
+  outside the subset shows as tofu, no IME). Download or
+  enable failures leave it disabled (import stops with the
+  enablement message). A plain `python gui.py` shows up in the
+  display tab. tkinter always uses real Tcl/Tk 9.0.5 (Xft +
   fontconfig + a Noto Sans CJK JP subset for Japanese text, JIS
   level-1 core plus supplement; characters outside the subset
   show as tofu, no IME). It downloads ~9.6 MB of assets on first
   use and discards the Python worker afterwards, so the next
-  Python start is slower. If asset download fails, it falls back
-  to the built-in shim. Set
-  `browser-ide.runtime.python.tkinter=shim` to always use the
-  shim (no extra download, worker reuse)
+  Python start is slower. If asset download fails,
+  `import tkinter` fails (there is no fallback)
 - **Java GUI**: the `java` command decides automatically (there is
   no separate `java-gui` command). With the display tab enabled,
   `java` takes the GUI path and AWT/Swing windows appear via

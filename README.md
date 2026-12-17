@@ -276,9 +276,8 @@ VSCodeキーバインドは効かないため、タブ操作はタブバーク�
 `XDG_RUNTIME_DIR=/run/user/1000` が渡される。
 GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
 
-- **Python GUI**: tkinterは既定で本家Tcl/Tk、Qtは組み込みシムで
-  動く（pipで入れる必要はない。型スタブもPyrightへ供給されるため
-  補完・診断が効く）。
+- **Python GUI**: tkinterは本家Tcl/Tk、Qtは本家PySide6で動く
+  （自前シムは撤去済み。型スタブは供給しない）。
   `cv2.imshow` / `cv2.waitKey` は組み込みシムの画像表示系で、
   `pip install opencv-python`（Pyodide公式パッケージ、約11MB）を
   入れると画像処理関数は実OpenCV・表示系だけシムへ差し替えた
@@ -293,24 +292,22 @@ GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
   （代替は `copy()`）。日本語フォントは同梱しない。
   PySide6 は既定で無効で、`import PySide6` すると設定での
   有効化を促すメッセージを出して止まる。設定
-  `browser-ide.runtime.python.pyside6=shim` で対応APIサブセットの
-  自前シム（QtQml / QtQuick 含む）、`=native` で本家
+  `browser-ide.runtime.python.pyside6=native` で本家
   PySide6 6.12.1（QtCore / QtGui / QtWidgets のみ、Qml/Quick
-  対象外）へ切り替えられる。本家は GPL-3.0-only の分離配布
+  対象外）を有効化できる。本家は GPL-3.0-only の分離配布
   パッケージ（`public/pyside6/`、対応ソースも同所）で、
   native 実行時のみ wheel 約13.4MB を取得し、使用後は Python
   worker を再利用しない。日本語は Noto Sans CJK JP サブセット
   （JIS 第一水準核＋補遺まで・サブセット外は豆腐・IME未対応）。
-  取得・有効化に失敗した場合はシムへフォールバックする
+  取得・有効化に失敗した場合は無効のまま
+  （import は有効化案内で止まる）。
   いずれも `python gui.py` の通常実行で表示タブへ出る。
-  tkinterは既定で本家Tcl/Tk 9.0.5（Xft+fontconfig+
+  tkinterは本家Tcl/Tk 9.0.5固定（Xft+fontconfig+
   Noto Sans CJK JPサブセットで日本語表示可、
   JIS第一水準核＋補遺まで・サブセット外は豆腐・IME未対応）。
   初回のみ資産約9.6MBを取得し、使用後はPython workerを
   再利用しないため次回起動が遅くなる。資産取得に失敗した場合は
-  自前シムへフォールバックする。設定
-  `browser-ide.runtime.python.tkinter=shim` で常時シム
-  （追加取得なし・worker再利用可）へ切り替えられる
+  `import tkinter` が失敗する（フォールバックは無い）
 - **Java GUI**: `java` コマンドが自動判定する（専用の
   `java-gui` コマンドは無い）。表示タブ有効時の `java` はGUI経路に
   なり、AWT/SwingウィンドウがXWayland経由で表示タブへ出る。

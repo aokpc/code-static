@@ -1,4 +1,4 @@
-"""シム未実装APIへの警告応答（tkinter / PySide6 / cv2 / threading 共通）。
+"""シム未実装APIへの警告応答（cv2 / threading 共通）。
 
 未実装メソッド呼び出しで AttributeError によりプログラム全体が
 落ちる代わりに、print で警告（標準エラー）して None を返し、

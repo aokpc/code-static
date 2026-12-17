@@ -4442,6 +4442,28 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   123%→縮小111%→フィット100%復帰、矩形比10/9、左下配置、
   ズーム後 canvas クリックでフォーカス維持、pageerror なし
 
+## tkinter / PySide6 自前シム撤去（2026-12-17）
+
+- ユーザー指示で Python シムの tkinter.py と PySide6/ 一式を撤去。
+  tkinter は本家 Tcl/Tk 固定（設定
+  `browser-ide.runtime.python.tkinter` は廃止。保存済み値は無視され
+  壊れない）。PySide6 は本家のみで設定は disabled（既定。import
+  時に有効化を促して止まる）/ native の2値（保存済み shim 値は
+  disabled へ寄る）
+- 資産取得・有効化失敗時のシムフォールバックは無くなった。
+  tkinter は警告のうえ `import tkinter` が失敗し、PySide6 は
+  disabled のまま import が有効化案内で止まる（実行自体は続行）
+- PySide6 型スタブ供給も撤去（cv2 スタブは維持）。未実装警告・
+  import 警告の対象から tkinter / PySide6 を外した（cv2 /
+  threading / socket シムは維持）。cv2 トラックバーは tkinter
+  シムのラスタ依存をやめ自前矩形描画にした（ラベル文字は出ない）
+- 検証: typecheck / check-i18n（1035キー、未使用0）/ build、
+  test:avfs 146 pass・4 skip。ヘッドレス Chrome（ローカル dist、
+  実CDN）で本家 tkinter の日本語表示・実クリック・Entry 入力・
+  close 終了、本家 PySide6（native）の日本語表示・実クリック・
+  QTimer・close 終了、既定 disabled と保存済み shim 値の
+  有効化案内を確認
+
 ## pygame-ce 配線（2026-12-17）
 
 - 本体 async-vfs-runtime（公開リポジトリ commit f888159）で検証済みの

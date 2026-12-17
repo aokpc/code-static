@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""組み込みPythonシム（PySide6 / cv2）の型スタブ（.pyi）を生成する。
+"""組み込みPythonシム（cv2）の型スタブ（.pyi）を生成する。
 
 シム本体（src/avfs/display/python-shim/）は無注釈のため、そのまま
 Pyrightへ渡しても型情報が薄い。ASTから公開API（_で始まらない
@@ -26,12 +26,6 @@ OUT_DIR = ROOT / "src/lsp/shim-stubs"
 
 # (シム相対パス, スタブ相対パス)
 TARGETS = [
-    ("PySide6/__init__.py", "PySide6/__init__.pyi"),
-    ("PySide6/QtCore.py", "PySide6/QtCore.pyi"),
-    ("PySide6/QtGui.py", "PySide6/QtGui.pyi"),
-    ("PySide6/QtWidgets.py", "PySide6/QtWidgets.pyi"),
-    ("PySide6/QtQml.py", "PySide6/QtQml.pyi"),
-    ("PySide6/QtQuick.py", "PySide6/QtQuick.pyi"),
     ("cv2.py", "cv2.pyi"),
 ]
 

@@ -39,7 +39,6 @@ import type {
 } from '../avfs/display/transport.js'
 import type { XConnection, XWaylandShim } from '../avfs/display/xwayland-shim.js'
 import type { X11Channel } from '../avfs/display/x11-bridge.js'
-import type { TkinterMode } from '../avfs/display/tkinter-mode.js'
 import type { PySide6Mode } from '../avfs/display/pyside6-mode.js'
 import type { QtWorkerDisplay } from '../avfs/display/qt-display-bridge.js'
 
@@ -62,8 +61,7 @@ export interface DisplayAttachment {
     buffers: Array<{ handle: number; sab: SharedArrayBuffer }>
     xChannel?: SabChannel
     port?: MessagePort
-    /** 本家 tkinter（native）用。python のみ */
-    tkinter?: TkinterMode
+    /** 本家 tkinter 用。python のみ */
     x11Channels?: X11Channel[]
     /** 本家 PySide6（native）用。python のみ */
     pyside6?: PySide6Mode
@@ -75,24 +73,15 @@ export interface DisplayAttachment {
 }
 
 let enabled = true
-// tkinter 実装切替（設定 browser-ide.runtime.python.tkinter）。
-// native は本家 Tcl/Tk（資産遅延取得・worker 破棄）で既定
-let tkinterMode: TkinterMode = 'native'
-
-export function setTkinterMode(value: string): void {
-  tkinterMode = value === 'shim' ? 'shim' : 'native'
-}
-
-export function getTkinterMode(): TkinterMode {
-  return tkinterMode
-}
+// tkinter は本家 Tcl/Tk 固定（自前シムは撤去済み。資産遅延取得・
+// worker 破棄）。設定は無い
 // PySide6 実装切替（設定 browser-ide.runtime.python.pyside6）。
 // native は本家 Qt（分離配布パッケージを遅延取得・worker 破棄）。
 // 既定は disabled（import 時に有効化を促して止める）
 let pyside6Mode: PySide6Mode = 'disabled'
 
 export function setPySide6Mode(value: string): void {
-  pyside6Mode = value === 'native' || value === 'shim' ? value : 'disabled'
+  pyside6Mode = value === 'native' ? value : 'disabled'
 }
 
 export function getPySide6Mode(): PySide6Mode {
@@ -289,21 +278,18 @@ export async function attachDisplay(
       const channel = trans.createSabChannel({ buffers })
       const attached = trans.attachSabChannel(comp, channel)
       disposers.push(() => attached.close())
-      // 本家 tkinter（native）は X11 SAB チャネルプールを spawn 前に
+      // 本家 tkinter は X11 SAB チャネルプールを spawn 前に
       // 配布する（connect() は Worker が C でブロック中に走るため）。
       // pump が既存 XWayland シムへ中継する
-      let x11Channels: X11Channel[] | undefined
-      if (tkinterMode === 'native') {
-        const xShim = await ensureShim(comp)
-        const [{ createX11Channels }, { attachX11Pump }] =
-          await Promise.all([
-            import('../avfs/display/x11-bridge.js'),
-            import('../avfs/display/x11-pump.js')
-          ])
-        x11Channels = createX11Channels(4)
-        const pump = attachX11Pump(xShim, x11Channels)
-        disposers.push(() => pump.close())
-      }
+      const xShim = await ensureShim(comp)
+      const [{ createX11Channels }, { attachX11Pump }] =
+        await Promise.all([
+          import('../avfs/display/x11-bridge.js'),
+          import('../avfs/display/x11-pump.js')
+        ])
+      const x11Channels = createX11Channels(4)
+      const pump = attachX11Pump(xShim, x11Channels)
+      disposers.push(() => pump.close())
       // 本家 PySide6（native）は Qt プラグイン用に別 SAB チャネル
       // （Wayland ワイヤ + pool 64MB）を spawn 前に配布する。
       // プラグイン内 C++ が Worker ブロック中に直接話すため
@@ -318,12 +304,11 @@ export async function attachDisplay(
       }
       return {
         display: {
-          channel, buffers, tkinter: tkinterMode, x11Channels,
+          channel, buffers, x11Channels,
           pyside6: pyside6Mode, qtDisplay
         },
         env: {
           ...displayEnv(),
-          AVFS_TKINTER: tkinterMode,
           AVFS_PYSIDE6: pyside6Mode
         },
         dispose

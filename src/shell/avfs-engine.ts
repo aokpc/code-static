@@ -35,8 +35,7 @@ import {
 } from './shell'
 import {
   attachDisplay,
-  getPySide6Mode,
-  getTkinterMode
+  getPySide6Mode
 } from '../display/display-tab'
 import { createModuleWorker } from '../core/worker-blob'
 import {
@@ -142,9 +141,8 @@ export function pythonWorkerOptions(
     pyodideIndexURL: PYODIDE_CDN_BASE,
     pyodideSha256: PYODIDE_MJS_SHA256,
     locale: currentLocale(),
-    // tkinter 実装切替（設定 browser-ide.runtime.python.tkinter）。
-    // 資産 URL/照合値は渡すだけ（取得は native 実行時のみ Worker 側）
-    tkinter: getTkinterMode(),
+    // tkinter は本家固定。資産 URL/照合値は渡すだけ
+    // （取得は表示実行時のみ Worker 側）
     tkinterAssets: {
       soUrl: new URL(
         `${TKINTER_ASSET_DIR}${TKINTER_ASSETS[0].name}`, document.baseURI

@@ -1,4 +1,4 @@
-"""Wayland コンポジタ核への Python 側接続口（cv2 / tkinter シム共通）。
+"""Wayland コンポジタ核への Python 側接続口（cv2 シム用）。
 
 JS ブリッジ（bridge.js）は Worker が builtins.__avfs_display_bridge__
 に差し込む。表示チャネルが渡されていない実行では利用できない。
@@ -67,7 +67,7 @@ def poll_events(timeout_ms):
     協調スレッドが他にも居る場合は Atomics.wait の上限を 5ms に
     切り、poll 後に 1 回譲る（wait は Worker 全体を止めるため、
     無期限 poll のままだと GUI ループ中スレッドが進まない）。
-    呼び出し側（tk mainloop / cv2 waitKey / PySide6 exec）は
+    呼び出し側（cv2 waitKey 等）は
     いずれも timeout 後にループする前提。
     """
     import sys
@@ -143,32 +143,3 @@ def decode_key(evdev_code, modifiers=0):
     return (keysym, char)
 
 
-_tk_shim = None
-
-
-def tk_shim():
-    """tkinter シム本体を返す。
-
-    PySide6 シムは tkinter シムの _Raster / _text_size 等を再利用する
-    が、tkinter=native 設定時は `import tkinter` が本家パッケージに
-    解決され内部 API が無い。その場合はシムファイルを直接読む
-    （sys.modules['tkinter'] は差し替えない）。
-    """
-    global _tk_shim
-    if _tk_shim is not None:
-        return _tk_shim
-    import tkinter as _tk
-
-    if hasattr(_tk, "_text_size"):
-        _tk_shim = _tk
-        return _tk_shim
-    import importlib.util
-    import sys
-
-    spec = importlib.util.spec_from_file_location(
-        "_avfs_tkinter_shim", "/avfs-shims/tkinter.py")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules.setdefault("_avfs_tkinter_shim", mod)
-    spec.loader.exec_module(mod)
-    _tk_shim = mod
-    return _tk_shim

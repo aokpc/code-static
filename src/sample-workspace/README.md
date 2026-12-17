@@ -97,15 +97,12 @@ canvasをクリックしている間はキー・マウスがプログラム側�
   `python gui.py` の通常実行で表示されます。
   PySide6は既定で無効で、importすると有効化を促すメッセージを
   出して止まります。設定
-  `browser-ide.runtime.python.pyside6=shim` で自前シム、
-  `=native` で本家
+  `browser-ide.runtime.python.pyside6=native` で本家
   PySide6 6.12.1（QtCore/QtGui/QtWidgetsのみ、Qml/Quick対象外、
-  GPL-3.0-onlyの分離配布パッケージを初回のみ約13.4MB取得）に
-  切り替えられます。取得失敗時はシムへフォールバックします。
-  tkinterは既定で本家Tcl/Tk（日本語フォント同梱）です
-  （初回のみ約9.6MB取得。取得失敗時はシムへフォールバック）。
-  設定 `browser-ide.runtime.python.tkinter=shim` で
-  常時シムへ切り替えられます。
+  GPL-3.0-onlyの分離配布パッケージを初回のみ約13.4MB取得）を
+  有効化できます。取得失敗時は無効のままです。
+  tkinterは本家Tcl/Tk固定（日本語フォント同梱）です
+  （初回のみ約9.6MB取得。取得失敗時はimportが失敗します）。
   cv2は `pip install opencv-python` を入れると画像処理が実OpenCVに
   なります（表示系はシムのまま）。入れていない場合は画像表示のみです。
   pygameも使えます（Pyodide公式pygame-ce 2.5.7、初回のみ約1.5MB取得。

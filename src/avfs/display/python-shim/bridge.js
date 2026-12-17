@@ -1,4 +1,4 @@
-// Python シム（cv2 / tkinter）用 JS ブリッジ。
+// Python シム（cv2）用 JS ブリッジ。
 //
 // Python Worker 内で動き、SAB リング輸送層の上で同期 Wayland クライアント
 // としてコンポジタ核に接続する。Python がブロック中（waitKey / mainloop）
