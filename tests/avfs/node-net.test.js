@@ -10,7 +10,9 @@ import { ProcessManager } from '../../src/avfs/process/manager.js'
 import { AsyncVFS } from '../../src/avfs/vfs/core.js'
 import { MemoryBackend } from '../../src/avfs/vfs/backend-memory.js'
 import { VfsDaemon } from '../../src/avfs/vfs/daemon.js'
-import { createNodeRuntime } from '../../src/avfs/runtimes/node.js'
+import {
+  createNodeRuntime, createWorkerThreads
+} from '../../src/avfs/runtimes/node.js'
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const workersBase = new URL('../../src/avfs/workers/', import.meta.url).href
@@ -29,10 +31,14 @@ async function makeManager() {
   const daemonPort = {
     postMessage(msg) {
       if (msg.type === 'attach') {
-        detach.set(msg.sab, [
-          daemon.attachSyncChannel(msg.sab),
-          daemon.attachPort(msg.port)
-        ])
+        const detachers = []
+        if (msg.sab != null) {
+          detachers.push(daemon.attachSyncChannel(msg.sab, msg.grants))
+        }
+        if (msg.port != null) {
+          detachers.push(daemon.attachPort(msg.port, msg.grants))
+        }
+        if (msg.sab != null) detach.set(msg.sab, detachers)
       } else if (msg.type === 'detach') {
         for (const fn of detach.get(msg.sab) ?? []) fn()
         detach.delete(msg.sab)
@@ -427,4 +433,134 @@ test('createNodeRuntime: netClient 無しでは dgram が無く net は疑似の
     (e) => e.code === 'ERR_NOT_SUPPORTED')
   await assert.rejects(runtime.run("require('dgram')", '/app/main.js'),
     (e) => e.code === 'ERR_NOT_SUPPORTED')
+})
+
+test('dgram connect: 宛先省略 send・remoteAddress・disconnect', async () => {
+  const manager = await makeManager()
+  const guest = await spawnNode(manager, `
+    const dgram = require('node:dgram')
+    ;(async () => {
+      const server = dgram.createSocket('udp4')
+      server.on('message', (msg, rinfo) =>
+        server.send(Buffer.from('pong:' + msg), rinfo.port, rinfo.address))
+      await new Promise((resolve) => server.bind(0, '127.0.0.1', resolve))
+      const client = dgram.createSocket('udp4')
+      const reply = new Promise((resolve) =>
+        client.once('message', (msg) => resolve(msg.toString())))
+      await new Promise((resolve) =>
+        client.connect(server.address().port, '127.0.0.1', resolve))
+      console.log('REMOTE ' + JSON.stringify(client.remoteAddress()))
+      client.send(Buffer.from('ping'))
+      console.log('REPLY ' + await reply)
+      client.disconnect()
+      try {
+        client.remoteAddress()
+        console.log('REMOTE_AFTER_DISCONNECT ?!')
+      } catch (e) {
+        console.log('REMOTE_AFTER_DISCONNECT=' + e.code)
+      }
+      client.close()
+      server.close()
+      console.log('DGRAM_CONNECT_DONE')
+    })().catch((e) => console.log('UNEXPECTED ' + (e.stack ?? e)))
+  `)
+  await waitExit(guest, 'dgram connect')
+  assert.ok(guest.out().includes('REPLY pong:ping'), guest.out())
+  assert.ok(guest.out().includes(
+    'REMOTE_AFTER_DISCONNECT=ERR_SOCKET_DGRAM_NOT_CONNECTED'), guest.out())
+  assert.ok(guest.out().includes('DGRAM_CONNECT_DONE'), guest.out())
+})
+
+test('worker_threads MessageChannel: 同期受信と Worker への transfer', async () => {
+  let handleMessage = null
+  const wt = createWorkerThreads({
+    spawnHost: (spec) => ({
+      pid: 4242,
+      onMessage: () => {},
+      onStdout: () => {},
+      onStderr: () => {},
+      onExit: () => {},
+      postMessage: (data, transfer) => { handleMessage = { data, transfer } },
+      kill: () => {}
+    }),
+    fsSync: { readFile: () => new TextEncoder().encode('') },
+    getCwd: () => '/home/user',
+    getEnv: () => ({}),
+    trackActive: () => () => {},
+    isMainThread: true,
+    parentPort: null,
+    workerData: null
+  })
+  // receiveMessageOnPort の同期受信（公式 example 形）
+  const { port1, port2 } = new wt.MessageChannel()
+  port1.postMessage({ hello: 'world' })
+  assert.deepEqual(wt.receiveMessageOnPort(port2),
+    { message: { hello: 'world' } })
+  assert.equal(wt.receiveMessageOnPort(port2), undefined)
+  // 'message' リスナーへの非同期配送
+  const delivered = new Promise((resolve) => port2.once('message', resolve))
+  port1.postMessage('async-hi')
+  assert.equal(await delivered, 'async-hi')
+  port1.close()
+  port2.close()
+
+  // Worker への MessagePort transfer: 子側の実ポートから返信できる
+  const worker = new wt.Worker('/home/user/w.js')
+  const sub = new wt.MessageChannel()
+  const reply = new Promise((resolve) => sub.port2.once('message', resolve))
+  worker.postMessage({ hereIsYourPort: sub.port1 }, [sub.port1])
+  assert.ok(handleMessage.transfer.length === 1)
+  const childPort = handleMessage.data.hereIsYourPort
+  assert.equal(typeof childPort.postMessage, 'function')
+  childPort.postMessage('the worker is sending this')
+  assert.equal(await reply, 'the worker is sending this')
+  sub.port2.postMessage('back to worker')
+  const back = await new Promise((resolve) => {
+    childPort.addEventListener('message', (e) => resolve(e.data))
+    childPort.start?.()
+  })
+  assert.equal(back, 'back to worker')
+  sub.port2.close()
+})
+
+test('zlib createGzip pipe: 圧縮完了までプロセスが延命する', async () => {
+  const manager = await makeManager()
+  const guest = await spawnNode(manager, `
+    const fs = require('node:fs')
+    const zlib = require('node:zlib')
+    fs.writeFileSync('gzip-in.txt', 'gzip-me '.repeat(100))
+    const ws = fs.createWriteStream('gzip-out.txt.gz')
+    fs.createReadStream('gzip-in.txt').pipe(zlib.createGzip()).pipe(ws)
+    ws.on('finish', () => {
+      zlib.gunzip(fs.readFileSync('gzip-out.txt.gz'), (err, out) => {
+        console.log('GZIP_ROUNDTRIP ' + (err ? err.message : out.length))
+        console.log('GZIP_DONE')
+      })
+    })
+  `)
+  // zlib シム警告が stderr に出るため waitExit の stderr 空判定は使わない
+  const result = await guest.proc.exit
+  assert.equal(result.code, 0, guest.out() + guest.err())
+  assert.ok(guest.out().includes('GZIP_ROUNDTRIP 800'), guest.out())
+  assert.ok(guest.out().includes('GZIP_DONE'), guest.out())
+})
+
+test('child_process spawn stdin: 即時 end でもデータが失われない', async () => {
+  const manager = await makeManager()
+  const guest = await spawnNode(manager, `
+    const { spawn } = require('node:child_process')
+    const child = spawn('node', ['-e',
+      'let d="";process.stdin.on("data",c=>d+=c);' +
+      'process.stdin.on("end",()=>console.log("words " + ' +
+      'd.trim().split(/\\\\s+/).length + " [" + d + "]"))'])
+    let out = ''
+    child.stdout.on('data', (c) => { out += c })
+    child.on('close', (code) =>
+      console.log('CP_STDIN code=' + code + ' ' + out.trim()))
+    child.stdin.end('one two three four')
+  `)
+  const result = await guest.proc.exit
+  assert.equal(result.code, 0, guest.out() + guest.err())
+  assert.ok(guest.out().includes('words 4 [one two three four]'),
+    guest.out() + guest.err())
 })

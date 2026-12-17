@@ -101,6 +101,8 @@ export interface SpawnSpec {
   /** SAB localhost TCP/UDP（127.0.0.1のみ）。既定 wasi/elf/node/python で有効 */
   net?: boolean
   stdinIsTty?: boolean
+  stdoutIsTty?: boolean
+  stderrIsTty?: boolean
   terminalSize?: { cols: number; rows: number } | null
   /** 実行中ファイル保護（ETXTBSY/EBUSY）。別名は自動展開される */
   protectedPath?: string

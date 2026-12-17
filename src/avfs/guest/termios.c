@@ -70,6 +70,12 @@ int cfsetospeed(struct termios *termios_p, speed_t speed) {
   return 0;
 }
 
+int cfsetspeed(struct termios *termios_p, speed_t speed) {
+  termios_p->c_ispeed = speed;
+  termios_p->c_ospeed = speed;
+  return 0;
+}
+
 void cfmakeraw(struct termios *termios_p) {
   termios_p->c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR |
                           ICRNL | IXON);

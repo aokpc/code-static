@@ -581,7 +581,10 @@ async function runDelegatedShellCommand(
       }),
     writeRaw: (text) => spec.onStdoutBytes(encoder.encode(text)),
     setRawInput: () => {},
-    terminalSize: () => null
+    terminalSize: () => null,
+    stdinIsTerminal: false,
+    stdoutIsTerminal: false,
+    stderrIsTerminal: false
   }
   const line =
     spec.shellCommand ??

@@ -719,6 +719,10 @@ export class ProcessManager {
       proc.state = 'exited'
       job.state = 'exited'
       this.#processes.delete(pid)
+      // 後片付けのどこかで例外が出ても exit 解決は必ず行う。
+      // ここで例外が漏れると handle.exit が永遠に解決せず、
+      // シェルがプロンプトへ戻らない（プロセス終了後ハング）。
+      try {
       stopDrainWatch()
       stdinQueue.length = 0
       stdinQueuedBytes = 0
@@ -754,6 +758,9 @@ export class ProcessManager {
       } else {
         worker.terminate?.()
         this.#replenishWarm(spec.runtime, spec.options ?? {})
+      }
+      } catch (e) {
+        console.error('process finish cleanup failed:', e)
       }
       resolveExit({ code, heapBytes: msg.heapBytes })
     }
@@ -813,6 +820,8 @@ export class ProcessManager {
       netSab: netChannel?.sab ?? null,
       netSlots: netChannel?.slots ?? null,
       stdinIsTty: spec.stdinIsTty ?? false,
+      stdoutIsTty: spec.stdoutIsTty ?? spec.stdinIsTty ?? false,
+      stderrIsTty: spec.stderrIsTty ?? spec.stdinIsTty ?? false,
       terminalSize: spec.terminalSize ?? null,
       displayChannel: spec.display?.channel ?? null,
       displayBuffers: spec.display?.buffers ?? null,
@@ -1210,17 +1219,19 @@ export class ProcessManager {
         if (bytesCb != null) {
           return {
             onBytes: bytesCb,
-            onText: (text) => bytesCb(encoder.encode(text))
+            onText: (text) => bytesCb(encoder.encode(text)),
+            inherit: true
           }
         }
         if (textCb != null) {
           return {
             onBytes: (bytes) => textCb(bytes),
             onText: textCb,
-            preferText: true
+            preferText: true,
+            inherit: true
           }
         }
-        return { onBytes: null, onText: null }
+        return { onBytes: null, onText: null, inherit: true }
       }
       if (mode === 'pipe') {
         const writer = makeRingWriter(ringOf(stdio))
@@ -1426,7 +1437,16 @@ export class ProcessManager {
             _limiterCounted: false,
             _spawnDepth: depth + 1,
             terminalSize: parentSpec.terminalSize,
-            stdinIsTty: parentSpec.stdinIsTty,
+            // tty 性は inherit した stdio だけ引き継ぐ
+            // （pipe/file/null へ差し替えた段は tty ではない）
+            stdinIsTty: inheritStdinSab != null
+              ? parentSpec.stdinIsTty : false,
+            stdoutIsTty: stdoutWire.inherit === true
+              ? (parentSpec.stdoutIsTty ?? parentSpec.stdinIsTty)
+              : false,
+            stderrIsTty: stderrWire.inherit === true
+              ? (parentSpec.stderrIsTty ?? parentSpec.stdinIsTty)
+              : false,
             // http 疑似サーバ等のホスト委譲と進捗・termios は
             // 委譲子からも親と同じ宛先へ届ける（onExit は継承しない）
             onWorkerMessage: parentSpec.onWorkerMessage,
@@ -1688,6 +1708,9 @@ export class ProcessManager {
       ...spec,
       _preAcquired: true,
       stdinPipe: i > 0 ? true : spec.stdinPipe,
+      // 下流段の stdin はパイプ、上流段の stdout はパイプ
+      stdinIsTty: i > 0 ? false : spec.stdinIsTty,
+      stdoutIsTty: i < specs.length - 1 ? false : spec.stdoutIsTty,
       // 下流段の stdin はリンクが所有する。spec.stdinData が残ると
       // spawn 時に即 EOF になりパイプデータが届かない（第3段階で発見）
       stdinData: i > 0 ? undefined : spec.stdinData,

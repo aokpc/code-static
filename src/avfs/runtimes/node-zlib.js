@@ -36,13 +36,16 @@ const CRC_TABLE = (() => {
   }
   return table;
 })();
-function makeZlibModule(Buffer, unsupported) {
+function makeZlibModule(Buffer, unsupported, trackActive) {
   const toBytes = (data) => typeof data === "string" ? new Uint8Array(Buffer.from(data)) : data instanceof Uint8Array ? data : new Uint8Array(Buffer.from(String(data)));
   const asyncFn = (format, compress) => (data, optionsOrCb, maybeCb) => {
     const cb = typeof optionsOrCb === "function" ? optionsOrCb : maybeCb;
+    // CompressionStream の完了までプロセスを延命する（追跡が無いと
+    // イベントループ空判定でコールバック前に終了してしまう）
+    const done = trackActive?.();
     transformBytes(toBytes(data), format, compress).then(
-      (out) => cb?.(null, Buffer.from(out)),
-      (e) => cb?.(e instanceof Error ? e : new Error(String(e)))
+      (out) => { try { cb?.(null, Buffer.from(out)); } finally { done?.(); } },
+      (e) => { try { cb?.(e instanceof Error ? e : new Error(String(e))); } finally { done?.(); } }
     );
   };
   class ZlibTransform extends Transform {
@@ -74,16 +77,21 @@ function makeZlibModule(Buffer, unsupported) {
         offset += part.length;
       }
       this.chunks = [];
+      const done = trackActive?.();
       transformBytes(joined, this.format, this.compress).then(
         (out) => {
-          this.push(Buffer.from(out));
-          this.push(null);
-          this.emit("finish");
-          cb?.();
+          try {
+            this.push(Buffer.from(out));
+            this.push(null);
+            this.emit("finish");
+            cb?.();
+          } finally { done?.(); }
         },
         (e) => {
-          this.emit("error", e instanceof Error ? e : new Error(String(e)));
-          cb?.();
+          try {
+            this.emit("error", e instanceof Error ? e : new Error(String(e)));
+            cb?.();
+          } finally { done?.(); }
         }
       );
       return this;

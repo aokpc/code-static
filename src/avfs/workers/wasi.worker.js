@@ -20,6 +20,8 @@ onInit(async (guest) => {
       pid: guest.pid,
       tty: {
         isTty: guest.stdinIsTty,
+        stdoutIsTty: guest.stdoutIsTty,
+        stderrIsTty: guest.stderrIsTty,
         cols: guest.terminalSize?.cols,
         rows: guest.terminalSize?.rows,
         onTermiosChange: (state) => guest.postTermios(state)

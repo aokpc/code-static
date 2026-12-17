@@ -4758,6 +4758,34 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   ホスト CPython + 偽ブリッジでシム API）。実機ポートでの
   送受信は未検証
 
+## 遅延バイナリ読み込み（browser-ide-cli-tools、2026-12-18）
+
+- 指示: 遅延バイナリ読み込みで初期FS組み込みする機構を作り、
+  browser-ide-cli-tools の deb を実際に組み込む
+- 方式: 初期 FS には実体を置かない。対象コマンド
+  （nano / find / tar / zip / unzip / vi / vim）の初回実行時に
+  `public/cli-tools/browser-ide-cli-tools_1.0+debian13_amd64.deb`
+  （2,953,296 B）を同一オリジンから取得し、サイズと SHA-256
+  （`src/core/toolchain.ts` の pin）を照合して永続 rootfs へ
+  展開してから通常の rootfs ELF 経路で実行する
+  （`src/deb/lazy-cli-tools.ts`、判定は `lazy-cli-tools-core.js`）
+- キャッシュ: 展開済み実体が永続 rootfs に残るため、2 回目以降は
+  取得しない。オフラインでも展開済みなら実行できる。
+  未展開で取得できない場合は理由と対処（オンライン再実行、
+  apt / dpkg 手動導入、無効化設定）を標準エラーへ出し終了コード 1。
+  進捗表示も標準エラー（パイプ出力を汚さない）
+- 設定: `browser-ide.apt.lazyCliTools`（既定 true）。無効時は
+  未導入対象コマンドは通常のコマンド不在になる。導入済み実体は
+  無効でも実行できる
+- 既存実体の扱い: apt で個別導入済みの実体は上書きしない。
+  自前パッケージの旧版が入っている場合のみ次回実行で更新する。
+  `dpkg -r browser-ide-cli-tools` で消すと次回実行で再取得する
+- which / 入力行ハイライト: 未展開でも対象コマンドは
+  `/usr/bin/<名前>` として解決・既知扱いする（無効時はしない）
+- 同時実行: 取得・展開は 1 本にまとめ、並行実行は同じ完了を待つ
+- deb の出所・ライセンス: `public/cli-tools/README.md`
+  （copyright は deb 内 `usr/share/doc/` に保持）
+
 ## ELF uplatex / TeX拡張の可否（2026-12-17調査）
 
 - 結論: ELF（blink）でuplatexを現状のユーザー手順として使うのは
@@ -4803,34 +4831,6 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   （tinymist web版、wasm LSP+コンパイラ内蔵）はweb完結の組版
   代替候補だが未インストール検証。
 
-## 遅延バイナリ読み込み（browser-ide-cli-tools、2026-12-18）
-
-- 指示: 遅延バイナリ読み込みで初期FS組み込みする機構を作り、
-  browser-ide-cli-tools の deb を実際に組み込む
-- 方式: 初期 FS には実体を置かない。対象コマンド
-  （nano / find / tar / zip / unzip / vi / vim）の初回実行時に
-  `public/cli-tools/browser-ide-cli-tools_1.0+debian13_amd64.deb`
-  （2,953,296 B）を同一オリジンから取得し、サイズと SHA-256
-  （`src/core/toolchain.ts` の pin）を照合して永続 rootfs へ
-  展開してから通常の rootfs ELF 経路で実行する
-  （`src/deb/lazy-cli-tools.ts`、判定は `lazy-cli-tools-core.js`）
-- キャッシュ: 展開済み実体が永続 rootfs に残るため、2 回目以降は
-  取得しない。オフラインでも展開済みなら実行できる。
-  未展開で取得できない場合は理由と対処（オンライン再実行、
-  apt / dpkg 手動導入、無効化設定）を標準エラーへ出し終了コード 1。
-  進捗表示も標準エラー（パイプ出力を汚さない）
-- 設定: `browser-ide.apt.lazyCliTools`（既定 true）。無効時は
-  未導入対象コマンドは通常のコマンド不在になる。導入済み実体は
-  無効でも実行できる
-- 既存実体の扱い: apt で個別導入済みの実体は上書きしない。
-  自前パッケージの旧版が入っている場合のみ次回実行で更新する。
-  `dpkg -r browser-ide-cli-tools` で消すと次回実行で再取得する
-- which / 入力行ハイライト: 未展開でも対象コマンドは
-  `/usr/bin/<名前>` として解決・既知扱いする（無効時はしない）
-- 同時実行: 取得・展開は 1 本にまとめ、並行実行は同じ完了を待つ
-- deb の出所・ライセンス: `public/cli-tools/README.md`
-  （copyright は deb 内 `usr/share/doc/` に保持）
-
 ## デモプログラム群の遅延ロード（2026-12-18）
 
 - 追加実装機能を個別にテストできるデモ群を `demos/` に置き、
@@ -4852,3 +4852,26 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   TCP待ち受け/接続切替CLIのC/Node/Python/ELF）。
 - 生成は `scripts/build-demos-zip.py`（決定的zip）。ELF再ビルドは
   各ソース冒頭の手順（gcc -static）。
+
+## 追加実装機能example検証と修正（2026-12-18）
+
+- 機能ごとに5件ずつexampleをWeb検索し最小形で一時実行した:
+  C Wayland/termios/ctypes-shared/相対パスI/O/socket 25件、
+  tkinter/PySide6/pygame/cv2_imshow 20件、Python socket/threading
+  10件、Node http/net/dgram/child_process/worker_threads/
+  fsストリーム 30件。計85件。
+- termios raw無反応の原因は、stdin/stdoutのtty性を単一booleanで
+  表していたため stdoutリダイレクト時にraw入力切替が渡らず、
+  canonical行編集のままキー逐次配送されなかったこと。stdioごとに
+  tty性を判定する形へ修正（`src/shell/stdio-tty.js`）。
+  リダイレクトstdoutはguest libcの全バッファリング対象のため
+  ready表示はfflushかstderrが必要。
+- PySide6終了後ハングは再現しなかったが、SABポンプがreceive例外で
+  停止しc2sリング満杯→teardown書き込みがブロックする欠陥を修正。
+- Node互換修正: http Server.close cb、net setTimeout、isIP厳密化、
+  dgram stub、Agentオプション保持、stdin Buffer配送、
+  worker_threads error/threadId、readline async iterator、
+  createReadStream遅延open error。
+- C guestスタブへWayland typed wrapperとtermios cfsetspeedを追加。
+- numpy/cv2等のC拡張import済みPython workerはwarm poolへ戻さず
+  破棄して補充する（単相初期化拡張の再ロード不可対策）。

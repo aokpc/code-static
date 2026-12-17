@@ -158,12 +158,6 @@ static const struct wl_message wl_pointer_events[] = {
 };
 static const struct wl_message wl_keyboard_methods[] = {
   { "release", "", NULL },
-  { "keymap", "uhu", (const struct wl_interface *[]){NULL, NULL, NULL} },
-  { "enter", "uoa", (const struct wl_interface *[]){NULL, NULL, NULL} },
-  { "leave", "uo", (const struct wl_interface *[]){NULL, NULL} },
-  { "key", "uuuu", (const struct wl_interface *[]){NULL, NULL, NULL, NULL} },
-  { "modifiers", "uuuuu", (const struct wl_interface *[]){NULL, NULL, NULL, NULL, NULL} },
-  { "repeat_info", "ii", (const struct wl_interface *[]){NULL, NULL} },
 };
 static const struct wl_message wl_keyboard_events[] = {
   { "keymap", "uhu", (const struct wl_interface *[]){NULL, NULL, NULL} },
@@ -175,11 +169,6 @@ static const struct wl_message wl_keyboard_events[] = {
 };
 static const struct wl_message wl_touch_methods[] = {
   { "release", "", NULL },
-  { "down", "uuoiff", (const struct wl_interface *[]){NULL, NULL, NULL, NULL, NULL, NULL} },
-  { "up", "uui", (const struct wl_interface *[]){NULL, NULL, NULL} },
-  { "motion", "uiff", (const struct wl_interface *[]){NULL, NULL, NULL, NULL} },
-  { "frame", "", NULL },
-  { "cancel", "", NULL },
 };
 static const struct wl_message wl_touch_events[] = {
   { "down", "uuoiff", (const struct wl_interface *[]){NULL, NULL, NULL, NULL, NULL, NULL} },
@@ -190,16 +179,14 @@ static const struct wl_message wl_touch_events[] = {
 };
 static const struct wl_message wl_output_methods[] = {
   { "release", "", NULL },
-  { "geometry", "iiiiissi", (const struct wl_interface *[]){NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL} },
-  { "mode", "uiii", (const struct wl_interface *[]){NULL, NULL, NULL, NULL} },
-  { "done", "", NULL },
-  { "scale", "i", (const struct wl_interface *[]){NULL} },
 };
 static const struct wl_message wl_output_events[] = {
   { "geometry", "iiiiissi", (const struct wl_interface *[]){NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL} },
   { "mode", "uiii", (const struct wl_interface *[]){NULL, NULL, NULL, NULL} },
   { "done", "", NULL },
   { "scale", "i", (const struct wl_interface *[]){NULL} },
+  { "name", "s", (const struct wl_interface *[]){NULL} },
+  { "description", "s", (const struct wl_interface *[]){NULL} },
 };
 const struct wl_interface wl_display_interface = {
   "wl_display", 1, 2,
@@ -211,10 +198,13 @@ const struct wl_interface wl_registry_interface = {
   wl_registry_methods, 2,
   wl_registry_events
 };
+static const struct wl_message wl_callback_events[] = {
+  { "done", "u", (const struct wl_interface *[]){NULL} },
+};
 const struct wl_interface wl_callback_interface = {
   "wl_callback", 1, 0,
-  NULL, 0,
-  NULL
+  NULL, 1,
+  wl_callback_events
 };
 const struct wl_interface wl_compositor_interface = {
   "wl_compositor", 4, 2,
@@ -241,15 +231,24 @@ const struct wl_interface wl_shm_pool_interface = {
   wl_shm_pool_methods, 0,
   NULL
 };
+static const struct wl_message wl_buffer_methods[] = {
+  { "destroy", "", NULL },
+};
+static const struct wl_message wl_buffer_events[] = {
+  { "release", "", NULL },
+};
 const struct wl_interface wl_buffer_interface = {
-  "wl_buffer", 1, 0,
-  NULL, 0,
-  NULL
+  "wl_buffer", 1, 1,
+  wl_buffer_methods, 1,
+  wl_buffer_events
+};
+static const struct wl_message xdg_wm_base_events[] = {
+  { "ping", "u", (const struct wl_interface *[]){NULL} },
 };
 const struct wl_interface xdg_wm_base_interface = {
   "xdg_wm_base", 2, 4,
-  xdg_wm_base_methods, 0,
-  NULL
+  xdg_wm_base_methods, 1,
+  xdg_wm_base_events
 };
 const struct wl_interface xdg_positioner_interface = {
   "xdg_positioner", 2, 7,
@@ -282,18 +281,18 @@ const struct wl_interface wl_pointer_interface = {
   wl_pointer_events
 };
 const struct wl_interface wl_keyboard_interface = {
-  "wl_keyboard", 5, 7,
+  "wl_keyboard", 5, 1,
   wl_keyboard_methods, 6,
   wl_keyboard_events
 };
 const struct wl_interface wl_touch_interface = {
-  "wl_touch", 5, 6,
+  "wl_touch", 5, 1,
   wl_touch_methods, 5,
   wl_touch_events
 };
 const struct wl_interface wl_output_interface = {
-  "wl_output", 2, 5,
-  wl_output_methods, 4,
+  "wl_output", 4, 1,
+  wl_output_methods, 6,
   wl_output_events
 };
 
@@ -802,6 +801,32 @@ static void dispatch_event(struct wl_display *d, struct proxy *p,
       }
       break;
     }
+    case IF_TOUCH: {
+      const struct wl_touch_listener *li = l;
+      if (!li) break;
+      if (opcode == 0 && li->down) {
+        uint32_t serial = rd_u32(&r), time = rd_u32(&r);
+        struct proxy *surf = proxy_get(d, rd_u32(&r));
+        int32_t id = rd_i32(&r);
+        wl_fixed_t x = rd_i32(&r), y = rd_i32(&r);
+        li->down(data, (struct wl_touch *)p, serial, time,
+                 (struct wl_surface *)surf, id, x, y);
+      } else if (opcode == 1 && li->up) {
+        uint32_t serial = rd_u32(&r), time = rd_u32(&r);
+        int32_t id = rd_i32(&r);
+        li->up(data, (struct wl_touch *)p, serial, time, id);
+      } else if (opcode == 2 && li->motion) {
+        uint32_t time = rd_u32(&r);
+        int32_t id = rd_i32(&r);
+        wl_fixed_t x = rd_i32(&r), y = rd_i32(&r);
+        li->motion(data, (struct wl_touch *)p, time, id, x, y);
+      } else if (opcode == 3 && li->frame) {
+        li->frame(data, (struct wl_touch *)p);
+      } else if (opcode == 4 && li->cancel) {
+        li->cancel(data, (struct wl_touch *)p);
+      }
+      break;
+    }
     case IF_OUTPUT: {
       const struct wl_output_listener *li = l;
       if (!li) break;
@@ -989,6 +1014,7 @@ ADD_LISTENER(xdg_toplevel)
 ADD_LISTENER(wl_seat)
 ADD_LISTENER(wl_pointer)
 ADD_LISTENER(wl_keyboard)
+ADD_LISTENER(wl_touch)
 ADD_LISTENER(wl_output)
 
 /* --- wl_registry --- */
@@ -1017,6 +1043,33 @@ struct wl_surface *wl_compositor_create_surface(
   return (struct wl_surface *)request_new(P(compositor), 0, IF_SURFACE);
 }
 
+struct wl_region *wl_compositor_create_region(
+    struct wl_compositor *compositor) {
+  return (struct wl_region *)request_new(P(compositor), 1, IF_REGION);
+}
+
+static void region_rect(struct wl_region *region, uint16_t opcode,
+                        int32_t x, int32_t y, int32_t width, int32_t height) {
+  struct msg m;
+  msg_init(&m, P(region)->id, opcode);
+  msg_i32(&m, x); msg_i32(&m, y); msg_i32(&m, width); msg_i32(&m, height);
+  msg_send(P(region)->display, &m);
+}
+
+void wl_region_add(struct wl_region *region, int32_t x, int32_t y,
+                   int32_t width, int32_t height) {
+  region_rect(region, 1, x, y, width, height);
+}
+
+void wl_region_subtract(struct wl_region *region, int32_t x, int32_t y,
+                        int32_t width, int32_t height) {
+  region_rect(region, 2, x, y, width, height);
+}
+
+void wl_region_destroy(struct wl_region *region) {
+  request0(P(region), 0);
+}
+
 void wl_surface_attach(struct wl_surface *surface,
                        struct wl_buffer *buffer, int32_t x, int32_t y) {
   struct msg m;
@@ -1032,6 +1085,47 @@ void wl_surface_damage(struct wl_surface *surface, int32_t x, int32_t y,
   struct msg m;
   msg_init(&m, P(surface)->id, 2);
   msg_i32(&m, x); msg_i32(&m, y); msg_i32(&m, width); msg_i32(&m, height);
+  msg_send(P(surface)->display, &m);
+}
+
+void wl_surface_damage_buffer(struct wl_surface *surface, int32_t x,
+                              int32_t y, int32_t width, int32_t height) {
+  struct msg m;
+  msg_init(&m, P(surface)->id, 9);
+  msg_i32(&m, x); msg_i32(&m, y); msg_i32(&m, width); msg_i32(&m, height);
+  msg_send(P(surface)->display, &m);
+}
+
+static void surface_region(struct wl_surface *surface, uint16_t opcode,
+                           struct wl_region *region) {
+  struct msg m;
+  msg_init(&m, P(surface)->id, opcode);
+  msg_u32(&m, region ? P(region)->id : 0);
+  msg_send(P(surface)->display, &m);
+}
+
+void wl_surface_set_opaque_region(struct wl_surface *surface,
+                                  struct wl_region *region) {
+  surface_region(surface, 4, region);
+}
+
+void wl_surface_set_input_region(struct wl_surface *surface,
+                                 struct wl_region *region) {
+  surface_region(surface, 5, region);
+}
+
+void wl_surface_set_buffer_transform(struct wl_surface *surface,
+                                     int32_t transform) {
+  struct msg m;
+  msg_init(&m, P(surface)->id, 7);
+  msg_i32(&m, transform);
+  msg_send(P(surface)->display, &m);
+}
+
+void wl_surface_set_buffer_scale(struct wl_surface *surface, int32_t scale) {
+  struct msg m;
+  msg_init(&m, P(surface)->id, 8);
+  msg_i32(&m, scale);
   msg_send(P(surface)->display, &m);
 }
 
@@ -1113,6 +1207,13 @@ void wl_shm_pool_destroy(struct wl_shm_pool *pool) {
   P(pool)->shm_data = NULL;
 }
 
+void wl_shm_pool_resize(struct wl_shm_pool *pool, int32_t size) {
+  struct msg m;
+  msg_init(&m, P(pool)->id, 2);
+  msg_i32(&m, size);
+  msg_send(P(pool)->display, &m);
+}
+
 int avfs_shm_pool_is_zero_copy(struct wl_shm_pool *pool) {
   return P(pool)->shm_zero_copy;
 }
@@ -1126,6 +1227,10 @@ void wl_buffer_destroy(struct wl_buffer *buffer) {
 }
 
 /* --- xdg-shell --- */
+
+void xdg_wm_base_destroy(struct xdg_wm_base *wm_base) {
+  request0(P(wm_base), 0);
+}
 
 void xdg_wm_base_pong(struct xdg_wm_base *wm_base, uint32_t serial) {
   struct msg m;
@@ -1161,6 +1266,15 @@ void xdg_surface_ack_configure(struct xdg_surface *xdg_surface,
   msg_send(P(xdg_surface)->display, &m);
 }
 
+void xdg_surface_set_window_geometry(struct xdg_surface *xdg_surface,
+                                     int32_t x, int32_t y, int32_t width,
+                                     int32_t height) {
+  struct msg m;
+  msg_init(&m, P(xdg_surface)->id, 3);
+  msg_i32(&m, x); msg_i32(&m, y); msg_i32(&m, width); msg_i32(&m, height);
+  msg_send(P(xdg_surface)->display, &m);
+}
+
 void xdg_surface_destroy(struct xdg_surface *xdg_surface) {
   request0(P(xdg_surface), 0);
 }
@@ -1183,6 +1297,56 @@ void xdg_toplevel_set_app_id(struct xdg_toplevel *toplevel,
   toplevel_string(toplevel, 3, app_id);
 }
 
+void xdg_toplevel_set_parent(struct xdg_toplevel *toplevel,
+                             struct xdg_toplevel *parent) {
+  struct msg m;
+  msg_init(&m, P(toplevel)->id, 1);
+  msg_u32(&m, parent ? P(parent)->id : 0);
+  msg_send(P(toplevel)->display, &m);
+}
+
+static void toplevel_size(struct xdg_toplevel *t, uint16_t opcode,
+                          int32_t width, int32_t height) {
+  struct msg m;
+  msg_init(&m, P(t)->id, opcode);
+  msg_i32(&m, width); msg_i32(&m, height);
+  msg_send(P(t)->display, &m);
+}
+
+void xdg_toplevel_set_max_size(struct xdg_toplevel *toplevel, int32_t width,
+                               int32_t height) {
+  toplevel_size(toplevel, 7, width, height);
+}
+
+void xdg_toplevel_set_min_size(struct xdg_toplevel *toplevel, int32_t width,
+                               int32_t height) {
+  toplevel_size(toplevel, 8, width, height);
+}
+
+void xdg_toplevel_set_maximized(struct xdg_toplevel *toplevel) {
+  request0(P(toplevel), 9);
+}
+
+void xdg_toplevel_unset_maximized(struct xdg_toplevel *toplevel) {
+  request0(P(toplevel), 10);
+}
+
+void xdg_toplevel_set_fullscreen(struct xdg_toplevel *toplevel,
+                                 struct wl_output *output) {
+  struct msg m;
+  msg_init(&m, P(toplevel)->id, 11);
+  msg_u32(&m, output ? P(output)->id : 0);
+  msg_send(P(toplevel)->display, &m);
+}
+
+void xdg_toplevel_unset_fullscreen(struct xdg_toplevel *toplevel) {
+  request0(P(toplevel), 12);
+}
+
+void xdg_toplevel_set_minimized(struct xdg_toplevel *toplevel) {
+  request0(P(toplevel), 13);
+}
+
 void xdg_toplevel_destroy(struct xdg_toplevel *toplevel) {
   request0(P(toplevel), 0);
 }
@@ -1195,6 +1359,30 @@ struct wl_pointer *wl_seat_get_pointer(struct wl_seat *seat) {
 
 struct wl_keyboard *wl_seat_get_keyboard(struct wl_seat *seat) {
   return (struct wl_keyboard *)request_new(P(seat), 1, IF_KEYBOARD);
+}
+
+struct wl_touch *wl_seat_get_touch(struct wl_seat *seat) {
+  return (struct wl_touch *)request_new(P(seat), 2, IF_TOUCH);
+}
+
+void wl_seat_release(struct wl_seat *seat) {
+  request0(P(seat), 3);
+}
+
+void wl_pointer_release(struct wl_pointer *pointer) {
+  request0(P(pointer), 1);
+}
+
+void wl_keyboard_release(struct wl_keyboard *keyboard) {
+  request0(P(keyboard), 0);
+}
+
+void wl_touch_release(struct wl_touch *touch) {
+  request0(P(touch), 0);
+}
+
+void wl_output_release(struct wl_output *output) {
+  request0(P(output), 0);
 }
 
 /* --- wl_proxy 汎用 API --- */

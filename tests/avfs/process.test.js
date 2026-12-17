@@ -164,3 +164,20 @@ test('stdinData が空でも EOF が届く（空キューで close が止まら�
   proc.kill()
   await proc.exit
 })
+
+test('finish 後片付けで例外が出ても exit が解決する（終了後ハング防止）', async () => {
+  const { manager } = makeManager({
+    daemonPort: {
+      postMessage(msg) {
+        if (msg.type === 'detach') throw new Error('detach failed')
+      }
+    }
+  })
+  const proc = await manager.spawn({ runtime: 'python', code: 'pass' })
+  const result = await Promise.race([
+    proc.exit,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('exit not resolved')), 2000))
+  ])
+  assert.equal(result.code, 0)
+})

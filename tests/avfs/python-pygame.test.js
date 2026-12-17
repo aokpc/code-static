@@ -41,10 +41,16 @@ class _Event:
         self.__dict__.update(dict or {})
 
 class _Surface:
-    def __init__(self, size):
+    def __init__(self, size, flags=0):
         self._size = size
+        self._flags = flags
+        self.blits = []
     def get_size(self):
         return self._size
+    def get_flags(self):
+        return self._flags
+    def blit(self, source, dest, special_flags=0):
+        self.blits.append((source, dest, special_flags))
 
 QUIT = 256
 WINDOWCLOSE = 274
@@ -60,6 +66,8 @@ KEYDOWN = 768
 KEYUP = 769
 NOEVENT = 0
 NUMEVENTS = 32768
+SRCALPHA = 65536
+BLEND_RGBA_ADD = 7
 K_ESCAPE = 27
 K_a = 97
 K_LSHIFT = 1073742049
@@ -86,7 +94,8 @@ mouse = types.SimpleNamespace()
 font = types.SimpleNamespace(init=lambda: None, quit=lambda: None)
 image = types.SimpleNamespace(
     tobytes=lambda surface, fmt: b'\\x00' * (surface.get_size()[0] *
-                                            surface.get_size()[1] * 4))
+                                            surface.get_size()[1] * 4),
+    load=lambda *args, **kwargs: _Surface((10, 10), SRCALPHA))
 Surface = _Surface
 version = types.SimpleNamespace(ver='2.5.7')
 `)
@@ -158,6 +167,14 @@ assert key_event.key == pygame.K_a and key_event.unicode == 'a'
 assert pygame.mouse.get_pos() == (10, 20)
 assert pygame.mouse.get_pressed()[0] == 1
 assert pygame.key.get_pressed()[pygame.K_a]
+
+# convert / convert_alpha（実 SDL ビデオ未初期化でもコピーを返す）
+plain = pygame.Surface((8, 8))
+assert plain.convert().get_size() == (8, 8)
+assert plain.convert_alpha().get_flags() & pygame.SRCALPHA
+loaded = pygame.image.load('x.png')
+assert loaded.convert_alpha().get_size() == (10, 10)
+assert loaded.convert().get_flags() & pygame.SRCALPHA
 
 pygame.quit()
 assert ('destroy', 7) in disp.calls, disp.calls

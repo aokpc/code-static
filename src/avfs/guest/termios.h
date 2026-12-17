@@ -143,6 +143,7 @@ speed_t cfgetispeed(const struct termios *termios_p);
 speed_t cfgetospeed(const struct termios *termios_p);
 int cfsetispeed(struct termios *termios_p, speed_t speed);
 int cfsetospeed(struct termios *termios_p, speed_t speed);
+int cfsetspeed(struct termios *termios_p, speed_t speed);
 void cfmakeraw(struct termios *termios_p);
 int ioctl(int fd, int request, ...);
 

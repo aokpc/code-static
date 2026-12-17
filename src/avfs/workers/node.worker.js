@@ -65,6 +65,7 @@ function makeSpawnHost(guest) {
     const ipcChannel = spec.ipc ? new MessageChannel() : null
 
     const stdoutCbs = [], stderrCbs = [], exitCbs = [], messageCbs = []
+    const errorCbs = []
     let exitedChild = false
     const fireExit = (code) => {
       if (exitedChild) return
@@ -79,7 +80,9 @@ function makeSpawnHost(guest) {
       const msg = event.data
       if (msg.type === 'stdout') for (const cb of stdoutCbs) cb(msg.data)
       else if (msg.type === 'stderr') for (const cb of stderrCbs) cb(msg.data)
-      else if (msg.type === 'exit') fireExit(msg.code ?? 0)
+      else if (msg.type === 'worker-error') {
+        for (const cb of errorCbs) cb(msg.error)
+      } else if (msg.type === 'exit') fireExit(msg.code ?? 0)
       else if (typeof msg.type === 'string' &&
           (msg.type.startsWith('node-host-') ||
            msg.type.startsWith('node-http-'))) {
@@ -91,6 +94,9 @@ function makeSpawnHost(guest) {
     })
     worker.addEventListener('error', (event) => {
       for (const cb of stderrCbs) cb(String(event.message ?? event) + '\n')
+      for (const cb of errorCbs) {
+        cb({ message: String(event.message ?? event) })
+      }
       fireExit(1)
     })
     if (ipcChannel != null) {
@@ -115,6 +121,7 @@ function makeSpawnHost(guest) {
       options: {
         workerData: spec.workerData,
         workerThread: spec.workerThread ?? false,
+        threadId: spec.threadId ?? null,
         ipcPort: ipcChannel?.port2 ?? null
       }
     }, transfer)
@@ -131,7 +138,9 @@ function makeSpawnHost(guest) {
       onStderr: (cb) => stderrCbs.push(cb),
       onExit: (cb) => exitCbs.push(cb),
       onMessage: (cb) => messageCbs.push(cb),
-      postMessage: (data) => ipcChannel?.port1.postMessage(data),
+      onError: (cb) => errorCbs.push(cb),
+      postMessage: (data, transfer) =>
+        ipcChannel?.port1.postMessage(data, transfer),
       writeStdin: (data) => {
         stdinQueue.push(typeof data === 'string'
           ? new TextEncoder().encode(data) : new Uint8Array(data))
@@ -185,8 +194,55 @@ self.addEventListener('message', async (event) => {
   if (options.ipcPort != null) {
     const port = options.ipcPort
     parentPort = new EventEmitter()
-    parentPort.postMessage = (data) => port.postMessage(data)
-    port.addEventListener('message', (e) => parentPort.emit('message', e.data))
+    parentPort.postMessage = (data, transfer) =>
+      port.postMessage(data, transfer)
+    // transfer されて届いた実 MessagePort に Node 互換の
+    // on/once/off を補う（postMessage/close/start は実物を使う）
+    const wrapPorts = (value, seen = new Set()) => {
+      if (value == null || typeof value !== 'object' || seen.has(value)) {
+        return value
+      }
+      if (typeof MessagePort === 'function' &&
+          value instanceof MessagePort) {
+        if (typeof value.on !== 'function') {
+          const listeners = new Map()
+          value.on = (type, fn) => {
+            const wrapped = (e) => fn(e.data)
+            listeners.set(fn, wrapped)
+            value.addEventListener(type, wrapped)
+            value.start?.()
+            return value
+          }
+          value.once = (type, fn) => {
+            const wrapped = (e) => {
+              value.removeEventListener(type, wrapped)
+              fn(e.data)
+            }
+            value.addEventListener(type, wrapped)
+            value.start?.()
+            return value
+          }
+          value.off = (type, fn) => {
+            const wrapped = listeners.get(fn)
+            if (wrapped != null) value.removeEventListener(type, wrapped)
+            return value
+          }
+          value.ref ??= () => value
+          value.unref ??= () => value
+        }
+        return value
+      }
+      seen.add(value)
+      if (Array.isArray(value)) {
+        for (const el of value) wrapPorts(el, seen)
+      } else if (!(value instanceof ArrayBuffer) &&
+                 !ArrayBuffer.isView(value)) {
+        for (const el of Object.values(value)) wrapPorts(el, seen)
+      }
+      return value
+    }
+    port.addEventListener('message',
+      (e) => parentPort.emit('message', wrapPorts(e.data)))
     port.start?.()
   }
 
@@ -239,6 +295,8 @@ self.addEventListener('message', async (event) => {
     spawnClient,
     hostClient,
     stdinIsTty: msg.stdinIsTty ?? false,
+    stdoutIsTty: msg.stdoutIsTty ?? msg.stdinIsTty ?? false,
+    stderrIsTty: msg.stderrIsTty ?? msg.stdinIsTty ?? false,
     terminalSize: msg.terminalSize ?? null,
     stdin: msg.stdinSab != null ? (() => {
       const reader = new StdinReader(msg.stdinSab)
@@ -252,6 +310,7 @@ self.addEventListener('message', async (event) => {
     })() : undefined,
     isMainThread: !options.workerThread,
     parentPort,
+    threadId: options.threadId ?? null,
     workerData: options.workerData ?? null,
     onExit: exit
   })
@@ -295,6 +354,18 @@ self.addEventListener('message', async (event) => {
       return
     }
     self.postMessage({ type: 'stderr', data: `${e?.stack ?? e}\n` })
+    if (options.workerThread) {
+      // worker_threads の 'error' イベント用に構造化して送る
+      self.postMessage({
+        type: 'worker-error',
+        error: {
+          message: e?.message ?? String(e),
+          name: e?.name,
+          code: e?.code,
+          stack: e?.stack
+        }
+      })
+    }
     exit(1)
   }
 })

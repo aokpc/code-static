@@ -385,3 +385,50 @@ test('socket シム: threading 併用・accept timeout・socketpair・makefile',
       await guest.worker.terminate()
     }
   })
+
+const SELECT_CODE = `
+import select, socket, threading
+print("select-file", select.__file__, flush=True)
+srv = socket.socket()
+srv.bind(("127.0.0.1", 0))
+srv.listen(2)
+port = srv.getsockname()[1]
+# timeout 付きで接続なしは空
+print("select-empty", select.select([srv], [], [], 0.2), flush=True)
+def client():
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as s:
+        s.sendall(b"select-data")
+        print("client-got", s.recv(100), flush=True)
+t = threading.Thread(target=client)
+t.start()
+r, w, x = select.select([srv], [], [], 10)
+print("select-accept-ready", len(r), w, x, flush=True)
+conn, _ = srv.accept()
+r, _, _ = select.select([conn], [conn], [], 10)
+print("select-conn-ready", len(r), flush=True)
+data = conn.recv(100)
+conn.sendall(b"ack:" + data)
+conn.close()
+srv.close()
+t.join(10)
+print("select-done", data, flush=True)
+`
+
+test('socket シム: select.select（accept / 受信 readiness）',
+  { skip: skipReason, timeout: 600000 },
+  async () => {
+    const h = await makeHarness()
+    const guest = h.makeWorker()
+    try {
+      const exit = await guest.start(SELECT_CODE)
+      assert.equal(exit.code, 0, guest.output())
+      const out = guest.output()
+      assert.match(out, /select-file \/avfs-shims\/select\.py/)
+      assert.match(out, /select-empty \(\[\], \[\], \[\]\)/)
+      assert.match(out, /select-accept-ready 1 \[\] \[\]/)
+      assert.match(out, /client-got b'ack:select-data'/)
+      assert.match(out, /select-done b'select-data'/)
+    } finally {
+      await guest.worker.terminate()
+    }
+  })

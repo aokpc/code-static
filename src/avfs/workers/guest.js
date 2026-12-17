@@ -57,6 +57,8 @@ export function onInit(handler) {
       elfBytes: msg.elfBytes,
       options: msg.options ?? {},
       stdinIsTty: msg.stdinIsTty ?? false,
+      stdoutIsTty: msg.stdoutIsTty ?? msg.stdinIsTty ?? false,
+      stderrIsTty: msg.stderrIsTty ?? msg.stdinIsTty ?? false,
       terminalSize: msg.terminalSize ?? null,
       display: msg.displayChannel != null
         ? {

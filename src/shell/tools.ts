@@ -23,6 +23,7 @@ import type {
 } from './shell'
 import type { SpawnSpec } from '../avfs/index.js'
 import { NotebookInputWriter } from './stdin-channel'
+import { AvfsTerminalWriter } from './stdio-tty.js'
 import {
   ROOTFS_DIR,
   type FileTree,
@@ -387,105 +388,34 @@ async function runWasm(ctx: ExternalContext): Promise<number | null> {
   return runAvfsWasi(ctx, path, wasm)
 }
 
-/**
- * avfs プロセスの stdout/stderr をターミナルへ流す書き手。
- * ELF の TUI（代替画面）と termios raw 切替の両方で raw 入力へ
- * 切り替える。blink fork は TCSETS を通知するため raw 判定が正確。
- */
-class AvfsTerminalWriter {
-  private stdoutDecoder = new TextDecoder()
-  private stderrDecoder = new TextDecoder()
-  private tuiActive = false
-  private termiosRaw = false
-  private rawApplied = false
-  private tail = ''
-
-  constructor(private ctx: ExternalContext) {}
-
-  private get tuiEnabled(): boolean {
-    return (
-      this.ctx.stdin.kind === 'terminal' &&
-      this.ctx.setRawInput != null &&
-      this.ctx.writeRaw != null
-    )
-  }
-
-  private applyRaw(): void {
-    if (!this.tuiEnabled) return
-    const raw = this.tuiActive || this.termiosRaw
-    if (raw !== this.rawApplied) {
-      this.rawApplied = raw
-      this.ctx.setRawInput!(raw)
-    }
-  }
-
-  onTermios(state: { canonical?: boolean }): void {
-    this.termiosRaw = state.canonical === false
-    this.applyRaw()
-  }
-
-  writeStdout(data: string | Uint8Array): void {
-    const text =
-      typeof data === 'string'
-        ? data
-        : this.stdoutDecoder.decode(data, { stream: true })
-    if (!this.tuiEnabled) {
-      this.ctx.write(text)
-      return
-    }
-    const probe = this.tail + text
-    this.tail = probe.slice(-16)
-    if (!this.tuiActive && /\x1b\[\?(?:1049|1047|47)h/.test(probe)) {
-      this.tuiActive = true
-    }
-    this.applyRaw()
-    if (this.rawApplied) this.ctx.writeRaw!(text)
-    else this.ctx.write(text)
-    if (this.tuiActive && /\x1b\[\?(?:1049|1047|47)l/.test(probe)) {
-      this.tuiActive = false
-      this.applyRaw()
-    }
-  }
-
-  writeStderr(data: string | Uint8Array): void {
-    const text =
-      typeof data === 'string'
-        ? data
-        : this.stderrDecoder.decode(data, { stream: true })
-    if (this.rawApplied && this.ctx.writeRaw != null) {
-      this.ctx.writeRaw(text)
-    } else {
-      this.ctx.writeErr(text)
-    }
-  }
-
-  dispose(): void {
-    const restOut = this.stdoutDecoder.decode()
-    if (restOut !== '') this.writeStdout(restOut)
-    const restErr = this.stderrDecoder.decode()
-    if (restErr !== '') this.ctx.writeErr(restErr)
-    this.tuiActive = false
-    this.termiosRaw = false
-    this.applyRaw()
-  }
-}
-
 /** avfs spec の共通部分（stdin / cwd / 端末寸法）。 */
 function avfsBaseSpec(input: {
   cwd: string
   env: Record<string, string>
   stdin: ExternalContext['stdin']
   terminalSize?: ExternalContext['terminalSize']
+  stdinIsTerminal?: boolean
+  stdoutIsTerminal?: boolean
+  stderrIsTerminal?: boolean
 }): Pick<
   SpawnSpec,
-  'cwd' | 'env' | 'stdinPipe' | 'stdinData' | 'stdinIsTty' | 'terminalSize'
+  'cwd' | 'env' | 'stdinPipe' | 'stdinData' | 'stdinIsTty' |
+  'stdoutIsTty' | 'stderrIsTty' | 'terminalSize'
 > {
   return {
     cwd: normalizeWorkspaceAlias(input.cwd),
     env: input.env,
     stdinPipe: input.stdin.kind === 'terminal',
     stdinData: input.stdin.kind === 'bytes' ? input.stdin.data : undefined,
-    stdinIsTty: input.stdin.kind === 'terminal',
+    // kind='terminal' は生きた入力パイプの意味で、委譲実行の
+    // pipe stdin は tty ではない。tty 性は stdinIsTerminal が正
+    stdinIsTty: input.stdinIsTerminal ??
+      (input.stdin.kind === 'terminal'),
+    // 未指定の生成元では stdin と同じとみなす従来挙動へ寄せる
+    stdoutIsTty: input.stdoutIsTerminal ??
+      (input.stdinIsTerminal ?? (input.stdin.kind === 'terminal')),
+    stderrIsTty: input.stderrIsTerminal ??
+      (input.stdinIsTerminal ?? (input.stdin.kind === 'terminal')),
     terminalSize: input.terminalSize?.() ?? undefined
   }
 }
@@ -519,6 +449,9 @@ function buildAvfsElfSpec(
     env: Record<string, string>
     stdin: ExternalContext['stdin']
     terminalSize?: ExternalContext['terminalSize']
+    stdinIsTerminal?: boolean
+    stdoutIsTerminal?: boolean
+    stderrIsTerminal?: boolean
   },
   elf: Uint8Array,
   guestPath: string,
@@ -572,6 +505,9 @@ async function buildAvfsNodeSpec(input: {
   env: Record<string, string>
   stdin: ExternalContext['stdin']
   terminalSize?: ExternalContext['terminalSize']
+  stdinIsTerminal?: boolean
+  stdoutIsTerminal?: boolean
+  stderrIsTerminal?: boolean
   write?: (text: string) => void
   writeErr?: (text: string) => void
 }): Promise<SpawnSpec> {
@@ -863,6 +799,9 @@ function buildAvfsPythonSpec(
     env: Record<string, string>
     stdin: ExternalContext['stdin']
     terminalSize?: ExternalContext['terminalSize']
+    stdinIsTerminal?: boolean
+    stdoutIsTerminal?: boolean
+    stderrIsTerminal?: boolean
   },
   interruptSab?: SharedArrayBuffer
 ): SpawnSpec {
@@ -1002,6 +941,9 @@ async function buildAvfsClangSpec(
     env: Record<string, string>
     stdin: ExternalContext['stdin']
     terminalSize?: ExternalContext['terminalSize']
+    stdinIsTerminal?: boolean
+    stdoutIsTerminal?: boolean
+    stderrIsTerminal?: boolean
   },
   onProgress?: (message: string) => void
 ): Promise<SpawnSpec> {
@@ -1106,6 +1048,9 @@ async function buildAvfsJavaSpec(
     env: Record<string, string>
     stdin: ExternalContext['stdin']
     terminalSize?: ExternalContext['terminalSize']
+    stdinIsTerminal?: boolean
+    stdoutIsTerminal?: boolean
+    stderrIsTerminal?: boolean
   },
   onProgress?: (message: string) => void,
   gui = false
@@ -1410,26 +1355,25 @@ export const avfsPipelineHandler: PipelineHandler = {
       specs.push(spec)
     }
     const manager = await getAvfsManager()
-    const decoders = ctx.stages.map(() => new TextDecoder())
+    // termios raw 切替は先頭段の stdin に対して成立させる。
+    // 後段 writer は raw 状態の追跡だけ共有し（入力切替口は
+    // 先頭段にしか無い）、stderr の raw 出力判定に使う
+    const writers = ctx.stages.map((stage) =>
+      new AvfsTerminalWriter({
+        ...stage,
+        attachProcess: () => {}
+      } as ExternalContext))
     specs.forEach((spec, i) => {
-      const stage = ctx.stages[i]
       const isLast = i === specs.length - 1
       // 中間段の stdout はパイプへ流れるためターミナルへ出さない。
       // manager は onStdout への配送とリンク転送を両方行う
       spec.onStdout = isLast
-        ? (data) =>
-            stage.write(
-              typeof data === 'string'
-                ? data
-                : decoders[i].decode(data, { stream: true })
-            )
+        ? (data) => writers[i].writeStdout(data)
         : () => {}
-      spec.onStderr = (data) =>
-        stage.writeErr(
-          typeof data === 'string'
-            ? data
-            : new TextDecoder().decode(data)
-        )
+      spec.onStderr = (data) => writers[i].writeStderr(data)
+      spec.onTermiosChange = (state) => {
+        for (const writer of writers) writer.onTermios(state)
+      }
     })
     for (const spec of specs) {
       await attachDisplayToSpec(spec)
@@ -1448,10 +1392,9 @@ export const avfsPipelineHandler: PipelineHandler = {
     })
     try {
       const result = await pipeline.exit
-      const rest = decoders[decoders.length - 1].decode()
-      if (rest !== '') ctx.stages[ctx.stages.length - 1].write(rest)
       return interrupted ? 130 : result.code
     } finally {
+      for (const writer of writers) writer.dispose()
       ctx.attachProcess(null)
     }
   }

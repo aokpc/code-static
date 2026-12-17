@@ -100,6 +100,65 @@ class FakeSocket extends EventEmitter {
   }
 }
 
+// net.isIP / isIPv4 / isIPv6（Node 互換の厳密検証）。
+// IPv4 は先行ゼロ不可・各オクテット 0-255。IPv6 は '::' 圧縮 1 回まで、
+// 埋め込み IPv4（末尾 2 グループ分）とゾーン ID（%eth0）を許す。
+export function isIPv4(input) {
+  if (typeof input !== 'string') return false
+  const parts = input.split('.')
+  if (parts.length !== 4) return false
+  return parts.every((part) =>
+    /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)
+}
+
+export function isIPv6(input) {
+  if (typeof input !== 'string' || input.length === 0) return false
+  let address = input
+  const zoneIndex = address.indexOf('%')
+  if (zoneIndex >= 0) {
+    const zone = address.slice(zoneIndex + 1)
+    if (!/^[A-Za-z0-9_.-]+$/.test(zone)) return false
+    address = address.slice(0, zoneIndex)
+  }
+  if (!address.includes(':')) return false
+  // 埋め込み IPv4 は末尾の 1 要素として数え、2 グループ分に換算する
+  let groupCount = 0
+  let rest = address
+  if (address.includes('.')) {
+    const lastColon = address.lastIndexOf(':')
+    if (lastColon < 0 || !isIPv4(address.slice(lastColon + 1))) return false
+    groupCount = 2
+    rest = address.slice(0, lastColon)
+    // '::1.2.3.4' / '1::1.2.3.4' は rest が ':' で終わる（圧縮の後半）。
+    // ':' を補って '::' / '1::' として数える。':::1.2.3.4' は
+    // ':::' になり下の分割で弾かれる
+    if (rest.endsWith(':')) rest += ':'
+    if (rest === '') return false
+  }
+  const compression = rest.indexOf('::')
+  if (compression >= 0) {
+    if (rest.indexOf('::', compression + 2) >= 0) return false
+    const head = rest.slice(0, compression)
+    const tail = rest.slice(compression + 2)
+    const groups = [
+      ...(head === '' ? [] : head.split(':')),
+      ...(tail === '' ? [] : tail.split(':'))
+    ]
+    if (!groups.every((g) => /^[0-9A-Fa-f]{1,4}$/.test(g))) return false
+    // '::' は最低 1 グループ分を圧縮するので明示分は 7 未満
+    return groupCount + groups.length < 8
+  }
+  const groups = rest.split(':')
+  if (!groups.every((g) => /^[0-9A-Fa-f]{1,4}$/.test(g))) return false
+  return groupCount + groups.length === 8
+}
+
+export function isIP(input) {
+  if (isIPv4(input)) return 4
+  if (isIPv6(input)) return 6
+  return 0
+}
+
 /**
  * deps:
  * - Buffer: avfs Buffer クラス
@@ -323,6 +382,9 @@ export function makeHttpModules(deps) {
     #hostName = undefined
     #done = null
     #refed = true
+    // idle | pending（ホスト登録中）| listening | closing | closed
+    #state = 'idle'
+    #generation = 0 // listen ごとの世代（古い登録完了の誤配送防止）
     constructor(handler) {
       super()
       if (handler != null) this.on('request', handler)
@@ -348,6 +410,13 @@ export function makeHttpModules(deps) {
           host = arg.host
         }
       }
+      if (this.#state === 'pending' || this.#state === 'listening' ||
+          this.#state === 'closing') {
+        const err = new Error('Server is already listening.')
+        err.code = 'ERR_SERVER_ALREADY_LISTEN'
+        queueMicrotask(() => this.emit('error', err))
+        return this
+      }
       if (port === 0) {
         port = 49152 + Math.floor(Math.random() * 10000)
       }
@@ -363,29 +432,58 @@ export function makeHttpModules(deps) {
       }
       this.#port = port
       this.#hostName = host
+      this.#state = 'pending'
+      const generation = ++this.#generation
       serversById.set(this.#serverId, this)
       serversByPort.set(port, this)
       if (this.#refed && this.#done == null) {
         this.#done = deps.trackActive?.() ?? null
       }
-      const register = deps.listen != null
-        ? deps.listen(this.#serverId, port, host)
-        : Promise.resolve({ port })
-      register
+      let register
+      try {
+        register = deps.listen != null
+          ? deps.listen(this.#serverId, port, host)
+          : Promise.resolve({ port })
+      } catch (e) {
+        register = Promise.reject(e)
+      }
+      Promise.resolve(register)
         .then((result) => {
+          if (generation !== this.#generation ||
+              this.#state !== 'pending') {
+            // 登録完了前に close された（または再 listen 済み）。
+            // 'listening' で復活させず、後から登録されたホスト側
+            // エントリを解除し直す（新しい listen がある場合は
+            // その登録を消さないよう触らない）
+            if (deps.closeServer != null &&
+                (this.#state === 'idle' || this.#state === 'closed')) {
+              void Promise.resolve()
+                .then(() => deps.closeServer(this.#serverId))
+                .catch(() => {})
+            }
+            return
+          }
+          this.#state = 'listening'
           this.listening = true
           this.previewUrl = result?.url
           this.emit('listening')
           cb?.()
         })
         .catch((e) => {
+          // close 済み・再 listen 済みの古い登録失敗はエラーにしない
+          if (generation !== this.#generation ||
+              this.#state !== 'pending') return
+          this.#state = 'idle'
+          this.#port = null
           this.#release()
           this.emit('error', e instanceof Error ? e : new Error(String(e)))
         })
       return this
     }
     #release() {
-      serversById.delete(this.#serverId)
+      if (serversById.get(this.#serverId) === this) {
+        serversById.delete(this.#serverId)
+      }
       if (this.#port != null && serversByPort.get(this.#port) === this) {
         serversByPort.delete(this.#port)
       }
@@ -394,23 +492,36 @@ export function makeHttpModules(deps) {
       this.listening = false
     }
     close(cb) {
-      if (!this.listening && this.#port == null) {
+      if (this.#state !== 'pending' && this.#state !== 'listening') {
         const err = new Error('Server is not running.')
         err.code = 'ERR_SERVER_NOT_RUNNING'
         if (cb != null) queueMicrotask(() => cb(err))
         return this
       }
+      this.#state = 'closing'
+      this.#generation++
+      this.listening = false
       const serverId = this.#serverId
+      const port = this.#port
       this.#port = null
-      this.#release()
-      const closeHost = deps.closeServer != null
-        ? deps.closeServer(serverId)
-        : Promise.resolve()
-      void closeHost
+      if (serversById.get(serverId) === this) serversById.delete(serverId)
+      if (port != null && serversByPort.get(port) === this) {
+        serversByPort.delete(port)
+      }
+      // 延命（#done）は 'close' / cb 配送後に解放する。先に解放すると
+      // ホスト解除の完了前にプロセス終了判定が走り、cb が届かない
+      void Promise.resolve()
+        .then(() => deps.closeServer?.(serverId))
         .catch(() => {})
         .then(() => {
-          this.emit('close')
-          cb?.()
+          this.#state = 'closed'
+          try {
+            this.emit('close')
+            cb?.()
+          } finally {
+            this.#done?.()
+            this.#done = null
+          }
         })
       return this
     }
@@ -435,8 +546,11 @@ export function makeHttpModules(deps) {
     unref() {
       if (this.#refed) {
         this.#refed = false
-        this.#done?.()
-        this.#done = null
+        // closing 中は cb 配送まで延命を保持する（close 側で解放）
+        if (this.#state !== 'closing') {
+          this.#done?.()
+          this.#done = null
+        }
       }
       return this
     }
@@ -481,22 +595,51 @@ export function makeHttpModules(deps) {
 
   // --- クライアント ---
 
-  class Agent extends EventEmitter {
+  // 実接続は fetch 委譲のためプーリング自体は行わないが、keepAlive 等の
+  // オプションは Node と同じく保持して参照できるようにする
+  // （agent.keepAlive / agent.options.keepAlive を見るライブラリ対策）
+  const makeAgentClass = (protocol, defaultPort) => class Agent
+    extends EventEmitter {
     maxSockets = Infinity
     maxFreeSockets = 256
     sockets = {}
     freeSockets = {}
     requests = {}
+    protocol = protocol
+    defaultPort = defaultPort
     constructor(options = {}) {
       super()
+      options ??= {}
+      this.options = { ...options }
+      this.keepAlive = options.keepAlive ?? false
+      this.keepAliveMsecs = options.keepAliveMsecs ?? 1000
+      this.scheduling = options.scheduling ?? 'lifo'
       if (typeof options.maxSockets === 'number') {
         this.maxSockets = options.maxSockets
       }
+      if (typeof options.maxFreeSockets === 'number') {
+        this.maxFreeSockets = options.maxFreeSockets
+      } else if (this.keepAlive) {
+        this.maxFreeSockets = 256
+      }
+      if (typeof options.maxTotalSockets === 'number') {
+        this.maxTotalSockets = options.maxTotalSockets
+      }
     }
     destroy() {}
-    getName() { return '' }
+    getName(options = {}) {
+      const host = options.host ?? 'localhost'
+      const port = options.port ?? this.defaultPort
+      const localAddress = options.localAddress ?? ''
+      const family = options.family ?? ''
+      return `${host}:${port}:${localAddress}:${family}`
+    }
   }
-  const globalAgent = new Agent()
+  const HttpAgent = makeAgentClass('http:', 80)
+  const HttpsAgent = makeAgentClass('https:', 443)
+  const globalAgent = new HttpAgent({ keepAlive: true, scheduling: 'lifo' })
+  const httpsGlobalAgent = new HttpsAgent(
+    { keepAlive: true, scheduling: 'lifo' })
 
   class ClientRequest extends Writable {
     aborted = false
@@ -516,6 +659,8 @@ export function makeHttpModules(deps) {
       this.path = options.path ?? '/'
       this.host = options.hostname ?? options.host ?? 'localhost'
       this.protocol = options.protocol ?? 'http:'
+      this.agent = options.agent ??
+        (this.protocol === 'https:' ? httpsGlobalAgent : globalAgent)
       if (options.headers != null) {
         for (const [name, value] of Object.entries(options.headers)) {
           this.setHeader(name, value)
@@ -743,8 +888,6 @@ export function makeHttpModules(deps) {
     IncomingMessage,
     ServerResponse,
     ClientRequest,
-    Agent,
-    globalAgent,
     createServer,
     METHODS,
     STATUS_CODES,
@@ -765,11 +908,15 @@ export function makeHttpModules(deps) {
 
   const http = {
     ...common,
+    Agent: HttpAgent,
+    globalAgent,
     request: httpClient.request,
     get: httpClient.get
   }
   const https = {
     ...common,
+    Agent: HttpsAgent,
+    globalAgent: httpsGlobalAgent,
     request: httpsClient.request,
     get: httpsClient.get
   }
@@ -785,10 +932,9 @@ export function makeHttpModules(deps) {
     createConnection: () => {
       throw deps.unsupported('net.createConnection')
     },
-    isIP: (input) => /^\d+\.\d+\.\d+\.\d+$/.test(input)
-      ? 4 : input.includes(':') ? 6 : 0,
-    isIPv4: (input) => /^\d+\.\d+\.\d+\.\d+$/.test(input),
-    isIPv6: (input) => input.includes(':')
+    isIP,
+    isIPv4,
+    isIPv6
   }
 
   return {

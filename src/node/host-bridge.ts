@@ -508,7 +508,10 @@ export class NodeHostBridge {
         writeRaw: (text) =>
           this.emitOutput(state, 'stdout', encoder.encode(text)),
         setRawInput: () => {},
-        terminalSize: () => null
+        terminalSize: () => null,
+        stdinIsTerminal: false,
+        stdoutIsTerminal: false,
+        stderrIsTerminal: false
       }
       const line =
         request.shellCommand ??

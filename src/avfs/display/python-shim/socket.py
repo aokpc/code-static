@@ -29,8 +29,9 @@ JS ブリッジは builtins.__avfs_net_bridge__ に差し込まれる
 - TCP bind は listen 時まで遅延する（中核に bind/listen 分離が無い）。
   そのため EADDRINUSE は listen で発生し、bind(('127.0.0.1', 0)) 直後の
   getsockname() はポート 0 を返す（listen 後は実ポート）。
-- fileno() は常に -1（実 fd が無い）。select / selectors / asyncio の
-  fd 前提経路は使えない。_socket（builtin）は差し替えない。
+- fileno() は常に -1（実 fd が無い）。select は専用シム
+  （select.py）が readiness ポーリングで提供するが、selectors /
+  asyncio の fd 前提経路は使えない。_socket（builtin）は差し替えない。
 - 同時ソケット数はプロセスあたりスロット数（既定 8）まで。超過は
   EMFILE。accept / socketpair もスロットを消費する。
 """
@@ -457,8 +458,34 @@ class socket:
         return value
 
     def fileno(self):
-        # 実 fd は無い。select/selectors 前提の経路は使えない。
+        # 実 fd は無い。select は select.py シムが readiness で代替する。
         return -1
+
+    def _select_readable(self):
+        """select シム用: accept 待ち / 受信データ / EOF で True。"""
+        if self._closed:
+            return True
+        if self._pending:
+            return True
+        if self._read_shutdown:
+            return True
+        if self._state == "new":
+            return False
+        bridge = _bridge()
+        if bridge is None:
+            return False
+        try:
+            if _call(bridge.available, self._id):
+                return True
+            return bool(_call(bridge.eof, self._id))
+        except Exception:
+            return True  # エラー状態は readable として返し recv で表面化
+
+    def _select_writable(self):
+        """select シム用: 送信可能な状態で True（リング満杯は近似）。"""
+        if self._closed or self._write_shutdown:
+            return True
+        return self._state in ("connected", "bound")
 
     def getsockname(self):
         self._check_open()

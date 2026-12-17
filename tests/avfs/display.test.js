@@ -11,7 +11,8 @@ import {
   createSabChannel,
   attachSabChannel,
   sabClientEndpoint,
-  createSabRing
+  createSabRing,
+  SabRingWriter
 } from '../../src/avfs/display/transport.js'
 import { DisplayBridge } from '../../src/avfs/display/python-shim/bridge.js'
 import { XWaylandShim } from '../../src/avfs/display/xwayland-shim.js'
@@ -191,6 +192,47 @@ test('display: SAB チャネル close でポンプが終了し pool 参照を解
   assert.equal(compositor.clients.size, 0, '接続が除去される')
   assert.equal(attached.connection.buffers.size, 0,
     'pool SAB へのビューが解放される')
+})
+
+test('display: SAB ポンプは receive 例外後も drain を続ける', async () => {
+  // receive が例外を投げてポンプが止まると c2s リングが満杯になり、
+  // Worker 側 teardown 送信がブロックして exit 通知へ到達できない
+  const received = []
+  let calls = 0
+  const connection = {
+    buffers: new Map(),
+    registerBuffer(handle, view) { this.buffers.set(handle, view) },
+    receive(chunk) {
+      calls++
+      if (calls === 1) throw new Error('dispatch failed')
+      received.push(...chunk)
+    },
+    close() {}
+  }
+  const compositor = { connect: () => connection }
+  const channel = createSabChannel({})
+  const attached = attachSabChannel(compositor, channel)
+  const writer = new SabRingWriter(channel.c2s)
+  const errors = []
+  const origError = console.error
+  console.error = (...args) => errors.push(args)
+  try {
+    writer.write(new Uint8Array([1, 2, 3]))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    writer.write(new Uint8Array([4, 5]))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  } finally {
+    console.error = origError
+  }
+  assert.equal(calls, 2, '例外後も次の chunk を受け取る')
+  assert.deepEqual(received, [4, 5])
+  assert.equal(errors.length, 1, '例外はログへ出す')
+  attached.close()
+  const done = await Promise.race([
+    attached.done.then(() => 'done'),
+    new Promise((resolve) => setTimeout(() => resolve('timeout'), 1000))
+  ])
+  assert.equal(done, 'done')
 })
 
 test('display: XWayland は MapWindow で検知し、接続だけでは開かない', async () => {

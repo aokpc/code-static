@@ -185,6 +185,58 @@ def _pump(timeout_ms=0):
         _convert(ev)
 
 
+# --- Surface.convert / convert_alpha ---
+# 実 SDL ビデオは初期化していない（Worker 内で fatal）ため、本物の
+# convert / convert_alpha は set_mode 後でも
+# "can't access resource on platform" で失敗する。画像読み込み後に
+# convert_alpha() する定番パターンがそのまま動くよう、表示形式への
+# 変換の代わりに等価なコピーを返す Surface サブクラスへ差し替え、
+# image.load の戻り値もこのクラスへ包む。
+_RealSurface = _pg.Surface
+
+
+class _Surface(_RealSurface):
+    def _copy_as(self, alpha):
+        flags = _pg.SRCALPHA if alpha else 0
+        out = _Surface(self.get_size(), flags)
+        if alpha:
+            # 透明な宛先への通常 blit は半透明画素を暗くするため、
+            # RGBA 加算で画素値をそのまま写す
+            out.blit(self, (0, 0), special_flags=_pg.BLEND_RGBA_ADD)
+        else:
+            out.blit(self, (0, 0))
+        return out
+
+    def convert(self, surface=None):
+        return self._copy_as(bool(self.get_flags() & _pg.SRCALPHA))
+
+    def convert_alpha(self):
+        return self._copy_as(True)
+
+
+def _wrap_surface(surface):
+    if isinstance(surface, _Surface):
+        return surface
+    alpha = bool(surface.get_flags() & _pg.SRCALPHA)
+    out = _Surface(surface.get_size(), _pg.SRCALPHA if alpha else 0)
+    if alpha:
+        out.blit(surface, (0, 0), special_flags=_pg.BLEND_RGBA_ADD)
+    else:
+        out.blit(surface, (0, 0))
+    return out
+
+
+_pg.Surface = _Surface
+_real_image_load = _pg.image.load
+
+
+def _image_load(*args, **kwargs):
+    return _wrap_surface(_real_image_load(*args, **kwargs))
+
+
+_pg.image.load = _image_load
+
+
 # --- display ---
 
 def _set_mode(size=(0, 0), flags=0, depth=0, display=0, vsync=0):

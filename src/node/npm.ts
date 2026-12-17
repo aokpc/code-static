@@ -951,7 +951,11 @@ async function runShellLine(
     readLine: async () => null,
     writeRaw: ctx.writeRaw,
     setRawInput: ctx.setRawInput,
-    terminalSize: ctx.terminalSize
+    terminalSize: ctx.terminalSize,
+    stdinIsTerminal: ctx.stdinIsTerminal ??
+      (ctx.stdin.kind === 'terminal'),
+    stdoutIsTerminal: ctx.stdoutIsTerminal,
+    stderrIsTerminal: ctx.stderrIsTerminal
   }
   await shell.exec(line, io)
   return shell.lastExit

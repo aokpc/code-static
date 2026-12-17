@@ -15,7 +15,9 @@
 //   受け付ける。実行ごとに FS セッション（SAB/ポート）は差し替え、
 //   グローバル・追加 import モジュール・environ・sys.path は
 //   リセットする（session 分離）。ヒープ量を exit で報告し、
-//   ProcessManager がリサイクル要否を判断する。
+//   ProcessManager がリサイクル要否を判断する。C 拡張（.so）を
+//   import した実行は再利用不可として報告する（単相初期化の拡張は
+//   リセット後の再 import ができないため。display/python-reuse.js）。
 // - Jupyter: session-init / session-exec でカーネル相当の常駐
 //   セッションを保持する（変数はセル間で保持、restart でリセット）。
 //   ProcessManager の pool には入れず、tools.ts が専用 Worker として
@@ -46,7 +48,11 @@ import {
 import {
   installX11Bridge, uninstallX11Bridge
 } from '../display/x11-bridge.js'
-import { pythonWorkerReusable } from '../display/python-reuse.js'
+import {
+  addedDynamicLibraries,
+  extensionModuleNames,
+  pythonWorkerReusable
+} from '../display/python-reuse.js'
 import { resolvePySide6Mode } from '../display/pyside6-mode.js'
 import {
   installQtDisplay,
@@ -64,6 +70,7 @@ import threadingPy from '../display/python-shim/threading.py?raw'
 import lowThreadPy from '../display/python-shim/_thread.py?raw'
 import queuePy from '../display/python-shim/queue.py?raw'
 import socketPy from '../display/python-shim/socket.py?raw'
+import selectPy from '../display/python-shim/select.py?raw'
 import avfsDisplayPy from '../display/python-shim/_avfs_display.py?raw'
 import cv2ImshowPy from '../display/python-shim/cv2_imshow.py?raw'
 import opencvImshowPy from '../display/python-shim/opencv_imshow.py?raw'
@@ -78,6 +85,7 @@ const SITE_PACKAGES_DIR = '/home/user/.local/lib/python3.14/site-packages'
 let pyodide = null
 let loading = null
 let baselineModules = null
+let baselineDynamicLibraries = null
 let baselinePath = null
 let baselineEnviron = null
 let mounted = false
@@ -106,6 +114,18 @@ const delegatingFsSync = new Proxy({}, {
 function heapBytes() {
   return pyodide?._module?.wasmMemory?.buffer?.byteLength ??
     pyodide?._module?.memory?.buffer?.byteLength ?? 0
+}
+
+// dlopen 済み動的ライブラリ名（Emscripten LDSO）。C 拡張 import
+// 済み Worker を warm pool へ戻さない判定に使う（python-reuse.js）。
+// 内部 API のため、取れない環境では空を返し sys.modules 側の
+// 拡張モジュール検出に委ねる。
+function dynamicLibraryNames() {
+  try {
+    return Object.keys(pyodide?._module?.LDSO?.loadedLibsByName ?? {})
+  } catch {
+    return []
+  }
 }
 
 function disableJsBridge(py) {
@@ -171,6 +191,7 @@ async function ensurePyodide(options = {}) {
       pyodide = py
       baselineModules = new Set(
         py.runPython('import sys; list(sys.modules)').toJs())
+      baselineDynamicLibraries = new Set(dynamicLibraryNames())
       baselinePath = py.runPython('import sys; list(sys.path)').toJs()
       baselineEnviron = py.runPython(
         'import os; dict(os.environ)').toJs({ dict_converter: Object.fromEntries })
@@ -246,7 +267,9 @@ function defaultTermiosState() {
 function installTtyOps(guest) {
   guest.termiosState = defaultTermiosState()
   const FS = pyodide._module.FS
+  const fdTty = [guest.stdinIsTty, guest.stdoutIsTty, guest.stderrIsTty]
   for (const fd of [0, 1, 2]) {
+    if (!fdTty[fd]) continue
     const stream = FS.getStream?.(fd)
     if (stream?.tty?.ops == null) continue
     stream.tty.ops.ioctl_tcgets = () => ({
@@ -571,6 +594,7 @@ function installSocketShim() {
   try {
     pyodide.FS.mkdirTree('/avfs-shims')
     pyodide.FS.writeFile('/avfs-shims/socket.py', socketPy)
+    pyodide.FS.writeFile('/avfs-shims/select.py', selectPy)
   } catch (e) {
     currentGuest?.emitStderr(new TextEncoder().encode(
       `warning: socket shim unavailable (${e}); ` +
@@ -602,6 +626,7 @@ function activateSocketShim(guest, { fresh = false } = {}) {
     'del __avfs_net_bridge__\n' +
     '_real_socket = sys.modules.get("socket")\n' +
     'sys.modules.pop("socket", None)\n' +
+    'sys.modules.pop("select", None)\n' +
     'import socket as _avfs_socket_module\n' +
     'for _mod in list(sys.modules.values()):\n' +
     '    if _mod is not None and getattr(_mod, "socket", None) ' +
@@ -1720,6 +1745,8 @@ function makeGuest(msg, session) {
     session,
     stdinReader: msg.stdinSab != null ? new StdinReader(msg.stdinSab) : null,
     stdinIsTty: msg.stdinIsTty ?? false,
+    stdoutIsTty: msg.stdoutIsTty ?? msg.stdinIsTty ?? false,
+    stderrIsTty: msg.stderrIsTty ?? msg.stdinIsTty ?? false,
     terminalSize: msg.terminalSize ?? null,
     termiosState: null,
     threadingShim: false,
@@ -1791,14 +1818,14 @@ async function prepareGuest(guest, msg) {
   })
   applyPySide6Mode(guest.pyside6Mode)
   pyodide.setStdout({
-    isatty: guest.stdinIsTty,
+    isatty: guest.stdoutIsTty,
     write: (buffer) => {
       guest.emitStdout(buffer)
       return buffer.length
     }
   })
   pyodide.setStderr({
-    isatty: guest.stdinIsTty,
+    isatty: guest.stderrIsTty,
     write: (buffer) => {
       guest.emitStderr(buffer)
       return buffer.length
@@ -1821,7 +1848,9 @@ async function prepareGuest(guest, msg) {
   if (msg.options?.interruptSab != null) {
     pyodide.setInterruptBuffer(new Int32Array(msg.options.interruptSab))
   }
-  if (guest.stdinIsTty) installTtyOps(guest)
+  if (guest.stdinIsTty || guest.stdoutIsTty || guest.stderrIsTty) {
+    installTtyOps(guest)
+  }
 }
 
 async function finishGuest(guest) {
@@ -1900,6 +1929,8 @@ self.addEventListener('message', async (event) => {
     const guest = sessionGuest
     guest.execId = msg.id
     guest.stdinIsTty = false
+    guest.stdoutIsTty = false
+    guest.stderrIsTty = false
     let result
     try {
       await prepareGuest(guest, { ...msg, options: msg.options ?? {} })
@@ -1939,7 +1970,8 @@ self.addEventListener('message', async (event) => {
         }
       }
     } finally {
-      await finishGuest(guest)
+      // finishGuest の例外で session-result を送り損ねない
+      try { await finishGuest(guest) } catch { /* 無視 */ }
       currentGuest = null
       sessionBusy = false
     }
@@ -2010,7 +2042,9 @@ self.addEventListener('message', async (event) => {
       String(e?.stack ?? e?.message ?? e) + '\n'))
     code = 1
   } finally {
-    await finishGuest(guest)
+    // finishGuest の例外で exit 通知を送り損ねると、マネージャ側は
+    // プロセス終了を検知できずシェルが戻らない。必ず exit を送る。
+    try { await finishGuest(guest) } catch { /* 無視 */ }
     currentGuest = null
     // 本家 tkinter は実際に import した場合だけ interp・X 接続が
     // プロセス寿命で残り、次 run の新チャネルへ張り替えられない。
@@ -2018,17 +2052,37 @@ self.addEventListener('message', async (event) => {
     // 未 import の GUI 不使用実行まで一律破棄すると warm pool の
     // 補充が追いつかず冷起動（「Pythonをロード中…」）が頻発する。
     // PySide6 native はローダーが import 確認済みのため一律破棄。
+    // C 拡張（numpy/cv2 等の .so）を import した Worker も破棄する:
+    // 次 run の resetInterpreter が sys.modules から外すと単相初期化の
+    // 拡張は再ロードできず ImportError になる（python-reuse.js）。
+    // sys.modules に残らない .so（cv2.so・import 失敗・ctypes）は
+    // dlopen 済みライブラリの baseline 差分で拾う。破棄分は
+    // ProcessManager が warm pool を補充する。
     let moduleNames = ['tkinter'] // 取得失敗時は安全側で破棄
+    let extensionModules = ['(unknown)']
     try {
-      moduleNames = pyodide?.runPython(
-        'import sys; list(sys.modules)').toJs() ?? moduleNames
+      const [names, entries] = pyodide.runPython(
+        'import sys\n' +
+        '[list(sys.modules), ' +
+        '[[_n, str(getattr(getattr(_m, "__spec__", None), "origin", None) ' +
+        'or getattr(_m, "__file__", None) or ""), ' +
+        'type(getattr(getattr(_m, "__spec__", None), "loader", None))' +
+        '.__name__] ' +
+        'for _n, _m in list(sys.modules.items()) if _m is not None]]'
+      ).toJs()
+      moduleNames = names
+      extensionModules = extensionModuleNames(
+        entries, baselineModules ?? [])
     } catch { /* 安全側の既定を維持 */ }
     self.postMessage({
       type: 'exit', code, heapBytes: heapBytes(),
       reusable: pythonWorkerReusable({
         tkinterNative: guest.tkinterNative === true,
         moduleNames,
-        pyside6Mode: guest.pyside6Mode
+        pyside6Mode: guest.pyside6Mode,
+        extensionModules,
+        dynamicLibraries: addedDynamicLibraries(
+          dynamicLibraryNames(), baselineDynamicLibraries ?? [])
       })
     })
   }

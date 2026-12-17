@@ -226,7 +226,7 @@ function setup(overrides = {}) {
   const out = []
   const err = []
   let exitCode = null
-  const { imports, setMemory } = createWasiImports({
+  const { imports, ttyImports, setMemory } = createWasiImports({
     fsSync,
     args: ['prog', 'hello', '世界'],
     env: { PATH: '/usr/bin', HOME: '/home/user' },
@@ -255,7 +255,8 @@ function setup(overrides = {}) {
     return readStr(ptr, end - ptr)
   }
   return {
-    fsSync, imports, memory, dv, mem, writeStr, readStr, readCString,
+    fsSync, imports, ttyImports, memory, dv, mem, writeStr, readStr,
+    readCString,
     out, err, exitCode: () => exitCode,
   }
 }
@@ -504,4 +505,37 @@ test('clock / random / poll_oneoff / sock_*', () => {
 
   assert.equal(imports.sock_shutdown(1, 3), ERRNO.NOTSUP)
   assert.equal(imports.sock_accept(1, 0, SCRATCH), ERRNO.NOTSUP)
+})
+
+test('tty: fd ごとの tty 性（stdout リダイレクト時は fd 1 のみ非 tty）', () => {
+  const changes = []
+  const { imports, ttyImports, dv } = setup({
+    tty: {
+      isTty: true, stdoutIsTty: false, stderrIsTty: true,
+      cols: 100, rows: 30,
+      onTermiosChange: (state) => changes.push(state)
+    }
+  })
+  // tcgetattr: stdin/stderr は可、stdout は ENOTTY
+  assert.equal(ttyImports.tcgetattr(0, SCRATCH), 0)
+  assert.equal(ttyImports.tcgetattr(1, SCRATCH), ERRNO.NOTTY)
+  assert.equal(ttyImports.tcgetattr(2, SCRATCH), 0)
+  assert.equal(ttyImports.tiocgwinsz(1, SCRATCH), ERRNO.NOTTY)
+  // fd_fdstat_get の filetype: CHARACTER_DEVICE=2 / UNKNOWN=0
+  assert.equal(imports.fd_fdstat_get(0, SCRATCH), 0)
+  assert.equal(dv().getUint8(SCRATCH), 2)
+  assert.equal(imports.fd_fdstat_get(1, SCRATCH), 0)
+  assert.equal(dv().getUint8(SCRATCH), 0)
+  assert.equal(imports.fd_fdstat_get(2, SCRATCH), 0)
+  assert.equal(dv().getUint8(SCRATCH), 2)
+  // tcsetattr(0) で ICANON (0x2) を落とすと raw 通知が届く
+  assert.equal(ttyImports.tcgetattr(0, SCRATCH), 0)
+  const lflag = dv().getUint32(SCRATCH + 12, true)
+  dv().setUint32(SCRATCH + 12, lflag & ~0x2, true)
+  assert.equal(ttyImports.tcsetattr(0, 0, SCRATCH), 0)
+  assert.equal(changes.length, 1)
+  assert.equal(changes[0].canonical, false)
+  // stdout への tcsetattr は ENOTTY で通知も出ない
+  assert.equal(ttyImports.tcsetattr(1, 0, SCRATCH), ERRNO.NOTTY)
+  assert.equal(changes.length, 1)
 })

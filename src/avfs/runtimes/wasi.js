@@ -237,10 +237,13 @@ function filetypeOfKind(kind) {
  * @param {{write(bytes:Uint8Array):void}} [options.stdout]
  * @param {{write(bytes:Uint8Array):void}} [options.stderr]
  * @param {(code:number)=>void} [options.onExit] proc_exit 時に呼ばれる
- * @param {{isTty?:boolean, cols?:number, rows?:number,
+ * @param {{isTty?:boolean, stdoutIsTty?:boolean,
+ *   stderrIsTty?:boolean, cols?:number, rows?:number,
  *   onTermiosChange?:(state:object)=>void}} [options.tty]
- *   avfs_tty 拡張（termios/winsize）。未指定時は従来挙動
- *   （stdio は character device、ttyImports は ENOTTY）。
+ *   avfs_tty 拡張（termios/winsize）。isTty は stdin の tty 性、
+ *   stdoutIsTty / stderrIsTty 未指定時は isTty と同じとみなす。
+ *   未指定時は従来挙動（stdio は character device、
+ *   ttyImports は ENOTTY）。
  * @param {{endpoint: object, buffers?: {handle:number, sab:SharedArrayBuffer}[],
  *   arena?: object, arenas?: object[],
  *   registerBuffer?: (handle:number, sab:SharedArrayBuffer)=>void}} [options.display]
@@ -284,6 +287,13 @@ export function createWasiImports(options = {}) {
     pid = 1,
   } = options
   if (fsSync == null) throw new Error('createWasiImports: fsSync is required')
+  // fd ごとの tty 性（0=stdin, 1=stdout, 2=stderr）。
+  // stdout リダイレクト時は fd 1 だけ非 tty になる
+  const fdIsTty = (fd) => tty != null && (
+    fd === 0 ? tty.isTty === true
+      : fd === 1 ? (tty.stdoutIsTty ?? tty.isTty) === true
+      : fd === 2 ? (tty.stderrIsTty ?? tty.isTty) === true
+      : false)
   const preopenPath = normalizeAbsolute(options.preopenPath ?? cwd ?? '/')
 
   const argv = [...args].map(String)
@@ -504,7 +514,7 @@ export function createWasiImports(options = {}) {
               ? entry.sockType === 'dgram'
                 ? FILETYPE.SOCKET_DGRAM
                 : FILETYPE.SOCKET_STREAM
-              : tty != null && !tty.isTty
+              : tty != null && !fdIsTty(fd)
                 ? FILETYPE.UNKNOWN
                 : FILETYPE.CHARACTER_DEVICE
       dv.setUint8(buf + 0, filetype)
@@ -1224,7 +1234,7 @@ export function createWasiImports(options = {}) {
     terminalSize.rows = rows
   }
   const ttyCheck = (fd) => {
-    if (tty == null || !tty.isTty || fd < 0 || fd > 2) return ERRNO.NOTTY
+    if (!fdIsTty(fd)) return ERRNO.NOTTY
     return 0
   }
   const ttyImports = {

@@ -2,6 +2,7 @@
 // ターミナル（疑似ターミナル / TerminalBackend）からは ShellSession 経由で使う。
 // clang / python / wasm実行などの外部コマンドは ExternalCommandHandler として注入する。
 import { t } from '../i18n'
+import { stageStdioTty, type StdioTty } from './stdio-tty.js'
 
 export interface ShellFileEntry {
   name: string
@@ -73,6 +74,14 @@ export interface ShellIO {
   setRawInput?(raw: boolean): void
   /** ターミナルの現在の寸法（winsize相当）。不明ならnull。 */
   terminalSize?(): { cols: number; rows: number } | null
+  /**
+   * この io の stdio がターミナル直結か（入れ子シェル用）。
+   * 未指定は直結とみなす。外側でリダイレクト済みの場合は
+   * false を渡し、内側コマンドの tty 判定へ引き継ぐ。
+   */
+  stdinIsTerminal?: boolean
+  stdoutIsTerminal?: boolean
+  stderrIsTerminal?: boolean
 }
 
 export interface ExternalContext {
@@ -80,7 +89,11 @@ export interface ExternalContext {
   args: string[]
   cwd: string
   env: Record<string, string>
-  /** terminal=対話入力（attachProcessで受ける）、bytes=パイプ/リダイレクトの確定入力 */
+  /**
+   * terminal=生きた入力パイプ（attachProcessで受ける。委譲実行の
+   * pipe stdin もこちら）、bytes=パイプ/リダイレクトの確定入力。
+   * tty 性そのものは stdinIsTerminal で別に表す。
+   */
   stdin: { kind: 'terminal' } | { kind: 'bytes'; data: Uint8Array }
   /** 標準出力がターミナル直結で色付けしてよいか（パイプ/リダイレクト時はfalse） */
   color: boolean
@@ -90,12 +103,29 @@ export interface ExternalContext {
   /** 実行開始前（キュー待機・収集中）にCtrl+Cを受けたか（ツール直列化用）。 */
   interrupted?(): boolean
   /**
-   * stdin/stdoutともターミナル直結のときだけ渡されるTUI用入出力。
-   * パイプ/リダイレクト時はundefined（TUIは成立しない）。
+   * stdout/stderr のどちらかがターミナル直結のときだけ渡される
+   * TUI用出力（改行変換なし）。どちらが直結かは
+   * stdoutIsTerminal / stderrIsTerminal で区別する。
    */
   writeRaw?(text: string): void
+  /**
+   * stdin がターミナル直結のときだけ渡される raw 入力切替。
+   * stdout リダイレクト時も termios raw は成立させるため、
+   * stdout の行き先とは独立に渡す。
+   */
   setRawInput?(raw: boolean): void
   terminalSize?(): { cols: number; rows: number } | null
+  /**
+   * stdin がターミナル直結か（isatty(0) / tcgetattr(0) の可否）。
+   * 未指定は stdin.kind==='terminal' とみなす従来挙動。
+   * 委譲実行（child_process の pipe stdin）は kind='terminal' でも
+   * false になる。
+   */
+  stdinIsTerminal?: boolean
+  /** stdout がターミナル直結か（リダイレクト/パイプ時はfalse） */
+  stdoutIsTerminal?: boolean
+  /** stderr がターミナル直結か（リダイレクト時はfalse） */
+  stderrIsTerminal?: boolean
 }
 
 /** 色付けモード。auto=ttyのみ、always=ttyならNO_COLORも無視、never=無効。 */
@@ -272,6 +302,16 @@ export interface PipelineStageContext {
   /** 最終段の stdout 先。中間段は使わない（パイプへ流れる） */
   write(text: string): void
   writeErr(text: string): void
+  /** 先頭段の stdin がターミナルのときだけ渡される raw 入力切替 */
+  setRawInput?(raw: boolean): void
+  /** 最終段の stdout / 各段の stderr 用の raw 出力 */
+  writeRaw?(text: string): void
+  /** stdin がターミナル直結か（先頭段のみtrueになり得る） */
+  stdinIsTerminal?: boolean
+  /** stdout がターミナル直結か（最終段のみtrue） */
+  stdoutIsTerminal?: boolean
+  /** stderr がターミナル直結か */
+  stderrIsTerminal?: boolean
   terminalSize?(): { cols: number; rows: number } | null
 }
 
@@ -983,7 +1023,11 @@ export class Shell {
         if (proc != null && job.killRequested) proc.interrupt()
       },
       readLine: async () => null,
-      terminalSize: io.terminalSize?.bind(io)
+      terminalSize: io.terminalSize?.bind(io),
+      // バックグラウンドはターミナル入力を奪わない（stdin は EOF）
+      stdinIsTerminal: false,
+      stdoutIsTerminal: io.stdoutIsTerminal,
+      stderrIsTerminal: io.stderrIsTerminal
     }
     job.promise = (async () => {
       let code: number
@@ -1066,6 +1110,18 @@ export class Shell {
                   ? (text: string) => io.write(text)
                   : () => {},
               writeErr: (text: string) => io.writeErr(text),
+              // raw 入力は先頭段の stdin がターミナルのときだけ。
+              // 中間段の stdout はパイプ、stderr はターミナル直結
+              setRawInput: i === 0 && stdinOverride == null &&
+                  io.stdinIsTerminal !== false
+                ? io.setRawInput?.bind(io)
+                : undefined,
+              writeRaw: io.writeRaw?.bind(io),
+              stdinIsTerminal: i === 0 && stdinOverride == null &&
+                io.stdinIsTerminal !== false,
+              stdoutIsTerminal: i === parsedStages!.length - 1 &&
+                io.stdoutIsTerminal !== false,
+              stderrIsTerminal: io.stderrIsTerminal !== false,
               terminalSize: io.terminalSize?.bind(io)
             })),
             attachProcess: (proc) => io.attachProcess(proc)
@@ -1159,8 +1215,19 @@ export class Shell {
           // パイプ/リダイレクト先へは色コードを混入させない（tty判定相当）
           !capture && this.colorEnabled(),
           stage.stderrFile == null && !stage.stderrToStdout && this.colorEnabled(),
-          // stdin/stdoutともターミナル直結か（TUI用入出力の可否）
-          !capture && stdinBytes == null
+          // stdio ごとの tty 判定（stdout リダイレクト時も stdin の
+          // termios raw 切替は成立させる）
+          stageStdioTty({
+            hasStdinBytes: stdinBytes != null,
+            isLast,
+            stdoutFile: stage.stdoutFile != null,
+            stderrFile: stage.stderrFile != null,
+            stderrToStdout: stage.stderrToStdout,
+            stdoutToStderr: stage.stdoutToStderr,
+            ioStdinTerminal: io.stdinIsTerminal,
+            ioStdoutTerminal: io.stdoutIsTerminal,
+            ioStderrTerminal: io.stderrIsTerminal
+          })
         )
       }
       // `> file 2>&1` のようにstdout/stderrが同じファイルなら、
@@ -1289,7 +1356,19 @@ export class Shell {
       clear: () => {},
       attachProcess: (proc) => io.attachProcess(proc),
       readLine: () => io.readLine(),
-      terminalSize: io.terminalSize?.bind(io)
+      // stdout は捕捉（パイプ相当で非 tty）だが stdin/stderr は
+      // 外側のまま。`$(./raw)` でも stdin の termios raw 切替と
+      // stderr の raw 出力が成立するよう raw 入出力を開く
+      writeRaw: io.stderrIsTerminal !== false
+        ? io.writeRaw?.bind(io)
+        : undefined,
+      setRawInput: io.stdinIsTerminal !== false
+        ? io.setRawInput?.bind(io)
+        : undefined,
+      terminalSize: io.terminalSize?.bind(io),
+      stdinIsTerminal: io.stdinIsTerminal,
+      stdoutIsTerminal: false,
+      stderrIsTerminal: io.stderrIsTerminal
     }
     try {
       await sub.execInner(command, captureIo)
@@ -1575,6 +1654,59 @@ export class Shell {
     return null
   }
 
+  /** ExternalContext へ渡す tty 関連フィールド（stdio ごとに判定）。 */
+  private externalTtyFields(
+    io: ShellIO,
+    tty: StdioTty
+  ): Pick<
+    ExternalContext,
+    'writeRaw' | 'setRawInput' | 'terminalSize' | 'stdinIsTerminal' |
+    'stdoutIsTerminal' | 'stderrIsTerminal'
+  > {
+    return {
+      writeRaw: tty.stdout || tty.stderr
+        ? io.writeRaw?.bind(io)
+        : undefined,
+      setRawInput: tty.stdin ? io.setRawInput?.bind(io) : undefined,
+      terminalSize: tty.stdin || tty.stdout || tty.stderr
+        ? io.terminalSize?.bind(io)
+        : undefined,
+      stdinIsTerminal: tty.stdin,
+      stdoutIsTerminal: tty.stdout,
+      stderrIsTerminal: tty.stderr
+    }
+  }
+
+  /**
+   * サブシェル（source / bash）へ渡す io。外側のリダイレクトを
+   * 内側へ引き継ぐため write/writeErr は段の行き先へ寄せ、
+   * raw 入出力は tty 直結の stdio だけに開く。
+   */
+  private gatedIo(
+    io: ShellIO,
+    write: (text: string) => void,
+    writeErrRaw: (text: string) => void,
+    tty: StdioTty
+  ): ShellIO {
+    return {
+      write,
+      writeErr: writeErrRaw,
+      clear: () => io.clear(),
+      attachProcess: (proc) => io.attachProcess(proc),
+      readLine: () => io.readLine(),
+      writeRaw: tty.stdout || tty.stderr
+        ? io.writeRaw?.bind(io)
+        : undefined,
+      setRawInput: tty.stdin ? io.setRawInput?.bind(io) : undefined,
+      terminalSize: tty.stdin || tty.stdout || tty.stderr
+        ? io.terminalSize?.bind(io)
+        : undefined,
+      stdinIsTerminal: tty.stdin,
+      stdoutIsTerminal: tty.stdout,
+      stderrIsTerminal: tty.stderr
+    }
+  }
+
   private async execCommand(
     args: string[],
     stdinBytes: Uint8Array | null,
@@ -1583,7 +1715,7 @@ export class Shell {
     io: ShellIO,
     color: boolean,
     errColor: boolean,
-    tty = false
+    tty: StdioTty = { stdin: false, stdout: false, stderr: false }
   ): Promise<number> {
     const [cmd, ...rest] = args
     const line = (text: string) => write(text + '\n')
@@ -1692,7 +1824,8 @@ export class Shell {
             const saved = this.positional
             if (rest.length > 1) this.positional = [rest[0], ...rest.slice(1)]
             try {
-              await this.execScript(text, io)
+              await this.execScript(
+                text, this.gatedIo(io, write, writeErrRaw, tty))
             } finally {
               this.positional = saved
             }
@@ -1717,7 +1850,8 @@ export class Shell {
             write,
             writeErrRaw,
             io,
-            color
+            color,
+            tty
           )
         }
         case 'ln': {
@@ -2309,7 +2443,8 @@ export class Shell {
                 color,
                 write,
                 writeErr: writeErrRaw,
-                attachProcess: (proc) => io.attachProcess(proc)
+                attachProcess: (proc) => io.attachProcess(proc),
+                ...this.externalTtyFields(io, tty)
               })
               if (code != null) return code
             }
@@ -2358,7 +2493,8 @@ export class Shell {
               writeErr,
               writeErrRaw,
               io,
-              color
+              color,
+              tty
             )
             if (direct != null) return direct
           }
@@ -2377,9 +2513,7 @@ export class Shell {
               write,
               writeErr: writeErrRaw,
               attachProcess: (proc) => io.attachProcess(proc),
-              writeRaw: tty ? io.writeRaw?.bind(io) : undefined,
-              setRawInput: tty ? io.setRawInput?.bind(io) : undefined,
-              terminalSize: tty ? io.terminalSize?.bind(io) : undefined
+              ...this.externalTtyFields(io, tty)
             })
             if (code != null) return code
           }
@@ -2394,7 +2528,8 @@ export class Shell {
               writeErr,
               writeErrRaw,
               io,
-              color
+              color,
+              tty
             )
             if (scripted != null) return scripted
           }
@@ -2551,7 +2686,8 @@ export class Shell {
     writeErr: (text: string) => void,
     writeErrRaw: (text: string) => void,
     io: ShellIO,
-    color: boolean
+    color: boolean,
+    tty: StdioTty = { stdin: false, stdout: false, stderr: false }
   ): Promise<number | null> {
     const path = this.resolve(cmd)
     const st = await this.fs.stat(path)
@@ -2577,7 +2713,8 @@ export class Shell {
         writeErr,
         writeErrRaw,
         io,
-        color
+        color,
+        tty
       )
     }
     if (/\.(sh|bash)$/.test(cmd)) {
@@ -2588,7 +2725,8 @@ export class Shell {
         write,
         writeErrRaw,
         io,
-        color
+        color,
+        tty
       )
     }
     return null
@@ -2607,7 +2745,8 @@ export class Shell {
     writeErr: (text: string) => void,
     writeErrRaw: (text: string) => void,
     io: ShellIO,
-    color: boolean
+    color: boolean,
+    tty: StdioTty = { stdin: false, stdout: false, stderr: false }
   ): Promise<number | null> {
     const candidates: string[] = []
     const rootfsPath = await rootfsCommandPathFinder?.(cmd).catch(() => null)
@@ -2632,7 +2771,8 @@ export class Shell {
         writeErr,
         writeErrRaw,
         io,
-        color
+        color,
+        tty
       )
     }
     return null
@@ -2649,7 +2789,8 @@ export class Shell {
     writeErr: (text: string) => void,
     writeErrRaw: (text: string) => void,
     io: ShellIO,
-    color: boolean
+    color: boolean,
+    tty: StdioTty = { stdin: false, stdout: false, stderr: false }
   ): Promise<number> {
     const firstLine = head.split('\n', 1)[0].slice(2).trim()
     const parts = firstLine.split(/\s+/).filter(Boolean)
@@ -2670,7 +2811,8 @@ export class Shell {
         write,
         writeErrRaw,
         io,
-        color
+        color,
+        tty
       )
     }
     // python / node 等は外部コマンドへ委譲する（$0相当はスクリプトパス）
@@ -2687,7 +2829,8 @@ export class Shell {
         color,
         write,
         writeErr: writeErrRaw,
-        attachProcess: (proc) => io.attachProcess(proc)
+        attachProcess: (proc) => io.attachProcess(proc),
+        ...this.externalTtyFields(io, tty)
       })
       if (code != null) return code
     }
@@ -2709,7 +2852,8 @@ export class Shell {
     write: (text: string) => void,
     writeErrRaw: (text: string) => void,
     io: ShellIO,
-    color: boolean
+    color: boolean,
+    tty: StdioTty = { stdin: false, stdout: false, stderr: false }
   ): Promise<number> {
     const writeErr = (text: string) => writeErrRaw(text)
     let errexit = false
@@ -2780,16 +2924,7 @@ export class Shell {
     sub.aliases = new Map(this.aliases)
     sub.colorMode = color ? this.colorMode : 'never'
     sub.lastExit = this.lastExit
-    const subIo: ShellIO = {
-      write,
-      writeErr: writeErrRaw,
-      clear: () => io.clear(),
-      attachProcess: (proc) => io.attachProcess(proc),
-      readLine: () => io.readLine(),
-      writeRaw: io.writeRaw?.bind(io),
-      setRawInput: io.setRawInput?.bind(io),
-      terminalSize: io.terminalSize?.bind(io)
-    }
+    const subIo = this.gatedIo(io, write, writeErrRaw, tty)
 
     let script: string
     if (commandString != null) {

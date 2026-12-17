@@ -10,7 +10,7 @@ import { serveSyncChannel } from '../vfs/protocol.js'
 import { EventEmitter } from './node-events.js'
 import { Buffer } from './node-buffer.js'
 import streamModule from './node-stream.js'
-import { makeHttpModules } from './node-http.js'
+import { isIP, isIPv4, isIPv6, makeHttpModules } from './node-http.js'
 import { createChildProcess } from './node-child-process.js'
 import { createHostClient } from './node-host.js'
 import { makeCryptoModule } from './node-crypto.js'
@@ -104,7 +104,9 @@ export function createNodeStdin(stdin) {
     if (ended) return
     const chunk = stdin.readAvailable?.(65536) ?? new Uint8Array(0)
     if (chunk.length > 0) {
-      for (const cb of listeners.data) cb(chunk)
+      // Node の stdin chunk は Buffer（Uint8Array のまま渡さない）
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      for (const cb of listeners.data) cb(buf)
     }
     if (stdin.eof && (stdin.available ?? 0) === 0) {
       ended = true
@@ -314,8 +316,30 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive }) {
       let position = opts.start ?? null
       let remaining = opts.start != null && opts.end != null
         ? opts.end - opts.start + 1 : Infinity
-      let opened = false
       let reading = false
+      let openPromise = null
+      // Node と同じく生成直後に open を始める。read 待ちにすると
+      // 'data' を購読しない利用者へ open error（ENOENT 等）が届かない
+      const ensureOpen = () => {
+        if (handle != null) return Promise.resolve(handle)
+        if (openPromise == null) {
+          openPromise = (async () => {
+            const h = await fsAsync.open(abs(path),
+              parseFlags(opts.flags ?? 'r'))
+            if (stream.destroyed) {
+              await fsAsync.close(h).catch(() => {})
+              return h
+            }
+            handle = h
+            stream.fd = h
+            stream.pending = false
+            stream.emit('open', h)
+            stream.emit('ready')
+            return h
+          })()
+        }
+        return openPromise
+      }
       const stream = new streamModule.Readable({
         encoding: opts.encoding ?? null,
         highWaterMark: opts.highWaterMark,
@@ -323,14 +347,8 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive }) {
           if (reading || stream.destroyed) return
           reading = true
           try {
-            if (handle == null) {
-              handle = await fsAsync.open(abs(path),
-                parseFlags(opts.flags ?? 'r'))
-              stream.fd = handle
-              opened = true
-              stream.emit('open', handle)
-              stream.emit('ready')
-            }
+            await ensureOpen()
+            if (stream.destroyed) return
             if (remaining <= 0) { stream.push(null); return }
             const length = Math.min(size || 65536, remaining)
             const data = position == null
@@ -351,6 +369,9 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive }) {
         },
         destroy: async (err, cb) => {
           try {
+            // open 進行中なら完了を待つ（ensureOpen 側が破棄済みを
+            // 見てハンドルを閉じる）
+            if (openPromise != null) await openPromise.catch(() => {})
             if (handle != null && opts.autoClose !== false) {
               await fsAsync.close(handle)
             }
@@ -362,7 +383,7 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive }) {
       stream.path = path
       stream.fd = handle
       stream.bytesRead = 0
-      stream.pending = true
+      stream.pending = handle == null
       stream.close = (cb) => {
         stream.destroy()
         if (cb != null) stream.once('close', () => cb())
@@ -384,7 +405,14 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive }) {
       })
       stream.once('close', release)
       stream.once('error', release)
-      void opened
+      if (opts.fd == null) {
+        queueMicrotask(() => {
+          if (stream.destroyed) return
+          ensureOpen().catch((e) => {
+            stream.destroy(e instanceof Error ? e : new Error(String(e)))
+          })
+        })
+      }
       return stream
     },
     createWriteStream(path, options) {
@@ -1331,50 +1359,315 @@ export function createModuleSystem(
 // 子の FS は親のセッションを共有する（ACL・ハンドル名前空間も共有）。
 // ---------------------------------------------------------------------------
 
-export function createWorkerThreads({ spawnHost, fsSync, getCwd, getEnv, trackActive, isMainThread, parentPort, workerData }) {
+// Worker の threadId 採番（メインスレッドは 0、Worker は 1 から）。
+// 子側へ spec.threadId で渡し、親の Worker.threadId と一致させる
+let nextWorkerThreadId = 1
+
+export function createWorkerThreads({ spawnHost, fsSync, getCwd, getEnv, trackActive, isMainThread, parentPort, workerData, threadId }) {
   const path = createPath(getCwd)
+  // MessageChannel / MessagePort（Node worker_threads 互換サブセット）。
+  // 同一プロセス内はキュー方式で receiveMessageOnPort の同期受信に
+  // 応える。Worker へ transfer されたポートは実 MessageChannel へ
+  // ブリッジし、相手側ポートとの送受信を中継する。
+  class MessagePort extends EventEmitter {
+    constructor() {
+      super()
+      this._peer = null
+      this._queue = []
+      this._closed = false
+      this._nativeBridge = null // transfer 後に相手側を中継する実ポート
+      this._drainScheduled = false
+    }
+    _deliver(value) {
+      if (this._closed) return
+      this._queue.push(value)
+      this._scheduleDrain()
+    }
+    _scheduleDrain() {
+      if (this._drainScheduled || this.listenerCount('message') === 0) return
+      this._drainScheduled = true
+      queueMicrotask(() => {
+        this._drainScheduled = false
+        while (!this._closed && this._queue.length > 0 &&
+               this.listenerCount('message') > 0) {
+          this.emit('message', this._queue.shift())
+        }
+      })
+    }
+    on(...args) {
+      super.on(...args)
+      if (args[0] === 'message') this._scheduleDrain()
+      return this
+    }
+    postMessage(value, transferList) {
+      if (this._closed) return
+      if (this._nativeBridge != null) {
+        this._nativeBridge.postMessage(value, transferList)
+        return
+      }
+      this._peer?._deliver(value)
+    }
+    start() { this._scheduleDrain(); return this }
+    close() {
+      if (this._closed) return
+      this._closed = true
+      this._queue.length = 0
+      try { this._nativeBridge?.close() } catch { /* 無視 */ }
+      this._nativeBridge = null
+      queueMicrotask(() => this.emit('close'))
+    }
+    ref() { return this }
+    unref() { return this }
+    hasRef() { return true }
+  }
+  class MessageChannel {
+    constructor() {
+      this.port1 = new MessagePort()
+      this.port2 = new MessagePort()
+      this.port1._peer = this.port2
+      this.port2._peer = this.port1
+    }
+  }
+  const receiveMessageOnPort = (port) => {
+    if (port == null || !Array.isArray(port._queue) ||
+        port._queue.length === 0) return undefined
+    return { message: port._queue.shift() }
+  }
+  // transferList 中の MessagePort を実ポートへ置換した値と転送リストを返す
+  const prepareTransfer = (value, transferList) => {
+    if (!Array.isArray(transferList) || transferList.length === 0) {
+      return { value, transfer: undefined }
+    }
+    const replacements = new Map()
+    const transfer = []
+    for (const item of transferList) {
+      if (item instanceof MessagePort) {
+        const native = new globalThis.MessageChannel()
+        const peer = item._peer
+        if (peer != null) {
+          peer._nativeBridge = native.port2
+          native.port2.addEventListener('message',
+            (e) => peer._deliver(e.data))
+          native.port2.start?.()
+        }
+        item._closed = true // 転送後は元のポートは使えない（Node 互換）
+        replacements.set(item, native.port1)
+        transfer.push(native.port1)
+      } else {
+        transfer.push(item)
+      }
+    }
+    if (replacements.size === 0) return { value, transfer }
+    const seen = new Map()
+    const substitute = (v) => {
+      if (replacements.has(v)) return replacements.get(v)
+      if (v == null || typeof v !== 'object') return v
+      if (seen.has(v)) return seen.get(v)
+      if (Array.isArray(v)) {
+        const out = []
+        seen.set(v, out)
+        for (const el of v) out.push(substitute(el))
+        return out
+      }
+      if (v instanceof ArrayBuffer || ArrayBuffer.isView(v) ||
+          (typeof globalThis.MessagePort === 'function' &&
+           v instanceof globalThis.MessagePort)) return v
+      const out = {}
+      seen.set(v, out)
+      for (const [k, el] of Object.entries(v)) out[k] = substitute(el)
+      return out
+    }
+    return { value: substitute(value), transfer }
+  }
+  // 子から transfer されて届いた実 MessagePort に on/once/off を補う
+  const wrapNativePorts = (value, seen = new Set()) => {
+    if (value == null || typeof value !== 'object' || seen.has(value)) {
+      return value
+    }
+    if (typeof globalThis.MessagePort === 'function' &&
+        value instanceof globalThis.MessagePort) {
+      if (typeof value.on !== 'function') {
+        const listeners = new Map()
+        value.on = (type, fn) => {
+          const wrapped = (e) => fn(e.data)
+          listeners.set(fn, wrapped)
+          value.addEventListener(type, wrapped)
+          value.start?.()
+          return value
+        }
+        value.once = (type, fn) => {
+          const wrapped = (e) => {
+            value.removeEventListener(type, wrapped)
+            fn(e.data)
+          }
+          value.addEventListener(type, wrapped)
+          value.start?.()
+          return value
+        }
+        value.off = (type, fn) => {
+          const wrapped = listeners.get(fn)
+          if (wrapped != null) value.removeEventListener(type, wrapped)
+          return value
+        }
+        value.ref ??= () => value
+        value.unref ??= () => value
+      }
+      return value
+    }
+    seen.add(value)
+    if (Array.isArray(value)) {
+      for (const el of value) wrapNativePorts(el, seen)
+    } else if (!(value instanceof ArrayBuffer) &&
+               !ArrayBuffer.isView(value) &&
+               !(value instanceof MessagePort)) {
+      for (const el of Object.values(value)) wrapNativePorts(el, seen)
+    }
+    return value
+  }
   class Worker extends EventEmitter {
     constructor(filename, options = {}) {
       super()
+      this.threadId = nextWorkerThreadId++
+      this._handle = null
+      this._exited = false
+      this._exitCode = null
+      this._errorEmitted = false
+      this._refed = true
+      this._done = trackActive?.() ?? null
+      this._terminateResolve = null
+      const releaseDone = () => {
+        this._done?.()
+        this._done = null
+      }
+      this._releaseDone = releaseDone
+      // 起動失敗（ファイル不在・spawnHost 無し等）は Node と同じく
+      // 同期 throw ではなく 'error' → 'exit'(1) で通知する
+      const fail = (e) => {
+        const err = e instanceof Error ? e : new Error(String(e))
+        if (!options.eval && err.code === 'ENOENT') {
+          err.code = 'MODULE_NOT_FOUND'
+        }
+        queueMicrotask(() => {
+          try {
+            this._emitError(err)
+            this._emitExit(1)
+          } finally {
+            releaseDone()
+          }
+        })
+      }
       let code, resolved
-      if (options.eval) {
-        code = String(filename)
-        resolved = `${getCwd()}/[worker-eval]`
-      } else {
-        resolved = path.resolve(getCwd(), String(filename))
-        code = decoder.decode(fsSync.readFile(resolved))
+      try {
+        if (options.eval) {
+          code = String(filename)
+          resolved = `${getCwd()}/[worker-eval]`
+        } else {
+          resolved = path.resolve(getCwd(), String(filename))
+          code = decoder.decode(fsSync.readFile(resolved))
+        }
+        if (spawnHost == null) {
+          throw unsupportedError('worker_threads')
+        }
+        this._handle = spawnHost({
+          code, filename: resolved, argv: options.argv ?? [],
+          cwd: getCwd(), env: options.env ?? getEnv(),
+          workerData: options.workerData, ipc: true, workerThread: true,
+          threadId: this.threadId
+        })
+      } catch (e) {
+        fail(e)
+        return
       }
-      if (spawnHost == null) {
-        throw unsupportedError('worker_threads')
-      }
-      const done = trackActive?.()
-      this._handle = spawnHost({
-        code, filename: resolved, argv: options.argv ?? [],
-        cwd: getCwd(), env: options.env ?? getEnv(),
-        workerData: options.workerData, ipc: true, workerThread: true
-      })
-      this.threadId = this._handle.pid
-      this._handle.onMessage?.((data) => this.emit('message', data))
+      this._handle.onMessage?.((data) =>
+        this.emit('message', wrapNativePorts(data)))
       this._handle.onStdout((data) => this.emit('stdout-data', data))
       this._handle.onStderr((data) => this.emit('stderr-data', data))
+      // 子の未捕捉例外（spawnHost が onError で中継する）
+      this._handle.onError?.((e) => this._emitError(e))
       this._handle.onExit((code) => {
-        done?.()
-        this.emit('exit', code)
+        // 'exit' リスナー実行後に延命を解放する（解放が先だと
+        // プロセス終了判定でリスナーが走らない事態を避ける）
+        try {
+          this._emitExit(code)
+        } finally {
+          releaseDone()
+        }
       })
-      queueMicrotask(() => this.emit('online'))
+      queueMicrotask(() => {
+        if (!this._exited) this.emit('online')
+      })
     }
-    postMessage(data) { this._handle.postMessage(data) }
+    _emitError(e) {
+      if (this._errorEmitted || this._exited) return
+      this._errorEmitted = true
+      let err
+      if (e instanceof Error) {
+        err = e
+      } else if (e != null && typeof e === 'object') {
+        err = new Error(e.message ?? String(e))
+        if (e.name != null) err.name = e.name
+        if (e.code != null) err.code = e.code
+        if (e.stack != null) err.stack = e.stack
+      } else {
+        err = new Error(String(e))
+      }
+      this.emit('error', err)
+    }
+    _emitExit(code) {
+      if (this._exited) return
+      this._exited = true
+      this._exitCode = code
+      this.emit('exit', code)
+      this._terminateResolve?.(code)
+      this._terminateResolve = null
+    }
+    postMessage(data, transferList) {
+      if (this._handle == null || this._exited) return
+      const prepared = prepareTransfer(data, transferList)
+      this._handle.postMessage(prepared.value, prepared.transfer)
+    }
     terminate() {
+      if (this._exited) return Promise.resolve(this._exitCode ?? 1)
+      if (this._handle == null) return Promise.resolve(1)
+      const promise = new Promise((resolve) => {
+        this._terminateResolve = resolve
+      })
       this._handle.kill()
-      return Promise.resolve(1)
+      // kill で同期に exit しなかった場合も待ち続けない
+      if (!this._exited) {
+        queueMicrotask(() => {
+          if (!this._exited) this._emitExit(1)
+          this._releaseDone()
+        })
+      }
+      return promise
+    }
+    ref() {
+      if (!this._refed && !this._exited) {
+        this._refed = true
+        this._done = trackActive?.() ?? null
+      }
+      return this
+    }
+    unref() {
+      if (this._refed) {
+        this._refed = false
+        this._releaseDone()
+      }
+      return this
     }
   }
   return {
     Worker,
+    MessageChannel,
+    MessagePort,
+    receiveMessageOnPort,
     isMainThread: isMainThread ?? true,
     parentPort: parentPort ?? null,
     workerData: workerData ?? null,
-    threadId: 0
+    // メインは 0。Worker 側は親が採番した spec.threadId を引き継ぐ
+    // （渡されない旧経路では非メインを 1 とみなす）
+    threadId: threadId ?? ((isMainThread ?? true) ? 0 : 1)
   }
 }
 
@@ -1626,6 +1919,8 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
       this._core = options._core ?? null // accept 済みソケット用
       this._allowHalfOpen = options.allowHalfOpen ?? false
       this._timer = null
+      this.timeout = 0
+      this._timeoutTimer = null
       this._writeQueue = [] // {bytes, offset, cb}
       this._queuedBytes = 0
       this._needDrain = false
@@ -1693,6 +1988,7 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
       if (options.allowHalfOpen != null) {
         this._allowHalfOpen = options.allowHalfOpen
       }
+      if (options.timeout != null) this.setTimeout(options.timeout)
       if (cb != null) this.once('connect', cb)
       this._connecting = true
       this.connecting = true
@@ -1717,6 +2013,7 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
       this.pending = false
       this._syncAddresses()
       this._startPoll()
+      this._noteActivity()
       this._flushWrites()
       queueMicrotask(() => {
         if (!this.destroyed) this.emit('connect')
@@ -1741,6 +2038,7 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
       }
       this._writeQueue.push({ bytes, offset: 0, cb })
       this._queuedBytes += bytes.length
+      this._noteActivity()
       this._flushWrites()
       const ok = this._queuedBytes < NET_WRITE_HIGH_WATER_MARK
       if (!ok) this._needDrain = true
@@ -1770,6 +2068,7 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
       this._connecting = false
       this.connecting = false
       this._stopPoll()
+      this._clearIdleTimeout()
       if (this._core != null) {
         try { this._core.close() } catch { /* 無視 */ }
         this._core = null
@@ -1816,10 +2115,42 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
     // 実ソケットには無い概念なので no-op（呼び出し互換のためだけに置く）
     setNoDelay() { return this }
     setKeepAlive() { return this }
+
+    // アイドルタイムアウト。timeout ms の間 送受信が無ければ
+    // 'timeout' を出す（Node 同様、ソケットは自動では閉じない）。
+    // 0 で無効化。送受信のたびに計測し直す
     setTimeout(timeout, cb) {
-      if (typeof timeout === 'function') cb = timeout
+      if (typeof timeout === 'function') { cb = timeout; timeout = 0 }
+      this.timeout = typeof timeout === 'number' && timeout > 0
+        ? timeout : 0
       if (cb != null) this.once('timeout', cb)
+      this._armIdleTimeout()
       return this
+    }
+
+    _armIdleTimeout() {
+      if (this._timeoutTimer != null) {
+        nativeClearTimeout(this._timeoutTimer)
+        this._timeoutTimer = null
+      }
+      if (this.timeout <= 0 || this.destroyed ||
+          (!this._connected && !this._connecting)) return
+      this._timeoutTimer = nativeSetTimeout(() => {
+        this._timeoutTimer = null
+        if (!this.destroyed) this.emit('timeout')
+      }, this.timeout)
+      this._timeoutTimer.unref?.()
+    }
+
+    _noteActivity() {
+      if (this.timeout > 0) this._armIdleTimeout()
+    }
+
+    _clearIdleTimeout() {
+      if (this._timeoutTimer != null) {
+        nativeClearTimeout(this._timeoutTimer)
+        this._timeoutTimer = null
+      }
     }
 
     pipe(dest) {
@@ -1854,6 +2185,7 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
     }
 
     _emitChunk(chunk) {
+      this._noteActivity()
       if (this._encoding) {
         const text = this._textDecoder.decode(chunk, { stream: true })
         if (text.length > 0) this.emit('data', text)
@@ -1886,6 +2218,7 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
         this.bytesRead += chunk.length
         if (this._canEmitData()) this._emitChunk(chunk)
         else {
+          this._noteActivity()
           this._readBuffer.push(chunk)
           this._readBufferedBytes += chunk.length
         }
@@ -1963,6 +2296,7 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
         this.readable = false
         this.writable = false
         this._stopPoll()
+        this._clearIdleTimeout()
         if (this._core != null) {
           try { this._core.close() } catch { /* 無視 */ }
           this._core = null
@@ -2125,15 +2459,9 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
     createConnection: connect,
     Socket,
     Server,
-    isIP: (input) => {
-      if (typeof input !== 'string') return 0
-      if (/^(\d{1,3}\.){3}\d{1,3}$/.test(input)) return 4
-      if (input.includes(':')) return 6
-      return 0
-    },
-    isIPv4: (input) =>
-      typeof input === 'string' && /^(\d{1,3}\.){3}\d{1,3}$/.test(input),
-    isIPv6: (input) => typeof input === 'string' && input.includes(':')
+    isIP,
+    isIPv4,
+    isIPv6
   }
 }
 
@@ -2156,7 +2484,16 @@ export function createDgramModule({ netClient, trackActive = () => () => {} }) {
       this._timer = null
       this._bound = false
       this._closed = false
+      this._connected = null // connect() 済み宛先 {port, address}
       this._sendQueue = [] // {bytes, port, address, cb}
+      this._recvBufferSize = options.recvBufferSize ?? 65536
+      this._sendBufferSize = options.sendBufferSize ?? 65536
+      this._broadcast = false
+      this._ttl = 64
+      this._multicastTTL = 1
+      this._multicastLoopback = true
+      this._multicastInterface = null
+      this._memberships = new Set()
       if (cb != null) this.on('message', cb)
     }
 
@@ -2211,8 +2548,12 @@ export function createDgramModule({ netClient, trackActive = () => () => {} }) {
       }
       if (numbers.length >= 3) [offset, length, port] = numbers
       else if (numbers.length >= 1) [port] = numbers
+      if (port == null && this._connected != null) {
+        port = this._connected.port
+        address ??= this._connected.address
+      }
       if (port == null) {
-        throw new TypeError('dgram send: port is required (connect() は未対応)')
+        throw new TypeError('dgram send: port is required')
       }
       let bytes
       if (Array.isArray(msg)) {
@@ -2287,6 +2628,11 @@ export function createDgramModule({ netClient, trackActive = () => () => {} }) {
       for (let i = 0; i < 64; i++) {
         const datagram = this._core.recvAvailable()
         if (datagram == null) return
+        // connect 済みは接続先以外からのデータグラムを捨てる（Node 互換）
+        if (this._connected != null &&
+            (datagram.port !== this._connected.port ||
+             (datagram.address ?? '127.0.0.1') !==
+               this._connected.address)) continue
         this.emit('message', Buffer.from(datagram.data), {
           address: datagram.address,
           family: 'IPv4',
@@ -2304,6 +2650,57 @@ export function createDgramModule({ netClient, trackActive = () => () => {} }) {
       }
       return {
         port: this._core.localPort, family: 'IPv4', address: '127.0.0.1'
+      }
+    }
+
+    // connect(port[, address][, callback]) — 接続済み UDP。
+    // 以後の send は宛先省略可、受信は接続先からのものだけになる。
+    connect(...args) {
+      if (this._closed) {
+        throw netModuleError('ERR_SOCKET_DGRAM_NOT_RUNNING',
+          'socket is closed')
+      }
+      if (this._connected != null) {
+        throw netModuleError('ERR_SOCKET_DGRAM_IS_CONNECTED',
+          'socket is already connected')
+      }
+      const { port, host, cb } = parseListenArgs(args)
+      if (port == null || port === 0) {
+        throw netModuleError('ERR_SOCKET_BAD_PORT',
+          'connect: port is required')
+      }
+      this._connected = {
+        port: normalizePort(port),
+        address: host == null || host === 'localhost' || host === '0.0.0.0'
+          ? '127.0.0.1' : host
+      }
+      // 未 bind なら自動 bind して受信できるようにする
+      if (!this._bound) this.bind(0, '127.0.0.1')
+      queueMicrotask(() => {
+        if (this._closed) return
+        this.emit('connect')
+        cb?.()
+      })
+      return this
+    }
+
+    disconnect() {
+      if (this._connected == null) {
+        throw netModuleError('ERR_SOCKET_DGRAM_NOT_CONNECTED',
+          'socket is not connected')
+      }
+      this._connected = null
+      return this
+    }
+
+    remoteAddress() {
+      if (this._connected == null) {
+        throw netModuleError('ERR_SOCKET_DGRAM_NOT_CONNECTED',
+          'socket is not connected')
+      }
+      return {
+        port: this._connected.port, family: 'IPv4',
+        address: this._connected.address
       }
     }
 
@@ -2337,9 +2734,80 @@ export function createDgramModule({ netClient, trackActive = () => () => {} }) {
       return this
     }
 
-    // ブロードキャスト / TTL は localhost 専用中核では意味を持たない
-    setBroadcast() {}
-    setTTL() { return 64 }
+    // ブロードキャスト / マルチキャスト / TTL / バッファサイズは
+    // localhost 専用中核では実効を持たないため、値を保持するだけの
+    // stub にする（呼ぶだけで落ちるライブラリを避ける）。
+    // 閉じたソケットへの操作は Node 同様 ERR_SOCKET_DGRAM_NOT_RUNNING
+    _assertOpen() {
+      if (this._closed) {
+        throw netModuleError('ERR_SOCKET_DGRAM_NOT_RUNNING',
+          'socket is closed')
+      }
+    }
+    setBroadcast(flag) {
+      this._assertOpen()
+      this._broadcast = flag === true
+    }
+    setTTL(ttl) {
+      this._assertOpen()
+      if (typeof ttl === 'number' && ttl > 0) this._ttl = ttl
+      return this._ttl
+    }
+    setMulticastTTL(ttl) {
+      this._assertOpen()
+      if (typeof ttl === 'number' && ttl >= 0) this._multicastTTL = ttl
+      return this._multicastTTL
+    }
+    setMulticastLoopback(flag) {
+      this._assertOpen()
+      this._multicastLoopback = flag === true
+      return this._multicastLoopback
+    }
+    setMulticastInterface(address) {
+      this._assertOpen()
+      this._multicastInterface = address ?? null
+    }
+    addMembership(multicastAddress, multicastInterface) {
+      this._assertOpen()
+      this._memberships.add(
+        `${multicastAddress}@${multicastInterface ?? ''}`)
+    }
+    dropMembership(multicastAddress, multicastInterface) {
+      this._assertOpen()
+      this._memberships.delete(
+        `${multicastAddress}@${multicastInterface ?? ''}`)
+    }
+    addSourceSpecificMembership(
+      _sourceAddress, groupAddress, multicastInterface) {
+      this.addMembership(groupAddress, multicastInterface)
+    }
+    dropSourceSpecificMembership(
+      _sourceAddress, groupAddress, multicastInterface) {
+      this.dropMembership(groupAddress, multicastInterface)
+    }
+    getRecvBufferSize() {
+      this._assertOpen()
+      return this._recvBufferSize
+    }
+    getSendBufferSize() {
+      this._assertOpen()
+      return this._sendBufferSize
+    }
+    setRecvBufferSize(size) {
+      this._assertOpen()
+      if (typeof size === 'number' && size > 0) this._recvBufferSize = size
+    }
+    setSendBufferSize(size) {
+      this._assertOpen()
+      if (typeof size === 'number' && size > 0) this._sendBufferSize = size
+    }
+    getSendQueueSize() {
+      return this._sendQueue.reduce(
+        (sum, item) => sum + item.bytes.length, 0)
+    }
+    getSendQueueCount() { return this._sendQueue.length }
+    // Node 内部互換の別名
+    sendto(...args) { return this.send(...args) }
   }
   Object.assign(Socket.prototype, refUnrefMixin)
 
@@ -2356,8 +2824,9 @@ export function createDgramModule({ netClient, trackActive = () => () => {} }) {
 export function createNodeRuntime({
   fsSync, fsAsync, cwd = '/', argv = [], env = {}, pid = 1, filename,
   stdout, stderr, spawnHost, spawnClient = null, hostClient = null,
-  isMainThread = true, parentPort = null,
+  isMainThread = true, parentPort = null, threadId = null,
   workerData = null, onExit, stdin, stdinIsTty = false,
+  stdoutIsTty = null, stderrIsTty = null,
   terminalSize = null, fetchImpl = null,
   // SAB localhost ソケット中核のゲストクライアント（src/avfs/net/sockets.js
   // の NetClient）。渡された場合のみ実 net / dgram builtin を登録する。
@@ -2446,6 +2915,14 @@ export function createNodeRuntime({
     }
     const origEmit = stdinStream.emit.bind(stdinStream)
     stdinStream.emit = (event, ...args) => {
+      // SAB / ホスト経由の chunk は Uint8Array で届く。Node の
+      // process.stdin chunk は Buffer なのでここで揃える
+      // （setEncoding 済みなら文字列化する）
+      if (event === 'data' && args[0] instanceof Uint8Array &&
+          !Buffer.isBuffer(args[0])) {
+        args[0] = stdinEncoding
+          ? decoder.decode(args[0]) : Buffer.from(args[0])
+      }
       const r = origEmit(event, ...args)
       if (event === 'end') {
         stdinEnded = true
@@ -2468,23 +2945,46 @@ export function createNodeRuntime({
     stdinStream.readSync = nodeStdin.readSync
     stdinStream.readAllSync = nodeStdin.readAllSync
     let ended = false
-    const timer = setInterval(() => {
-      if (ended) return
-      const chunk = stdin.readAvailable?.(65536) ?? new Uint8Array(0)
-      if (chunk.length > 0) {
+    // 'data' リスナー登録前に届いた分は失わずバッファする
+    // （親が spawn 直後に stdin.end(data) する形で、子コードの
+    // リスナー登録より先にデータが来るため）
+    const pendingData = []
+    let pendingEnd = false
+    const flushStdin = () => {
+      if (stdinStream.listenerCount('data') === 0) return
+      while (pendingData.length > 0) {
+        const chunk = pendingData.shift()
         stdinStream.emit('data',
           stdinEncoding ? decoder.decode(chunk) : chunk)
       }
+      if (pendingEnd) {
+        pendingEnd = false
+        stdinStream.emit('end')
+      }
+    }
+    for (const method of ['on', 'addListener', 'once']) {
+      const orig = stdinStream[method].bind(stdinStream)
+      stdinStream[method] = (...args) => {
+        const r = orig(...args)
+        if (args[0] === 'data') queueMicrotask(flushStdin)
+        return r
+      }
+    }
+    const timer = setInterval(() => {
+      if (ended) return
+      const chunk = stdin.readAvailable?.(65536) ?? new Uint8Array(0)
+      if (chunk.length > 0) pendingData.push(chunk)
       if (stdin.eof && (stdin.available ?? 0) === 0) {
         ended = true
         clearInterval(timer)
-        stdinStream.emit('end')
+        pendingEnd = true
       }
+      flushStdin()
     }, 5)
     timer.unref?.()
   }
 
-  const makeOutputStream = (sink, fd) => {
+  const makeOutputStream = (sink, fd, isTty) => {
     const stream = new streamModule.Writable({
       write: (chunk, _enc, cb) => {
         sink.write(chunk)
@@ -2492,7 +2992,7 @@ export function createNodeRuntime({
       }
     })
     stream.fd = fd
-    stream.isTTY = stdinIsTty === true
+    stream.isTTY = (isTty ?? stdinIsTty) === true
     stream.columns = terminalSize?.cols ?? 80
     stream.rows = terminalSize?.rows ?? 24
     stream.write = (data, encoding, cb) => {
@@ -2503,8 +3003,8 @@ export function createNodeRuntime({
     }
     return stream
   }
-  const stdoutStream = makeOutputStream(stdout, 1)
-  const stderrStream = makeOutputStream(stderr, 2)
+  const stdoutStream = makeOutputStream(stdout, 1, stdoutIsTty)
+  const stderrStream = makeOutputStream(stderr, 2, stderrIsTty)
 
   const processShim = new EventEmitter()
   Object.assign(processShim, {
@@ -2689,7 +3189,7 @@ export function createNodeRuntime({
   })
   const workerThreads = createWorkerThreads({
     spawnHost, fsSync, getCwd, getEnv: () => env, trackActive,
-    isMainThread, parentPort: ipcPort, workerData
+    isMainThread, parentPort: ipcPort, workerData, threadId
   })
 
   // http/https/net 疑似サーバ。listen のプレビュー登録は
@@ -2852,7 +3352,8 @@ export function createNodeRuntime({
   }
   addBuiltin('console', consoleShim)
   addBuiltin('crypto', makeCryptoModule(Buffer, (name) => unsupportedError(name)))
-  addBuiltin('zlib', makeZlibModule(Buffer, (name) => unsupportedError(name)))
+  addBuiltin('zlib', makeZlibModule(Buffer,
+    (name) => unsupportedError(name), trackActive))
   builtins['assert/strict'] = builtins.assert
   builtins['node:assert/strict'] = builtins.assert
   builtins['path/posix'] = path
@@ -2920,8 +3421,10 @@ export function createNodeRuntime({
     }
   })
   addBuiltin('tty', {
-    isatty: (fd) => fd === 0 || fd === 1 || fd === 2
-      ? stdinIsTty === true : false,
+    isatty: (fd) => fd === 0 ? stdinIsTty === true
+      : fd === 1 ? (stdoutIsTty ?? stdinIsTty) === true
+      : fd === 2 ? (stderrIsTty ?? stdinIsTty) === true
+      : false,
     ReadStream: streamModule.Readable,
     WriteStream: streamModule.Writable
   })
@@ -2957,11 +3460,17 @@ export function createNodeRuntime({
         this._buffer = ''
         this._closed = false
         this._questionCb = null
+        this._decoder = new TextDecoder()
+        // async iterator 用キュー（iterator 開始後の行を溜める）
+        this._iterQueue = []
+        this._iterWaiters = []
+        this._iterStarted = false
+        this._iterError = null
         const input = options.input ?? stdinStream
         this._input = input
         this._onData = (chunk) => {
           this._buffer += typeof chunk === 'string'
-            ? chunk : decoder.decode(chunk)
+            ? chunk : this._decoder.decode(chunk, { stream: true })
           let index
           while ((index = this._buffer.indexOf('\n')) >= 0) {
             const line = this._buffer.slice(0, index).replace(/\r$/, '')
@@ -2970,6 +3479,7 @@ export function createNodeRuntime({
           }
         }
         this._onEnd = () => {
+          this._buffer += this._decoder.decode()
           if (this._buffer !== '') {
             const line = this._buffer.replace(/\r$/, '')
             this._buffer = ''
@@ -2977,8 +3487,18 @@ export function createNodeRuntime({
           }
           this.close()
         }
+        this._onError = (e) => {
+          this._iterError = e instanceof Error ? e : new Error(String(e))
+          this._wakeIterators()
+          const hasListener = this.listenerCount('error') > 0
+          if (hasListener) this.emit('error', this._iterError)
+          this.close()
+          // iterator も error リスナーも無い場合は握り潰さない
+          if (!hasListener && !this._iterStarted) throw this._iterError
+        }
         input.on('data', this._onData)
         input.on('end', this._onEnd)
+        input.on?.('error', this._onError)
         // stdin 以外の入力はプロセスを延命する（stdin は購読自体が数える）
         this._done = input === stdinStream ? null : trackActive()
       }
@@ -2988,7 +3508,40 @@ export function createNodeRuntime({
           this._questionCb = null
           cb(line)
         } else {
+          // 'line' イベントと async iterator の両方へ届ける（Node 同様）
           this.emit('line', line)
+          if (this._iterStarted) {
+            this._iterQueue.push(line)
+            this._wakeIterators()
+          }
+        }
+      }
+      _wakeIterators() {
+        const waiters = this._iterWaiters.splice(0)
+        for (const wake of waiters) wake()
+      }
+      [Symbol.asyncIterator]() {
+        this._iterStarted = true
+        const self = this
+        return {
+          async next() {
+            for (;;) {
+              if (self._iterQueue.length > 0) {
+                return { value: self._iterQueue.shift(), done: false }
+              }
+              if (self._iterError != null) throw self._iterError
+              if (self._closed) return { value: undefined, done: true }
+              await new Promise((resolve) => {
+                self._iterWaiters.push(resolve)
+              })
+            }
+          },
+          async return() {
+            // for-await の break は Interface を閉じる（Node 同様）
+            self.close()
+            return { value: undefined, done: true }
+          },
+          [Symbol.asyncIterator]() { return this }
         }
       }
       question(query, cb) {
@@ -3004,14 +3557,16 @@ export function createNodeRuntime({
         this._options.output?.write(this._options.prompt ?? '> ')
       }
       write(data) { this._options.output?.write(data) }
-      pause() { return this }
-      resume() { return this }
+      pause() { this._input.pause?.(); return this }
+      resume() { this._input.resume?.(); return this }
       close() {
         if (this._closed) return
         this._closed = true
         this._input.off?.('data', this._onData)
         this._input.off?.('end', this._onEnd)
+        this._input.off?.('error', this._onError)
         this._done?.()
+        this._wakeIterators()
         this.emit('close')
       }
     }

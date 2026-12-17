@@ -304,14 +304,28 @@ export function attachSabChannel(compositor, channel) {
   }
   let stopped = false
   const done = (async () => {
-    while (!stopped) {
-      await reader.waitReadable()
-      if (stopped) break
-      const chunk = reader.readAvailable()
-      if (chunk.length > 0) connection.receive(chunk)
-      if (reader.closed && reader.available === 0) break
+    try {
+      while (!stopped) {
+        await reader.waitReadable()
+        if (stopped) break
+        const chunk = reader.readAvailable()
+        if (chunk.length > 0) {
+          // receive の例外でポンプを止めない。止まると c2s リングが
+          // drain されず、満杯になった時点で Worker 側の書き込みが
+          // Atomics.wait でブロックし続ける（Qt 終了時の teardown
+          // 送信でも起き、exit 通知へ到達できずシェルが戻らない）。
+          // chunk は読み出し済みなので、捨てても前進は保証される
+          try {
+            connection.receive(chunk)
+          } catch (e) {
+            console.error('display channel receive failed:', e)
+          }
+        }
+        if (reader.closed && reader.available === 0) break
+      }
+    } finally {
+      try { connection.close() } catch { /* 無視 */ }
     }
-    connection.close()
   })()
   return {
     connection,
