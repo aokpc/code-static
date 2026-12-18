@@ -665,6 +665,18 @@ export async function mountDaemonWebAccess(
   )
 }
 
+/**
+ * C guest スタブを /usr 配下の実ファイルとして配置するよう
+ * デーモンへ依頼する（avfs-files zip 展開完了後に呼ぶ。
+ * デーモン init 時点では管理側が未展開のことがあるため）。
+ */
+export async function ensureGuestStubFiles(): Promise<void> {
+  await requestDaemon(
+    { type: 'ensure-guest-stubs', path: '/usr' },
+    'guest-stubs-placed'
+  )
+}
+
 /** /mnt/<name> のデーモンマウントを解除する。実フォルダには触らない。 */
 export async function unmountDaemonWebAccess(
   mountPoint: string

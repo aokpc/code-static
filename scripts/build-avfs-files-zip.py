@@ -3,8 +3,8 @@
 
 対象は従来 JS が ?raw で取り込んで FS へ供給していたファイル群:
 - src/avfs/guest/            -> guest/            （C guest スタブ）
-- src/avfs/display/python-shim/ の .py -> python-shim/（Python シム。
-  bridge.js は JS 実装のため対象外）
+- src/avfs/display/python-shim/ の .py / .pyi -> python-shim/
+  （Python シムとその型スタブ。bridge.js は JS 実装のため対象外）
 - src/sample-workspace/      -> sample-workspace/ （初期 FS シード）
 
 public/avfs-files/browser-ide-avfs-files-<version>.zip へ決定的に
@@ -19,12 +19,13 @@ import pathlib
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 OUT = ROOT / "public" / "avfs-files" / f"browser-ide-avfs-files-{VERSION}.zip"
 
 SOURCES = [
     ("guest", ROOT / "src" / "avfs" / "guest", None),
-    ("python-shim", ROOT / "src" / "avfs" / "display" / "python-shim", ".py"),
+    ("python-shim", ROOT / "src" / "avfs" / "display" / "python-shim",
+     (".py", ".pyi")),
     ("sample-workspace", ROOT / "src" / "sample-workspace", None),
 ]
 
@@ -35,7 +36,7 @@ def collect():
         for path in sorted(src.rglob("*")):
             if not path.is_file() or "__pycache__" in path.parts:
                 continue
-            if suffix is not None and path.suffix != suffix:
+            if suffix is not None and path.suffix not in suffix:
                 continue
             rel = path.relative_to(src).as_posix()
             files.append((f"{arc_root}/{rel}", path.read_bytes()))

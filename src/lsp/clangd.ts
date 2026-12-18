@@ -28,6 +28,8 @@ import { collectWorkspaceFiles, readWorkspaceFile } from './files'
 import { sharedMemoryProbe } from '../shell/stdin-channel'
 import { createClassicWorker } from '../core/worker-blob'
 import { CLANGD_BASE_URL } from '../core/toolchain'
+import { GUEST_STUB_FILES } from '../core/avfs-files-core.js'
+import { zenfsPromises } from '../core/vfs'
 
 /**
  * clangd.wasm（core-small）はpthreadビルドで、共有メモリ
@@ -96,6 +98,9 @@ function defaultFlags(file: string): string[] {
     ...(isCpp ? ['-I/sysroot/include/c++/v1'] : []),
     '-I/sysroot/include/wasm32-wasip1',
     '-I/sysroot/include',
+    // guest スタブヘッダ（socket.h / termios.h 等）の実 path。
+    // コンパイル時の -internal-isystem /usr/include と揃える
+    '-I/usr/include',
     isCpp ? '-std=gnu++17' : '-std=c17'
   ]
 }
@@ -214,6 +219,22 @@ async function startClangd(
       }
     }
   }
+
+  // guest スタブヘッダを実 FS（/usr/include/...）から読んで
+  // 実 path のまま供給する（定義ジャンプで実ファイルが開く。
+  // 未配置なら飛ばす）
+  await Promise.all(
+    Object.values(GUEST_STUB_FILES).flat()
+      .filter((rel) => rel.startsWith('/include/'))
+      .map(async (rel) => {
+        const path = `/usr${rel}`
+        try {
+          files[path] = await zenfsPromises.readFile(path, 'utf8')
+        } catch {
+          // 未配置・削除済みは飛ばす
+        }
+      })
+  )
 
   // compile_commands.json が無いルートには既定フラグで生成してclangd FSへだけ置く
   // （ZenFSには書かない。.clangd / 既存compile_commands.jsonは尊重する）

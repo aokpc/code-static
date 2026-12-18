@@ -5,7 +5,9 @@
 // QtCore / QtGui / QtWidgets の.pyi（本家パッケージの収録範囲に合わせた
 // 3モジュールのみ。__init__.pyiはその公開範囲に合わせて作成）を
 // stubs.zipとして同所配置し、native有効時のみ遅延取得して
-// Pyrightの仮想FSへ初期投入する。disabled既定では取得も供給もしない
+// 実FS（/home/user/.local/avfs-files/pyside6-stubs/）へ展開し、
+// Pyrightへはその実pathのまま初期投入する（定義ジャンプで
+// 実ファイルが開く）。disabled既定では取得も供給もしない
 // （import自体が有効化案内で止まるため、補完だけ効く状態にしない）。
 // 旧シムスタブ（shim撤去で削除）はシム公開APIの部分集合で実APIと
 // 差異が大きいため再利用しない。
@@ -13,9 +15,11 @@ import * as vscode from 'vscode'
 import { fetchBytesCapped, verifySha256 } from '../core/integrity'
 import { PYSIDE6_ASSET_DIR } from '../core/toolchain'
 import { extractZip } from '../core/vsix'
+import { AVFS_PYSIDE6_STUBS_DIR } from '../core/avfs-files-core.js'
+import { writeBytes, zenfsPromises } from '../core/vfs'
 
-/** PySide6スタブを置く仮想FS上のルート（実FSには存在しない） */
-export const PYSIDE6_STUBS_DIR = '/__browser_ide_pyside6_stubs__'
+/** PySide6スタブを展開する実FS上のルート */
+export const PYSIDE6_STUBS_DIR = AVFS_PYSIDE6_STUBS_DIR
 
 const STUBS_ZIP_SHA256 =
   '05bc1dadd39dd80ade051637a184652e765fd3354f2c23760ae201bf4caac0fd'
@@ -33,8 +37,9 @@ export function isPySide6NativeEnabled(): boolean {
 let cached: Promise<Record<string, string>> | null = null
 
 /**
- * native有効時だけ公式.pyiを取得・検証・展開し、Pyright初期投入用の
- * ファイル表を返す。disabledでは空表（取得しない）。
+ * native有効時だけ公式.pyiを取得・検証して実FSへ展開し、
+ * Pyright初期投入用のファイル表（実pathキー）を返す。
+ * disabledでは空表（取得しない）。
  * 取得失敗時は警告して空表（Pyright自体は起動させる）。
  */
 export function collectPySide6StubFiles(): Promise<Record<string, string>> {
@@ -56,6 +61,15 @@ export function collectPySide6StubFiles(): Promise<Record<string, string>> {
       // 空の.pyを併置しないとstub-only扱いで
       // reportMissingModuleSource警告がimport行に出る
       files[path.replace(/\.pyi$/, '.py')] = ''
+    }
+    // 実FSへ展開する（内容が同じなら書き直さない）
+    for (const [path, text] of Object.entries(files)) {
+      const existing = await zenfsPromises
+        .readFile(path, 'utf8')
+        .catch(() => null)
+      if (existing !== text) {
+        await writeBytes(path, new TextEncoder().encode(text))
+      }
     }
     return files
   })().catch((error: unknown) => {

@@ -1,11 +1,13 @@
 import {
   initVfs,
+  refreshRootfsLinks,
   seedWorkspaceIfEmpty,
   seedWorkspaceMissingFiles,
   type InitVfsOptions,
   type InitVfsResult
 } from './vfs'
 import { ensureAvfsFiles } from './avfs-files'
+import { ensureGuestStubFiles } from './avfs-home'
 
 export {
   BASHRC_PATH,
@@ -40,6 +42,15 @@ export async function initWorkspace(
       )
       return {}
     })
+  // C guest スタブ（/usr/include/socket.h 等）を実ファイルとして
+  // 配置する。失敗しても起動は続ける（clang 初回実行時に再試行）
+  await ensureGuestStubFiles().catch((e) => {
+    console.warn(
+      `avfs-files: guest stub placement unavailable (${
+        e instanceof Error ? e.message : e})`)
+  })
+  // 配置で rootfs/usr が新規作成された場合に /usr リンクを張る
+  await refreshRootfsLinks().catch(() => {})
   // ?initgitrepo= 初回clone時は投入せず、直下はclone先フォルダのみ
   if (!(result.firstLaunch && options.skipSeedIfFirstLaunch === true)) {
     await seedWorkspaceIfEmpty(sampleFiles)

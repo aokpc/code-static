@@ -43,12 +43,15 @@ import {
 } from '../vfs/backend-overlay.js'
 import { ROOTFS_BASICS } from '../vfs/rootfs-basics.js'
 import { WebAccessProvider } from '../vfs/backend-webaccess.js'
+import { GUEST_STUB_FILES } from '../../core/avfs-files-core.js'
 // guest スタブ群（第4段階で移管）。実体は同梱 zip から実 FS の
 // 管理ディレクトリ（/home/user/.local/avfs-files/guest/）へ展開
-// され（core/avfs-files.ts）、sysroot overlay の下層へヘッダ
-// （/usr/include/）とソース（/usr/share/avfs-guest/）として
-// 混ぜ込む。termios/spawn は avfs_tty / avfs_spawn 拡張へ接続し、
-// wayland/egl は表示チャネル（第5段階）前提のスタブ。
+// され（core/avfs-files.ts）、そこから rootfs 上層の実ファイル
+// （/usr/include/ のヘッダ、/usr/share/avfs-guest/ のソース。
+// 実体は /home/user/.local/rootfs/usr/ 配下）へコピーして提供する。
+// overlay 下層だけの仮想供給はしない。termios/spawn は
+// avfs_tty / avfs_spawn 拡張へ接続し、wayland/egl は表示チャネル
+// （第5段階）前提のスタブ。
 
 const OPFS_NAME = 'code-static-home'
 const IDB_NAME = 'code-static-home-avfs'
@@ -232,6 +235,10 @@ async function init(requested) {
   }
   await clearTmp()
   await mountRootfsOverlays()
+  // guest スタブを /usr 配下の実ファイルとして配置する
+  // （管理側未展開なら sysroot マウント時に再試行）
+  await ensureGuestStubFiles().catch((e) => console.warn(
+    `avfs-files: guest stub placement failed: ${e?.message ?? e}`))
   daemon = new VfsDaemon(vfs)
   self.postMessage({
     type: 'ready',
@@ -278,31 +285,51 @@ async function mountRootfsOverlays() {
  * /usr の mount を差し替える。開いているハンドルは旧 provider
  * への参照を保持するため、実行中プロセスの読み書きは壊れない。
  */
-// 管理ディレクトリ内の guest ファイル -> overlay 下層パス群
-const GUEST_STUB_FILES = {
-  'termios.h': ['/include/termios.h', '/share/avfs-guest/termios.h'],
-  'termios.c': ['/share/avfs-guest/termios.c'],
-  'spawn.h': ['/include/spawn.h', '/share/avfs-guest/spawn.h'],
-  'spawn.c': ['/share/avfs-guest/spawn.c'],
-  'sys/wait.h': ['/include/sys/wait.h', '/share/avfs-guest/sys/wait.h'],
-  'wayland-client.h': [
-    '/include/wayland-client.h', '/share/avfs-guest/wayland-client.h'
-  ],
-  'wayland-client.c': ['/share/avfs-guest/wayland-client.c'],
-  'wayland-egl.h': [
-    '/include/wayland-egl.h', '/share/avfs-guest/wayland-egl.h'
-  ],
-  'egl.h': ['/include/EGL/egl.h', '/share/avfs-guest/egl.h'],
-  'egl.c': ['/share/avfs-guest/egl.c'],
-  'gl.h': ['/include/GLES2/gl2.h', '/share/avfs-guest/gl.h'],
-  'socket.h': ['/include/socket.h', '/share/avfs-guest/socket.h'],
-  'socket.c': ['/share/avfs-guest/socket.c']
-}
+// 管理ディレクトリ内の guest ファイル -> /usr 配下の提供 path 群は
+// core/avfs-files-core.js の GUEST_STUB_FILES が正
 const GUEST_DIR = '/home/user/.local/avfs-files/guest'
+// コピー済みハッシュの記録（提供 path -> sha256）。利用者や apt が
+// 書き換えたコピーを上書きしないための判定に使う
+const GUEST_COPIES_STATE =
+  '/home/user/.local/avfs-files/guest-copies.json'
 
-/** 展開済み guest スタブを実 FS から読む。欠けていれば警告して除く。 */
-async function loadGuestStubs() {
-  const stubEntries = {}
+async function sha256Hex(data) {
+  const digest = await crypto.subtle.digest('SHA-256', data)
+  return [...new Uint8Array(digest)]
+    .map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+async function writeRealFile(path, data) {
+  const parent = path.slice(0, path.lastIndexOf('/'))
+  await ensureMountPoint(parent)
+  const handle = await vfs.open(rootSession, path, {
+    write: true, create: true, truncate: true
+  })
+  try {
+    await vfs.write(rootSession, handle, data)
+  } finally {
+    await vfs.close(rootSession, handle)
+  }
+}
+
+/**
+ * guest スタブを rootfs 上層の実ファイルとして配置する。
+ * 提供 path（/usr/include/socket.h 等）の実体は
+ * /home/user/.local/rootfs/usr/... で、エディタ・シェル・clang・
+ * ELF のどれからも同じ実ファイルとして読める。
+ * - 無ければコピーする
+ * - 前回コピーしたまま未変更で、管理側が更新されていれば更新する
+ * - 利用者・apt が書き換えたものは上書きしない
+ * 管理側が未展開（初回起動直後）なら何もせず、sysroot マウント時に
+ * 再試行する。
+ */
+async function ensureGuestStubFiles() {
+  const state = await vfs
+    .readFile(rootSession, GUEST_COPIES_STATE)
+    .then((data) => JSON.parse(new TextDecoder().decode(data)))
+    .catch(() => null)
+  const copied = { ...(state?.files ?? {}) }
+  let stateChanged = false
   const missing = []
   for (const [name, paths] of Object.entries(GUEST_STUB_FILES)) {
     const data = await vfs
@@ -312,31 +339,59 @@ async function loadGuestStubs() {
       missing.push(name)
       continue
     }
-    const text = new TextDecoder().decode(data)
-    for (const path of paths) stubEntries[path] = { data: text }
+    const sourceHash = await sha256Hex(data)
+    for (const rel of paths) {
+      const guestPath = `/usr${rel}`
+      const realPath = `${ROOTFS_DIR}/usr${rel}`
+      const existing = await vfs
+        .readFile(rootSession, realPath)
+        .catch(() => null)
+      if (existing != null) {
+        const existingHash = await sha256Hex(existing)
+        if (existingHash === sourceHash) {
+          if (copied[guestPath] !== sourceHash) {
+            copied[guestPath] = sourceHash
+            stateChanged = true
+          }
+          continue
+        }
+        if (copied[guestPath] !== existingHash) {
+          // 利用者・apt の変更を守る
+          continue
+        }
+      }
+      await writeRealFile(realPath, data)
+      copied[guestPath] = sourceHash
+      stateChanged = true
+    }
   }
   if (missing.length > 0) {
     console.warn(
       'avfs-files: guest stubs missing (zip not expanded?): ' +
         missing.join(', '))
   }
-  return stubEntries
+  if (stateChanged) {
+    await writeRealFile(
+      GUEST_COPIES_STATE,
+      new TextEncoder().encode(
+        JSON.stringify({ version: 1, files: copied }, null, 2) + '\n'))
+      .catch((e) => console.warn(
+        `avfs-files: guest-copies state write failed: ${e?.message ?? e}`))
+  }
 }
 
 async function mountSysroot(tarBytes) {
   if (sysrootMounted) return { already: true, entries: 0, mountMs: 0 }
   const started = performance.now()
   const lower = parseTar(new Uint8Array(tarBytes))
-  // 基本ファイル（terminfo 等）と guest スタブを下層へ混ぜる。
-  // sysroot 側に同名があれば sysroot を優先する（スタブは
-  // sysroot に無いヘッダの補完が目的）
+  // 基本ファイル（terminfo 等）を下層へ混ぜる。guest スタブは
+  // 下層へ入れず、rootfs 上層の実ファイルとして配置する
+  // （初回起動で zip 展開が間に合わなかった場合の再試行も兼ねる）
   for (const [path, node] of staticTree(ROOTFS_BASICS.usr ?? {})) {
     if (!lower.has(path)) lower.set(path, node)
   }
-  const stubEntries = await loadGuestStubs()
-  for (const [path, node] of staticTree(stubEntries)) {
-    if (!lower.has(path)) lower.set(path, node)
-  }
+  await ensureGuestStubFiles().catch((e) => console.warn(
+    `avfs-files: guest stub placement failed: ${e?.message ?? e}`))
   const provider = new OverlayProvider({
     lower,
     upper: new SubtreeVfs(vfs, `${ROOTFS_DIR}/usr`, rootSession),
@@ -407,6 +462,11 @@ self.addEventListener('message', async (event) => {
       self.postMessage({
         type: 'mounted', path: msg.path, kind: 'overlay', id: msg.id
       })
+    } else if (msg.type === 'ensure-guest-stubs') {
+      // avfs-files zip 展開完了後にメインスレッドから依頼される
+      // （デーモン init 時点では管理側が未展開のことがある）
+      await ensureGuestStubFiles()
+      self.postMessage({ type: 'guest-stubs-placed', path: '/usr' })
     } else if (msg.type === 'mount-sysroot') {
       const result = await mountSysroot(msg.tarBytes)
       self.postMessage({

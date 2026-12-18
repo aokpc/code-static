@@ -7,15 +7,24 @@
 // 再生成し、bytes / sha256 を更新すること。
 
 export const AVFS_FILES = {
-  version: '1.0.1',
-  assetPath: 'avfs-files/browser-ide-avfs-files-1.0.1.zip',
-  bytes: 98023,
+  version: '1.1.0',
+  assetPath: 'avfs-files/browser-ide-avfs-files-1.1.0.zip',
+  bytes: 101599,
   sha256:
-    'b28f7f8f35c5f6d62b4e96523575daecd93134615a62a6c22eff1d810ad3bb93',
+    '00d6f1838b9e4f42080d7d3f42dfa56d0afe3ea2cdfe8179934b42aef031f612',
   // 実 FS 上の展開先。guest/ python-shim/ sample-workspace/ と
   // manifest.json（展開済みマーカー）が入る
   managedDir: '/home/user/.local/avfs-files'
 }
+
+// 実 FS 上の展開先サブディレクトリ。Python シム＋型スタブ（.pyi）と
+// C guest スタブはここが実体で、Pyright の extraPaths や
+// /usr/include 等のシンボリックリンクはこの実 path を指す
+export const AVFS_PYTHON_SHIM_DIR = `${AVFS_FILES.managedDir}/python-shim`
+export const AVFS_GUEST_DIR = `${AVFS_FILES.managedDir}/guest`
+// PySide6 公式 .pyi の展開先（native 有効時のみ取得して書く）
+export const AVFS_PYSIDE6_STUBS_DIR =
+  `${AVFS_FILES.managedDir}/pyside6-stubs`
 
 /** 展開済みマーカーが現行 zip と一致するか。 */
 export function isAvfsManifestCurrent(marker) {
@@ -47,4 +56,29 @@ export function isSafeAvfsPath(path) {
     /^[a-z0-9][a-z0-9._/-]*$/i.test(path) &&
     !path.includes('..') &&
     !path.includes('//')
+}
+
+/**
+ * C guest スタブ（guest/ 配下のファイル名 -> /usr 配下の提供 path 群）。
+ * デーモンが rootfs 上層の実ファイルとして配置し、clangd は
+ * /usr/include 配下のヘッダを実 path のまま読み込んで供給する。
+ */
+export const GUEST_STUB_FILES = {
+  'termios.h': ['/include/termios.h', '/share/avfs-guest/termios.h'],
+  'termios.c': ['/share/avfs-guest/termios.c'],
+  'spawn.h': ['/include/spawn.h', '/share/avfs-guest/spawn.h'],
+  'spawn.c': ['/share/avfs-guest/spawn.c'],
+  'sys/wait.h': ['/include/sys/wait.h', '/share/avfs-guest/sys/wait.h'],
+  'wayland-client.h': [
+    '/include/wayland-client.h', '/share/avfs-guest/wayland-client.h'
+  ],
+  'wayland-client.c': ['/share/avfs-guest/wayland-client.c'],
+  'wayland-egl.h': [
+    '/include/wayland-egl.h', '/share/avfs-guest/wayland-egl.h'
+  ],
+  'egl.h': ['/include/EGL/egl.h', '/share/avfs-guest/egl.h'],
+  'egl.c': ['/share/avfs-guest/egl.c'],
+  'gl.h': ['/include/GLES2/gl2.h', '/share/avfs-guest/gl.h'],
+  'socket.h': ['/include/socket.h', '/share/avfs-guest/socket.h'],
+  'socket.c': ['/share/avfs-guest/socket.c']
 }

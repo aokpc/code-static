@@ -9,6 +9,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   AVFS_FILES,
+  GUEST_STUB_FILES,
   avfsFileAction,
   isAvfsManifestCurrent,
   isSafeAvfsPath
@@ -60,13 +61,14 @@ function readZipEntries(bytes) {
 
 function collectSources() {
   const sources = new Map()
-  const walk = (arcRoot, baseDir, dir, suffix) => {
+  const walk = (arcRoot, baseDir, dir, suffixes) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === '__pycache__') continue
       const path = join(dir, entry.name)
       if (entry.isDirectory()) {
-        walk(arcRoot, baseDir, path, suffix)
-      } else if (suffix == null || entry.name.endsWith(suffix)) {
+        walk(arcRoot, baseDir, path, suffixes)
+      } else if (suffixes == null ||
+          suffixes.some((suffix) => entry.name.endsWith(suffix))) {
         const rel = relative(baseDir, path).split('\\').join('/')
         sources.set(`${arcRoot}/${rel}`, readFileSync(path))
       }
@@ -74,7 +76,7 @@ function collectSources() {
   }
   for (const [arcRoot, dir, suffix] of [
     ['guest', 'src/avfs/guest', null],
-    ['python-shim', 'src/avfs/display/python-shim', '.py'],
+    ['python-shim', 'src/avfs/display/python-shim', ['.py', '.pyi']],
     ['sample-workspace', 'src/sample-workspace', null]
   ]) {
     const abs = join(root, dir)
@@ -136,4 +138,28 @@ test('manifest currency and path safety', () => {
   assert.equal(isSafeAvfsPath('../etc/passwd'), false)
   assert.equal(isSafeAvfsPath('/etc/passwd'), false)
   assert.equal(isSafeAvfsPath('a//b'), false)
+})
+
+test('stub files are in zip at real-path locations', () => {
+  const zip = readFileSync(join(root, 'public', AVFS_FILES.assetPath))
+  const manifest = JSON.parse(
+    readZipEntries(zip).get('manifest.json').toString())
+  // C guest スタブ: 提供 path の元ファイルが全て zip にある
+  for (const name of Object.keys(GUEST_STUB_FILES)) {
+    assert.ok(manifest.files[`guest/${name}`], `guest/${name}`)
+  }
+  // Python 型スタブ: シム本体と同所（python-shim/）に .pyi がある
+  for (const rel of [
+    'cv2_imshow.pyi',
+    'serial/__init__.pyi',
+    'serial/serialutil.pyi',
+    'serial/tools/__init__.pyi',
+    'serial/tools/list_ports.pyi'
+  ]) {
+    assert.ok(manifest.files[`python-shim/${rel}`], `python-shim/${rel}`)
+    // .py 本体も併置される（stub-only 警告回避）
+    assert.ok(
+      manifest.files[`python-shim/${rel.replace(/\.pyi$/, '.py')}`],
+      `python-shim/${rel} companion .py`)
+  }
 })

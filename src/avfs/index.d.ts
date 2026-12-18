@@ -53,6 +53,7 @@ export type VfsDaemonWorkerMessage =
       upperDbName?: string
     }
   | { type: 'mount-sysroot'; tarBytes: ArrayBuffer | Uint8Array }
+  | { type: 'ensure-guest-stubs'; path: string }
   | {
       type: 'mount-webaccess'
       path: string

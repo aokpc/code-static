@@ -4,8 +4,10 @@
 シム本体（src/avfs/display/python-shim/）は無注釈のため、そのまま
 Pyrightへ渡しても型情報が薄い。ASTから公開API（_で始まらない
 クラス・関数・メソッド・定数・Signal）だけを抽出して .pyi を作り、
-src/lsp/shim-stubs/ へ置く。Pyright起動時に仮想FSへ投入され、
-extraPaths経由でimport解決・補完・hoverに使われる。
+シム本体と同所（src/avfs/display/python-shim/）へ置く。
+avfs-files zipで実FS（/home/user/.local/avfs-files/python-shim/）へ
+展開され、Pyrightはその実pathをextraPathsに入れて
+import解決・補完・hoverに使う。
 
 シムのAPIを変更したら本スクリプトを再実行すること:
     python3 scripts/gen-shim-stubs.py
@@ -22,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SHIM_DIR = ROOT / "src/avfs/display/python-shim"
-OUT_DIR = ROOT / "src/lsp/shim-stubs"
+OUT_DIR = SHIM_DIR
 
 # (シム相対パス, スタブ相対パス)
 TARGETS = [

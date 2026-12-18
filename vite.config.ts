@@ -269,8 +269,11 @@ function serviceWorkerPlugin(): Plugin {
         './icons/maskable-512.png',
         './lsp/clangd.worker.js',
         // avfs 同梱ファイル zip（guest/シム/シード。オフライン起動でも
-        // 展開できるようプリキャッシュする）
-        './avfs-files/browser-ide-avfs-files-1.0.1.zip'
+        // 展開できるようプリキャッシュする。version 付きファイル名の
+        // ため実在するものを列挙する）
+        ...fs.readdirSync(path.join(distDir, 'avfs-files'))
+          .filter((name) => name.endsWith('.zip'))
+          .map((name) => `./avfs-files/${name}`)
       ]
       const precache = [...new Set([...core, ...referenced])]
       // プリキャッシュ対象がdistに無い＝不完全なプリキャッシュになる。

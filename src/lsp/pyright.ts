@@ -22,43 +22,64 @@ import {
   isWorkerConsoleMessage,
   workerConsolePrelude
 } from '../core/console-channel'
-// 組み込みシム（cv2_imshow）の型スタブ。シム本体の公開APIから
-// scripts/gen-shim-stubs.py で生成する。実 cv2 は pip install
+// 組み込みシム（cv2_imshow / serial）の型スタブ（.pyi）はシム本体と
+// 同所（src/avfs/display/python-shim/）に置き、avfs-files zip で
+// 実 FS（/home/user/.local/avfs-files/python-shim/）へ展開される。
+// Pyright へはその実 path のまま初期投入し、extraPaths にも実 path を
+// 入れる（定義ジャンプで実ファイルが開く）。実 cv2 は pip install
 // opencv-python 済みなら site-packages 側の実スタブが解決する
 // （表示系シムは cv2 と競合しない cv2_imshow として分離）。
 // tkinterは本家のみでスタブ供給なし。PySide6はnative有効時のみ
-// 公式.pyiを供給する（pyside6-stubs.ts）
-import cv2ImshowStub from './shim-stubs/cv2_imshow.pyi?raw'
-import serialStub from './shim-stubs/serial/__init__.pyi?raw'
-import serialUtilStub from './shim-stubs/serial/serialutil.pyi?raw'
-import serialToolsStub from './shim-stubs/serial/tools/__init__.pyi?raw'
-import serialListPortsStub
-  from './shim-stubs/serial/tools/list_ports.pyi?raw'
+// 公式.pyiを実FSへ展開して供給する（pyside6-stubs.ts）
+import { AVFS_PYTHON_SHIM_DIR } from '../core/avfs-files-core.js'
 import {
   PYSIDE6_STUBS_DIR,
   collectPySide6StubFiles,
   isPySide6NativeEnabled
 } from './pyside6-stubs'
 
-/** シムスタブを置く仮想FS上のルート（実FSには存在しない） */
-const SHIM_STUBS_DIR = '/__browser_ide_shim_stubs__'
+/** シム型スタブの実 FS 上のルート（extraPaths の末尾に入れる） */
+const SHIM_STUBS_DIR = AVFS_PYTHON_SHIM_DIR
 
-const SHIM_STUB_FILES: Record<string, string> = Object.fromEntries(
-  Object.entries({
-    [`${SHIM_STUBS_DIR}/cv2_imshow.pyi`]: cv2ImshowStub,
-    [`${SHIM_STUBS_DIR}/serial/__init__.pyi`]: serialStub,
-    [`${SHIM_STUBS_DIR}/serial/serialutil.pyi`]: serialUtilStub,
-    [`${SHIM_STUBS_DIR}/serial/tools/__init__.pyi`]: serialToolsStub,
-    [`${SHIM_STUBS_DIR}/serial/tools/list_ports.pyi`]:
-      serialListPortsStub
-  }).flatMap(([path, stub]) => [
-    [path, stub],
-    // 空の.pyを併置しないとstub-only扱いで
-    // reportMissingModuleSource警告がimport行に出る
-    [path.replace(/\.pyi$/, '.py'), '']
-  ])
-)
+// スタブ対象モジュールだけを投入する。python-shim 配下には
+// threading / socket 等のシム実装も同居するが、それらを入れると
+// typeshed の標準ライブラリスタブを上書きしてしまうため対象外。
+// .py 本体も併置する（stub-only 扱いの
+// reportMissingModuleSource 警告を import 行に出さないため）
+const SHIM_STUB_REL_PATHS = [
+  'cv2_imshow.pyi',
+  'cv2_imshow.py',
+  'serial/__init__.pyi',
+  'serial/__init__.py',
+  'serial/serialutil.pyi',
+  'serial/serialutil.py',
+  'serial/tools/__init__.pyi',
+  'serial/tools/__init__.py',
+  'serial/tools/list_ports.pyi',
+  'serial/tools/list_ports.py'
+]
 
+/**
+ * 実 FS へ展開済みのシム型スタブを実 path のまま集める。
+ * zip 未展開（取得失敗等）なら空表で Pyright 自体は起動させる。
+ */
+async function collectShimStubFiles(): Promise<Record<string, string>> {
+  const files: Record<string, string> = {}
+  await Promise.all(SHIM_STUB_REL_PATHS.map(async (rel) => {
+    const path = `${SHIM_STUBS_DIR}/${rel}`
+    try {
+      files[path] = await zenfsPromises.readFile(path, 'utf8')
+    } catch {
+      // 未展開・削除済みは飛ばす
+    }
+  }))
+  if (Object.keys(files).length === 0) {
+    console.warn(
+      'シム型スタブが実FSにありません（avfs-files未展開？）: ' +
+        SHIM_STUBS_DIR)
+  }
+  return files
+}
 
 export const PYRIGHT_EXTENSIONS = ['.py', '.pyi']
 
@@ -170,7 +191,7 @@ async function startPyright(
     'pyproject.toml'
   ])
   Object.assign(files, await collectSitePackagesFiles())
-  Object.assign(files, SHIM_STUB_FILES)
+  Object.assign(files, await collectShimStubFiles())
   // PySide6本家はnative有効時のみ公式.pyiを供給（disabledでは空）
   Object.assign(files, await collectPySide6StubFiles())
 

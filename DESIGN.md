@@ -5069,3 +5069,54 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   同期経路の SHA-256 は純 JS 実装で wheel 全体約0.6秒
   （Node 実測）かかる。ローダー URL へ `?lazy-import=1` を
   付けて旧ローダーのキャッシュを避ける。
+## スタブの実 FS path 提供（2026-12-18）
+
+- Python の全スタブと C の全スタブを、仮想 path
+  （`/__browser_ide_shim_stubs__/`、`/__browser_ide_pyside6_stubs__/`、
+  sysroot overlay 下層）ではなく実 FS 上の実 path で提供する形へ
+  移した。定義ジャンプで実ファイルが開く。
+- Python シム型スタブ（cv2_imshow / serial の .pyi 5件）は
+  `src/lsp/shim-stubs/` からシム本体と同所
+  （`src/avfs/display/python-shim/`）へ移し、avfs-files zip
+  （1.1.0、101,599 B、47ファイル）で実 FS
+  `/home/user/.local/avfs-files/python-shim/` へ .py 本体と一緒に
+  展開する。Pyright はその実 path のまま初期投入し、extraPaths
+  にも実 path を入れる。対象はスタブ対象モジュールだけ
+  （threading / socket 等のシム実装を入れると typeshed を
+  上書きするため）。生成は従来どおり
+  `scripts/gen-shim-stubs.py`（出力先がシム同所に変わった）。
+- PySide6 公式 .pyi は native 有効時に stubs.zip を取得・検証して
+  実 FS `/home/user/.local/avfs-files/pyside6-stubs/PySide6/` へ
+  展開し（空の .py 併置も実ファイル）、実 path で供給する。
+  disabled 既定では従来どおり取得も供給もしない。
+- C guest スタブ（termios / spawn / sys/wait / wayland-client /
+  wayland-egl / egl / gl / socket の .h/.c 13件）は sysroot
+  overlay 下層への混ぜ込みをやめ、デーモンが管理ディレクトリ
+  （`~/.local/avfs-files/guest/`）から rootfs 上層の実ファイル
+  （`/usr/include/...` と `/usr/share/avfs-guest/...`、実体は
+  `~/.local/rootfs/usr/` 配下）へコピーして配置する。
+  コピー済みハッシュを `~/.local/avfs-files/guest-copies.json`
+  に記録し、管理側更新時は未変更コピーだけ更新、利用者・apt の
+  変更は上書きしない。配置はデーモン init 時、avfs-files zip
+  展開完了後の依頼（`ensure-guest-stubs` メッセージ）、sysroot
+  マウント時の3経路で試行する（初回起動は init 時点で管理側が
+  未展開のため展開完了後の依頼が本命）。配置後は
+  `refreshRootfsLinks` で /usr リンクを張る。提供 path 一覧は
+  `src/core/avfs-files-core.js` の `GUEST_STUB_FILES` が正。
+- clangd へも guest ヘッダを実 FS（`/usr/include/...`）から読んで
+  実 path のまま供給し、既定フラグへ `-I/usr/include` を追加した
+  （コンパイル時の `-internal-isystem /usr/include` と一致。
+  `#include "socket.h"` の診断・定義ジャンプが効く）。
+- SW プリキャッシュの avfs-files zip 参照は version 付き
+  ファイル名のハードコードをやめ、dist 内の実在 zip を列挙する。
+- 検証: typecheck / check-i18n（1054キー、未使用0）/ build 通過。
+  ヘッドレス Chrome（ローカル dist）で
+  `/usr/include/socket.h` 等の全 guest ヘッダ・ソースと
+  python-shim の .pyi が実ファイルとして読めること、Pyright の
+  serial 補完・定義ジャンプ先が
+  `/home/user/.local/avfs-files/python-shim/serial/__init__.pyi`
+  （と .py）で診断なし、clangd の socket 定義ジャンプ先が
+  `/usr/include/socket.h` で診断なしを確認。
+- 制限: guest スタブのコピーを削除しても次回起動・sysroot
+  マウント時に再配置される（管理ファイル扱い）。PySide6 スタブの
+  実 FS 展開は native 有効時の Pyright 起動時で、実機確認は未実施。

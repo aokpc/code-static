@@ -20,6 +20,9 @@ export interface AvfsManifest {
 }
 
 export declare const AVFS_FILES: AvfsFilesInfo
+export declare const AVFS_PYTHON_SHIM_DIR: string
+export declare const AVFS_GUEST_DIR: string
+export declare const AVFS_PYSIDE6_STUBS_DIR: string
 
 export declare function isAvfsManifestCurrent(
   marker: AvfsManifest | null | undefined
@@ -32,3 +35,4 @@ export declare function avfsFileAction(options: {
 }): 'write' | 'keep' | 'skip-modified'
 
 export declare function isSafeAvfsPath(path: unknown): boolean
+export declare const GUEST_STUB_FILES: Record<string, string[]>
