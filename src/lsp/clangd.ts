@@ -318,6 +318,11 @@ async function startClangd(
       '--background-index=false',
       '--header-insertion=never',
       '--pch-storage=memory',
+      // 既定はhardwareConcurrency分だけ非同期スレッドを作る。ブラウザ内では
+      // 解析の並列度よりCPUピーク抑制を優先し2本に制限する
+      // （Safariで大きめCファイルを開くとCPU 400%台になる報告への緩和。
+      // 主因はwasmバックグラウンドコンパイルで、これは解析側の上限）
+      '-j=2',
       '--log=error'
     ],
     files
