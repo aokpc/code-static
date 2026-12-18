@@ -24,6 +24,13 @@ import {
   type GitAuthOrigin,
   type GitTokensByHost
 } from './git-auth-host'
+import {
+  conflictKindFromStages,
+  conflictShortCode,
+  mergedResultFor,
+  parseGitIndexStages,
+  type ConflictKind
+} from './merge-core.js'
 import { REAL_WORKSPACE_DIR, WORKSPACE_DIR, notifyChange, zenfsFs, zenfsPromises } from '../core/vfs'
 import { FileChangeType } from '@codingame/monaco-vscode-files-service-override'
 
@@ -268,7 +275,11 @@ export interface FileStatus {
   filepath: string
   staged?: ChangeKind
   unstaged?: ChangeKind
+  /** 未マージ（競合）状態。ある場合は staged/unstaged より優先して表示する */
+  conflict?: ConflictKind
 }
+
+export type { ConflictKind }
 
 /**
  * HEAD / index / worktree の3面比較でステータスを得る。
@@ -304,7 +315,148 @@ export function statusesFromMatrix(
 async function getStatusesInner(root: string): Promise<FileStatus[]> {
   const { git } = await loadGit()
   const matrix = await git.statusMatrix({ fs: zenfsFs, dir: root })
-  return statusesFromMatrix(matrix)
+  const statuses = statusesFromMatrix(matrix)
+  // 未マージindex（stage 1/2/3）は statusMatrix のコードだけでは
+  // 通常のステージ済み+未ステージ変更と区別できないため、indexを直接読む
+  const stages = await readIndexStages(root)
+  if (stages.size > 0) {
+    const byPath = new Map(statuses.map((s) => [s.filepath, s]))
+    for (const [filepath, pathStages] of stages) {
+      const conflict = conflictKindFromStages(pathStages)
+      if (conflict == null) continue
+      const status = byPath.get(filepath) ?? { filepath }
+      status.conflict = conflict
+      delete status.staged
+      delete status.unstaged
+      if (!byPath.has(filepath)) {
+        statuses.push(status)
+        byPath.set(filepath, status)
+      }
+    }
+    statuses.sort((a, b) => a.filepath.localeCompare(b.filepath))
+  }
+  return statuses
+}
+
+// --- マージ途中状態（MERGE_HEAD / MERGE_MSG） ---
+
+/** .git がファイル（gitdir: ...）の場合も含め実gitdirを返す。 */
+async function resolveGitDir(root: string): Promise<string> {
+  const dotGit = joinPath(root, '.git')
+  try {
+    const stat = await pfs.stat(dotGit)
+    if (stat.isDirectory()) return dotGit
+    const text = String(await pfs.readFile(dotGit, 'utf8'))
+    const match = text.match(/^gitdir:\s*(.+)$/m)
+    if (match) return resolvePath(root, match[1].trim())
+  } catch {
+    // .gitが読めない場合は通常形を返す
+  }
+  return dotGit
+}
+
+/** indexファイルからパス -> stage番号配列を読む（無ければ空）。 */
+async function readIndexStages(root: string): Promise<Map<string, number[]>> {
+  try {
+    const gitDir = await resolveGitDir(root)
+    const bytes = await pfs.readFile(`${gitDir}/index`)
+    return parseGitIndexStages(new Uint8Array(bytes))
+  } catch {
+    return new Map()
+  }
+}
+
+/** 未マージ（競合）パスの一覧。 */
+async function unmergedPathsInner(root: string): Promise<string[]> {
+  const stages = await readIndexStages(root)
+  return [...stages.entries()]
+    .filter(([, pathStages]) => conflictKindFromStages(pathStages) != null)
+    .map(([filepath]) => filepath)
+    .sort()
+}
+
+interface MergeState {
+  /** 相手コミットoid（MERGE_HEAD） */
+  head: string
+  /** 既定マージコミットメッセージ（MERGE_MSG） */
+  message: string
+}
+
+async function readMergeState(root: string): Promise<MergeState | null> {
+  const gitDir = await resolveGitDir(root)
+  const head = await pfs
+    .readFile(`${gitDir}/MERGE_HEAD`, 'utf8')
+    .then((text) => String(text).trim())
+    .catch(() => '')
+  if (!/^[0-9a-f]{40}$/.test(head)) return null
+  const message = await pfs
+    .readFile(`${gitDir}/MERGE_MSG`, 'utf8')
+    .then((text) => String(text).trim())
+    .catch(() => '')
+  return { head, message }
+}
+
+async function writeMergeState(root: string, state: MergeState): Promise<void> {
+  const gitDir = await resolveGitDir(root)
+  await pfs.writeFile(`${gitDir}/MERGE_HEAD`, `${state.head}\n`)
+  await pfs.writeFile(`${gitDir}/MERGE_MSG`, `${state.message}\n`)
+}
+
+async function clearMergeState(root: string): Promise<void> {
+  const gitDir = await resolveGitDir(root)
+  await pfs.rm(`${gitDir}/MERGE_HEAD`, { force: true }).catch(() => {})
+  await pfs.rm(`${gitDir}/MERGE_MSG`, { force: true }).catch(() => {})
+}
+
+export interface MergeProgress {
+  inProgress: boolean
+  unmerged: string[]
+}
+
+/** SCMビュー用: マージ途中かどうかと未解消競合の一覧。 */
+export function getMergeProgress(root: string): Promise<MergeProgress> {
+  return withRepoLock(root, false, async () => ({
+    inProgress: (await readMergeState(root)) != null,
+    unmerged: await unmergedPathsInner(root)
+  }))
+}
+
+/** ref（ブランチ・タグ・oid）をコミットoidへ解決する。 */
+async function resolveCommitOid(root: string, ref: string): Promise<string> {
+  const { git } = await loadGit()
+  let oid = await git.resolveRef({ fs: zenfsFs, dir: root, ref })
+  // 注釈付きタグはコミットまで辿る
+  for (let i = 0; i < 5; i++) {
+    try {
+      await git.readCommit({ fs: zenfsFs, dir: root, oid })
+      return oid
+    } catch {
+      const { tag } = await git.readTag({ fs: zenfsFs, dir: root, oid })
+      oid = tag.object
+    }
+  }
+  return oid
+}
+
+/** コミットのツリーを パス -> blob oid のMapで返す。 */
+async function treeFileMap(
+  root: string,
+  commitOid: string
+): Promise<Map<string, string>> {
+  const { git } = await loadGit()
+  const out = new Map<string, string>()
+  await git.walk({
+    fs: zenfsFs,
+    dir: root,
+    trees: [git.TREE({ ref: commitOid })],
+    map: async (filepath, [entry]) => {
+      if (entry != null && (await entry.type()) === 'blob') {
+        out.set(filepath, await entry.oid())
+      }
+      return undefined
+    }
+  })
+  return out
 }
 
 /** HEAD版の内容（無ければnull）。 */
@@ -411,7 +563,11 @@ async function unstageFileInner(root: string, filepath: string): Promise<void> {
   notifyGitChange(root)
 }
 
-/** ステージ済みをコミットする。oidを返す。 */
+/**
+ * ステージ済みをコミットする。oidを返す。
+ * 未マージindexが残っていればエラー。マージ途中（MERGE_HEADあり）なら
+ * 第2親に相手コミットを持つマージコミットを作り、マージ状態を消す。
+ */
 async function commitRepoInner(
   root: string,
   message: string,
@@ -419,16 +575,257 @@ async function commitRepoInner(
   amend = false
 ): Promise<string> {
   const { git } = await loadGit()
+  const unmerged = await unmergedPathsInner(root)
+  if (unmerged.length > 0) {
+    throw new Error(
+      t('git.commitUnmerged', { files: unmerged.join('\n') })
+    )
+  }
+  const mergeState = amend ? null : await readMergeState(root)
+  let parent: string[] | undefined
+  if (mergeState != null) {
+    const headOid = await git.resolveRef({ fs: zenfsFs, dir: root, ref: 'HEAD' })
+    parent = [headOid, mergeState.head]
+  }
   const oid = await git.commit({
     fs: zenfsFs,
     dir: root,
     message,
     author,
     amend,
-    disallowEmpty: !amend
+    parent,
+    // マージコミットは解消結果がHEADと同一でも作る（本家同様）
+    disallowEmpty: !amend && mergeState == null
   })
+  if (mergeState != null) await clearMergeState(root)
   notifyGitChange(root)
   return oid
+}
+
+// --- マージ実行（merge / pull / SCM同期で共用） ---
+
+export interface MergeOutcome {
+  /** 競合ファイル（空なら成功） */
+  conflicts: string[]
+  alreadyMerged?: boolean
+  fastForward?: boolean
+  oid?: string
+}
+
+/**
+ * 競合で止まったマージの後始末。
+ * isomorphic-git は競合マーカーと未マージindexを書くが、片側だけの
+ * 変更（theirs側の追加・変更・削除）をindexへ反映しないため、
+ * 3者比較で自動マージ結果をステージ／削除まで揃える（本家gitの
+ * 「自動マージ分はステージ済み」状態に合わせる）。
+ */
+async function applyAutoMergedToIndex(
+  root: string,
+  headOid: string,
+  theirOid: string,
+  conflictPaths: Set<string>
+): Promise<void> {
+  const { git } = await loadGit()
+  const baseOids = await git
+    .findMergeBase({ fs: zenfsFs, dir: root, oids: [headOid, theirOid] })
+    .catch(() => [] as string[])
+  if (baseOids.length !== 1) return
+  const [base, ours, theirs] = await Promise.all([
+    treeFileMap(root, baseOids[0]),
+    treeFileMap(root, headOid),
+    treeFileMap(root, theirOid)
+  ])
+  const paths = new Set([...base.keys(), ...ours.keys(), ...theirs.keys()])
+  for (const filepath of paths) {
+    if (conflictPaths.has(filepath)) continue
+    const result = mergedResultFor(
+      base.get(filepath) ?? null,
+      ours.get(filepath) ?? null,
+      theirs.get(filepath) ?? null
+    )
+    if (result.action !== 'take') continue
+    const abs = joinPath(root, filepath)
+    if (result.oid == null) {
+      // theirs側で削除され、oursは無変更: 作業ツリーとindexから消す
+      await pfs.rm(abs, { force: true }).catch(() => {})
+      await git.remove({ fs: zenfsFs, dir: root, filepath }).catch(() => {})
+    } else {
+      // 作業ツリーにはマージ結果が書かれているはず。無ければblobから復元
+      if (!(await pathExists(abs))) {
+        const { blob } = await git.readBlob({ fs: zenfsFs, dir: root, oid: result.oid })
+        const dir = abs.slice(0, abs.lastIndexOf('/'))
+        await pfs.mkdir(dir, { recursive: true }).catch(() => {})
+        await pfs.writeFile(abs, blob)
+      }
+      await git.add({ fs: zenfsFs, dir: root, filepath })
+    }
+  }
+}
+
+/**
+ * theirs（ブランチ名・リモート追跡・oid）を現在ブランチへマージする。
+ * 競合時はマーカー入りファイル＋未マージindex＋MERGE_HEAD/MERGE_MSGを
+ * 残して conflicts を返す（例外にしない）。呼び出し側はリポジトリ
+ * ロック保持中であること。
+ */
+async function mergeIntoCurrentInner(
+  root: string,
+  theirs: string,
+  author: Author,
+  message?: string
+): Promise<MergeOutcome> {
+  const { git } = await loadGit()
+  const existing = await readMergeState(root)
+  if (existing != null) {
+    const unmerged = await unmergedPathsInner(root)
+    throw new Error(
+      unmerged.length > 0
+        ? t('git.mergeUnmergedExists')
+        : t('git.mergeNotConcluded')
+    )
+  }
+  const branch = await currentBranchInner(root)
+  const theirOid = await resolveCommitOid(root, theirs)
+  const headOid = await git
+    .resolveRef({ fs: zenfsFs, dir: root, ref: 'HEAD' })
+    .catch(() => null)
+  const mergeMessage =
+    message ??
+    (theirs.includes('/')
+      ? `Merge remote-tracking branch '${theirs}'`
+      : `Merge branch '${theirs}'${branch != null && branch !== 'main' && branch !== 'master' ? ` into ${branch}` : ''}`)
+  try {
+    const result = await git.merge({
+      fs: zenfsFs,
+      dir: root,
+      theirs,
+      author,
+      message: mergeMessage,
+      abortOnConflict: false
+    })
+    if (!result.alreadyMerged) {
+      // isomorphic-gitのmergeは作業ツリーを更新しないため、明示的にcheckoutする
+      await git.checkout({ fs: zenfsFs, dir: root, ref: branch ?? 'HEAD' })
+    }
+    notifyGitChange(root)
+    return {
+      conflicts: [],
+      alreadyMerged: result.alreadyMerged,
+      fastForward: result.fastForward,
+      oid: result.oid
+    }
+  } catch (e) {
+    const err = e as {
+      code?: string
+      data?: { filepaths?: string[] }
+    }
+    if (err.code !== 'MergeConflictError') throw e
+    const conflicts = err.data?.filepaths ?? []
+    await writeMergeState(root, { head: theirOid, message: mergeMessage })
+    if (headOid != null) {
+      await applyAutoMergedToIndex(root, headOid, theirOid, new Set(conflicts))
+    }
+    notifyGitChange(root)
+    return { conflicts }
+  }
+}
+
+/**
+ * マージを中止し、マージで触れたパスをHEADへ戻す。
+ * isomorphic-git の abortMerge は自動マージで追加されたファイル
+ * （HEADに無いステージ済み）を消せないため、3者比較で影響パスを
+ * 特定して自前で戻す。マージと無関係な変更は触らない。
+ */
+async function abortMergeInner(root: string): Promise<void> {
+  const { git } = await loadGit()
+  const mergeState = await readMergeState(root)
+  if (mergeState == null) {
+    if ((await unmergedPathsInner(root)).length > 0) {
+      // MERGE_HEADの無い未マージindex（外部git等）はライブラリに任せる
+      await git.abortMerge({ fs: zenfsFs, dir: root })
+      notifyGitChange(root)
+      return
+    }
+    throw new Error(t('git.mergeNoAbort'))
+  }
+  const headOid = await git.resolveRef({ fs: zenfsFs, dir: root, ref: 'HEAD' })
+  const baseOids = await git
+    .findMergeBase({ fs: zenfsFs, dir: root, oids: [headOid, mergeState.head] })
+    .catch(() => [] as string[])
+  const [base, ours, theirs] = await Promise.all([
+    baseOids.length === 1
+      ? treeFileMap(root, baseOids[0])
+      : Promise.resolve(new Map<string, string>()),
+    treeFileMap(root, headOid),
+    treeFileMap(root, mergeState.head)
+  ])
+  const affected = new Set<string>(await unmergedPathsInner(root))
+  for (const filepath of new Set([...base.keys(), ...ours.keys(), ...theirs.keys()])) {
+    if (
+      base.get(filepath) !== ours.get(filepath) ||
+      base.get(filepath) !== theirs.get(filepath)
+    ) {
+      affected.add(filepath)
+    }
+  }
+  for (const filepath of affected) {
+    const abs = joinPath(root, filepath)
+    const headBlobOid = ours.get(filepath)
+    if (headBlobOid == null) {
+      await pfs.rm(abs, { force: true }).catch(() => {})
+      await git.remove({ fs: zenfsFs, dir: root, filepath }).catch(() => {})
+    } else {
+      const { blob } = await git.readBlob({ fs: zenfsFs, dir: root, oid: headBlobOid })
+      const dir = abs.slice(0, abs.lastIndexOf('/'))
+      await pfs.mkdir(dir, { recursive: true }).catch(() => {})
+      await pfs.writeFile(abs, blob)
+      await git.add({ fs: zenfsFs, dir: root, filepath })
+    }
+  }
+  await clearMergeState(root)
+  notifyGitChange(root)
+}
+
+/**
+ * pull（fetch + merge）。isomorphic-git の pull は abortOnConflict を
+ * 渡せないため分解し、競合時は手動解消フロー（MERGE_HEAD）へ入る。
+ * 呼び出し側はリポジトリロック保持中であること。
+ */
+async function pullInner(
+  root: string,
+  options: {
+    remote: string
+    /** マージ先のローカルブランチ（fetch対象も同名） */
+    ref?: string
+    author: Author
+    env: Record<string, string>
+    onProgress?: (event: { phase: string; loaded: number; total?: number }) => void
+    onMessage?: (message: string) => void
+    promptForToken?: boolean
+  }
+): Promise<MergeOutcome> {
+  const { git, http } = await loadGit()
+  const branch = options.ref ?? (await currentBranchInner(root))
+  if (branch == null) throw new Error(t('git.pushDetached'))
+  const fetched = await git.fetch({
+    fs: zenfsFs,
+    http,
+    dir: root,
+    remote: options.remote,
+    ref: branch,
+    corsProxy: CORS_PROXY,
+    onProgress: options.onProgress,
+    onMessage: options.onMessage,
+    ...makeAuth(options.env, { prompt: options.promptForToken })
+  })
+  if (fetched.fetchHead == null) {
+    return { conflicts: [], alreadyMerged: true }
+  }
+  const message =
+    fetched.fetchHeadDescription != null
+      ? `Merge ${fetched.fetchHeadDescription}`
+      : undefined
+  return mergeIntoCurrentInner(root, fetched.fetchHead, options.author, message)
 }
 
 
@@ -546,28 +943,32 @@ export function syncRepository(
     }: {
       phase: string
       loaded: number
-      total: number
+      total?: number
     }) => {
       const percent =
-        total > 0 ? ` ${Math.floor((loaded / total) * 100)}%` : ''
+        total != null && total > 0
+          ? ` ${Math.floor((loaded / total) * 100)}%`
+          : ''
       onProgress?.(`${phase}...${percent}`)
     }
     if (mode !== 'push') {
       onProgress?.(t('scm.progressPulling'))
       const before = await listTree(root)
-      await git.pull({
-        fs: zenfsFs,
-        http,
-        dir: root,
+      const outcome = await pullInner(root, {
         remote,
         ref: branch,
-        corsProxy: CORS_PROXY,
         author,
+        env: {},
         onProgress: reportPhase,
-        onMessage: (message) => onProgress?.(message.trim()),
-        ...makeAuth({})
+        onMessage: (message) => onProgress?.(message.trim())
       })
       await notifyTreeDiff(root, before)
+      if (outcome.conflicts.length > 0) {
+        // 競合状態（MERGE_HEAD）で止め、pushへ進まない
+        throw new Error(
+          t('git.pullConflict', { files: outcome.conflicts.join(', ') })
+        )
+      }
     }
     if (mode !== 'pull') {
       onProgress?.(t('scm.progressPushing'))
@@ -1183,8 +1584,13 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
         const { flags } = parseArgs(rest)
         const statuses = await getStatusesInner(root)
         const branch = await currentBranchInner(root)
+        const mergeState = await readMergeState(root)
         if (flags.has('s') || flags.has('short')) {
           for (const s of statuses) {
+            if (s.conflict != null) {
+              line(`${conflictShortCode(s.conflict)} ${s.filepath}`)
+              continue
+            }
             const x =
               s.staged === 'added'
                 ? 'A'
@@ -1208,6 +1614,17 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
           return 0
         }
         line(branch != null ? `On branch ${branch}` : 'HEAD detached')
+        const conflicts = statuses.filter((s) => s.conflict != null)
+        if (mergeState != null) {
+          if (conflicts.length > 0) {
+            line('You have unmerged paths.')
+            line('  (fix conflicts and run "git commit")')
+            line('  (use "git merge --abort" to abort the merge)')
+          } else {
+            line('All conflicts fixed but you are still merging.')
+            line('  (use "git commit" to conclude merge)')
+          }
+        }
         const staged = statuses.filter((s) => s.staged != null)
         const unstaged = statuses.filter(
           (s) => s.unstaged === 'modified' || s.unstaged === 'deleted'
@@ -1217,6 +1634,13 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
           line('\nChanges to be committed:')
           for (const s of staged) line(`\t${kindLabel(s.staged!)}:   ${s.filepath}`)
         }
+        if (conflicts.length > 0) {
+          line('\nUnmerged paths:')
+          line('  (use "git add <file>..." to mark resolution)')
+          for (const s of conflicts) {
+            line(`\t${conflictLabel(s.conflict!)}:   ${s.filepath}`)
+          }
+        }
         if (unstaged.length > 0) {
           line('\nChanges not staged for commit:')
           for (const s of unstaged) line(`\t${kindLabel(s.unstaged!)}:   ${s.filepath}`)
@@ -1225,8 +1649,15 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
           line('\nUntracked files:')
           for (const s of untracked) line(`\t${s.filepath}`)
         }
-        if (statuses.length === 0) line('nothing to commit, working tree clean')
-        else if (staged.length === 0) line('\nno changes added to commit (use "git add")')
+        if (statuses.length === 0 && mergeState == null) {
+          line('nothing to commit, working tree clean')
+        } else if (
+          staged.length === 0 &&
+          conflicts.length === 0 &&
+          mergeState == null
+        ) {
+          line('\nno changes added to commit (use "git add")')
+        }
         return 0
       }
       case 'add': {
@@ -1273,7 +1704,8 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       case 'commit': {
         const { flags, options } = parseArgs(rest, { m: 'message' })
         const messages = options.get('message') ?? options.get('m') ?? []
-        if (messages.length === 0) {
+        const mergeState = await readMergeState(root)
+        if (messages.length === 0 && mergeState == null) {
           throw new GitError(t('git.commitUsage'), 129)
         }
         if (flags.has('a') || flags.has('all')) {
@@ -1284,14 +1716,23 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
           }
         }
         const statuses = await getStatusesInner(root)
-        if (!flags.has('amend') && !statuses.some((s) => s.staged != null)) {
+        if (
+          !flags.has('amend') &&
+          mergeState == null &&
+          !statuses.some((s) => s.staged != null)
+        ) {
           line('nothing to commit (use "git add" to stage changes)')
           return 1
         }
         const author = await authorOrThrow()
-        const oid = await commitRepoInner(root, messages.join('\n\n'), author, flags.has('amend'))
+        // マージ途中は -m 無しで MERGE_MSG を既定メッセージにする
+        const message =
+          messages.length > 0
+            ? messages.join('\n\n')
+            : mergeState!.message || 'Merge'
+        const oid = await commitRepoInner(root, message, author, flags.has('amend'))
         const branch = await currentBranchInner(root)
-        line(`[${branch ?? 'detached HEAD'} ${oid.slice(0, 7)}] ${messages[0]}`)
+        line(`[${branch ?? 'detached HEAD'} ${oid.slice(0, 7)}] ${message.split('\n')[0]}`)
         return 0
       }
       case 'log': {
@@ -1406,6 +1847,9 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
           t('git.checkoutUsage', { sub, flag: sub === 'switch' ? 'c' : 'b' }),
           129
         )
+        if ((await unmergedPathsInner(root)).length > 0) {
+          throw new GitError(t('git.checkoutUnmerged'))
+        }
         const before = await listTree(root)
         if (create) {
           await git.branch({ fs, dir: root, ref: target, checkout: true })
@@ -1440,10 +1884,32 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
         return 0
       }
       case 'merge': {
-        const { flags, operands } = parseArgs(rest)
+        const { flags, options, operands } = parseArgs(rest, { m: 'message' })
         if (flags.has('abort')) {
-          await git.abortMerge({ fs, dir: root })
+          const before = await listTree(root)
+          await abortMergeInner(root)
           line('Merge aborted.')
+          await notifyTreeDiff(root, before)
+          return 0
+        }
+        if (flags.has('continue')) {
+          const mergeState = await readMergeState(root)
+          if (mergeState == null) {
+            throw new GitError(t('git.mergeNoContinue'))
+          }
+          const unmerged = await unmergedPathsInner(root)
+          if (unmerged.length > 0) {
+            for (const f of unmerged) line(`U\t${f}`)
+            throw new GitError(t('git.mergeContinueUnresolved'))
+          }
+          const author = await authorOrThrow()
+          const messages = options.get('message') ?? options.get('m') ?? []
+          const message =
+            messages.length > 0
+              ? messages.join('\n\n')
+              : mergeState.message || 'Merge'
+          const oid = await commitRepoInner(root, message, author)
+          line(`Merge made by the 'ort' strategy. (${oid.slice(0, 7)})`)
           notifyGitChange(root)
           return 0
         }
@@ -1451,29 +1917,28 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
         if (!theirs) throw new GitError(t('git.mergeUsage'), 129)
         const author = await authorOrThrow()
         const before = await listTree(root)
-        try {
-          const result = await git.merge({ fs, dir: root, theirs, author })
-          if (!result.alreadyMerged) {
-            // isomorphic-gitのmergeは作業ツリーを更新しないため、明示的にcheckoutする
-            const branch = await currentBranchInner(root)
-            await git.checkout({ fs, dir: root, ref: branch ?? 'HEAD' })
-          }
-          if (result.alreadyMerged) line('Already up to date.')
-          else if (result.fastForward) line(`Fast-forward to ${result.oid?.slice(0, 7) ?? theirs}`)
-          else line(`Merge made by the 'ort' strategy. (${result.oid?.slice(0, 7) ?? ''})`)
-        } catch (e) {
-          const err = e as { code?: string; data?: { filepaths?: string[] } }
-          if (err.code === 'MergeConflictError') {
-            const files = err.data?.filepaths ?? []
-            for (const f of files) line(`CONFLICT (content): Merge conflict in ${f}`)
-            line('Automatic merge failed; fix conflicts and then commit the result.')
-            line(t('git.mergeConflictNote'))
-            await notifyTreeDiff(root, before)
-            return 1
-          }
-          throw e
-        }
+        const messages = options.get('message') ?? options.get('m') ?? []
+        const result = await mergeIntoCurrentInner(
+          root,
+          theirs,
+          author,
+          messages.length > 0 ? messages.join('\n\n') : undefined
+        )
         await notifyTreeDiff(root, before)
+        if (result.conflicts.length > 0) {
+          for (const f of result.conflicts) {
+            line(`CONFLICT (content): Merge conflict in ${f}`)
+          }
+          line('Automatic merge failed; fix conflicts and then commit the result.')
+          line(t('git.mergeConflictNote'))
+          return 1
+        }
+        if (result.alreadyMerged) line('Already up to date.')
+        else if (result.fastForward) {
+          line(`Fast-forward to ${result.oid?.slice(0, 7) ?? theirs}`)
+        } else {
+          line(`Merge made by the 'ort' strategy. (${result.oid?.slice(0, 7) ?? ''})`)
+        }
         return 0
       }
       case 'restore': {
@@ -1503,7 +1968,13 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
         const before = await listTree(root)
         if (flags.has('hard')) {
           const branch = await currentBranchInner(root)
-          await git.checkout({ fs, dir: root, ref: branch ?? 'HEAD' })
+          // reset --hard はマージ途中状態も破棄する（本家同様）。
+          // 未マージindexがあるとcheckoutが失敗するため先に中止する
+          if ((await readMergeState(root)) != null) {
+            await abortMergeInner(root).catch(() => {})
+          }
+          await git.checkout({ fs, dir: root, ref: branch ?? 'HEAD', force: true })
+          await clearMergeState(root)
           const oid = await git.resolveRef({ fs, dir: root, ref: 'HEAD' }).catch(() => '')
           line(`HEAD is now at ${oid.slice(0, 7)}`)
         } else {
@@ -1639,20 +2110,25 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
         const { operands } = parseArgs(rest)
         const author = await authorOrThrow()
         const before = await listTree(root)
-        await git.pull({
-          fs,
-          http,
-          dir: root,
+        const result = await pullInner(root, {
           remote: operands[0] ?? 'origin',
           ref: operands[1],
-          corsProxy: CORS_PROXY,
           author,
+          env: ctx.env,
           onProgress: progressReporter(ctx),
-          onMessage: (message) => write(message),
-          ...makeAuth(ctx.env)
+          onMessage: (message) => write(message)
         })
         write('\n')
         await notifyTreeDiff(root, before)
+        if (result.conflicts.length > 0) {
+          for (const f of result.conflicts) {
+            line(`CONFLICT (content): Merge conflict in ${f}`)
+          }
+          line('Automatic merge failed; fix conflicts and then commit the result.')
+          line(t('git.mergeConflictNote'))
+          return 1
+        }
+        if (result.alreadyMerged) line('Already up to date.')
         return 0
       }
       case 'push': {
@@ -1692,6 +2168,9 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       case 'stash': {
         const { operands } = parseArgs(rest)
         const op = operands[0] ?? 'push'
+        if (op !== 'list' && (await unmergedPathsInner(root)).length > 0) {
+          throw new GitError(t('git.stashUnmerged'))
+        }
         const before = await listTree(root)
         if (op === 'list') {
           const result = (await git.stash({ fs, dir: root, op: 'list' })) as unknown
@@ -1754,8 +2233,30 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       return e.code
     }
     const err = e as { code?: string; message?: string; data?: unknown }
-    ctx.writeErr(`fatal: ${err.message ?? String(e)}\n`)
+    const message = err.message ?? String(e)
+    ctx.writeErr(
+      message.startsWith('error:') || message.startsWith('fatal:')
+        ? `${message}\n`
+        : `fatal: ${message}\n`
+    )
     return 1
+  }
+}
+
+function conflictLabel(kind: ConflictKind): string {
+  switch (kind) {
+    case 'both-modified':
+      return 'both modified'
+    case 'deleted-by-us':
+      return 'deleted by us'
+    case 'deleted-by-them':
+      return 'deleted by them'
+    case 'both-added':
+      return 'both added'
+    case 'added-by-us':
+      return 'added by us'
+    case 'added-by-them':
+      return 'added by them'
   }
 }
 
