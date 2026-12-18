@@ -54,7 +54,10 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
 - 拡張機能: Open VSX（open-vsx.org）から検索・インストール・
   有効化/無効化・アンインストール（Microsoft Marketplaceは規約上使わない）。
   .vsix手動インストール（ファイル/URL、信頼確認ダイアログ付き）にも対応。
-  **動くのはWeb拡張のみ**。自動更新は既定で無効。
+  Web拡張（browserエントリ）に加え、Node拡張（mainのみ）も自前Node
+  実行環境で動く（現行版のみ。旧版はWeb拡張のみ）。ギャラリー経由の
+  Node拡張は信頼確認のうえ自前Nodeホストへ移して実行する。
+  ネイティブモジュール（.node）は使えない。自動更新は既定で無効。
   **セキュリティ注意: インストールした拡張のJSはワークスペースへ
   アクセスできる。信頼できるものだけ入れること**
 - 内蔵機能は機能ごとの内蔵拡張に分割され、拡張機能ビューの
@@ -63,7 +66,7 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
   ページ画像描画・ズーム・変更時の再描画）で表示する。
   テキスト選択・検索は無い
 - アーカイブ: .vsix / .zip / .debを開くとボタン1つの簡易画面が出る。
-  .vsixは拡張機能としてインストール（Web拡張のみ、信頼確認付き）、
+  .vsixは拡張機能としてインストール（Web拡張・Node拡張、信頼確認付き）、
   .zipは元ファイルと同じ場所の `<名前>_unzipped` フォルダへ展開、
   .debはdpkgでrootfsへインストールする
 - Jupyterノートブック: .ipynbをVSCode標準UIで表示・編集・保存でき、
@@ -729,7 +732,10 @@ collab / git / preview / deb / node / lsp / workers / i18n。
 - 機能ごとの追加前提: フォルダを開く=File System Access API
   （Chrome / Edgeのみ）、Arduino書き込み・pyserial実ポート=
   WebSerial（同）、共同編集=WebRTC
-- 拡張機能はWeb拡張のみ。内蔵拡張の無効化反映はリロード時
+- Node拡張は現行版のみ（旧版はWeb拡張のみ）。vscode APIは主要面のみで、
+  debug / tasks / scm / notebooks / authentication / chat / lm / tests 等は
+  未実装（呼ぶと未実装エラーになる）。ネイティブモジュール（.node）は
+  使えない。内蔵拡張の無効化反映はリロード時
 - 実行系は共有FS全体（/home・/tmp・/mnt・rootfs overlay）を
   直接見る。Cはwasm32出力のみでELFは生成できない。
   Node.js互換・シェル互換には天井があり、実物との完全互換ではない

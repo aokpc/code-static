@@ -59,8 +59,12 @@ version (subdomains are not redirected).
 - Extensions: search, install, enable/disable, and uninstall from Open VSX
   (open-vsx.org) (the Microsoft Marketplace is not used, for licensing
   reasons). Manual .vsix install (file/URL, with a trust confirmation
-  dialog) is also supported. **Only Web extensions run.** Auto-update is
-  off by default.
+  dialog) is also supported. Besides Web extensions (browser entry),
+  Node extensions (main only) also run in the built-in Node runtime
+  (current version only; the legacy version runs Web extensions only).
+  Node extensions from the gallery are moved to the built-in Node host
+  after a trust confirmation. Native modules (.node) do not work.
+  Auto-update is off by default.
   **Security note: installed extension JS can access the workspace.
   Install only extensions you trust**
 - Built-in features are split into per-feature built-in extensions, listed
@@ -70,7 +74,7 @@ version (subdomains are not redirected).
   (pdf.js fetched lazily from a CDN; page-image rendering, zoom, redraw on
   change). No text selection or search
 - Archives: opening a .vsix / .zip / .deb shows a simple one-button screen.
-  A .vsix installs as an extension (web extensions only, with a trust
+  A .vsix installs as an extension (Web and Node extensions, with a trust
   confirmation), a .zip extracts into a `<name>_unzipped` folder next to the
   original file, and a .deb installs into the rootfs via dpkg
 - Jupyter notebooks: .ipynb files can be viewed, edited, and saved in the
@@ -779,8 +783,12 @@ is exposed only with `?testhook=1` in the URL or localStorage
 - Additional per-feature requirements: opening folders = File System
   Access API (Chrome / Edge only), Arduino upload and pyserial real
   ports = WebSerial (same), collaborative editing = WebRTC
-- Extensions are Web extensions only. Disabling a built-in extension
-  takes effect on reload
+- Node extensions run on the current version only (the legacy version
+  runs Web extensions only). Only the main vscode API surface is
+  implemented; debug / tasks / scm / notebooks / authentication / chat /
+  lm / tests etc. are not implemented (calling them raises a
+  not-implemented error). Native modules (.node) do not work. Disabling
+  a built-in extension takes effect on reload
 - Runtimes see the whole shared FS (/home, /tmp, /mnt, rootfs overlay)
   directly. C produces wasm32 output only and cannot generate ELF.
   Node.js and shell compatibility have ceilings and are not fully

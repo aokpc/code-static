@@ -43,6 +43,9 @@ import getWelcomeServiceOverride from '@codingame/monaco-vscode-welcome-service-
 import getWorkbenchServiceOverride from '@codingame/monaco-vscode-workbench-service-override'
 import getWorkingCopyServiceOverride from '@codingame/monaco-vscode-working-copy-service-override'
 import getWorkspaceTrustOverride from '@codingame/monaco-vscode-workspace-trust-service-override'
+import { SyncDescriptor } from '@codingame/monaco-vscode-api/vscode/vs/platform/instantiation/common/descriptors'
+import { ExtensionManifestPropertiesService } from '@codingame/monaco-vscode-api/vscode/vs/workbench/services/extensions/common/extensionManifestPropertiesService'
+import { IExtensionManifestPropertiesService } from '@codingame/monaco-vscode-api/vscode/vs/workbench/services/extensions/common/extensionManifestPropertiesService.service'
 import 'vscode/localExtensionHost'
 import * as vscode from 'vscode'
 
@@ -83,6 +86,7 @@ import {
   validateInitGitRepoUrl
 } from './init-git-repo'
 import { loadInstalledVsixExtensions } from './vsix'
+import { loadNodeExtensions, nodeExtensionIds } from './node-extensions'
 import type { HomeBackendPreference } from './avfs-home'
 import {
   HOME_DIR,
@@ -179,6 +183,10 @@ registerBuiltinExtensions()
 await loadInstalledVsixExtensions().catch((e) =>
   console.warn('VSIX拡張の復元に失敗:', e)
 )
+// Node拡張（mainのみ）もmanifest登録だけ初期化前に行う（mainのみの機能）
+await loadNodeExtensions().catch((e) =>
+  console.warn('Node拡張の登録に失敗:', e)
+)
 
 // --- ユーザー設定の既定値 ---
 // 投入方式は2段構えで、既存ユーザーの設定は上書きしない:
@@ -252,9 +260,30 @@ export const services: IEditorOverrideServices = {
     enableWorkerExtensionHost: true,
     iframeAlternateDomain: alternateDomainPattern
   }),
-  // 拡張機能ビュー + ギャラリー（Open VSX）。webOnlyでWeb拡張のみ許可する。
+  // 拡張機能ビュー + ギャラリー（Open VSX）。Node拡張も自前Node実行環境で
+  // 動かすためwebOnly制限は付けない（mainのみの機能。旧版はWeb拡張のみ）。
   // インストール済み拡張の記録はユーザーデータ（IndexedDB）側に残る
-  ...getExtensionGalleryServiceOverride({ webOnly: true }),
+  ...getExtensionGalleryServiceOverride({ webOnly: false }),
+  // Node拡張（mainのみ）をギャラリーで弾かない: canInstall判定は
+  // canExecuteOnWeb（extensionKind）を見るため、main持ちはweb種別として
+  // 扱う（実実行は自前Nodeホスト。信頼確認は変換時に別途行う）
+  [IExtensionManifestPropertiesService.toString()]: new SyncDescriptor(
+    class extends ExtensionManifestPropertiesService {
+      // ギャラリーのプラットフォーム互換判定はuser設定kindを見るため、
+      // 未設定の拡張はweb実行可として扱う（Web専用IDEのため全拡張共通）
+      override getUserConfiguredExtensionKind(identifier: never) {
+        return super.getUserConfiguredExtensionKind(identifier) ?? ['web' as never]
+      }
+      override getExtensionKind(manifest: never) {
+        const m = manifest as { main?: string; browser?: string }
+        return m.main != null && m.browser == null
+          ? ['web' as never]
+          : super.getExtensionKind(manifest)
+      }
+    },
+    [],
+    true
+  ),
   ...getConfigurationServiceOverride(),
   ...getKeybindingsServiceOverride(),
   ...getModelServiceOverride(),
@@ -305,6 +334,10 @@ export const constructOptions: IWorkbenchConstructionOptions = {
     'window.title': 'browser-ide${separator}${dirty}${activeEditorShort}'
   },
   productConfiguration: {
+    // Node拡張（mainのみ）をweb種別として有効化判定を通す（実行は自前Node）
+    extensionKind: Object.fromEntries(
+      nodeExtensionIds().map((id) => [id, ['web']])
+    ),
     nameShort: 'browser-ide',
     nameLong: 'browser-ide',
     // ギャラリーはOpen VSX（Microsoft Marketplaceは規約上使えない）

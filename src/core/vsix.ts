@@ -3,8 +3,9 @@
 // 標準の「Install from VSIX」はWeb専用構成では出ない（ローカル/リモート
 // サーバ前提）ため、自前で実装する:
 // 1. vsix（zip）を展開し、extension/package.jsonを検証する
-//    - browserエントリがある、または宣言のみ（mainなし）= Web拡張として許可
-//    - mainのみ（Node用）= 理由を表示して拒否
+//    - browserエントリがある、または宣言のみ（mainなし）= Web拡張
+//    - mainのみ（Node用）= Node拡張として自前Node実行環境で動かす
+//      （src/core/node-extensions.ts。mainのみの機能）
 // 2. ファイル群をIndexedDBへ保存し（ワークスペースは汚さない）、
 //    SW配信URL（vsix-files/<id>）をlocationとして、標準の拡張管理
 //    サービス（installFromLocation）でユーザー拡張として登録する。
@@ -32,13 +33,56 @@ interface StoredFile {
   data: ArrayBuffer
 }
 
-interface StoredExtension {
+export interface StoredExtension {
   id: string
   manifest: Record<string, unknown>
   files: StoredFile[]
   installedAt: number
   /** 標準の拡張管理（extensions.json）へ登録済みか。旧方式からの移行判定用。 */
   synced?: boolean
+  /** 'node' = mainのみのNode拡張（自前Node実行環境で有効化）。未指定はWeb拡張。 */
+  kind?: 'web' | 'node'
+  /** 入手元（'gallery'等）。Node拡張の信頼確認・表示用。 */
+  source?: string
+}
+
+/** Node拡張インストール後の処理（ファイル配置・登録）。node-extensions.tsが設定する。 */
+let nodeExtensionHook:
+  | ((stored: StoredExtension) => Promise<void>)
+  | null = null
+export function setNodeExtensionHook(
+  hook: (stored: StoredExtension) => Promise<void>
+): void {
+  nodeExtensionHook = hook
+}
+
+let nodeExtensionUninstallHook: ((id: string) => Promise<void>) | null = null
+export function setNodeExtensionUninstallHook(
+  hook: (id: string) => Promise<void>
+): void {
+  nodeExtensionUninstallHook = hook
+}
+
+/** 保存済みVSIX拡張の一覧（Node拡張ホストの起動時登録用）。 */
+export async function listStoredExtensions(): Promise<StoredExtension[]> {
+  return (
+    (await idb<StoredExtension[]>('readonly', (store) => store.getAll())) ??
+    []
+  )
+}
+
+export async function getStoredExtension(
+  id: string
+): Promise<StoredExtension | undefined> {
+  return idb<StoredExtension | undefined>('readonly', (store) =>
+    store.get(id)
+  ).catch(() => undefined)
+}
+
+export async function putStoredExtension(
+  stored: StoredExtension
+): Promise<void> {
+  await idb('readwrite', (store) => store.put(stored))
 }
 
 let swHandlerInstalled = false
@@ -237,6 +281,15 @@ export async function extractZip(
 // --- 検証と登録 ---
 
 
+export function extensionKindOf(
+  manifest: Record<string, unknown>
+): 'web' | 'node' {
+  return typeof manifest.browser !== 'string' &&
+    typeof manifest.main === 'string'
+    ? 'node'
+    : 'web'
+}
+
 function validateManifest(manifest: Record<string, unknown>): string {
   const name = manifest.name
   const publisher = manifest.publisher
@@ -254,13 +307,6 @@ function validateManifest(manifest: Record<string, unknown>): string {
     !/^[0-9]+\.[0-9]+\.[0-9]+/.test(version)
   ) {
     throw new Error(t('vsix.manifestBadFormat'))
-  }
-  const browser = manifest.browser
-  const main = manifest.main
-  if (typeof browser !== 'string' && typeof main === 'string') {
-    throw new Error(
-      t('vsix.notWebExtension', { id: `${publisher}.${name}` })
-    )
   }
   return `${publisher}.${name}`
 }
@@ -287,7 +333,7 @@ export async function syncInstalledVsixExtensions(): Promise<void> {
   const all =
     (await idb<StoredExtension[]>('readonly', (store) => store.getAll())) ?? []
   for (const stored of all) {
-    if (stored.synced) continue
+    if (stored.synced || stored.kind === 'node') continue
     try {
       await registerAsUserExtension(stored.id)
       stored.synced = true
@@ -302,7 +348,7 @@ async function installFromBytes(
   api: typeof vscode,
   bytes: Uint8Array,
   sourceName: string,
-  options: { confirmTrust?: boolean } = {}
+  options: { confirmTrust?: boolean; source?: string } = {}
 ): Promise<void> {
   if (bytes.length > MAX_VSIX_BYTES) {
     throw new Error(
@@ -341,11 +387,14 @@ async function installFromBytes(
         version: String(manifest.version),
         source: sourceName,
         overwrite:
-          existing != null
+          (existing != null
             ? t('vsix.overwriteNote', {
                 version: String(existing.manifest.version)
               })
-            : ''
+            : '') +
+          (extensionKindOf(manifest) === 'node'
+            ? t('vsix.nodeExtensionNote')
+            : '')
       }),
       { modal: true },
       t('vsix.install')
@@ -374,15 +423,27 @@ async function installFromBytes(
       ) as ArrayBuffer
     })
   }
+  const kind = extensionKindOf(manifest)
   const stored: StoredExtension = {
     id,
     manifest,
     files,
     installedAt: Date.now(),
-    synced: false
+    synced: false,
+    kind,
+    source: options.source
   }
   await idb('readwrite', (store) => store.put(stored))
-  await registerAsUserExtension(id)
+  if (kind === 'node') {
+    // Node拡張は標準の拡張管理へ登録せず、自前Node実行環境の
+    // ホスト（node-extensions.ts）がmanifest登録と有効化を担う
+    if (nodeExtensionHook == null) {
+      throw new Error(t('vsix.nodeHostUnavailable', { id }))
+    }
+    await nodeExtensionHook(stored)
+  } else {
+    await registerAsUserExtension(id)
+  }
   stored.synced = true
   await idb('readwrite', (store) => store.put(stored))
   const displayName =
@@ -412,6 +473,18 @@ export async function installVsixFromFile(
   sourceName: string
 ): Promise<void> {
   await installFromBytes(api, bytes, sourceName)
+}
+
+/** ギャラリー経由で取得したVSIXをインストールする（信頼確認は呼び出し側）。 */
+export async function installVsixFromGallery(
+  api: typeof vscode,
+  bytes: Uint8Array,
+  sourceName: string
+): Promise<void> {
+  await installFromBytes(api, bytes, sourceName, {
+    confirmTrust: false,
+    source: 'gallery'
+  })
 }
 
 /** 検証用: バイト列から直接インストールする。 */
@@ -490,6 +563,10 @@ export async function installVsixFromUrlCommand(api: typeof vscode): Promise<voi
 
 /** 検証用・内部用: ID指定でアンインストールする。 */
 export async function uninstallVsixById(id: string): Promise<void> {
+  // Node拡張は実行中ホストの停止と展開ファイル削除も行う
+  await nodeExtensionUninstallHook?.(id).catch((e) =>
+    console.warn(`Node拡張の後始末に失敗 (${id}):`, e)
+  )
   await idb('readwrite', (store) => store.delete(id))
   // 標準の拡張管理側の記録（extensions.json）も消す
   try {

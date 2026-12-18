@@ -1834,6 +1834,8 @@ async function runNestedNode(options: NestedNodeOptions): Promise<number> {
 }
 
 export const nodeCommandHandler = (ctx: ExternalContext) => runNode(ctx)
+/** Node拡張ホストのchild_process委譲用（子node実行）。 */
+export const runNestedNodeForExtension = runNestedNode
 export const npmCommandHandler = (ctx: ExternalContext) => npmCommand(ctx)
 
 /**

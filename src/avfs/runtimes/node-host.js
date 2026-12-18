@@ -24,6 +24,7 @@ export function createHostClient({ post, runId }) {
   const pending = new Map() // seq -> {resolve, reject, timer}
   const execs = new Map() // seq -> callbacks
   let httpRequestHandler = null
+  let vscodeEventHandler = null
 
   function request(req, timeoutMs) {
     const seq = ++seqCounter
@@ -80,6 +81,10 @@ export function createHostClient({ post, runId }) {
       }
       return true
     }
+    if (typeof msg.type === 'string' && msg.type.startsWith('node-vscode-')) {
+      vscodeEventHandler?.(msg)
+      return true
+    }
     if (msg.type === 'node-http-request') {
       const reply = (response) => {
         post({
@@ -120,6 +125,13 @@ export function createHostClient({ post, runId }) {
 
   return {
     handleMessage,
+    // Node拡張ホスト用: vscode API RPCの送受信口
+    vscodePost(message) {
+      post(message)
+    },
+    onVscodeEvent(handler) {
+      vscodeEventHandler = handler
+    },
     setHttpRequestHandler(handler) { httpRequestHandler = handler },
     /**
      * プレビュー SW へ疑似サーバを登録する。ホストが応答しない

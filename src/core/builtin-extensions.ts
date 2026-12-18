@@ -2042,7 +2042,17 @@ export async function activateBuiltinExtensions(): Promise<void> {
     },
     uninstallVsix: async (id: string) => {
       await uninstallVsixById(id)
-    }
+    },
+    nodeExtensions: async () => {
+      const { nodeExtensionStates } = await import('./node-extensions')
+      return nodeExtensionStates()
+    },
+    activateNodeExtension: async (id: string) => {
+      const { activateNodeExtensionById } = await import('./node-extensions')
+      await activateNodeExtensionById(id)
+    },
+    executeCommand: async (command: string, ...args: unknown[]) =>
+      vscode.commands.executeCommand(command, ...args)
   }
   // 検証用: STK500プロトコルをモックtransportで単体検証できるようにする
   hook.arduino = { compileSketch, parseIntelHex, preprocessSketch, stk500Upload, parsePlotLine, ARDUINO_EXAMPLES, copyExampleToWorkspace, userLibraryExamples, EMPTY_SKETCH }

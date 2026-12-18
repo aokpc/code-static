@@ -5402,3 +5402,63 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   出力は画面内ステータスへ表示する
 - 二重クリック防止は画面側ボタン無効化＋ホスト側実行中フラグ。
   結果は画面内表示と通知の両方に出す
+
+## Node拡張（mainのみ）を自前Node実行環境で動かす（2026-12-18）
+
+- 対象は現行版（main / pages.dev）のみ。旧版（legacy/github-io）は
+  Node実行環境が旧世代のため対象外で、Web拡張のみのまま。
+- 方式: manifestは `registerExtension(..., ExtensionHostKind.LocalProcess,
+  { system: true })` でworkbench初期化前に登録し、contributesの静的宣言
+  （commands / menus / views / customEditors / languages / grammars /
+  configuration等）を標準経路へ乗せる。登録manifestからは
+  activationEventsを外し、有効化は自前ホスト（`src/core/node-extensions.ts`）
+  が担う。extensionKind判定でmainのみの拡張が無効化・ギャラリーで
+  弾かれる問題は、productConfiguration.extensionKindへの既知ID投入と、
+  `ExtensionManifestPropertiesService` のサブクラス上書き
+  （main持ちはweb種別、user設定kind未設定はweb実行可）で回避する。
+  webOnly制限は撤去した（`getExtensionGalleryServiceOverride({ webOnly: false })`）。
+- 実行: 拡張ファイルは `/home/user/.local/extensions/<id>/` へ展開し、
+  専用の自前Node Workerでmainを読み込む。`require('vscode')` は
+  `src/avfs/runtimes/node-vscode.js` のshimへ差し替え（通常のNode実行には
+  出さない）、vscode API呼び出しはRPCでメインスレッドへ中継し、当該拡張の
+  実API（取得できない場合は既定API）で実行する。fs等のNode APIは自前Node
+  実装＋同一非同期FS、child_processは既存の委譲実行へ繋ぐ。
+  ネイティブモジュール（.node）は対象外。
+- 有効化はactivationEventsで遅延させる。コマンド・カスタムエディタ・
+  ツリービュー・webviewビュー・onFileSystem: はプレースホルダを先に張り、
+  初回利用時に有効化する。起動時有効化は `*` / onStartupFinished / onUri /
+  onView: / onCustomEditor:、onLanguage: と workspaceContains: は
+  リスナ・確認で拾う。同期API（workspaceFolders、getConfiguration().get、
+  activeTextEditor、extensions.getExtension、Memento.get等）は
+  ブートストラップのスナップショット＋変更イベントのゲスト側キャッシュで賄う。
+- 実装API範囲: commands（register/execute）、window（通知・quick pick・
+  input box・open/saveダイアログ・output channel・status bar・tree view・
+  webview panel/view・custom editor・file decoration・URI handler・terminal・
+  withProgress・active/visible editor等）、workspace（folders・fs・
+  configuration・openTextDocument・findFiles・applyEdit・FS provider・
+  watcher・各種イベント）、languages（provider登録系・diagnostics）、
+  extensions（all/getExtension/onDidChange）、env（openExternal・clipboard等）、
+  Uri / Disposable / EventEmitter等のクラス群、ExtensionContext
+  （subscriptions・storage/globalStorage/log・Memento・secretsは
+  localStorage裏付けでVSCodeのsecret storageではない）。
+  未実装: debug / tasks / scm / comments / notebooks / authentication /
+  chat / lm / tests、`window.tabGroups`、notebook serializer、一部provider。
+  未実装APIは `ERR_NOT_IMPLEMENTED` の明示エラーにする。
+- ギャラリー（Open VSX）経由: 標準インストール完了を監視し、Node拡張なら
+  信頼確認モーダルのうえVSIXをOpen VSX API経路から取得して自前Nodeホストへ
+  移し、標準登録は外す（拒否時も標準登録を外す）。既知の
+  「workbench.extensions.installExtensionが150秒で完走しない」問題の主因は、
+  発行元信頼ダイアログのクリック待ちだった（自動検証がクリックしていなかった）。
+  加えてcanInstallのextensionKind／プラットフォーム互換判定がmainのみの
+  拡張を弾いていたため、上記の種別上書きで撤去した。
+- 制限: インストール直後は当該拡張の実APIが取れず既定APIで代替するため、
+  ツリービュー等のcontributes反映はリロード後が確実（インストール時に
+  リロード案内を出す）。拡張機能ビューでの無効化は自前管理に反映されない
+  （除去はアンインストール。アンインストール時はホスト停止・プレースホルダ
+  解除・展開ファイル削除を行う）。
+- 検証（ヘッドレスChrome、ローカルdist）: 自作最小Node拡張
+  （fs読み書き＋コマンド＋通知＋child_process＋configuration）で
+  インストール→コマンド実行→リロード後再実行。実在拡張
+  zovo.zip-archive-explorer 0.2.27（mainのみ）で手動VSIX・ギャラリー経由の
+  両方からインストール→有効化→コマンド実行、zipのカスタムエディタ／
+  ツリービュー表示。Web拡張（Zip Tools）の回帰は作業報告参照。

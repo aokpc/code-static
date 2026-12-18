@@ -16,6 +16,7 @@ import { createHostClient } from './node-host.js'
 import { makeCryptoModule } from './node-crypto.js'
 import { makeZlibModule } from './node-zlib.js'
 import { createEsmLoader, rewriteDynamicImport } from './node-esm.js'
+import { createVscodeModule } from './node-vscode.js'
 import { cachedTransform, isTypeScriptFile } from './node-ts-cache.js'
 
 export { createChildProcess, createHostClient }
@@ -2830,7 +2831,11 @@ export function createNodeRuntime({
   terminalSize = null, fetchImpl = null,
   // SAB localhost ソケット中核のゲストクライアント（src/avfs/net/sockets.js
   // の NetClient）。渡された場合のみ実 net / dgram builtin を登録する。
-  netClient = null
+  netClient = null,
+  // Node拡張ホストとして起動する場合の拡張情報
+  // {id, extensionPath, mainPath, manifest}。指定時のみ
+  // builtin 'vscode' を登録する（通常のnode実行では未登録）
+  vscodeExtension = null
 }) {
   let currentCwd = cwd
   const getCwd = () => currentCwd
@@ -3583,6 +3588,17 @@ export function createNodeRuntime({
   addBuiltin('readline', readlineModule)
   builtins['readline/promises'] = readlineModule
   builtins['node:readline/promises'] = readlineModule
+
+  if (vscodeExtension != null && hostClient != null) {
+    builtins.vscode = createVscodeModule({
+      host: {
+        post: (message) => hostClient.vscodePost(message),
+        onEvent: (handler) => hostClient.onVscodeEvent(handler)
+      },
+      info: vscodeExtension,
+      trackActive
+    })
+  }
 
   // repl（runRepl は下で定義。関数宣言のため巻き上げられる）
   addBuiltin('repl', {

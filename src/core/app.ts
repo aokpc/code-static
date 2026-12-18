@@ -2,6 +2,7 @@
 // 表示言語（日本語パック）はmain.tsがこのモジュールより先に読み込む。
 import { initialize } from '@codingame/monaco-vscode-api'
 import { activateBuiltinExtensions } from './builtin-extensions'
+import { activateNodeExtensions } from './node-extensions'
 import {
   constructOptions,
   envOptions,
@@ -27,6 +28,11 @@ await initialize(services, container, constructOptions, envOptions)
 // 機能ごとの内蔵拡張（shell / clang / python / clangd / pyright /
 // git / preview / workspace / core）を登録・有効化する
 await activateBuiltinExtensions()
+
+// Node拡張（mainのみ）のプレースホルダ設置と起動時有効化（mainのみの機能）
+await activateNodeExtensions().catch((e) =>
+  console.warn('Node拡張の有効化に失敗:', e)
+)
 
 // ローディング表示を消す
 const loading = document.getElementById('loading')

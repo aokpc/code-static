@@ -168,7 +168,8 @@ self.addEventListener('message', async (event) => {
   }
   if (typeof msg.type === 'string' &&
       (msg.type.startsWith('node-host-') ||
-       msg.type.startsWith('node-http-'))) {
+       msg.type.startsWith('node-http-') ||
+       msg.type.startsWith('node-vscode-'))) {
     // ホスト委譲の返信。nested 子宛（id が子 pid）なら転送する
     const nested = msg.id != null && msg.id !== ownPid
       ? nestedWorkers.get(msg.id) : null
@@ -312,6 +313,7 @@ self.addEventListener('message', async (event) => {
     parentPort,
     threadId: options.threadId ?? null,
     workerData: options.workerData ?? null,
+    vscodeExtension: options.vscodeExtension ?? null,
     onExit: exit
   })
 
