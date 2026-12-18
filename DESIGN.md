@@ -5192,3 +5192,44 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - 初期README（seed）・README・README-enへ docs zip の存在と
   展開方法を追記。seed変更のため avfs-files zip を 1.2.0 へ
   版上げ・再生成しピンを更新（101,799 B）
+
+## git手動マージ（競合解消）対応（2026-12-18）
+
+- 従来は isomorphic-git の merge に `abortOnConflict` を渡しておらず
+  既定 true のため、競合時は作業ツリー・index無変更でエラーになる
+  だけで、競合マーカーも MERGE_HEAD も生成されず手動解消できな
+  かった（表示文「fix conflicts and then commit」も実態と不一致）。
+  pull競合時も同様に何も取り込まれなかった
+- `abortOnConflict: false` で競合マーカー入りファイルと未マージ
+  index（stage 1/2/3）を書き、相手コミットを `.git/MERGE_HEAD`、
+  既定メッセージを `.git/MERGE_MSG` へ記録して「マージ途中」状態に
+  入る。解消は編集→`git add`→`git commit`（-m省略時はMERGE_MSG）
+  または `git merge --continue` で、第2親に相手コミットを持つ
+  マージコミットを作って状態を消す。未解消commitは本家同様エラー
+- isomorphic-git は片側だけの変更（theirs側の追加・変更・削除）を
+  indexへ反映しないため、競合後に3者比較（merge-base/ours/theirs）
+  で自動マージ分をステージ／削除まで補正する（`src/git/merge-core.js`
+  の判定 + git.ts の適用）。両側変更で自動マージできた分は
+  isomorphic-git が stage 0 へ入れているので触らない
+- `git merge --abort` は3者比較でマージが触れたパスだけをHEADへ
+  戻す（isomorphic-git の abortMerge は自動マージで追加された
+  ファイルを消せないため自前実装。MERGE_HEAD無しの未マージindex
+  だけは abortMerge へ委譲）。マージ途中の再merge・checkout/switch・
+  stash は本家寄りのエラー、`reset --hard` はマージ状態も破棄
+- `git status` は index のstageを直接読んで未マージを判定し、
+  `--short` の UU/DU/UD 等と「Unmerged paths:」節、マージ途中
+  案内を表示。SCMビューには「マージの競合」グループと `!` バッジ
+  （conflictingResourceForeground）を追加し、未解消の間は
+  コミットボタンを無効化、解消後はSCMコミットでも第2親付きに
+  なる。競合マーカー用CodeLens拡張は同梱済みのものが効く
+- pull は isomorphic-git の pull が `abortOnConflict` を受け付け
+  ないため fetch + merge へ分解（シェル・SCM同期共通）。競合時は
+  同じ手動解消フローに入り、SCM同期はpushへ進まずエラー表示
+- 既定マージコミットメッセージは本家寄りに変更（mainへのマージは
+  `Merge branch 'x'`、他ブランチへは `into <branch>` 付き、
+  リモート追跡は `Merge remote-tracking branch 'origin/x'`、
+  pullは fetchHeadDescription 由来）
+- 検証: `tests/avfs/git-merge.test.js`（merge-core判定・競合
+  マーカー・未マージindex・未解消commitエラー・解消commitの親2つ・
+  片側変更のindex未反映前提）追加。ヘッドレスChromeでシェルgitの
+  競合→status→解消→commit／abortを確認（詳細は作業報告）

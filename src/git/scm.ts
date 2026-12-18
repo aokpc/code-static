@@ -2,7 +2,7 @@
 //
 // リポジトリ（/workspace、/mnt/<名前>、その直下のサブディレクトリ、
 // シェルで触ったルート）ごとに SourceControl を作り、
-// ステージ済み / 変更 / 未追跡 グループを表示する。
+// マージ競合 / ステージ済み / 変更 / 未追跡 グループを表示する。
 // 更新は vfs の変更イベント + git操作通知をデバウンスして行う。
 // isomorphic-git はリポジトリが見つかったときだけ遅延ロードされる。
 import { t } from '../i18n'
@@ -10,6 +10,7 @@ import * as vscode from 'vscode'
 import {
   commitRepo,
   currentBranch,
+  getMergeProgress,
   getRepoSyncState,
   syncRepository,
   type RepoSyncState,
@@ -25,6 +26,7 @@ import {
   stageFile,
   unstageFile,
   type ChangeKind,
+  type ConflictKind,
   type FileStatus
 } from './git'
 import { onVfsChange, zenfsFs, zenfsPromises } from '../core/vfs'
@@ -35,6 +37,7 @@ const CONTENT_SCHEME = 'browser-ide-git'
 interface RepoState {
   root: string
   sc: vscode.SourceControl
+  merge: vscode.SourceControlResourceGroup
   staged: vscode.SourceControlResourceGroup
   changes: vscode.SourceControlResourceGroup
   untracked: vscode.SourceControlResourceGroup
@@ -70,14 +73,14 @@ function contentUri(root: string, filepath: string, ref: 'head' | 'index'): vsco
 interface ResourceState extends vscode.SourceControlResourceState {
   root: string
   filepath: string
-  kind: ChangeKind
-  group: 'staged' | 'changes' | 'untracked'
+  kind: ChangeKind | ConflictKind
+  group: 'merge' | 'staged' | 'changes' | 'untracked'
 }
 
 function makeResource(
   root: string,
   status: FileStatus,
-  kind: ChangeKind,
+  kind: ChangeKind | ConflictKind,
   group: ResourceState['group']
 ): ResourceState {
   const resourceUri = vscode.Uri.file(`${root}/${status.filepath}`)
@@ -157,12 +160,14 @@ function createRepoState(root: string): RepoState {
       return contentUri(root, filepath, 'head')
     }
   }
+  const merge = sc.createResourceGroup('merge', t('scm.mergeGroup'))
   const staged = sc.createResourceGroup('index', t('scm.stagedGroup'))
   const changes = sc.createResourceGroup('changes', t('scm.changesGroup'))
   const untracked = sc.createResourceGroup('untracked', t('scm.untrackedGroup'))
+  merge.hideWhenEmpty = true
   staged.hideWhenEmpty = true
   untracked.hideWhenEmpty = true
-  return { root, sc, staged, changes, untracked }
+  return { root, sc, merge, staged, changes, untracked }
 }
 
 /**
@@ -173,12 +178,20 @@ function createRepoState(root: string): RepoState {
  */
 function updateActionButton(
   state: RepoState,
-  counts: { staged: number; changes: number; untracked: number },
+  counts: {
+    merge: number
+    staged: number
+    changes: number
+    untracked: number
+    mergeInProgress: boolean
+  },
   sync: RepoSyncState | null
 ): void {
   const root = state.root
   const busy = syncingRoots.has(root)
-  const hasChanges = counts.staged + counts.changes + counts.untracked > 0
+  const hasChanges =
+    counts.merge + counts.staged + counts.changes + counts.untracked > 0 ||
+    counts.mergeInProgress
   const syncCommand: vscode.Command = {
     command: 'browser-ide.git.sync',
     title: t('scm.sync'),
@@ -221,8 +234,10 @@ function updateActionButton(
         [stageAllCommand, refreshCommand]
       ],
       // ステージ済みが無い間は押せない（本家はスマートコミットだが、
-      // ここでは明示ステージの既存仕様を維持する）
-      enabled: counts.staged > 0
+      // ここでは明示ステージの既存仕様を維持する）。未解消競合がある間も
+      // 押せない。マージ解消済みならステージ無しでもマージコミット可
+      enabled:
+        counts.merge === 0 && (counts.staged > 0 || counts.mergeInProgress)
     }
     return
   }
@@ -244,12 +259,19 @@ function updateActionButton(
 async function refreshRepo(state: RepoState): Promise<void> {
   const generation = scmGeneration
   const statuses = await getStatuses(state.root)
+  const mergeProgress = await getMergeProgress(state.root).catch(() => ({
+    inProgress: false,
+    unmerged: [] as string[]
+  }))
   if (!scmActive || generation !== scmGeneration) return
+  const merge: ResourceState[] = []
   const staged: ResourceState[] = []
   const changes: ResourceState[] = []
   const untracked: ResourceState[] = []
   for (const status of statuses) {
-    if (status.staged != null) {
+    if (status.conflict != null) {
+      merge.push(makeResource(state.root, status, status.conflict, 'merge'))
+    } else if (status.staged != null) {
       staged.push(makeResource(state.root, status, status.staged, 'staged'))
     }
     if (status.unstaged === 'untracked') {
@@ -262,6 +284,17 @@ async function refreshRepo(state: RepoState): Promise<void> {
     if (path.startsWith(`${state.root}/`)) fileDecorations.delete(path)
   }
   for (const status of statuses) {
+    if (status.conflict != null) {
+      fileDecorations.set(`${state.root}/${status.filepath}`, {
+        badge: '!',
+        color: new vscode.ThemeColor(
+          'gitDecoration.conflictingResourceForeground'
+        ),
+        tooltip: status.conflict,
+        propagate: false
+      })
+      continue
+    }
     const kind = status.unstaged ?? status.staged
     if (kind == null) continue
     const badge =
@@ -279,15 +312,23 @@ async function refreshRepo(state: RepoState): Promise<void> {
       propagate: false
     })
   }
+  state.merge.resourceStates = merge
   state.staged.resourceStates = staged
   state.changes.resourceStates = changes
   state.untracked.resourceStates = untracked
-  state.sc.count = staged.length + changes.length + untracked.length
+  state.sc.count =
+    merge.length + staged.length + changes.length + untracked.length
   const syncState = await getRepoSyncState(state.root).catch(() => null)
   if (!scmActive || generation !== scmGeneration) return
   updateActionButton(
     state,
-    { staged: staged.length, changes: changes.length, untracked: untracked.length },
+    {
+      merge: merge.length,
+      staged: staged.length,
+      changes: changes.length,
+      untracked: untracked.length,
+      mergeInProgress: mergeProgress.inProgress
+    },
     syncState
   )
   const branch = syncState?.branch ?? (await currentBranch(state.root))
@@ -480,7 +521,10 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
   disposables.push(api.commands.registerCommand('browser-ide.git.stageAll', async () => {
     for (const state of repos.values()) {
       for (const status of await getStatuses(state.root)) {
-        if (status.unstaged != null) await stageFile(state.root, status.filepath)
+        // 競合ファイルもステージで解消扱いになる（編集済み前提）
+        if (status.unstaged != null || status.conflict != null) {
+          await stageFile(state.root, status.filepath)
+        }
       }
     }
     scheduleRefresh({ all: true })
@@ -496,7 +540,15 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
       return
     }
     const statuses = await getStatuses(root)
-    if (!statuses.some((s) => s.staged != null)) {
+    const mergeProgress = await getMergeProgress(root).catch(() => ({
+      inProgress: false,
+      unmerged: [] as string[]
+    }))
+    if (mergeProgress.unmerged.length > 0) {
+      void vscode.window.showWarningMessage(t('scm.mergeUnresolved'))
+      return
+    }
+    if (!statuses.some((s) => s.staged != null) && !mergeProgress.inProgress) {
       void vscode.window.showWarningMessage(
         t('scm.noStaged')
       )
@@ -591,6 +643,14 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
         title: t('scm.switchBranch')
       })
       if (picked == null || picked.ref === current) return
+      const mergeProgress = await getMergeProgress(root).catch(() => ({
+        inProgress: false,
+        unmerged: [] as string[]
+      }))
+      if (mergeProgress.unmerged.length > 0) {
+        void vscode.window.showErrorMessage(t('git.checkoutUnmerged'))
+        return
+      }
       try {
         if (picked.remote) {
           const local = picked.ref.split('/').slice(1).join('/')
@@ -638,6 +698,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
         if (
           inner === 'index' ||
           inner === 'HEAD' ||
+          inner === 'MERGE_HEAD' ||
           inner === 'packed-refs' ||
           inner.startsWith('refs/')
         ) {
