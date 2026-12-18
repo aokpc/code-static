@@ -10,9 +10,15 @@ RPC + 受信リングで中継する（src/avfs/serial/web-serial.js）。
 JS ブリッジは builtins.__avfs_serial_bridge__ に差し込まれる
 （python.worker.js の makeSerialBridge）。チャネル無し実行では
 import と定数・loop:// は使え、実ポート open で SerialException。
+serial_for_url('arduinosim://') は同じチャネルで Arduino
+エミュレータの Serial へ接続する（エミュレータでスケッチが
+読み込まれていないと open は SerialException、baudrate 等は
+無視、信号線は固定値。実行中にエミュレータが終了すると
+read は EOF（空）になり write はエラーになる）。
 
 制限:
-- 同時に開ける実ポートはプロセスあたり1つまで
+- 同時に開けるポートはプロセスあたり1つまで（実ポートと
+  arduinosim:// は排他）
 - ポート選択はブラウザのピッカー（ユーザー操作）必須。
   open 時に通知のボタンから選択する。許可済みポートは
   'webserial:<番号>'（list_ports の device）で再選択なしに開ける

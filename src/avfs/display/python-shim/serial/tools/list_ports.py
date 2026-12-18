@@ -3,6 +3,8 @@
 許可済み WebSerial ポート（navigator.serial.getPorts()）を
 'webserial:<番号>' という device 名で列挙する。未許可の
 ポートはブラウザ仕様で列挙できない（ピッカーで選択する）。
+Arduino エミュレータでスケッチが読み込まれていれば
+'arduinosim://' も列挙する。
 """
 
 import json

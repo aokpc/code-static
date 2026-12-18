@@ -170,7 +170,8 @@ interface Avr8jsModule {
     clockHz: number
   ) => {
     onByteTransmit: ((byte: number) => void) | null
-    writeByte: (byte: number) => void
+    writeByte: (byte: number) => boolean | undefined
+    rxBusy: boolean
   }
   AVRADC: new (
     cpu: unknown,
@@ -235,6 +236,8 @@ export class AvrRunner {
   private usart: InstanceType<Avr8jsModule['AVRUSART']> | null = null
   private adc: InstanceType<Avr8jsModule['AVRADC']> | null = null
   private hexText: string | null = null
+  /** Serial 入力キュー（avr8js writeByte は受信中のバイトを落とす） */
+  private serialRxQueue: number[] = []
   running = false
   private timerId: ReturnType<typeof setInterval> | null = null
   private lastTime = 0
@@ -270,6 +273,7 @@ export class AvrRunner {
     const mod = this.mod
     const flash = parseIntelHex(hexText)
     this.hexText = hexText
+    this.serialRxQueue = []
     const program = new Uint16Array(
       flash.buffer,
       flash.byteOffset,
@@ -354,6 +358,8 @@ export class AvrRunner {
         this.mod.avrInstruction(this.cpu)
         this.cpu.tick()
       }
+      // Serial 入力は受信完了のたびに次バイトを流す
+      this.pumpSerialRx()
       if (performance.now() > deadline) break
     }
   }
@@ -376,6 +382,7 @@ export class AvrRunner {
 
   dispose(): void {
     this.stop()
+    this.serialRxQueue = []
     this.pinEdgeListeners.clear()
     this.inputOverrides.clear()
   }
@@ -444,7 +451,20 @@ export class AvrRunner {
 
   serialWrite(bytes: Uint8Array): void {
     if (!this.usart) return
-    for (const b of bytes) this.usart.writeByte(b)
+    // avr8js の writeByte は受信中（rxBusy）や RX 無効時に
+    // バイトを落とすため、キューへ積んで受信完了ごとに流す。
+    // 一括送信（モニタの行送信・pyserial の write）でも欠けない
+    for (const b of bytes) this.serialRxQueue.push(b)
+    this.pumpSerialRx()
+  }
+
+  private pumpSerialRx(): void {
+    if (!this.usart) return
+    while (this.serialRxQueue.length > 0 && !this.usart.rxBusy) {
+      const byte = this.serialRxQueue[0]
+      if (this.usart.writeByte(byte) === false) break
+      this.serialRxQueue.shift()
+    }
   }
 }
 

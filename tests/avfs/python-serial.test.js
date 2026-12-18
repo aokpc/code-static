@@ -1,8 +1,9 @@
-// Python serial シム（pyserial 互換、WebSerial 中継）の検証。
-// ホスト側チャネル（src/avfs/serial/web-serial.js）を偽 SerialPort
-// で動かし、SAB 同期 RPC + rx リングの往復を実測する。Python 側
-// シムはホスト CPython + 偽ブリッジで API 意味論を確認する
-// （python.worker.js は Vite 前提のためブラウザ QA が本線）。
+// Python serial シム（pyserial 互換、WebSerial / arduinosim://
+// 中継）の検証。ホスト側チャネル（src/avfs/serial/web-serial.js）
+// を偽 SerialPort / 偽エミュレータ端点で動かし、SAB 同期 RPC +
+// rx リングの往復を実測する。Python 側シムはホスト CPython +
+// 偽ブリッジで API 意味論を確認する（python.worker.js は Vite
+// 前提のためブラウザ QA が本線）。
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { execFileSync } from 'node:child_process'
@@ -179,6 +180,117 @@ test('serial channel: unsupported browser', async () => {
   }
 })
 
+function fakeSim() {
+  const dataListeners = new Set()
+  const closeListeners = new Set()
+  return {
+    ready: false,
+    written: [],
+    isReady() { return this.ready },
+    write(data) {
+      if (!this.ready) return false
+      this.written.push(new Uint8Array(data))
+      return true
+    },
+    subscribe(onData) {
+      dataListeners.add(onData)
+      return () => dataListeners.delete(onData)
+    },
+    subscribeClose(onClose) {
+      closeListeners.add(onClose)
+      return () => closeListeners.delete(onClose)
+    },
+    emit(bytes) {
+      for (const listener of dataListeners) {
+        listener(new Uint8Array(bytes))
+      }
+    },
+    stop() {
+      this.ready = false
+      for (const listener of closeListeners) listener()
+    },
+    get listenerCount() { return dataListeners.size }
+  }
+}
+
+test('serial channel: arduinosim:// open/write/rx/close', async () => {
+  const sim = fakeSim()
+  // WebSerial 非対応ブラウザでも arduinosim:// は使える
+  const channel = createSerialChannel({
+    serialApi: null,
+    arduinoSim: () => sim
+  })
+  const guest = makeGuest(channel)
+  try {
+    // エミュレータ未起動: list に出ず、open はエラー
+    assert.deepEqual((await guest.call('list')).ports, [])
+    const notReady = await guest.call('open', {
+      port: 'arduinosim://', backend: 'arduinosim', baudRate: 9600
+    })
+    assert.equal(notReady.ok, false)
+    assert.match(notReady.error, /emulator is not running/)
+
+    sim.ready = true
+    const list = await guest.call('list')
+    assert.equal(list.ports[0].device, 'arduinosim://')
+
+    const opened = await guest.call('open', {
+      port: 'arduinosim://', backend: 'arduinosim', baudRate: 9600
+    })
+    assert.equal(opened.ok, true)
+
+    // Python -> スケッチ Serial 入力
+    const written = await guest.call('write', {},
+      new TextEncoder().encode('ping\n'))
+    assert.equal(written.ok, true)
+    assert.equal(written.written, 5)
+    assert.equal(new TextDecoder().decode(sim.written[0]), 'ping\n')
+
+    // スケッチ Serial 出力 -> Python
+    sim.emit([112, 111, 110, 103, 10])
+    for (let i = 0; i < 100 && await guest.available() < 5; i++) {
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    assert.deepEqual(await guest.readAvailable(5),
+      [112, 111, 110, 103, 10])
+
+    // 設定変更・信号線は受け付けて無視、getSignals は固定値
+    assert.equal((await guest.call('reconfigure',
+      { baudRate: 115200 })).ok, true)
+    assert.equal((await guest.call('setSignals',
+      { dataTerminalReady: false })).ok, true)
+    const got = await guest.call('getSignals')
+    assert.equal(got.signals.cts, true)
+    assert.equal(got.signals.ri, false)
+    assert.equal((await guest.call('flush')).ok, true)
+
+    // 実ポートとの排他（同時には開けない）
+    const second = await guest.call('open', {
+      port: 'arduinosim://', backend: 'arduinosim', baudRate: 9600
+    })
+    assert.equal(second.ok, false)
+    assert.match(second.error, /already open/)
+
+    const closed = await guest.call('close')
+    assert.equal(closed.ok, true)
+    assert.equal(sim.listenerCount, 0)
+
+    // 再 open 後、実行中にエミュレータが終了したら write はエラー
+    assert.equal((await guest.call('open', {
+      port: 'arduinosim://', backend: 'arduinosim', baudRate: 9600
+    })).ok, true)
+    sim.stop()
+    const afterStop = await guest.call('write', {},
+      new TextEncoder().encode('x'))
+    assert.equal(afterStop.ok, false)
+    assert.match(afterStop.error, /not open/)
+    await guest.call('close')
+  } finally {
+    await guest.terminate()
+    channel.dispose()
+  }
+})
+
 test('python serial shim API (host CPython + fake bridge)', () => {
   const shimDir = fileURLToPath(
     new URL('../../src/avfs/display/python-shim/', import.meta.url))
@@ -242,6 +354,14 @@ loop = serial.serial_for_url("loop://", timeout=1)
 loop.write(b"hello")
 assert loop.read(5) == b"hello"
 loop.close()
+
+sim = serial.serial_for_url("arduinosim://", 9600, timeout=1)
+assert isinstance(sim, serial.ArduinoSimSerial)
+assert bridge.opened["backend"] == "arduinosim", bridge.opened
+assert bridge.opened["port"] == "arduinosim://", bridge.opened
+sim.write(b"ping")
+assert bridge.tx[-1] == b"ping"
+sim.close()
 print("serial-shim-ok")
 `
   const out = execFileSync('python3', ['-c', code], { encoding: 'utf8' })

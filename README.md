@@ -312,6 +312,10 @@ GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
   実ポートはプロセスあたり1つ、WebSerial は Chrome / Edge
   デスクトップのみ。xonxoff / dsrdtr と mark / space パリティは
   未対応。`serial_for_url('loop://')` はループバック。
+  `serial_for_url('arduinosim://')` は Arduino エミュレータの
+  Serial と通信する（送信はスケッチの Serial 入力へ、Serial
+  出力を read できる。エミュレータでスケッチが読み込まれて
+  いないと open はエラー、baudrate 等は無視）。
   PySide6 は既定で無効で、`import PySide6` すると設定での
   有効化を促すメッセージを出して止まる。設定
   `browser-ide.runtime.python.pyside6=native` で本家

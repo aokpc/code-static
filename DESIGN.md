@@ -4740,9 +4740,28 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - API: `Serial`（open/close/read/readline/read_until/write/flush/
   reset_*_buffer/in_waiting/dtr/rts/break_condition/cts/dsr/ri/cd/
   send_break、timeout・inter_byte_timeout 意味論）、
-  `serial_for_url('loop://')`、`serial.tools.list_ports.comports()`
+  `serial_for_url('loop://')`、`serial_for_url('arduinosim://')`、
+  `serial.tools.list_ports.comports()`
   （許可済みポートを `webserial:<番号>` で列挙）。型スタブは
   gen-shim-stubs.py で生成し Pyright へ供給。import 警告対象
+- arduinosim://（2026-12-18 追加）: Arduino エミュレータ
+  （avr8js）の Serial と通信する。Python 側 `ArduinoSimSerial`
+  が backend 指定で同じ SAB チャネルへ open し、ホスト側
+  （web-serial.js）がエミュレータ端点へ接続する。端点は
+  arduino.ts が `src/serial/arduino-sim.ts` のレジストリへ登録
+  し、web-serial-host.ts がチャネル発行時に参照する（循環
+  import 回避）。送信バイトはスケッチの Serial 入力
+  （serialInput）へ、Serial 出力バイトは rx リングへ流れる。
+  シリアルモニタ等とは併存し、複数プロセスが同時に購読できる。
+  エミュレータ未起動（スケッチ未読み込み）では open が
+  SerialException。実行中にエミュレータが終了すると read は
+  EOF、write はエラー（再開後は開き直す）。baudrate 等の設定は
+  無視、信号線は固定値（cts/dsr/cd=true、ri=false）。実ポート
+  とはプロセスあたり排他。スケッチ読み込み中は list_ports に
+  `arduinosim://` も列挙する。なお avr8js の writeByte は受信中
+  （rxBusy）のバイトを落とすため、エミュレータ側 Serial 入力は
+  キュー化して受信完了ごとに流す形へ修正した（モニタの行送信
+  でも2バイト目以降が欠けていた）
 - ポート選択: open 時に通知ボタンを出し、クリックで
   requestPort ピッカーを開く（ユーザー操作必須のため）。
   ポート名は任意文字列でよく、許可済みは `webserial:<番号>` で
@@ -4755,8 +4774,9 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   Arduino モニタ接続中は同じポートを同時に開けない
 - 検証: `tests/avfs/python-serial.test.js`（偽 SerialPort で
   list/open/write/受信/signals/close/再open、非対応ブラウザ、
-  ホスト CPython + 偽ブリッジでシム API）。実機ポートでの
-  送受信は未検証
+  偽エミュレータ端点で arduinosim:// の未起動エラー/list/open/
+  write/受信/排他/終了時エラー、ホスト CPython + 偽ブリッジで
+  シム API）。実機ポートでの送受信は未検証
 
 ## 遅延バイナリ読み込み（browser-ide-cli-tools、2026-12-18）
 

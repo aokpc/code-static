@@ -37,6 +37,7 @@ import { writeBytes, zenfsPromises } from '../core/vfs'
 import arduinoWorkerUrl from '../workers/arduino.worker?worker&url'
 import emulatorWorkerUrl from '../workers/emulator.worker?worker&url'
 import { createModuleWorker } from '../core/worker-blob'
+import { registerArduinoSimEndpoint } from '../serial/arduino-sim'
 import type {
   ArduinoCompileRequest,
   ArduinoCompileResponse
@@ -1183,7 +1184,9 @@ export function arduinoPlotterCommand(): void {
 //   その旨をログへ出して既定図で続行する
 // - シリアル出力は共有シリアルリスナへ流し、既存のシリアル
 //   モニタ／プロッタ／シェルモニタでそのまま表示する。入力は
-//   物理ポート未接続時にモニタ等からエミュレーターへ送る
+//   物理ポート未接続時にモニタ等からエミュレーターへ送る。
+//   pyserial シムの arduinosim:// も同じ Serial 入出力へ接続する
+//   （端点登録は src/serial/arduino-sim.ts 経由）
 // - 設定 browser-ide.arduino.emulatorUrl は廃止した（既存設定は
 //   無視される）
 
@@ -1266,13 +1269,41 @@ function emulatorControl(action: 'run' | 'stop' | 'reset'): void {
 
 /** モニタ等からのシリアル入力をエミュレーターへ。送れたらtrue。 */
 function sendEmulatorSerial(text: string): boolean {
+  return sendEmulatorSerialBytes(new TextEncoder().encode(text))
+}
+
+function sendEmulatorSerialBytes(data: Uint8Array): boolean {
   if (!emulatorReady() || emulatorSession == null) return false
   emulatorSession.worker.postMessage({
     type: 'serialInput',
-    data: [...new TextEncoder().encode(text)]
+    data: [...data]
   })
   return true
 }
+
+// pyserial シムの arduinosim:// 用端点。スケッチ読み込み済みの
+// ときだけ open でき、Serial 出力バイトを購読者へそのまま流す
+// （シリアルモニタ等のテキストリスナとは別系統で併存する）。
+const emulatorSerialByteListeners =
+  new Set<(data: Uint8Array) => void>()
+const emulatorCloseListeners = new Set<() => void>()
+
+registerArduinoSimEndpoint({
+  isReady: () => emulatorReady(),
+  write: (data) => sendEmulatorSerialBytes(data),
+  subscribe: (onData) => {
+    emulatorSerialByteListeners.add(onData)
+    return () => {
+      emulatorSerialByteListeners.delete(onData)
+    }
+  },
+  subscribeClose: (onClose) => {
+    emulatorCloseListeners.add(onClose)
+    return () => {
+      emulatorCloseListeners.delete(onClose)
+    }
+  }
+})
 
 interface EmulatorPanelMessage {
   type?: string
@@ -1345,10 +1376,11 @@ function openEmulatorPanel(): EmulatorSession {
       session.loaded = message.loaded === true
       postEmulatorViewState(session, message.snapshot ?? null)
     } else if (message.type === 'serial') {
-      const text = session.decoder.decode(
-        new Uint8Array(message.data ?? []),
-        { stream: true }
-      )
+      const bytes = new Uint8Array(message.data ?? [])
+      for (const listener of emulatorSerialByteListeners) {
+        listener(bytes)
+      }
+      const text = session.decoder.decode(bytes, { stream: true })
       if (text !== '') {
         for (const listener of serialListeners) listener(text)
       }
@@ -1373,6 +1405,8 @@ function openEmulatorPanel(): EmulatorSession {
   panel.onDidDispose(() => {
     worker.postMessage({ type: 'dispose' })
     worker.terminate()
+    // arduinosim:// 接続中なら EOF を伝える
+    for (const listener of emulatorCloseListeners) listener()
     for (const pending of session.pendingLoads.values()) {
       pending.reject(new Error(t('arduino.emulator.stopped')))
     }

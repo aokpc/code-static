@@ -1,4 +1,5 @@
-// Python serial シム（pyserial 互換）⇄ WebSerial 中継。
+// Python serial シム（pyserial 互換）⇄ WebSerial / Arduino
+// エミュレータ中継。
 //
 // 構成は socket シム（net/sockets.js）と同型:
 // - ホスト側（main thread）が SerialPort を保持し、受信ポンプが
@@ -8,14 +9,24 @@
 //   （createSyncChannel + serveSyncChannel）。open はポート選択
 //   ピッカー（ユーザー操作必須）を伴うため、requestPort は
 //   呼び出し側が注入する（IDE 側は通知ボタン経由で呼ぶ）。
-// - 同時に開ける実ポートはチャネルあたり1つ。再 open 時は rx
-//   リングのヘッダをリセットして再利用する（ゲストは open RPC
-//   でブロック中なので競合しない）。
+// - 同時に開けるポートはチャネルあたり1つ（WebSerial 実ポートと
+//   arduinosim:// は排他）。再 open 時は rx リングのヘッダを
+//   リセットして再利用する（ゲストは open RPC でブロック中なので
+//   競合しない）。
+// - `arduinosim://`（backend: 'arduinosim'）は注入された
+//   エミュレータ端点（arduinoSim）へ接続する。送信バイトは
+//   スケッチの Serial 入力へ、Serial 出力は rx リングへ流れる。
+//   エミュレータ未起動（スケッチ未読み込み）では open がエラー。
+//   実行中にエミュレータが終了したら rx を閉じ、以後の write は
+//   エラーになる（再開後は開き直す）。
 //
 // 制限:
 // - WebSerial は Chrome / Edge デスクトップのみ。navigator.serial
-//   が無い環境では list は空、open はエラーになる
+//   が無い環境では実ポートの list は空、open はエラーになる
+//   （arduinosim:// はブラウザを問わず使える）
 // - xonxoff / dsrdtr、mark / space パリティは WebSerial に無い
+// - arduinosim:// では baudrate 等の設定は無視する（エミュレータ
+//   の USART へバイト列を直接渡すため）。信号線は固定値
 import {
   createStdinChannel, createSyncChannel, serveSyncChannel,
   StdinWriter
@@ -50,9 +61,13 @@ function portInfo(port, index) {
  * serialApi: navigator.serial 相当（getPorts / requestPort）。
  * requestPort: ポート選択を行う async 関数。省略時は
  * serialApi.requestPort() を直接呼ぶ（ユーザー操作文脈が必要）。
+ * arduinoSim: エミュレータ端点 {isReady, write, subscribe,
+ * subscribeClose}、またはそれを返す関数（登録が後になる場合）。
  * 戻り値 {sab, rxSab, dispose}。sab/rxSab をゲストへ渡す。
  */
-export function createSerialChannel({ serialApi, requestPort } = {}) {
+export function createSerialChannel(
+  { serialApi, requestPort, arduinoSim } = {}
+) {
   const sab = createSyncChannel()
   const rxSab = createStdinChannel(SERIAL_RX_CAPACITY)
   const rxHeader = new Int32Array(rxSab, 0, 4)
@@ -64,6 +79,17 @@ export function createSerialChannel({ serialApi, requestPort } = {}) {
   let writer = null
   let pumpGeneration = 0
   let disposed = false
+  // arduinosim:// 接続中のみ非 null
+  let simEndpoint = null
+  let simUnsubscribes = []
+
+  const resolveSim = () =>
+    (typeof arduinoSim === 'function' ? arduinoSim() : arduinoSim) ??
+    null
+  const simReady = () => {
+    const endpoint = resolveSim()
+    return endpoint != null && endpoint.isReady()
+  }
 
   const resetRx = () => {
     rxQueue = []
@@ -101,6 +127,14 @@ export function createSerialChannel({ serialApi, requestPort } = {}) {
     }
   }, 10)
 
+  const closeSim = () => {
+    for (const unsubscribe of simUnsubscribes) {
+      try { unsubscribe() } catch { /* 無視 */ }
+    }
+    simUnsubscribes = []
+    simEndpoint = null
+  }
+
   const closePort = async () => {
     pumpGeneration++
     const currentReader = reader
@@ -109,6 +143,7 @@ export function createSerialChannel({ serialApi, requestPort } = {}) {
     reader = null
     writer = null
     port = null
+    closeSim()
     try { await currentReader?.cancel() } catch { /* 無視 */ }
     try { currentReader?.releaseLock() } catch { /* 無視 */ }
     try { currentWriter?.releaseLock() } catch { /* 無視 */ }
@@ -116,13 +151,46 @@ export function createSerialChannel({ serialApi, requestPort } = {}) {
     rxWriter.close()
   }
 
+  const openSim = (options) => {
+    if (port != null || simEndpoint != null) {
+      throw new Error('serial port is already open in this process')
+    }
+    const endpoint = resolveSim()
+    if (endpoint == null || !endpoint.isReady()) {
+      throw new Error(
+        'Arduino emulator is not running: start the emulator ' +
+        '(run a sketch in the Arduino emulator) before opening ' +
+        'arduinosim://')
+    }
+    resetRx()
+    simEndpoint = endpoint
+    simUnsubscribes = [
+      endpoint.subscribe((data) => {
+        if (simEndpoint === endpoint && data.length > 0) pushRx(data)
+      }),
+      endpoint.subscribeClose(() => {
+        if (simEndpoint !== endpoint) return
+        // エミュレータ終了: rx を閉じて読み側へ EOF を伝え、
+        // 以後の write は「開いていない」エラーにする
+        closeSim()
+        rxWriter.close()
+      })
+    ]
+    void options
+  }
+
   const openPort = async (options) => {
+    if (options.backend === 'arduinosim' ||
+        /^arduinosim:\/\//i.test(options.port ?? '')) {
+      openSim(options)
+      return
+    }
     if (serialApi == null) {
       throw new Error(
         'WebSerial is not supported in this browser ' +
         '(Chrome/Edge desktop only)')
     }
-    if (port != null) {
+    if (port != null || simEndpoint != null) {
       throw new Error('serial port is already open in this process')
     }
     let selected = null
@@ -171,16 +239,28 @@ export function createSerialChannel({ serialApi, requestPort } = {}) {
     try {
       switch (request.op) {
         case 'list': {
-          if (serialApi == null) return { json: { ok: true, ports: [] } }
-          const granted = await serialApi.getPorts()
-          return {
-            json: { ok: true, ports: granted.map(portInfo) }
+          const ports = []
+          if (simReady()) {
+            ports.push({
+              device: 'arduinosim://',
+              description: 'Arduino emulator (arduinosim://)',
+              hwid: 'n/a',
+              vid: null,
+              pid: null
+            })
           }
+          if (serialApi != null) {
+            const granted = await serialApi.getPorts()
+            ports.push(...granted.map(portInfo))
+          }
+          return { json: { ok: true, ports } }
         }
         case 'open':
           await openPort(request)
           return { json: { ok: true } }
         case 'reconfigure': {
+          // arduinosim:// は baudrate 等を無視するので何もしない
+          if (simEndpoint != null) return { json: { ok: true } }
           // 設定変更は同じポートを閉じて開き直す（ピッカー無し）
           if (port == null) throw new Error('port is not open')
           const current = port
@@ -210,16 +290,26 @@ export function createSerialChannel({ serialApi, requestPort } = {}) {
           return { json: { ok: true } }
         }
         case 'write': {
+          if (simEndpoint != null) {
+            if (!simEndpoint.write(binary)) {
+              throw new Error(
+                'Arduino emulator is not running (arduinosim://)')
+            }
+            return { json: { ok: true, written: binary.length } }
+          }
           if (writer == null) throw new Error('port is not open')
           await writer.write(binary)
           return { json: { ok: true, written: binary.length } }
         }
         case 'flush': {
+          if (simEndpoint != null) return { json: { ok: true } }
           if (writer == null) throw new Error('port is not open')
           await writer.ready
           return { json: { ok: true } }
         }
         case 'setSignals': {
+          // arduinosim:// に信号線は無い。受け付けて無視する
+          if (simEndpoint != null) return { json: { ok: true } }
           if (port == null) throw new Error('port is not open')
           const signals = {}
           for (const key of
@@ -230,6 +320,14 @@ export function createSerialChannel({ serialApi, requestPort } = {}) {
           return { json: { ok: true } }
         }
         case 'getSignals': {
+          if (simEndpoint != null) {
+            return {
+              json: {
+                ok: true,
+                signals: { cts: true, dsr: true, ri: false, cd: true }
+              }
+            }
+          }
           if (port == null) throw new Error('port is not open')
           const signals = await port.getSignals()
           return {

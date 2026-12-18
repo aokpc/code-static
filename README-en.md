@@ -297,6 +297,10 @@ is unverified for the IDE side.
   One real port per process; WebSerial requires desktop
   Chrome / Edge. xonxoff / dsrdtr and mark / space parity are
   unsupported. `serial_for_url('loop://')` is a loopback.
+  `serial_for_url('arduinosim://')` talks to the Arduino
+  emulator's Serial (writes go to the sketch's Serial input,
+  reads return its Serial output; opening fails while no sketch
+  is loaded in the emulator, and baudrate etc. are ignored).
   PySide6 is disabled by default:
   importing it prints a message prompting you to enable it in
   settings and stops. Set

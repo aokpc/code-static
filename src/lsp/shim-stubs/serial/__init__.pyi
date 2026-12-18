@@ -7,6 +7,9 @@ VERSION = __version__
 class Serial(SerialBase):
     ...
 
+class ArduinoSimSerial(Serial):
+    ...
+
 class LoopbackSerial(SerialBase):
     def __init__(self, *args, **kwargs): ...
 

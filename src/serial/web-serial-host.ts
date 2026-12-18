@@ -2,10 +2,12 @@
 // チャネル本体は src/avfs/serial/web-serial.js。ここでは
 // ポート選択ピッカー（ユーザー操作必須）を通知ボタン経由で
 // 起動する。Python の open() は SAB RPC でブロックしたまま
-// 通知のクリックを待つ。
+// 通知のクリックを待つ。arduinosim:// は Arduino エミュレータ
+// が登録した端点（arduino-sim.ts）へ接続する。
 import * as vscode from 'vscode'
 import { t } from '../i18n'
 import { createSerialChannel } from '../avfs/serial/web-serial.js'
+import { arduinoSimEndpoint } from './arduino-sim'
 
 export interface AttachedSerial {
   serial: { sab: SharedArrayBuffer; rxSab: SharedArrayBuffer }
@@ -18,6 +20,8 @@ export function attachSerial(): AttachedSerial {
     (navigator as unknown as { serial?: unknown }).serial ?? null
   const channel = createSerialChannel({
     serialApi,
+    // 端点登録は Arduino 拡張側の読み込み後になるため関数で渡す
+    arduinoSim: () => arduinoSimEndpoint(),
     requestPort: async () => {
       if (serialApi == null) {
         throw new Error(t('arduino.webSerialUnsupported'))
