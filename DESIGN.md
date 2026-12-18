@@ -4875,3 +4875,83 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - C guestスタブへWayland typed wrapperとtermios cfsetspeedを追加。
 - numpy/cv2等のC拡張import済みPython workerはwarm poolへ戻さず
   破棄して補充する（単相初期化拡張の再ロード不可対策）。
+
+## ターミナル入力行の折り返し複製修正（2026-12-18）
+
+- 報告: シェルに横幅以上の文字列を打ち込むと行が複製される。
+  原因は入力行再描画が `\r` + `\x1b[K`（現在行のみ消去）+ 全文再印字で、
+  折り返した上の行が残ること。1文字打つたびに複製が増えていた。
+- 修正: `src/shell/line-redraw-core.js` で前回描画のカーソル行
+  （プロンプト先頭行からの行数）を保持し、再描画時にその行数だけ
+  上へ戻って `\x1b[J` で画面下部を消してから描き直す。文字幅列から
+  折り返し・全角文字の行末送り・行末ちょうどの保留折り返しを計算し、
+  カーソル位置も行/列で戻す。リサイズ時はxtermリフロー後の
+  カーソル行を新横幅で再計算して描き直す。プロンプト新規表示・
+  Enter・Ctrl+C/Lでは状態をリセットする（Ctrl+Cは行末へ移ってから改行）。
+- 検証: `tests/avfs/line-redraw.test.js`（簡易ターミナルエミュレータで
+  200文字入力・途中編集・履歴・境界・全角・リサイズを画面検証）。
+  ヘッドレスChromeでも入力・編集・リサイズ・Enter・履歴呼び戻しで
+  複製が出ないことを確認した。実行中プロセスへのstdin行編集は
+  増分エコーのままで、折り返し行の途中編集は対象外。
+
+## make（ELF）対応（2026-12-18）
+
+- 調査: Debian stable の make 4.4.1-2（deb 463,104 B）の依存は
+  libc6 のみで、同梱 glibc で満たされる。`apt install make` で
+  導入でき `make --version` は動いたが、レシピ実行は当初
+  `make: /bin/sh: No such file or directory` で失敗した
+- 切り分け: blink の fork+exec / posix_spawn 委譲自体は静的・
+  動的 ELF プローブで動作（/bin/sh -c、file actions、attr 付き
+  含む）。GNU make は exec 前にゲスト FS で /bin/sh と PATH 候補
+  （/usr/bin/cc 等）の存在を stat するため、実ファイルが無いと
+  exec へ進まないのが原因だった
+- 対応:
+  - rootfs overlay 下層（`src/avfs/vfs/rootfs-basics.js`）に
+    組み込みコマンドのプレースホルダ（shebang のみ、実行ビット
+    付き）を置く: /bin/sh、/bin/bash、/usr/bin/{sh,bash,cc,c++,
+    gcc,g++,clang,clang++,echo,rm,python3,node,...}。apt/dpkg で
+    実物を入れれば上層が優先される
+  - 委譲 spawn（`src/avfs/process/manager.js`）: システム bin
+    パス（/bin・/usr/bin・/usr/local/bin）の実体が無い場合は
+    basename で組み込み実行系・シェル組み込みへ寄せる
+    （execvp の PATH 候補形にも対応）
+  - cc / c++ / gcc / g++ を clang / clang++ へ写像（シェル外部
+    コマンド、パイプライン段、委譲子。make の既定 CC=cc /
+    CXX=g++ 対応）
+  - シェル `sh -c -- 'cmd'`（glibc system() 形）に対応
+  - browser-ide-cli-tools deb へ make を追加し 1.1+debian13
+    （3,090,406 B、+137,110 B）とした
+- 実測（ローカル dist、ヘッドレス Chrome）: 初回起動追加された
+  deb を `dpkg -i` 後、変数・パターンルール・`$(shell)`・
+  既定 CC=cc での C コンパイル・リンク・実行（MAKE_HELLO 42）・
+  再実行 no-op・touch 後再ビルド・clean が成功。`make -j2` は
+  jobserver mkfifo（mknodat 未実装）の警告が出るが直列実行で
+  成功する
+- 制限: 並列ジョブは実質直列（jobserver FIFO 不可）。レシピ内
+  コマンドはシェル組み込み・内蔵実行系・rootfs 導入物のみ
+  （sed / awk 等は apt 導入が必要）
+
+## Safariで大きめCファイルを開くとCPU 400%台になる問題の調査（2026-12-18）
+
+- 報告: Safariで `workspace/demos/c/socket_demo.c`（136行）等の
+  大きめCファイルを開くとCPU使用率が400%台になる。clangdが原因か。
+- 切り分け（ヘッドレスChrome、clangd単体とIDE全体で測定）:
+  clangdのアイドルスピンは無い。診断完了後も数秒〜十数秒続く
+  高CPUはwasmバックグラウンドコンパイル（V8 ThreadPoolForeground）
+  のバーストで、clangd Worker自体の消費は小さい（60秒窓で
+  0.4 CPU秒、コンパイルスレッド計約10 CPU秒）。その後は0〜2%。
+  semanticTokens/full・編集では再発せず、LSP再送ループも無い。
+  実行コードパスが多いファイルほど長く、socket.h解決可否は無関係。
+  IDE全体でもアイドル平均5%でスピン無し。初期main.c自動オープンで
+  起動直後からclangdが起動しバーストが走る点も確認した。
+- Safariの400%台は、コア数の多いMacでJSCのwasmコンパイル
+  スレッドが並走すれば同種の現象として説明可能（一時的なら）。
+  数分以上持続する場合はSafari固有要因（wasmコードキャッシュ
+  不発、clangd再起動ループ等）を疑う必要があり、実機で
+  持続時間とWeb Inspectorのスレッド内訳確認が次の切り分け。
+- 緩和: clangdの非同期スレッドを `-j=2` に制限（既定は
+  hardwareConcurrency分。解析側CPUピークの上限）。
+  あわせてguestスタブのヘッダ（socket.h/termios.h/wayland等）を
+  clangd FSの `/sysroot/include` へ供給し、デモ類の誤診断
+  （socket_demo.cで21件）を解消した。コンパイル時のsysroot
+  overlayと同じ配置・優先順位。
