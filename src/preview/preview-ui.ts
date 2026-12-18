@@ -181,6 +181,22 @@ async function openExternal(
   session: PreviewSessionInfo
 ): Promise<void> {
   const target = await server.prepareExternal(session)
+  if (target.iframeOnly) {
+    // JS拒否中の同一オリジンプレビューはiframe表示のみ許可され、
+    // 新規タブではSWが403を返す。開かずに案内し、タブ表示へ寄せる
+    showPanel(api, session)
+    void api.window
+      .showWarningMessage(
+        t('preview.externalIframeOnly'),
+        t('preview.openSettings')
+      )
+      .then((choice) => {
+        if (choice === t('preview.openSettings')) {
+          openAllowScriptsSettings(api)
+        }
+      })
+    return
+  }
   window.open(target.url, '_blank')
   if (target.warning) {
     void api.window

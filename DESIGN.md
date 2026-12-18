@@ -3536,3 +3536,34 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   マーカー・未マージindex・未解消commitエラー・解消commitの親2つ・
   片側変更のindex未反映前提）追加。ヘッドレスChromeでシェルgitの
   競合→status→解消→commit／abortを確認（詳細は作業報告）
+
+## 同一オリジンプレビューJS拒否中はiframe表示のみ（2026-12-18）
+
+- ユーザー指示により、同一オリジンプレビューのJS拒否設定
+  （`browser-ide.preview.sameOrigin.allowScripts=false`、既定）の
+  セッションでは、プレビュータブのiframe表示とその配下の
+  サブリソースだけを通し、iframe以外からの要求を403で拒否する
+- 判定はSW（coi-serviceworker.js）のservePreview:
+  - iframe遷移（`request.destination === 'iframe'`）は、
+    referrerが同一オリジン（プレビュータブ内Webview文書。
+    2026-12-18ヘッドレスChrome実測でreferrer・ancestorOrigins
+    ともIDEオリジン）か、referrer無しの場合のみ通す。
+    外部サイトからの埋め込み（referrerが外部オリジン）は403。
+    referrer無しの外部埋め込みはCSPへ追加した
+    `frame-ancestors 'self'` が描画を止める
+  - サブリソース（CSS・画像・fetch・ライブリロードの
+    ロングポーリング）は、発信クライアント
+    （`event.clientId`のURL）またはreferrerが当該
+    `preview/<id>/` 配下の場合のみ通す
+  - トップレベル遷移（新規タブ・直打ち・リンククリック、
+    `destination === 'document'`）と無関係クライアントからの
+    取得は403案内ページ（理由とIDEへのリンク、設定名を含む）
+- `allowScripts=true` のセッションは従来どおり新規タブ表示可。
+  設定変更の即時反映（SW登録更新）も従来どおり。
+  クロスオリジンプレビューホストとNode http疑似サーバは対象外
+- 外部オープン経路: 「新規タブで開く」ボタンと
+  `browser-ide.preview.serveExternal` は、JS拒否中の
+  同一オリジンURL（別オリジン転送上限からのフォールバック含む）
+  では開かず、警告＋設定導線を出してプレビュータブ表示へ寄せる
+  （PreviewExternalTarget.iframeOnly）
+- 旧版（legacy/github-io）にも同じ変更を取り込んだ（main 4bb9118 cherry-pick、DESIGN/i18n競合は旧版側へ適応、avfs-files/feature-docs等のmain専用資産は除外）

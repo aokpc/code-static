@@ -371,7 +371,10 @@ serving.
   intercepts and serves directly from ZenFS.
   **JavaScript execution in served content is refused by default**
   (blocked via CSP, with a warning and a link to settings; only live
-  reload passes via nonce). To run JS, explicitly enable the setting
+  reload passes via nonce). While denied, display is also limited to
+  the preview tab (iframe); it cannot be opened in a new tab, by direct
+  URL, or embedded by an external site (403). To run JS, explicitly
+  enable the setting
   `browser-ide.preview.sameOrigin.allowScripts`. Served JS then runs on
   the IDE origin and can reach the workspace, so only for your own
   trusted code. Serving stops while the IDE tab is closed
