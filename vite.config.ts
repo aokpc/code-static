@@ -3,6 +3,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import { MIME_TABLE } from './src/core/mime'
+import { buildVsixFilesWebviewPatch } from './src/core/vsix-webview-sw-patch.js'
 import { TOOLCHAIN_CACHE_PREFIXES } from './src/core/toolchain'
 
 const pkg = JSON.parse(
@@ -113,6 +114,19 @@ function serviceWorkerPlugin(): Plugin {
       // ネットワークへ行き、COEP下の親からERR_BLOCKED_BY_RESPONSEになる。
       // htmlナビゲーションだけ横取りしてCOEP require-corp + CORPを付ける
       // （COOPはsandbox化iframeでブロックされるため付けない）。
+      //
+      // あわせて vsix-files/ 配信もこのSWで受ける。Webview内側iframeは
+      // スコープ/assets/のこのSWに制御されるため、そのサブリソース要求は
+      // 本体SW（coi-serviceworker.js、スコープ/）には届かない。手動VSIX
+      // インストールした拡張のwebviewが asWebviewUri で指す
+      // vsix-files/<id>/<path> は、ここで横取りしないとネットワークへ
+      // 直行し、pages.devではSPAフォールバックHTML（MIME不一致）、
+      // github.ioでは404になって一覧等が表示されない（Zip Tools実測）。
+      // ファイル実体は本体SW経由と同じIndexedDB
+      // （browser-ide-extensions/vsix、src/core/vsix.ts）から直接読む。
+      // 対象は自スコープ直下の vsix-files/ のみで、保存済みファイルへの
+      // 完全一致だけを返す（本体SW側の配信範囲を広げない）。
+      const vsixFilesPatch = buildVsixFilesWebviewPatch(MIME_TABLE)
       const assetsDir = path.join(distDir, 'assets')
       for (const name of fs.readdirSync(assetsDir)) {
         if (!/^service-worker-.*\.js$/.test(name)) continue
@@ -141,7 +155,10 @@ function serviceWorkerPlugin(): Plugin {
           '})',
           ''
         ].join('\n')
-        fs.writeFileSync(file, patch + fs.readFileSync(file, 'utf8'))
+        fs.writeFileSync(
+          file,
+          vsixFilesPatch + patch + fs.readFileSync(file, 'utf8')
+        )
         webviewSwPatched++
         console.log(`webview service worker patched: ${name}`)
       }

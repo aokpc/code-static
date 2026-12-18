@@ -5284,3 +5284,44 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   では開かず、警告＋設定導線を出してプレビュータブ表示へ寄せる
   （PreviewExternalTarget.iframeOnly）
 - 旧版（legacy/github-io）にも同じ変更を取り込む
+
+## vsix-files配信をWebviewクライアントへ届ける（2026-12-18）
+
+- 症状: 手動VSIXインストールしたZip Tools
+  （adamraichu.zip-viewer 3.18.0）は有効化と
+  `zipViewer.extract` コマンド展開は動くが、zipを開いた
+  カスタムエディタの中身一覧が表示されなかった。
+  webview iframe内からのサブリソース要求
+  （`vsix-files/adamraichu.zip-viewer/dist/ZipEditor.js` 等）が
+  ネットワークへ直行し、pages.devではSPAフォールバックHTMLが
+  返ってMIME不一致、github.ioでは404になっていた。
+  simple-latex-previewの空白事例と同系統
+- 原因: Webview内側iframe（fake.html、`/assets/` 配下）は
+  VSCode Webview用SW（assets/service-worker-*.js、
+  スコープ `/assets/`）に制御されるため、そのサブリソース要求は
+  本体SW（coi-serviceworker.js、スコープ `/`）のfetch
+  ハンドラには届かない。本体SW側の vsix-files 横取りは
+  拡張ホスト等、本体SW制御下のクライアントにしか効いていなかった
+- 修正: ビルド時パッチ（vite.config.ts closeBundle、既存の
+  fake.html COEP/CORP後付けパッチと同じ場所）で、Webview用SWの
+  先頭へ vsix-files 配信ハンドラを前置する
+  （生成は src/core/vsix-webview-sw-patch.js、MIME表は
+  src/core/mime.ts の単一定義を注入）。対象は自スコープ直下の
+  `vsix-files/<id>/<path>` のみで、ファイル実体は本体SW経由と
+  同じIndexedDB（browser-ide-extensions/vsix）から直接読み、
+  保存済みファイルへの完全一致だけを正しいMIME・CORP付きで返す。
+  配信範囲は本体SW側と同一で、同一オリジンプレビューのJS既定拒否
+  等の既存防御には触れていない。DB未作成時にopenして空のv1 DBを
+  作ると後からvsix.tsがストアを作れなくなるため、
+  indexedDB.databases() で存在確認してから開く
+- 検証: `tests/avfs/vsix-webview-sw.test.js`（偽self/IndexedDBで
+  スコープ直下のみ配信・MIME・対象外パス/他オリジン/POST素通し・
+  404・DB未作成時openしない、を確認）追加。ヘッドレスChromeで
+  Zip Toolsを手動VSIXインストールし、自作small.zipと実物
+  browser-ide-demos-1.0.0.zip の一覧表示・プレビュー・展開、
+  プレビュー表示とオフライン再訪の回帰を確認（詳細は作業報告）。
+  旧版（legacy/github-io）にも同じ修正を入れた
+- 制限: devサーバ（vite dev）ではWebview用SWへのビルド時パッチが
+  当たらないため、devでは従来どおり一覧が出ない可能性がある
+  （未検証）。ギャラリー（Open VSX）由来拡張のwebview資源は
+  実サーバ配信のため本修正の対象外
