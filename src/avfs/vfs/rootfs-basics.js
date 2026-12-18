@@ -20,6 +20,23 @@ function base64ToBytes(encoded) {
   return bytes
 }
 
+// 組み込みコマンド（シェル組み込み・内蔵実行系）のプレースホルダ。
+// 実体はホスト側にあり、ELF ゲストからの exec は委譲 spawn が
+// basename で解決する（manager.js）。ただし GNU make のように
+// exec 前にゲスト FS で /bin/sh や PATH 候補（/usr/bin/cc 等）の
+// 存在を stat するプログラムは、実ファイルが無いと exec へ進まず
+// ENOENT になるため、shebang だけの実行可能ファイルを置く。
+// apt/dpkg で実物を入れれば上層が優先される。
+const PLACEHOLDER = { data: '#!/bin/sh\n', mode: 0o755 }
+const USR_BIN_PLACEHOLDERS = [
+  'sh', 'bash', 'cc', 'c++', 'gcc', 'g++', 'clang', 'clang++',
+  'wasm-ld', 'echo', 'printf', 'cat', 'cp', 'mv', 'rm', 'mkdir',
+  'touch', 'ln', 'chmod', 'ls', 'grep', 'head', 'tail', 'wc', 'pwd',
+  'true', 'false', 'test', 'env', 'date', 'dirname', 'basename',
+  'which', 'python', 'python3', 'pip', 'pip3', 'node', 'npm',
+  'java', 'javac', 'apt', 'apt-get', 'dpkg', 'man', 'elf', 'git'
+]
+
 /**
  * トップレベル名 -> staticTree 形式の下層エントリ
  * （キーはマウント相対パス）。デーモン Worker が /usr /etc 等へ
@@ -36,7 +53,14 @@ export const ROOTFS_BASICS = {
     // 実行されないため補う（ghostscript 等が参照する）
     '/papersize': { data: 'a4\n' }
   },
+  bin: {
+    '/sh': PLACEHOLDER,
+    '/bash': PLACEHOLDER
+  },
   usr: {
+    ...Object.fromEntries(
+      USR_BIN_PLACEHOLDERS.map((name) => [`/bin/${name}`, PLACEHOLDER])
+    ),
     '/share/terminfo/x/xterm': { data: base64ToBytes(TERMINFO_XTERM) },
     '/share/terminfo/x/xterm-256color': {
       data: base64ToBytes(TERMINFO_XTERM_256COLOR)

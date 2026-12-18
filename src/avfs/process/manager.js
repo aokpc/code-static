@@ -1125,9 +1125,16 @@ export class ProcessManager {
         return null // REPL・その他オプションは commandRunner へ
       }
     } else if (command === 'clang' || command === 'clang++' ||
-        command === 'wasm-ld') {
+        command === 'wasm-ld' || command === 'cc' || command === 'c++' ||
+        command === 'gcc' || command === 'g++') {
+      // cc / gcc 等は clang へ写像する（make の既定 CC=cc / CXX=g++
+      // や直接 exec でも動くように。argv[0] はドライバ判定用に
+      // clang / clang++ へ寄せる）
       runtime = 'clang'
-      spec = { argv: [command, ...args.map(normalizeAlias)] }
+      const driver = command === 'c++' || command === 'g++'
+        ? 'clang++'
+        : command === 'wasm-ld' ? 'wasm-ld' : 'clang'
+      spec = { argv: [driver, ...args.map(normalizeAlias)] }
     } else if (command === 'java' || command === 'javac') {
       runtime = 'java'
       spec = {
@@ -1322,12 +1329,31 @@ export class ProcessManager {
               command, cwd, env, parentSpec.grants,
               request.searchPath !== false)
           } catch (e) {
-            if ((e?.code === 'ENOENT' || e?.code === 'ENOEXEC') &&
+            if (e?.code !== 'ENOENT' && e?.code !== 'ENOEXEC') throw e
+            // システム bin パス（/bin/sh、execvp の PATH 候補
+            // /usr/bin/cc 等）は実ファイルが無ければ basename で
+            // 組み込み実行系・シェル組み込みへ寄せる（make の
+            // レシピ実行は /bin/sh -c と execvp 候補で来る。
+            // apt で実物を入れた場合は上の解決で見つかる）
+            const binPath =
+              /^\/(?:usr\/local\/bin|usr\/bin|bin)\/([^/]+)$/.exec(command)
+            const baseName = binPath != null
+              ? (binPath[1] === 'dash' ? 'sh' : binPath[1])
+              : null
+            if (baseName != null) {
+              childSpec = await this.#builtinChildSpec(baseName, args, ctx)
+            }
+            if (childSpec == null &&
                 typeof this.#commandRunner === 'function') {
               // シェル組み込み・npm / apt・shebang スクリプト等。
               // runner が null を返したら元の ENOENT / ENOEXEC。
-              runnerSpec = { command, args, shellCommand: null, cause: e }
-            } else {
+              runnerSpec = {
+                command: baseName ?? command,
+                args,
+                shellCommand: null,
+                cause: e
+              }
+            } else if (childSpec == null) {
               throw e
             }
           }

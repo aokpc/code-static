@@ -67,7 +67,7 @@ test('rootfs overlay: apt相当の書き込みが /usr から見え、逆も同�
   // ゲストの /usr/bin/sl として読める
   assert.equal(dec.decode(await vfs.readFile(s, '/usr/bin/sl')), 'ELF-sl')
   const { entries } = await vfs.readdir(s, '/usr/bin')
-  assert.deepEqual(entries.map((e) => e.name), ['sl'])
+  assert.ok(entries.map((e) => e.name).includes('sl'))
   // ゲストが /usr へ書いた変更は導入先ツリーへ copy-on-write される
   await writeFile(vfs, s, '/usr/bin/newcmd', 'ELF-new')
   assert.equal(
@@ -158,4 +158,22 @@ test('保護: 保護前に開いた handle からの書き込みも止める', a
     vfs.unprotectPath('/home/user/workspace/prog')
     await vfs.close(s, h)
   }
+})
+
+test('rootfs overlay: 組み込みコマンドのプレースホルダ', async () => {
+  const { vfs, s } = await makeRootfsVfs()
+  // make が exec 前に stat する /bin/sh と PATH 候補が存在する
+  for (const path of ['/bin/sh', '/bin/bash', '/usr/bin/sh',
+    '/usr/bin/cc', '/usr/bin/echo', '/usr/bin/rm', '/usr/bin/python3']) {
+    const st = await vfs.stat(s, path)
+    assert.ok(!st.directory, path)
+    assert.ok((st.mode & 0o111) !== 0, path)
+  }
+  // apt 相当の実物が上層に入ればそちらが優先される
+  for (const dir of ['/home/user/.local', ROOTFS_DIR,
+    `${ROOTFS_DIR}/bin`]) {
+    await vfs.mkdir(s, dir).catch(() => {})
+  }
+  await writeFile(vfs, s, `${ROOTFS_DIR}/bin/sh`, 'ELF-dash')
+  assert.equal(dec.decode(await vfs.readFile(s, '/bin/sh')), 'ELF-dash')
 })

@@ -2868,12 +2868,15 @@ export class Shell {
         break
       }
       if (arg === '-c') {
-        if (rest[i + 1] == null) {
+        // glibc system() は sh -c -- 'cmd' で来る（dash/bash とも
+        // -- の次をコマンド文字列として扱う）
+        const offset = rest[i + 1] === '--' ? 2 : 1
+        if (rest[i + offset] == null) {
           writeErr(t('shell.needCommandString', { cmd }))
           return 2
         }
-        commandString = rest[i + 1]
-        i += 2
+        commandString = rest[i + offset]
+        i += offset + 1
         break
       }
       if (arg === '-e') {

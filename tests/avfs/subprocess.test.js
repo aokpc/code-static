@@ -312,6 +312,10 @@ test('ProcessManager 委譲: 組み込み名・runner・合流・timeout', async
       if (spec.shellCommand != null) {
         spec.onStdoutBytes(
           new TextEncoder().encode(`shell:${spec.shellCommand}\n`))
+      } else if (spec.command === 'sh' || spec.command === 'bash') {
+        spec.onStdoutBytes(
+          new TextEncoder().encode(
+            `${spec.command}:${spec.args.join(' ')}\n`))
       } else if (spec.command === 'echo') {
         spec.onStdoutBytes(
           new TextEncoder().encode(`echo:${spec.args.join(' ')}\n`))
@@ -384,6 +388,19 @@ test('ProcessManager 委譲: 組み込み名・runner・合流・timeout', async
       stdin: { mode: 'pipe' } }, 'hello-stdin')
     out.missing = run({ ...base, command: 'no-such-cmd-xyz', args: [] })
     out.echo = run({ ...base, command: 'echo', args: ['hi'] })
+    // make のレシピ実行形: /bin/sh -c はシェル組み込みへ寄せる
+    out.binsh = run({ ...base, command: '/bin/sh',
+      args: ['-c', 'echo hi'] })
+    out.binbash = run({ ...base, command: '/usr/bin/bash',
+      args: ['-c', 'echo hi'] })
+    // make の既定 CC=cc / CXX=g++ は clang へ写像する
+    out.cc = run({ ...base, command: 'cc', args: ['-c', 'main.c'] })
+    out.gxx = run({ ...base, command: 'g++', args: ['-c', 'main.cpp'] })
+    // execvp の PATH 候補形（/usr/bin/cc 等）も basename で解決する
+    out.usrbincc = run({ ...base, command: '/usr/bin/cc',
+      args: ['-c', 'main.c'] })
+    out.usrbinecho = run({ ...base, command: '/usr/bin/echo',
+      args: ['hi'] })
     out.shell = run({ ...base, command: 'sh', args: [],
       shellCommand: 'echo shell' })
     out.merge = run({ ...base, command: 'python', args: ['-c', 'x'],
@@ -434,6 +451,13 @@ test('ProcessManager 委譲: 組み込み名・runner・合流・timeout', async
     assert.match(out.node.stdout, /stdin=hello-stdin/)
     assert.equal(out.missing.errorCode, 'ENOENT')
     assert.equal(out.echo.stdout, 'echo:hi\n')
+    assert.equal(out.binsh.stdout, 'sh:-c echo hi\n')
+    assert.equal(out.binbash.stdout, 'bash:-c echo hi\n')
+    assert.match(out.cc.stdout, /runtime=clang/)
+    assert.match(out.cc.stdout, /argv=\["clang","-c","main\.c"\]/)
+    assert.match(out.gxx.stdout, /argv=\["clang\+\+","-c","main\.cpp"\]/)
+    assert.match(out.usrbincc.stdout, /argv=\["clang","-c","main\.c"\]/)
+    assert.equal(out.usrbinecho.stdout, 'echo:hi\n')
     assert.equal(out.shell.stdout, 'shell:echo shell\n')
     assert.equal(out.merge.stdout, 'outerr')
     assert.equal(out.merge.stderr, '')

@@ -960,9 +960,16 @@ async function buildAvfsClangSpec(
   const env = { ...input.env }
   env.HOME ??= HOME_DIR
   env.PWD = normalizeWorkspaceAlias(input.cwd)
+  // cc / gcc 等は clang へ写像（argv[0] はドライバ判定用に寄せる）
+  const driver =
+    input.command === 'c++' || input.command === 'g++'
+      ? 'clang++'
+      : input.command === 'cc' || input.command === 'gcc'
+        ? 'clang'
+        : input.command
   return {
     runtime: 'clang',
-    argv: [input.command, ...input.args.map(normalizeArg)],
+    argv: [driver, ...input.args.map(normalizeArg)],
     ...avfsBaseSpec(input),
     env,
     options: clangWorkerOptions(assets)
@@ -1270,7 +1277,8 @@ async function buildAvfsStageSpec(
     return buildAvfsPythonSpec({ ...input, args })
   }
   if (command === 'clang' || command === 'clang++' ||
-      command === 'wasm-ld') {
+      command === 'wasm-ld' || command === 'cc' || command === 'c++' ||
+      command === 'gcc' || command === 'g++') {
     return buildAvfsClangSpec(input)
   }
   if (command === 'java' || command === 'javac') {
