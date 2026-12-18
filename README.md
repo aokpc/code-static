@@ -60,6 +60,10 @@ https://aokpc.github.io/code-static/ に残し、起動時に新版への
   遅延取得、ページ画像描画・ズーム・ファイル変更時の再描画）で表示する。
   Open VSXのvscode-pdf（tomoki1207.pdf）はnode-main拡張のため
   このIDEでは動かない（下記DESIGN参照）
+- アーカイブ: .vsix / .zip / .debを開くとボタン1つの簡易画面が出る。
+  .vsixは拡張機能としてインストール（Web拡張のみ、信頼確認付き）、
+  .zipは元ファイルと同じ場所の `<名前>_unzipped` フォルダへ展開、
+  .debはdpkgでrootfsへインストールする
 - Jupyterノートブック: .ipynbファイルを開くとVSCode標準の
   ノートブックUIでセル（code/markdown）の表示・編集・保存ができ、
   codeセルは既存Python（Pyodide）Workerで実行できる

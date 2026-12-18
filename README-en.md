@@ -64,6 +64,10 @@ staticode.f5.si redirects to the current URL).
   (pdf.js loaded lazily from CDN, page rendering, zoom, re-render on
   file change). The Open VSX vscode-pdf (tomoki1207.pdf) extension is a
   node-main extension and does not run in this IDE (see DESIGN)
+- Archives: opening a .vsix / .zip / .deb shows a simple one-button screen.
+  A .vsix installs as an extension (web extensions only, with a trust
+  confirmation), a .zip extracts into a `<name>_unzipped` folder next to the
+  original file, and a .deb installs into the rootfs via dpkg
 - Jupyter notebooks: opening an .ipynb file shows the standard VSCode
   notebook UI for viewing, editing, and saving cells (code/markdown),
   and code cells run in the shared Python (Pyodide) worker
