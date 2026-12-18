@@ -5233,3 +5233,23 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   マーカー・未マージindex・未解消commitエラー・解消commitの親2つ・
   片側変更のindex未反映前提）追加。ヘッドレスChromeでシェルgitの
   競合→status→解消→commit／abortを確認（詳細は作業報告）
+
+## 初期READMEへ初回セットアップ手順を明記（2026-12-18）
+
+- seed README（`src/sample-workspace/README.md`）冒頭に
+  「初回セットアップ」節を追加し、番号付き手順で明示:
+  1. 初回起動時の通知で3ファイル（cli-tools deb / demos zip /
+     feature-docs zip）が `~/workspace` へ追加される
+  2. `dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb`
+     でCLIツールを導入（unzip自体がこのdebに入っているため
+     この順序が必要）
+  3. `unzip ~/workspace/browser-ide-demos-1.0.0.zip -d ~/workspace/demos`
+  4. `unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs`
+- ターミナル節に散っていた重複記述は整理し、.deb/apt一般の
+  説明は残した。seedは初回/欠落時のみ投入のため、既存ユーザーの
+  READMEは上書きされない
+- seed変更のため avfs-files zip を 1.2.1 へ版上げ・再生成し
+  ピンを更新（101,943 B）。docs/features/initial-files.md の
+  avfs-files版数表記も追随し、feature-docs zip を再生成して
+  ピンを更新（38,637 B、ファイル名・世代は据え置きのため
+  完了済みプロファイルへは再配布されない）

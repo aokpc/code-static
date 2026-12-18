@@ -4,6 +4,38 @@
 （gitのclone/push時の公共CORSプロキシ経由、共同編集のシグナリング等を除く）。
 詳細な仕様はリポジトリのREADMEを参照してください。
 
+## 初回セットアップ（CLIツール・デモ・機能ドキュメント）
+
+1. 初回起動時に「追加ファイルをダウンロードしています」の通知が出て、
+   次の3ファイルが `~/workspace` へ追加されます。
+   - `browser-ide-cli-tools_1.1+debian13_amd64.deb`
+   - `browser-ide-demos-1.0.0.zip`
+   - `browser-ide-feature-docs-1.0.0.zip`
+2. まずターミナルでdebを導入します。`unzip` 自体がこのdebに
+   入っているため、この順序が必要です。
+
+   ```sh
+   dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb
+   ```
+
+   nano / find / tar / zip / unzip / vi / vim / make が使えるように
+   なります。
+3. 次にデモを解凍します。一覧と実行方法は `demos/README.md` に
+   あります。
+
+   ```sh
+   unzip ~/workspace/browser-ide-demos-1.0.0.zip -d ~/workspace/demos
+   ```
+
+4. 機能ドキュメント（tkinter / PySide6 / pygame / cv2_imshow /
+   pyserial / ソケット / Wayland表示 / Java GUI / ELF・make /
+   Node互換等の使い方・実装方法・制限）も同様に解凍します。
+   索引は `feature-docs/README.md` です。
+
+   ```sh
+   unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
+   ```
+
 ## エディタ・言語
 
 - 左のエクスプローラから `main.c` / `main.py` / `main.js` /
@@ -41,24 +73,9 @@
   （静的/動的リンク）をOSなしで実行できます（持ち込みELF前提）
 - .deb: `dpkg -i <file.deb>` で展開して `/usr/bin` 等から実行可能。
   `apt install <名前>` は自動取得を試み、失敗時は
-  packages.debian.orgへのリンクと手動導入案内を表示します。
-  初回起動時に通知が出て、追加ファイル
-  `browser-ide-cli-tools_1.1+debian13_amd64.deb` と
-  `browser-ide-demos-1.0.0.zip` と
-  `browser-ide-feature-docs-1.0.0.zip` が `~/workspace` へ
-  追加されます。
-  nano / find / tar / zip / unzip / vi / vim / make は
-  `dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb`
-  で導入できます
-- デモ: 上記deb導入後、
-  `unzip ~/workspace/browser-ide-demos-1.0.0.zip -d ~/workspace/demos`
-  で展開できます（一覧は `demos/README.md`）
-- 機能ドキュメント: 追加実装機能（tkinter / PySide6 / pygame /
-  cv2_imshow / pyserial / ソケット / Wayland表示 / Java GUI /
-  ELF・make / Node互換等）の使い方・実装方法・制限を書いたmd集です。
-  上記deb導入後、
-  `unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs`
-  で展開できます（索引は `feature-docs/README.md`）
+  packages.debian.orgへのリンクと手動導入案内を表示します
+- デモ・機能ドキュメント: 上の「初回セットアップ」の手順で
+  解凍してください
 - git: `git init && git add . && git commit -m init`。SCMビューでも
   ステージ・コミット・diff確認ができます。clone/pushは公共CORSプロキシ経由
 - その他: `which <名前>` でコマンドの解決先表示、alias・パイプ・
