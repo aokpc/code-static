@@ -2,831 +2,792 @@
 
 [日本語](README.md)
 
-A vscode.dev-style static-page IDE that runs entirely in the browser.
-Virtual shell / virtual FS / real-folder editing / C (clang) / Python /
-Node.js / Linux ELF / Arduino / git / collaborative editing, with no
-server of its own. See [DESIGN.md](DESIGN.md) for design details and
-history (Japanese).
+A vscode.dev-like static-page IDE that runs entirely in the browser.
+Virtual shell / virtual FS / real-folder editing / C and C++ (clang) /
+Python / Node.js / Linux ELF / Java / Arduino / git / Google Drive sync /
+collaborative editing — all with no server.
+See [DESIGN.md](DESIGN.md) for design details and history, and
+[docs/features/](docs/features/README.md) for per-feature usage,
+implementation, and limits.
 
 The editor is built on @codingame/monaco-vscode-api (the real VSCode
-workbench, embedded). Static hosting is all it needs (currently Cloudflare Pages at
-https://code-static.pages.dev/ ; the former version remains on
-GitHub Pages at https://aokpc.github.io/code-static/ and shows a
-notice linking to the current version, and the former domain
-staticode.f5.si redirects to the current URL).
+workbench, embedded). Static hosting is all the deployment it needs.
+
+| Purpose | URL |
+|---|---|
+| Current version | https://code-static.pages.dev/ |
+| Legacy version (no SAB required) | https://aokpc.github.io/code-static/ |
+| Preview host | https://code-static-prev-host.pages.dev/ |
+| apt proxy | https://code-static-apt-cors.aokpcgithub.workers.dev/ |
+
+The current version requires SharedArrayBuffer (cross-origin isolation);
+on unsupported browsers it does not start and instead shows a screen
+pointing to the legacy version.
+The old domain staticode.f5.si 301-redirects only its root to the current
+version (subdomains are not redirected).
 
 ## Features
 
 ### Editor and UI
 
-- The VSCode workbench itself (Explorer, tab editor, terminal, SCM,
-  Extensions view, ...). Japanese/English UI switching
-  (setting `browser-ide.locale`, default ja; on first launch only,
-  `?lang=en` / `?lang=ja` also works and never overwrites an existing
-  user's setting). Built-in messages live in a typed catalog
-  (`src/i18n/`, ja/en) and follow the display language
-- Syntax highlighting and language features for C / C++ / Python /
-  Markdown / JSON / HTML / CSS / JavaScript / TypeScript
-  (HTML/CSS/JS/TS via the official default extensions, lazy-loaded
-  when a matching file is opened)
-- LSP (language servers also run in Workers, lazy-started when a
-  matching file is opened):
+- The VSCode workbench itself (Explorer, tabbed editor, terminal, SCM,
+  Extensions view, etc.). Japanese/English UI switching
+  (setting `browser-ide.locale`, default `ja`. On first launch only,
+  `?lang=en` / `?lang=ja` also works; existing users' settings are not
+  overwritten)
+- Highlighting and language features for C / C++ / Python / Markdown /
+  JSON / HTML / CSS / JavaScript / TypeScript. LaTeX (.tex / .bib) is
+  highlighting only; typesetting with uplatex etc. is not available
+  (an ELF uplatex was judged impractical given its dependency size and
+  generated-file requirements)
+- LSP (language servers also run only in Workers, started lazily when a
+  target file is opened):
   - C/C++: clangd 23.1.5. Diagnostics, completion, hover, go-to-definition,
-    signature help, semantic highlighting. Roots without
-    compile_commands.json get generated default flags (wasm32-wasip1);
-    existing compile_commands.json / .clangd are respected.
+    signature help. Async threads are capped with `-j=2`, and the
+    clangd.wasm Module is kept on the main thread so restarts avoid
+    re-fetching and recompiling. Roots without compile_commands.json get
+    generated default flags (assuming wasm32-wasip1); an existing
+    compile_commands.json / .clangd is respected.
     Arduino .ino/.cpp/.h files are analyzed with AVR flags
   - Python: basedpyright 1.40.2. Diagnostics, completion, hover,
-    go-to-definition, semantic highlighting. Packages installed via pip
-    are visible to import resolution and completion
-  - Definition targets such as sysroot headers (`/sysroot`), typeshed
-    stubs (`/typeshed-fallback`), and Arduino headers (`/arduino`,
-    `/libraries`) are served read-only to the editor
-  - Startup state in the status bar. Can be disabled via
+    go-to-definition. Packages installed with pip are also resolved and
+    completed. Type stubs for pyserial / cv2_imshow / PySide6 (when native
+    is enabled) are supplied at real paths on the real FS
+  - Startup state is shown in the status bar. Can be disabled with
     `browser-ide.lsp.clangd.enabled` / `browser-ide.lsp.pyright.enabled`.
-    A server crash does not break the editor
-- Extensions: search, install, enable/disable, and uninstall from
-  Open VSX (open-vsx.org) in the standard Extensions view
-  (the Microsoft Marketplace is not used, per its terms).
-  Manual .vsix installation (file/URL, with a trust confirmation dialog)
-  is also supported. **Only web extensions work**; native or
-  Node-dependent extensions cannot run. Auto-update is off by default.
+    A server crash does not break the editor itself
+- Extensions: search, install, enable/disable, and uninstall from Open VSX
+  (open-vsx.org) (the Microsoft Marketplace is not used, for licensing
+  reasons). Manual .vsix install (file/URL, with a trust confirmation
+  dialog) is also supported. **Only Web extensions run.** Auto-update is
+  off by default.
   **Security note: installed extension JS can access the workspace.
-  Only install extensions you trust**
-- Built-in features are split into per-feature built-in extensions
-  (core / terminal / clang / python / clangd / pyright / git /
-  preview-server / preview-ui / workspace / collab / arduino / elf /
-  deb / node, ...), listed under @builtin in the Extensions view and
-  individually disable-able (takes effect on reload). The activity bar
-  has icons for collaborative editing, Arduino, and an extensions list
-  including built-ins
-- PDF viewing: opening a .pdf file shows it in the built-in PDF viewer
-  (pdf.js loaded lazily from CDN, page rendering, zoom, re-render on
-  file change). The Open VSX vscode-pdf (tomoki1207.pdf) extension is a
-  node-main extension and does not run in this IDE (see DESIGN)
-- Jupyter notebooks: opening an .ipynb file shows the standard VSCode
-  notebook UI for viewing, editing, and saving cells (code/markdown),
-  and code cells run in the shared Python (Pyodide) worker
-  (variables persist across cells; last-expression results, display(),
-  matplotlib figures, and input() are supported, with kernel restart,
-  clear-outputs, and new-notebook commands). The official Jupyter
-  extension ships no kernel and assumes a remote server, so this is a
-  built-in extension on the Notebook API instead of a fork (see DESIGN).
-  A trust confirmation dialog appears when opening a notebook.
+  Install only extensions you trust**
+- Built-in features are split into per-feature built-in extensions, listed
+  under @builtin in the Extensions view and individually disableable
+  (takes effect on reload)
+- PDF viewing: opening a .pdf shows it in the built-in PDF viewer
+  (pdf.js fetched lazily from a CDN; page-image rendering, zoom, redraw on
+  change). No text selection or search
+- Jupyter notebooks: .ipynb files can be viewed, edited, and saved in the
+  standard VSCode UI, and code cells run on Python (Pyodide) (variables
+  persist across cells; last expression, display(), matplotlib figures,
+  and input() supported; kernel restart included).
   ipywidgets, debugging, and non-Python kernels are not supported
-- Lightweight settings preset (apply/restore a set of settings that
-  reduce rendering and memory load), debug info display (service worker
-  state, extension records, worker states), clear-cache command,
-  PWA install support
+- Lightweight settings preset, debug info display, clear-all-caches
+  command, PWA install support
 
-### File system
+### Filesystem
 
-The virtual FS is ZenFS (@zenfs/core + @zenfs/dom); editor saves and
-shell operations act on the same FS directly. The `/home` storage is
-owned by a VFS daemon Worker, shared by the editor, shell, and
-new-runtime (async-vfs) processes.
+One shared async FS (async-vfs) is used by the editor, the shell, and all
+runtimes. There is no pre-run file collection (snapshot step): editor
+edits are visible to running guests as-is, and writes take effect
+immediately.
 
-- `/home` … persisted in OPFS by default (falls back to IndexedDB
-  automatically when OPFS is unavailable, with a startup notice).
-  The old workspace (IndexedDB `browser-ide-home`) is not migrated
-  and stays on the legacy version, so this version starts with a
-  fresh workspace; bring files over via zip export/import or a
-  fresh git clone. The `browser-ide.runtime.fs.backend` setting
-  (opfs / indexeddb) switches the backend, but files in the other
-  backend do not come back automatically (takes effect after
-  reload). VSCode user data, extension records, and git tokens stay
-  in IndexedDB as before. The workspace lives at
-  `/home/user/workspace` (`~/workspace`). Sample files
-  (README.md / main.c / main.py / main.js / main.mjs / site/) are seeded
-  only when empty; an existing workspace is never overwritten.
-  `~/.bashrc` and `~/.bash_history` also live here
-- On first launch the workspace opened is `~/workspace`
-  (`/home/user/workspace`). If a workspace file already exists, its
-  saved folders are respected and never overwritten
-- `/workspace` … symlink to `/home/user/workspace` (compatibility)
-- `/tmp` … in-memory
-- `/mnt/<name>` … an opened real folder (edited in place; Chrome/Edge
-  only. The handle is stored in IndexedDB and restored on revisit after
-  re-granting permission. External changes are detected by 3-second
-  polling)
-- Folder upload (webkitdirectory; works without File System Access,
-  with progress, cancel, and collision confirmation)
+- `/home` … persisted in OPFS (the default. If OPFS is unavailable it
+  falls back to IndexedDB automatically and says so at startup). The old
+  workspace (IndexedDB) is not migrated and stays on the legacy version,
+  so the new version starts with a fresh workspace. Bring needed files in
+  by opening them in the legacy version, zip export/import, or re-cloning
+  with git. The setting `browser-ide.runtime.fs.backend`
+  (opfs / indexeddb) switches the backing store, but files in the other
+  store do not come back automatically (takes effect after reload)
+- The initial workspace is `~/workspace` (`/home/user/workspace`).
+  Samples (README.md / main.c / main.py / main.js / main.mjs / Main.java /
+  main.ipynb / site/ etc.) are seeded only when it is empty; an existing
+  workspace, saved folders, and settings are not overwritten.
+  `/workspace` is a compatibility symlink
+- `/tmp` … owned by the VFS daemon (emptied when the daemon starts)
+- `/mnt/<name>` … an opened real folder (edited directly. Chrome/Edge
+  only. Handles are stored in IndexedDB and can be restored on revisit by
+  re-granting permission. External changes are detected by polling every
+  3 seconds)
+- Multiple tabs can be used at once. The leader tab owns the VFS daemon;
+  other tabs share the same FS via SharedWorker + Web Locks. Closing the
+  leader hands over to another tab (on handover, unanswered requests
+  error, open handles become invalid, and /tmp is emptied.
+  Without SharedWorker / Web Locks, only one tab works)
+- Folder upload (webkitdirectory; with progress, cancel, and conflict
+  confirmation)
+- Guest stubs, Python shims, and the initial FS seed are not embedded via
+  `?raw`; they ship as an avfs-files zip (same origin, SHA-256 verified)
+  and are extracted at startup to `~/.local/avfs-files/` on the real FS.
+  Managed files the user has edited are not overwritten
+
+### Initial files (added on first run)
+
+On first launch, while showing a "downloading additional files"
+notification, the following three files are added directly under
+`~/workspace` (not extracted; existing files are not overwritten).
+
+- `browser-ide-cli-tools_1.1+debian13_amd64.deb`
+  (nano / find / tar / zip / unzip / vi / vim / make, about 3.1MB)
+- `browser-ide-demos-1.0.0.zip` (demos of the added features, about 1.0MB)
+- `browser-ide-feature-docs-1.0.0.zip`
+  (the markdown set from [docs/features/](docs/features/README.md))
+
+Install steps (order matters, since `unzip` itself comes from the deb):
+
+```sh
+dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb
+unzip ~/workspace/browser-ide-demos-1.0.0.zip -d ~/workspace/demos
+unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
+```
+
+This is generation-managed: a completed profile receives only newer
+generations' files, once. Deleted files are not re-added. A failed fetch
+is not marked complete; only the missing files are retried next time.
 
 ### Shell
 
-A pseudo-terminal, "Browser IDE Shell": help / echo / printf / ls / cat /
+A pseudo-terminal, "Browser IDE Shell". help / echo / printf / ls / cat /
 pwd / cd / mkdir / touch / rm / cp / mv / ln / tree / grep / wc / head /
-tail / env / export / alias / source / bash / sh (scripts, -c, piped
-input, subshell isolation) / which / chmod / test / clear / whoami /
-date, and more. `chmod [-R] <mode> <path>` accepts octal (755) and
-symbolic (u+x) modes; permission bits are stored in ZenFS inodes and
-persisted (`ls -l` shows them as `-rwxr-xr-x`). Shebang scripts run
-directly via `./script.sh` (execute permission required; without it the
-shell reports permission denied with exit code 126.
-`#!/usr/bin/env python3` and similar delegate to the matching runtime;
-sh scripts on rootfs/PATH also run by name). Clang link output,
-.deb-extracted files, and npm bin shims get the execute bit.
-Pipes, redirection (`>` `>>` `<` `2>` `2>&1`), `&&` `||` `;`, `$?`,
-control flow (if/while/until/for/case, break/continue/shift),
-command substitution (`$(...)` and backticks), parameter expansion
-(`${var:-default}`, `${var#pattern}`, …), arithmetic expansion
-`$((...))`, word splitting, glob expansion (`*.txt`), and subshells
-`(...)`, so typical sh scripts (ps2pdf, etc.) run as-is.
-Line editing (Ctrl+A/E/K/U/W, Alt+B/F/D, history, full-width character
-support), and coloring (prompt, ls file types, grep matches, input-line
-highlighting; disable via NO_COLOR or `browser-ide.shell.color`).
-`~/.bashrc` is loaded at startup and history is persisted.
-Copy/paste: Cmd+C / Cmd+V (Mac), Ctrl+Shift+C/V.
+tail / env / export / alias / source / bash / sh / which / chmod / test /
+clear / whoami / date, etc. Pipes, redirection (`>` `>>` `<` `2>`
+`2>&1`), `&&` `||` `;`, `$?`, control structures (if/while/until/for/case,
+break/continue/shift), command substitution, parameter expansion,
+arithmetic expansion, word splitting and glob expansion, and subshells
+are supported, so typical sh scripts run.
+Function definitions, heredocs, background `&`, arrays, and process
+substitution are not supported.
+Line editing (Ctrl+A/E/K/U/W, history, full-width characters; editing a
+wrapped line, recalling history, or resizing does not duplicate lines)
+and coloring (disable with NO_COLOR or `browser-ide.shell.color`).
+Reads `~/.bashrc` at startup; history persists in `~/.bash_history`.
+Scripts with a shebang run directly via `./script.sh`
+(execute permission required; `#!/usr/bin/env python3` etc. delegate to
+the matching runtime).
+Copy/paste is Cmd+C / Cmd+V (Mac), Ctrl+Shift+C/V.
+Interactive stdin is a blocking channel (SAB ring + Atomics.wait), so
+scanf / input() etc. work as-is. Ctrl+C stops execution.
 
 ### Runtimes
 
-Each runtime lazy-loads in a dedicated Worker and runs on a snapshot of
-the collection scope. The scope can be changed via
-`browser-ide.fs.collectRoot`: `cwd` (default, under the current
-directory only), `home` (under `/home/user`, excluding system data
-under `.local`), or `workspace` (under `/home/user/workspace`). The
-working directory does not change, and a wider scope makes files
-outside the cwd accessible by relative and absolute paths (for ELF,
-references escaping the blink mount via `../` are not possible). If the
-cwd is outside the scope (e.g. under /mnt), only the cwd subtree is
-collected. Writes, deletions, and renames are synced back to
-the workspace while running, not just at exit (clang outputs sync at
-compile completion). The reverse direction (editor edits into a running
-guest) is not synced. Collection limits default to 2000 files / 64 MB
-(Node: 20000 files / 256 MB) and can be changed via
-`browser-ide.fs.collectMaxFiles` / `collectMaxTotalMB` /
-`nodeCollectMaxFiles` / `nodeCollectMaxTotalMB`. Limits apply to the
-whole widened scope.
-Interactive stdin uses a SharedArrayBuffer + Atomics.wait blocking
-channel (requires cross-origin isolation; where unavailable, interactive
-input becomes EOF while piped/redirected input still works).
+Node / Python / C (clang) / ELF / Java can run concurrently on the same
+async FS; pipelines run all stages at once, and job control is supported.
+Concurrency is capped per runtime by pool limits
+(`browser-ide.runtime.pool.*`). All runtimes lazy-load in dedicated
+Workers.
 
-- **C/C++**: `clang main.c -o a.out && ./a.out`. YoWASP clang 22 is
-  lazy-loaded from a CDN in a Worker (about 23 MB first time, cached
-  afterwards). `./a.out` runs under WASI (@bjorn3/browser_wasi_shim).
-  Interactive scanf, argv, and file I/O under the cwd are supported.
-  wasm32, so `sizeof(long)==4`. Ctrl+C stops it.
-  `clang -shared foo.c -o foo.so` builds an Emscripten-compatible side
+- **C/C++**: `clang main.c -o a.out && ./a.out`.
+  YoWASP clang is lazy-loaded from a CDN in a Worker (cached afterwards).
+  `./a.out` runs under WASI. Interactive input such as scanf, argv, and
+  file I/O including relative paths are supported. Being wasm32,
+  `sizeof(long)==4`.
+  `clang -shared foo.c -o foo.so` produces an Emscripten-compatible side
   module (.so-format wasm) callable from Python via
-  `ctypes.CDLL("./foo.so")` (clang++ works too; C++ STL, exceptions,
-  and setjmp supported). The `wasm-ld` command is also exposed.
-  Limitations: it runs in the same memory space as Python, so a bug in
-  the .so crashes Python; headers are borrowed from wasi, so errno
-  (use `__errno_location`), pthread types, etc. have ABI traps;
-  threads are unverified; wasm exception handling on Safari is
-  unverified
+  `ctypes.CDLL("./foo.so")`. `wasm-ld` is also available directly.
+  Guest stubs for termios / socket etc. exist as real files under
+  `/usr/include/` (headers) and `/usr/share/avfs-guest/` (sources); link
+  the stub source along with your code
+  (e.g. `clang qa.c /usr/share/avfs-guest/socket.c`).
+  stdin/stdout tty-ness is judged separately, so raw input (termios)
+  still works even when stdout is redirected.
+  Limits: wasm32 output only (no ELF generation), C++ exceptions normally
+  cannot link (they can with `-shared`), dependency-file generation such
+  as `-MF` is not supported
 - **Python**: `python main.py` / `-c` / `-m` / REPL. Pyodide 314.0.8
-  (Python 3.14.2) lazy-loaded from a CDN. Interactive input(),
-  tracebacks, and exit codes. Packages installed with
-  `pip install/uninstall/list/freeze/show` (via micropip;
-  `python -m pip` also works) persist in
-  `~/.local/lib/python3.14/site-packages`
+  (Python 3.14.2) lazy-loaded from a CDN. Interactive input(), tracebacks,
+  and exit codes supported. Packages installed with
+  `pip install/uninstall/list/freeze/show` (via micropip; `python -m pip`
+  also works) persist in `~/.local/lib/python3.14/site-packages`
   (pure-Python wheels and official Pyodide packages only).
-  **Security note: the direct `import js` bridge is disabled, but this
-  is not a complete sandbox. Do not run untrusted Python code**
+  Warm pool (default 2, prepared serially; adjust or disable with
+  `browser-ide.runtime.python.warmPool`).
+  threading runs on a cooperative-execution shim assuming JSPI.
+  `subprocess.run` / `Popen` spawn child processes by delegation;
+  anything the shell can run (ELF, wasm, clang, node, git, python, etc.)
+  works.
+  **Security note: the direct `import js` bridge is disabled, but this is
+  not a complete sandbox. Do not run untrusted Python code**
 - **Node.js (custom compatibility implementation)**:
   `node [script.js] [args...]` (REPL with no arguments, `-e`/`-p`,
-  `--input-type=module`, piped scripts) and
-  `npm install <pkg>[@version]` / `npm install` / `npm uninstall` /
-  `npm list` / `npm run <script>` / `npm test` / `npm start` /
-  `npm exec <bin>`. V8 runs the JS directly in a dedicated Worker with a
-  Node API compatibility layer. CommonJS require resolution and ESM
-  (.mjs, type:module, top-level await, import.meta, dynamic import,
-  CJS interop) are supported. TypeScript (.ts / .mts / .cts / .tsx /
-  .jsx) also runs, transformed by esbuild-wasm (MIT, lazy-loaded)
-  without type checking; NodeNext-style imports where ./foo.js refers
-  to ./foo.ts resolve too. npm fetches from registry.npmjs.org and
-  handles semver resolution, integrity (SHA-512) verification,
-  package.json / package-lock.json writing, and bin shims. Scripts
-  (including pre/post) run in the IDE shell with node_modules/.bin
-  first on PATH. node_modules persists in the workspace.
-  An http / https pseudo-server is supported: an express server such as
-  `app.listen(3000)` is viewable in the browser at a preview-SW URL
-  printed in the terminal (same-origin preview only, responses are
-  buffered, no WebSocket). fetch / http.get to localhost reach your
-  own server. child_process (spawn / exec / execFile / fork, plus the
-  sync variants) delegates to the IDE shell, so shell builtins,
-  python, clang, npm, and node (in a separate Worker) run as children.
-  worker_threads (Worker / parentPort / workerData / MessageChannel,
-  including eval workers) runs in nested Workers, with child file
-  changes reflected back to the parent and host. Streams support
-  objectMode, backpressure, pipeline, async iteration, and Web
-  Streams conversion.
-  Core modules are a subset: process / Buffer / console / timers /
+  `--input-type=module`, piped input) and
+  `npm install / uninstall / list / run / test / start / exec`.
+  CommonJS require resolution and ESM (.mjs, type:module, top-level await,
+  import.meta, dynamic import, CJS interop) are supported.
+  TypeScript (.ts / .mts / .cts / .tsx / .jsx) is transpiled with
+  esbuild-wasm and run (no type checking).
+  npm fetches from registry.npmjs.org and handles semver resolution,
+  integrity (SHA-512) verification, writing package.json /
+  package-lock.json, and placing bin shims.
+  Scripts run in the IDE shell, and node_modules persists in the
+  workspace.
+  http / https pseudo-servers are supported: an express server such as
+  `app.listen(3000)` can be viewed in the browser via a preview-SW URL
+  (responses are buffered; WebSocket is not supported).
+  `net` / `dgram` run on the localhost sockets described below.
+  child_process (spawn / exec / execFile / fork, plus the sync variants)
+  delegates to the IDE shell, and worker_threads (Worker / parentPort /
+  workerData / MessageChannel, including eval Workers) runs in nested
+  Workers. stream supports objectMode, backpressure, pipeline, async
+  iterators, etc.
+  Core modules are a subset of process / Buffer / console / timers /
   path / events / util / stream / assert / url / querystring /
-  string_decoder / os / tty / readline / crypto (createHash /
-  createHmac / PBKDF2 / scrypt / HKDF, etc.) / http / https /
-  child_process / worker_threads / zlib (async) / module.
-  Not supported: dns / tls and
-  similar network/process modules, native addons (.node), install
-  scripts, and require(ESM) from CJS. Unsupported features fail with
-  an explanatory error
-- **Linux ELF**: `./prog.elf` / `elf <file> [args]`. @specy/x86 7.0.0,
-  a wasm build of blink (x86-64 user-mode emulation), lazy-loaded from
-  a CDN. x86-64 ELF only. Statically linked musl/glibc and dynamically
-  linked glibc are supported. Interactive scanf, argv/env, file I/O,
-  and exit codes work. Interactive TUIs (ncurses etc.) are supported
-  (alternate-screen detection switches to raw input; terminal size is
-  passed via COLUMNS/LINES at launch). The in-IDE clang targets wasm
-  only, so ELFs must be brought in from outside
+  string_decoder / os / tty / readline / crypto / http / https / net /
+  dgram / child_process / worker_threads / zlib / module.
+  Not supported: network modules such as dns / tls, native addons (.node),
+  running install scripts, require(ESM) from CJS.
+  Unsupported features error with a reason
+- **Linux ELF**: `./prog.elf` / `elf <file> [args]`.
+  Runs on a blink fork (x86-64 user-mode emulation).
+  x86-64 ELF only; statically linked musl/glibc and dynamically linked
+  glibc are supported.
+  Interactive scanf, argv/env, file I/O, exit codes, and interactive TUIs
+  such as ncurses (alternate-screen detection switches to raw input;
+  screen size is the terminal size at launch) are supported.
+  AF_INET / AF_INET6 map to localhost and work unmodified (see below).
+  The in-IDE clang is wasm-only and cannot produce ELF, so this is for
+  running ELF binaries brought in from outside
 - **Java**: with `browser-ide.runtime.java.enabled` (default true),
   `java Main.java` / `java -jar app.jar` / `java -cp classes Main` /
-  `javac Main.java` work (OpenJDK 21 Zero/Emscripten; about 66.5 MB
-  fetched from the same origin on first use, SHA-256 checked, then
-  cached). Headless runs execute in a Worker on the shared FS and can
-  be killed with Ctrl+C. See GUI execution below for AWT/Swing
+  `javac Main.java` are available (OpenJDK 21 Zero/Emscripten.
+  About 66.5MB fetched from the same origin on first use only, with
+  SHA-256 verification, then cached. Roughly 464MB per process;
+  default concurrency 1).
+  Headless runs execute in a Worker with direct shared-FS access and can
+  be killed with Ctrl+C.
+  For GUI (AWT/Swing), see "GUI execution" below
 
 #### GUI execution (Wayland virtual display)
 
-A Wayland compositor core plus an XWayland shim provides a virtual
-display shown as a single editor tab (the display tab), shared by all
-processes. It is enabled by `browser-ide.runtime.display.enabled`
-(default true), and the resolution is fixed by
-`browser-ide.runtime.display.width` /
-`browser-ide.runtime.display.height` (default 640x400; changes apply
-immediately and are re-notified to connected clients). The picture is
-only scaled to fit the tab, but the zoom in/out buttons at the
-bottom-left of the display tab change the resolution itself by
-10/9x / 9/10x keeping the aspect ratio, and the fit button matches
-the resolution width to the tab aspect based on the current height
-(width = height x tab width / tab height). Both write back to the
-settings; limits are width 320-3840 and height 240-2160.
-The tab does not open on connection alone;
-it opens when a window is created (Wayland map / X11 MapWindow).
-Closing the tab only stops rendering - processes keep running and no
-close request is sent - and it reopens when a new window appears, not
-on updates to existing windows. While the canvas has focus, all key
-and mouse input goes to the guest and VSCode keybindings do not
-apply; click the tab bar first to move focus back.
-Guests receive `DISPLAY=:0`,
-`WAYLAND_DISPLAY=/run/user/1000/wayland-0`, and
+A virtual display built on a Wayland compositor core plus an XWayland
+shim lives in an editor tab (the display tab) and can show GUI programs
+from Python / Java / C / ELF. Setting
+`browser-ide.runtime.display.enabled` (default true); resolution is
+`browser-ide.runtime.display.width` / `height` (default 640×400,
+blue background). Resolution changes apply immediately. The zoom in/out
+buttons at the bottom-left of the display tab scale the resolution itself
+by 10/9 or 9/10 while keeping the aspect ratio, and the fit button
+matches the resolution width to the tab area's aspect ratio based on the
+height (all written back to settings; limits are width 320–3840,
+height 240–2160).
+The display tab is a single tab shared by all processes and opens when
+window creation is detected. Closing the tab only stops rendering; the
+process keeps running, and the tab reappears when a new window opens.
+While the canvas has focus, all keys and mouse input go to the guest, so
+move focus first (e.g. by clicking the tab bar) to operate tabs.
+Guests receive `DISPLAY=:0` / `WAYLAND_DISPLAY=/run/user/1000/wayland-0` /
 `XDG_RUNTIME_DIR=/run/user/1000`.
-GL rendering and GLX/DRI3 are not supported; Safari on a real device
-is unverified for the IDE side.
+GL rendering and GLX/DRI3 are not supported.
 
-- **Python GUI**: tkinter runs on real Tcl/Tk and Qt on real
-  PySide6 (the built-in shims have been removed). Image display is provided as `cv2_imshow`
-  (no pip needed for display alone) so it never conflicts with real
-  OpenCV: image processing uses real OpenCV via
-  `pip install opencv-python` (the official Pyodide package,
-  ~11 MB) and `import cv2`. When real cv2 is installed,
-  `import cv2_imshow` automatically patches cv2's 15 highgui
-  functions (imshow / waitKey / waitKeyEx / namedWindow /
-  destroyWindow / destroyAllWindows / setMouseCallback /
-  resizeWindow / moveWindow / setWindowTitle / getWindowProperty /
-  createTrackbar / getTrackbarPos / setTrackbarPos /
-  setTrackbarMax), so `cv2.imshow` / `cv2.waitKey` work as usual.
-  Originals are saved in `cv2_imshow.original_cv2_functions` and
-  can be restored with `cv2_imshow.restore_cv2()`. Import warnings
-  explain this split and prompt the pip install.
-  `opencv_imshow` is a compatibility alias. pygame runs
-  on the official Pyodide
-  pygame-ce 2.5.7 package (~1.5 MB wheel, preloaded when the code
-  touches pygame) with a wrapper that wires only display / event /
-  key / mouse to the display tab; drawing, sprites and fonts are
-  real pygame-ce. Mixer audio, OpenGL, fullscreen, grab and IME
-  are unsupported (`pygame.init()` returns `(2, 2)`),
-  `Surface.convert()` / `convert_alpha()` raise (use `copy()`),
-  and no Japanese font is bundled. Serial communication works
-  through a pyserial-compatible shim (no pip needed; real pyserial
-  cannot open ports in a browser, so the shim relays to WebSerial).
-  Opening `serial.Serial('webserial', 9600)` shows a notification
-  button that opens the port picker. Granted ports can be opened
-  without the picker via the device names from
-  `serial.tools.list_ports.comports()` (`webserial:0`, etc.).
-  One real port per process; WebSerial requires desktop
-  Chrome / Edge. xonxoff / dsrdtr and mark / space parity are
-  unsupported. `serial_for_url('loop://')` is a loopback.
-  `serial_for_url('arduinosim://')` talks to the Arduino
-  emulator's Serial (writes go to the sketch's Serial input,
-  reads return its Serial output; opening fails while no sketch
-  is loaded in the emulator, and baudrate etc. are ignored).
-  PySide6 is disabled by default:
-  importing it prints a message prompting you to enable it in
-  settings and stops. Set
-  `browser-ide.runtime.python.pyside6=native` to enable real
-  PySide6 6.12.1 (QtCore / QtGui / QtWidgets only, no
-  Qml/Quick): a separately distributed GPL-3.0-only package
-  (`public/pyside6/`, corresponding source alongside it) whose
-  ~13.4 MB wheel is downloaded only when PySide6 is imported
-  under native, with the enablement notice printed at that point
-  (runs that do not import it download and print nothing); the
-  Python worker is discarded after a run that imported it. Japanese text uses a
-  Noto Sans CJK JP subset (JIS level-1 core plus supplement;
-  outside the subset shows as tofu, no IME). Download or
-  enable failures make that import fail with an error. When native is enabled, the official .pyi
-  stubs (QtCore/QtGui/QtWidgets, ~224 KB) are downloaded lazily
-  and supplied to Pyright for completion and diagnostics (not
-  supplied while disabled; toggling the setting restarts Pyright
-  automatically). A plain `python gui.py` shows up in the
-  display tab. tkinter always uses real Tcl/Tk 9.0.5 (Xft +
-  fontconfig + a Noto Sans CJK JP subset for Japanese text, JIS
-  level-1 core plus supplement; characters outside the subset
-  show as tofu, no IME). It downloads ~9.6 MB of assets on first
-  use and discards the Python worker afterwards, so the next
-  Python start is slower. If asset download fails,
-  `import tkinter` fails (there is no fallback)
-- **Java GUI**: the `java` command decides automatically (there is
-  no separate `java-gui` command). With the display tab enabled,
-  `java` takes the GUI path and AWT/Swing windows appear via
-  XWayland. The default `browser-ide.runtime.java.guiMode=xwayland`
-  runs in a Worker on the shared FS and can be killed with Ctrl+C.
-  `copy` / `overlay` are in-page fallbacks: no force-kill
-  (cooperative close only) and snapshot file I/O of the cwd tree.
+- **tkinter**: upstream Tcl/Tk 9.0.5 only (the custom shim has been
+  removed). A bundled Japanese font (Noto Sans CJK JP subset) enables
+  Japanese text. About 9.6MB of assets are fetched on first use only.
+  IME and emoji are not supported, and characters outside the subset
+  render as tofu. If the fetch fails, `import tkinter` fails
+  (there is no fallback)
+- **PySide6**: disabled by default (setting
+  `browser-ide.runtime.python.pyside6`, default `disabled`).
+  Importing PySide6 while disabled shows a message prompting you to enable
+  it and stops with ImportError. Setting it to `native` enables upstream
+  PySide6 6.12.1 (QtCore / QtGui / QtWidgets only, no Qml/Quick; a
+  separately distributed GPL-3.0-only package, with corresponding source
+  placed alongside). Loading is import-triggered: runs that never import
+  it neither fetch the roughly 13.4MB wheel nor show anything. If fetching
+  or enabling fails, that import stops with an error. With native enabled,
+  the official .pyi stubs are supplied to Pyright at real FS paths, so
+  completion and diagnostics work (not supplied when disabled; changing
+  the setting restarts Pyright automatically).
+  Japanese uses the same subset font as tkinter; IME is not supported
+- **pygame-ce**: the official Pyodide package 2.5.7 (wheel about 1.5MB,
+  pre-fetched when the code touches pygame). Only display, events, keys,
+  and mouse are wired to the display tab; drawing, sprites, fonts, etc.
+  are real pygame-ce. Mixer audio, OpenGL, fullscreen, grab, and IME are
+  not supported, and `pygame.init()` returns `(2, 2)`.
+  `Surface.convert()` / `convert_alpha()` error (use `copy()` instead).
+  No Japanese font is bundled
+- **cv2_imshow**: image display is provided as
+  `from cv2_imshow import imshow, waitKey` so it does not clash with real
+  OpenCV (usable standalone, no pip needed). For image processing, install
+  `pip install opencv-python` (the official Pyodide package) and use real
+  OpenCV via `import cv2`. If real cv2 is installed, `import cv2_imshow`
+  automatically rewrites 15 of cv2's highgui functions, so `cv2.imshow` /
+  `cv2.waitKey` work as-is. The originals are saved and can be restored
+  with `cv2_imshow.restore_cv2()`
+- **pyserial compatibility**: a pip-free compatibility shim relaying to
+  WebSerial (real pyserial cannot open ports inside the browser).
+  Opening `serial.Serial('webserial', 9600)` opens the port-picker from a
+  notification button. Already-granted ports can be opened without the
+  picker via their `serial.tools.list_ports.comports()` device name
+  (e.g. `webserial:0`). `serial_for_url('loop://')` is a loopback, and
+  `serial_for_url('arduinosim://')` talks to the Arduino emulator's Serial
+  (open errors if the emulator is not running; baudrate etc. are ignored).
+  At most one real port can be open per process, and WebSerial is
+  Chrome / Edge desktop only.
+  xonxoff / dsrdtr and mark / space parity are not supported.
+  Send/receive with real serial hardware is unverified
+- **Java GUI**: the `java` command auto-detects it (no dedicated command).
+  AWT/Swing windows appear in the display tab via XWayland. By default it
+  runs in a Worker with direct shared-FS access and can be killed with
+  Ctrl+C. The in-page fallback path cannot be force-killed, only closed
+  cooperatively.
   `javac` / `-version` / `-Djava.awt.headless=true` / `DISPLAY=''`
-  always run headless; with the display disabled, AWT/Swing windows
-  are not shown (a headless exception may occur). Rendering
-  reproduction is minimal: grabs, selections, cursors, clipboard,
-  and IME are not forwarded
-- **C GUI**: a WASI program connects as a Wayland client. Compile
-  and link the guest stub (`wayland-client.c` under
-  `/usr/share/avfs-guest/`, headers under `/usr/include/`) with your
-  code; it is a minimal API, not a libwayland port (for example,
-  wl_shm pools are created with `avfs_shm_create_pool()` instead of
-  fd+mmap). A plain `./a.out` shows up in the display tab
-- **ELF GUI**: an x86-64 ELF can connect over AF_UNIX as a Wayland
-  (`/run/user/1000/wayland-0`) or X11 (`/tmp/.X11-unix/X0`) client.
-  A plain `./prog.elf` shows up in the display tab. X11 goes through
-  a shim with minimal request coverage, so full X clients such as
-  GTK are unverified; GLX/DRI3 are not supported
+  always run headless. Grab, selection, cursor, clipboard, and IME are
+  not forwarded
+- **C GUI**: a Wayland client linked with the guest stub
+  (`/usr/include/wayland-client.h` and
+  `/usr/share/avfs-guest/wayland-client.c`) is displayed via `./a.out`
+  (a minimal API, not a port of libwayland itself)
+- **ELF GUI**: x86-64 ELF binaries can connect as Wayland / X11 clients
+  over AF_UNIX. X11 goes through a shim supporting a minimal set of
+  requests, so full X clients such as GTK are unverified
+
 #### localhost sockets (TCP/UDP)
 
-Processes in the same origin can communicate over TCP/UDP
-(SAB rings with a host relay; the address is 127.0.0.1 only,
-`localhost` / `0.0.0.0` are treated the same, anything else is
-`EADDRNOTAVAIL`; no external connections, DNS, or broadcast).
-Node.js uses `net` / `dgram`, Python uses a `socket` shim
-(always enabled, also in Jupyter cells), C/WASI uses the guest
-stub (compile and link `/usr/include/socket.h` with
-`/usr/share/avfs-guest/socket.c`), and ELF uses unmodified
-AF_INET / AF_INET6 (::1 etc. map to the same localhost).
-Cross-language inter-process communication works.
-Limits: at most 8 simultaneous sockets per process (`EMFILE`
-beyond that), TCP `EADDRINUSE` surfaces at listen time,
-Python `fileno()` is -1 so select/asyncio fd paths are
-unsupported, ELF blocking waits cannot be interrupted by
-signals, and Node child_process / worker_threads children do
-not receive the socket channel. Java sockets are unsupported.
-- **dpkg / apt**: `dpkg -i <file.deb>` extracts Debian/Ubuntu .deb
-  packages (amd64/all, xz/zst/gz) into a persistent rootfs
-  (`~/.local/rootfs`), making nano, jq, etc. runnable from PATH
-  (TUIs included). `apt install <name>` auto-fetches through a
-  Cloudflare Worker CORS proxy (submodule `apt-proxy-worker/`, default
-  `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`, setting
-  `browser-ide.apt.mirrorUrl`), with a SHA256 chain check from Release
-  to the Packages index to the .deb (no PGP verification).
-  Maintainer scripts are not run. Missing dependencies are reported
-  with links. Example: after `apt install ghostscript`,
-  `ps2pdf input.ps` converts to PDF (blink interpretation is slow;
-  even one page can take tens of seconds). On first startup, a
-  "Downloading additional files" notification is shown while a single
-  .deb (about 3.1 MB, SHA-256 verified) containing nano / find / tar /
-  zip / unzip / vi / vim / make is added as
-  `~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb`. It is not
-  extracted automatically; install it with `dpkg -i`. Existing files are
-  not overwritten, and after completion there is no notification or
-  re-download
-- Demo programs: a zip (about 1.0 MB, SHA-256 verified) covering the
-  added features (cv2.imshow / tkinter / Qt / socket / serial / pygame /
-  threading / subprocess / Node http, net/dgram, child_process /
-  C Wayland, socket, termios / ELF Wayland, plus composite tests) is
-  also added on first startup as
-  `~/workspace/browser-ide-demos-1.0.0.zip`. After installing the .deb,
-  extract it with `unzip` into `~/workspace/demos`; see
-  `demos/README.md` there
-- Feature documentation: a zip of Markdown docs (usage, implementation
-  notes, and limitations for the added features: tkinter, PySide6,
-  pygame-ce, cv2_imshow, pyserial, localhost sockets, Wayland display,
-  Java GUI, ELF/make, threading, Node compatibility, C guest stubs,
-  etc.; sources in `docs/features/`) is also added on first startup as
-  `~/workspace/browser-ide-feature-docs-1.0.0.zip`. After installing
-  the .deb, extract it with `unzip` into `~/workspace/feature-docs`.
-  Profiles that already completed the initial download receive only
-  this zip once (deleted .deb / demos zip files are not re-added)
+Processes within the same origin can communicate over TCP/UDP
+(SAB ring + host relay. The address is 127.0.0.1 only; `localhost` /
+`0.0.0.0` are treated as equivalent, and anything else gets
+`EADDRNOTAVAIL`. There is no external connectivity, DNS, broadcast, or
+real IPv6).
+Node.js uses `net` / `dgram`, Python a `socket` shim (also usable in
+Jupyter cells), C/WASI the guest stub (`/usr/include/socket.h` and
+`/usr/share/avfs-guest/socket.c`), and ELF unmodified AF_INET / AF_INET6
+(::1 etc. map to the same localhost), so cross-language IPC works too.
+Limits: at most 8 simultaneous sockets per process (excess gets
+`EMFILE`); TCP bind `EADDRINUSE` surfaces at listen time; Python's
+`fileno()` is -1 and the select/asyncio fd paths are unsupported; ELF
+blocking waits cannot be interrupted by signals; Node child_process /
+worker_threads children do not receive the socket channel.
+Java sockets are not supported.
+
+#### dpkg / apt / make
+
+- `dpkg -i <file.deb>` extracts Debian/Ubuntu .deb files (amd64/all,
+  xz/zst/gz supported) into a persistent rootfs (`~/.local/rootfs`), so
+  tools like nano and jq run from PATH (TUIs work too).
+  The rootfs top level is overlaid onto `/`, so the shell and editor also
+  see it as `/usr/bin/...`, `/etc/...`, etc.
+  `man [section] <name>` shows man pages from the rootfs
+- `apt install <name>` fetches automatically via the apt proxy
+  (default `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`,
+  setting `browser-ide.apt.mirrorUrl`)
+  (with a Release→Packages index→.deb SHA256 chain verification; PGP
+  signatures are not verified). Maintainer scripts are not run, so
+  packages that need generated files (e.g. TeX .fmt) do not work as-is.
+  Missing dependencies produce a warning plus a link to
+  packages.debian.org.
+  Example: after `apt install ghostscript`, `ps2pdf input.ps` converts to
+  PDF (slow, as it runs under blink interpretation)
+- `make` becomes available by installing the initial-files deb (the ELF
+  make runs under blink). `cc` / `gcc` / `c++` / `g++` in recipes map to
+  the built-in YoWASP clang, and output is wasm32-wasi (`a.out` runs
+  under WASI). Installing an ELF compiler, e.g. `apt install gcc`, makes
+  the real binary take precedence over the placeholder. `make -j` warns
+  that the jobserver is unsupported and effectively runs serially.
+  Recipes can use only shell built-ins, built-in runtimes, and commands
+  installed into the rootfs
 
 ### Arduino (ATmega328P only, Uno/Nano)
 
-- From the Arduino activity-bar view: board selection, new sketch
-  (empty setup()/loop()), new example (official, bundled-library, and
-  installed-library examples listed by source and copied in), compile,
-  upload, and serial monitor/plotter. The shell equivalents
-  `arduino compile/upload/emulate/monitor/new/lib ...` also work.
-  The target sketch is inferred from the active tab etc.
+- From the Arduino view in the activity bar: board selection, new sketch
+  (setup()/loop() only), new example (official, bundled-library, and
+  installed-library examples listed by source and copied), compile,
+  upload, and serial monitor/plotter.
+  The shell commands `arduino compile/upload/emulate/monitor/new/lib ...`
+  also work
 - The compiler is a wasm build of avr-gcc 7.3.0 + binutils 2.42
-  (@horang-corp/avr-gcc-wasm), lazy-loaded from a CDN, linked against
+  (@horang-corp/avr-gcc-wasm), lazy-loaded from a CDN, linked with the
   Arduino core / avr-libc / Wire / SPI / Servo etc. to produce a .hex.
-  Flash (max 32256 bytes) and SRAM (2048 bytes) usage is shown.
-  An object cache (content hash, IndexedDB) speeds up recompiles.
-  Each compile stage (asset fetch, tool fetch/wasm instantiation,
-  cc1plus/avr-as/avr-ld/avr-objcopy runs) is logged with timings to
-  the Arduino output channel. If progress and logs stop for 120
-  seconds, the worker is terminated and compilation retries once
-  automatically (self-recovery for hangs seen on Safari)
-- Upload uses WebSerial + STK500v1 (Uno/Nano 115200 bps, Nano old
-  bootloader 57600 bps, DTR reset and verification).
-  WebSerial requires desktop Chrome/Edge
-- The serial monitor (input field, line-ending and baud selection,
-  timestamps) and serial plotter (Arduino IDE-style multi-series and
-  labeled series, legend, autoscale) share the port and can be shown
-  simultaneously
+  Flash (limit 32256 bytes) and SRAM (2048 bytes) usage are shown.
+  An object cache speeds up recompiles
+- Uploading uses WebSerial + STK500v1 (Uno/Nano 115200bps, old Nano
+  bootloader 57600bps, with DTR reset and verify).
+  WebSerial is Chrome/Edge desktop only.
+  Real-device upload and Serial features are verified on hardware
+- The serial monitor (input field, line-ending setting, baud rate) and
+  serial plotter (Arduino IDE-spec multi-series, labeled series) share
+  the port and can be shown at the same time
 - Library manager: search the official index by name and install the
   latest version (dependency resolution, SHA-256 verification, persisted
-  under `~/.local/arduino/libraries/`; libraries whose architectures
-  are not avr/all are rejected). Importing a .zip from the workspace
-  also works. Libraries detected from #include participate in
-  compilation and in clangd completion / go-to-definition
-- "Run in emulator": runs the compiled .hex in the built-in emulator
-  (avr8js, fetched lazily from a CDN when first used). The display is
-  a parts view (@wokwi/elements images, falling back to built-in
-  drawing if unavailable) plus wiring only; wires glow according to the connected
-  pin's H/L level (average level for PWM). Circuit data prefers
-  `diagram.json` in the sketch folder (Wokwi-format part diagram;
-  LED / button / potentiometer / LCD1602 / servo parts react to the
-  running sketch), otherwise a default pin13→resistor→LED diagram.
-  `circuit.txt` (CircuitJS1 circuit text) is no longer used. Serial
-  output is relayed to the monitor/plotter
-- `diagram.json` editor: opening diagram.json shows a custom editor
-  for adding/deleting/dragging parts, adding/deleting pin connections,
-  and editing attributes (color, resistance, label, ...). Parts are
-  shown as @wokwi/elements images (fetched lazily from a CDN with
-  SHA-256 verification when the editor opens; simple rendering if the
-  fetch fails), and attributes (LED color, resistance, ...) are
-  reflected in the images. Saving is the normal file save and
-  round-trips with text editing. Unsupported parts and unknown fields
-  are preserved
+  to `~/.local/arduino/libraries/`; libraries whose architectures are not
+  avr/all are rejected). .zip import from the workspace also works.
+  Libraries detected from #include are covered by compilation and by
+  clangd completion and go-to-definition
+- Built-in emulator (avr8js, fetched lazily from a CDN at runtime).
+  Runs a compiled .hex and shows a parts view (@wokwi/elements images,
+  with custom-drawn fallback if fetching fails) plus H/L glow on wiring.
+  Circuit data prefers `diagram.json` in the sketch folder, otherwise a
+  default pin13→resistor→LED diagram. Serial output is relayed to the
+  monitor/plotter and is also reachable from pyserial via
+  `arduinosim://`
+- `diagram.json` editor: add/delete parts, drag to move, add/delete
+  pin-to-pin connections, edit attributes. Saving is normal file saving
+  and round-trips with text editing.
+  Unsupported parts and unknown fields are preserved
 
 ### git
 
-Shell `git` command (isomorphic-git, directly on ZenFS) plus SCM view
-integration.
+The shell `git` command (isomorphic-git) plus SCM view integration.
 
 - Local: init / status / add / commit / log / diff / branch /
-  checkout・switch / merge / restore / reset / rm / mv / config /
-  remote / stash / tag / rev-parse / show, each with `-h` help.
-  Respects .gitignore and discovers the repo root from subdirectories
-  and under /mnt. Commit/merge need an author identity
-  (`user.name` / `user.email` or GIT_AUTHOR_NAME / GIT_AUTHOR_EMAIL);
-  clone does not
+  checkout / switch / merge / restore / reset / rm / mv / config /
+  remote / stash / tag / rev-parse / show. Each subcommand has `-h` help.
+  Respects .gitignore and discovers the root from subdirectories and
+  under /mnt. commit/merge require an author identity (`user.name` /
+  `user.email` or GIT_AUTHOR_NAME / GIT_AUTHOR_EMAIL)
+- Manual merge support: on a `git merge` conflict, files with conflict
+  markers and an unmerged index are written, `.git/MERGE_HEAD` /
+  `MERGE_MSG` are recorded, and the repo enters a mid-merge state.
+  Auto-merged parts are staged.
+  Edit → `git add` → `git commit` (MERGE_MSG if `-m` is omitted) or
+  `git merge --continue` creates a merge commit with a second parent.
+  Committing while unresolved, and re-merging, checkout/switch, or stash
+  mid-merge, are errors. `git merge --abort` restores only the paths the
+  merge touched back to HEAD, preserving unrelated changes. `git status`
+  shows short codes such as `UU` and an "Unmerged paths:" section, and
+  the SCM view shows a "Merge conflicts" group with a `!` badge and
+  disables the commit button while conflicts are unresolved
 - Remote: clone / fetch / pull / push go through the public CORS proxy
-  https://cors.isomorphic-git.org. Auth PATs are kept in session memory
-  by default. Explicitly setting one via the command
-  "Browser IDE: Set Git HTTPS token" persists it in browser IndexedDB
-  (outside the workspace), bound to its destination host, and it is
-  only ever sent to that host. It is never written to the workspace,
-  .git/config, settings.json, or logs.
-  **A stored token is effectively plaintext: do not use it on shared
-  machines, and keep its permissions minimal. Note the public proxy
-  in the path**
-- SCM view: staged / changed / untracked groups, badges, commit box,
-  diff display, staging actions, branch display and switching
-- Initial clone: adding `?initgitrepo=https://example.com/foo/bar.git`
-  clones that repository into `/workspace/bar` (repository name from the
-  URL tail, `.git` stripped; name collisions get a numeric suffix and
-  never overwrite). On first launch no samples are seeded and the IDE
-  starts after cloning (only the repository folder at the top level).
-  If already initialized, a dialog asks first and cloning happens only
-  on approval. Only https URLs are allowed (no embedded credentials);
-  authentication uses the stored host-bound token. On clone failure the
-  reason is shown and the IDE starts normally. The parameter is removed
-  from the URL after processing
+  https://cors.isomorphic-git.org. pull decomposes into fetch+merge, and
+  on conflict enters the manual resolution flow above (SCM sync does not
+  proceed to push and shows an error naming the conflicted files).
+  An auth PAT is kept only in session memory right after entry; only if
+  explicitly configured is it persisted, bound to the destination host, in
+  the browser's IndexedDB (outside the workspace) (it is not sent to
+  other hosts). It is never written to the workspace, .git/config,
+  settings.json, or logs.
+  **A saved token is effectively plaintext: do not use this on shared
+  machines, and keep its permissions minimal. Note also that traffic goes
+  through a public proxy**
+- SCM view: staged / changed / untracked / merge-conflict groups, badges,
+  commit box, diff display, staging operations, branch display/switching
+- First clone: adding `?initgitrepo=https://example.com/foo/bar.git` to
+  the URL clones and opens that repository (https URLs only, no embedded
+  credentials. Name collisions are avoided with a numeric suffix, never
+  by overwriting)
 
 ### Google Drive integration
 
-Syncs the `gdrive` folder in the workspace (`workspace/gdrive`, fixed) with a dedicated Google Drive folder. Files outside `gdrive` are not synced. Connect
-from the account menu at the bottom left ("Sign in to Google Drive")
-or the command "Browser IDE: Connect to Google Drive". Sign-in runs
-in a dedicated auth page popup, and the scope is `drive.file` only
-(access is limited to the dedicated folder and files you pick; the
-rest of your Drive is never read). The token is stored in the
-browser, expires after about an hour, and is deleted on disconnect.
-The dedicated folder name is the `browser-ide.drive.folderName`
-setting (default `browser-ide`).
+Sync is fixed to `workspace/gdrive` and below (not changeable in settings;
+files outside `gdrive` are never synced). Connect from "Sign in to Google
+Drive" in the bottom-left account menu, or the command
+"Browser IDE: Connect to Google Drive". Authentication happens in a popup
+on a dedicated page (drive-auth), with the `drive.file` scope only
+(accessing only the dedicated folder and Picker-selected files, never the
+whole Drive). The token is stored in the browser, expires in about
+1 hour, and is deleted on disconnect.
+The dedicated folder name is `browser-ide.drive.folderName`
+(default `browser-ide`).
 
 - Saving is explicit by default; connecting alone uploads nothing.
-  Use the large "Sync" button in the Source Control view (with a
-  pending count when applicable; upload-only is in its dropdown)
-  or the command. Sync is
-  bidirectional, including pulling Drive-side updates. The
-  `browser-ide.drive.autoSave` setting (off by default) enables
-  automatic saving (interval:
-  `browser-ide.drive.autoSaveDebounceSeconds`)
-- The SCM view groups conflicts, local changes, Drive-side updates,
-  and unsynced files, with diffs and editor gutter change markers.
-  Conflicts are never overwritten; click one to open the 3-way merge
-  editor and resolve it (or adopt the local / Drive side)
-- On first connect, `workspace/gdrive` is created and a `.gdignore`
-  file (.gitignore-compatible) is created inside it to drive
-  exclusion matching.
-  `.git` / `node_modules` / `__pycache__` are always excluded.
-  Empty folders are not synced
-- Picker import (copy existing files you select individually into
-  `workspace/gdrive`) and a
-  change-history view (diff, restore, copy, and pin past revisions)
-  are supported. Google native formats such as Google Docs are not
-  read or written
+  Run it from the large "Sync" button in the Source Control view
+  (upload-only is on the dropdown side) or via command. Sync is
+  bidirectional, including pulling Drive-side updates.
+  Auto-save is available with `browser-ide.drive.autoSave`
+  (off by default; interval `browser-ide.drive.autoSaveDebounceSeconds`)
+- The SCM view groups conflicts, local changes, Drive-side updates, and
+  unsynced files, with diff display and editor changed-line gutters.
+  Changes on both sides get a line-level 3-way auto-merge attempt; only
+  overlapping changes remain as conflicts, without being overwritten.
+  Click to open the 3-way merge editor and resolve (taking the local or
+  Drive side wholesale is also possible)
+- On connect, sync, and listing, `workspace/gdrive` is created if missing,
+  and a `.gdignore` (.gitignore-compatible) is created directly under it
+  (if an old `workspace/.gdignore` exists, its contents are inherited and
+  the old file is left in place). `.git` / `node_modules` /
+  `__pycache__` are always excluded. Empty folders are not synced.
+  Baselines from the old scheme (whole-workspace sync) are discarded and
+  treated as a first sync, so deletions do not propagate to Drive
+- Picker import (select existing files individually and copy them into
+  `workspace/gdrive`) and a revision-history view (diff, restore,
+  copy under a new name, pin retention) are supported.
+  Native formats such as Google Docs are neither read nor written
 
-### Preview serving
+### Preview hosting
 
-The command "Browser IDE: Preview folder" (Ctrl+Alt+V, or right-click
-in Explorer) serves a folder over HTTP, viewable in an editor tab
-(WebviewPanel) and via a new-tab URL. Default index.html, relative path
-resolution, 404 page, and automatic change detection with live reload
-(including creation/deletion). The serving engine (preview-server) and
-UI (preview-ui) are separate extensions; disabling the UI does not stop
-serving.
+The command "Browser IDE: Serve Folder as Preview" (Ctrl+Alt+V) serves a
+folder over HTTP, openable in an editor tab and at a new-tab URL.
+index.html by default, relative-path resolution, 404 display, and
+live reload on file change are supported.
 
-- Default is the cross-origin mode: files are synced to a preview host
-  (setting `browser-ide.preview.hostUrl`, default
-  `https://code-static-prev-host.pages.dev/`; submodule `preview-host/`) whose
-  service worker serves them. Served JS cannot reach the IDE origin
-  (the workspace). A Cloudflare Worker in front of the host adds
-  COEP/CORP headers so it embeds under Safari too
-- Clearing the setting selects same-origin mode: the IDE service worker
-  intercepts and serves directly from ZenFS.
-  **JavaScript execution in served content is refused by default**
-  (blocked via CSP, with a warning and a link to settings; only live
-  reload passes via nonce). To run JS, explicitly enable the setting
-  `browser-ide.preview.sameOrigin.allowScripts`. Served JS then runs on
-  the IDE origin and can reach the workspace, so only for your own
-  trusted code. Serving stops while the IDE tab is closed
-- If the host is unreachable, falling back to same-origin mode is
-  offered. New-tab viewing in cross-origin mode is limited to 700 KB
-  total. In both modes anyone with the URL can view the content, so do
-  not serve folders containing secrets
+- Default is the cross-origin variant: the file set is synced to the
+  preview host in `browser-ide.preview.hostUrl`
+  (default `https://code-static-prev-host.pages.dev/`), whose Service
+  Worker serves it. Served content's JS runs as-is but cannot access the
+  IDE origin (the workspace)
+- Clearing the setting selects the same-origin variant: the IDE's SW
+  intercepts and serves directly.
+  **JavaScript execution in served content is denied by default**
+  (blocked by CSP, with a warning and a link to the setting; only live
+  reload passes, via nonce). To run JS, explicitly enable
+  `browser-ide.preview.sameOrigin.allowScripts`. In that case the served
+  content's JS runs on the same origin as the IDE and can access the
+  workspace. For your own trusted code only. Serving is unavailable while
+  the IDE tab is closed
+- If the host cannot be reached, it asks whether to fall back to the
+  same-origin variant. New-tab display of the cross-origin variant is
+  capped at 700KB total. With either variant, anyone who knows the URL
+  can view it, so do not serve folders containing secrets
 
 ### Collaborative editing
 
-Yjs + y-webrtc. From the collaborative-editing activity-bar view:
-start/join/stop sharing, participant list, invite link, chat (with
-unread count), and display-name setting. Workspace files sync in real
-time (text at character level, binaries up to 256 KB; large files and
-.git/node_modules excluded; creation/deletion and remote cursors
-supported). Chat supports file attachments (up to 512 KB) and sending
-the editor selection (clicking opens the file at that line).
+Yjs + y-webrtc. From the collaborative-editing view in the activity bar:
+start/join and stop sharing, participant list, invite link, chat (with
+unread indicator), and display-name setting. Workspace files sync in real
+time (text at character granularity, binaries up to 256KB; large files
+and .git/node_modules excluded; creation/deletion and remote cursors
+supported).
+Chat supports file attachments (up to 512KB) and sending the editor
+selection.
 Shared terminal: the host's shell I/O can be broadcast to all
-participants (input permission chosen at start: view-only, the default
-and recommended, or allow participant input).
-Signaling uses y-webrtc's public servers by default
-(setting `browser-ide.collab.signalingUrls`); data flows directly over
-WebRTC P2P.
+participants (input permission is chosen at start: "view only (default,
+recommended)" or "allow participant input").
+Signaling uses y-webrtc's default public servers (replaceable via
+`browser-ide.collab.signalingUrls`); data flows directly over WebRTC P2P.
 **Security note: anyone who knows the room name (and password) can read
-and write. Do not share folders containing secrets. Joining overwrites
-same-named local files with the peer's content. Terminal output is
-visible to all participants, and allowing input lets peers run commands
-in your workspace**
+and write. Do not share folders containing secrets.
+When joining, same-named files are overwritten with the other side's
+contents. Terminal output is visible to all participants, and allowing
+input lets others run commands in your workspace**
 
-### Caching, offline, memory
+### Cache, offline, memory, CPU
 
-A single service worker (`public/coi-serviceworker.js`) provides both
-cross-origin isolation and caching. The app shell is cached per build,
-and CDN toolchains (pinned version URLs) are cached cache-first
-separately, so tools keep working on offline revisits once fetched.
-JS fetched from CDNs is verified against known SHA-256 hashes before
-execution (wasm assets fetched internally by libraries are exempt).
-If a hashed asset 404s etc., the cache is purged and the page reloads
-once automatically (self-heal); a manual
-"Browser IDE: Clear all caches and reload" command also exists
-(IndexedDB data such as the workspace is not deleted).
-If the IDE itself fails to start, the recovery page `recovery.html`
-(linked from the boot-error screen, or via the
-"Browser IDE: Open Recovery Page (Clear Storage)" command) bypasses
-the Service Worker and can clear the workspace, settings, extensions,
-git token, caches, Service Worker registration, etc., per item or all at once.
+There is a single Service Worker (`public/coi-serviceworker.js`) that
+both retrofits cross-origin isolation and handles caching
+(Chromium/Firefox get COEP credentialless, WebKit require-corp.
+On first visit the page auto-reloads once to enable isolation).
+The app shell is kept in a per-build cache, and CDN toolchains
+(fixed-version URLs) in a separate cache-first cache, so tools used once
+work on offline revisits too.
+CDN fetches retry automatically, and fetched JS is verified against a
+known SHA-256 before execution.
+If a hashed asset 404 etc. is detected, a self-heal cleans the cache and
+auto-reloads once; for manual recovery there is also
+"Browser IDE: Delete All Caches and Reload"
+(OPFS/IndexedDB data such as the workspace is not deleted).
+If the IDE itself will not start, the recovery page `recovery.html`,
+which bypasses the Service Worker, can delete the workspace, settings,
+extensions, git tokens, caches, Service Worker registration, etc.
+item by item or all at once.
 
-First-download sizes (gzip, approximate): app shell about 3.6 MB
-(about 13.5 MB including lazy chunks), HTML/CSS/JS/TS language assets
-about 5 MB, clang about 27 MB, Pyodide about 6.4 MB, clangd about
-21.6 MB (about 17.3 MB if clang was already fetched), Pyright about
-3.2 MB. Using everything totals roughly 65 MB.
+Rough first-download sizes (gzip): app itself about 3.6MB,
+HTML/CSS/JS/TS language assets about 5MB, clang about 30MB (about 104MB
+expanded), Pyodide about 6.4MB, clangd about 17.3MB (with shared
+sysroot), Pyright about 3.2MB, tkinter assets about 9.6MB, PySide6 wheel
+about 13.4MB (only if native is enabled and imported), Java about 66.5MB
+(only on first run).
 
-Large workers (clangd / Pyright / TS and HTML language servers / clang /
-Pyodide) stay resident and wasm memory does not shrink, so using
-everything exceeds 1 GB for Chrome as a whole. Idle large workers are
-stopped to release memory (setting
-`browser-ide.memory.idleShutdownMinutes`, default 10, 0 disables;
-never while running, in a REPL, or while a target tab is open;
-Python imports and REPL variables are lost).
+Large Workers (clangd / Pyright / TS and HTML language servers / clang /
+Pyodide) stay resident and their wasm memory does not shrink, so using
+everything exceeds 1GB for Chrome as a whole (about 1.2GB is a guide if
+everything is kept open). Idle large Workers are stopped to free memory
+(setting `browser-ide.memory.idleShutdownMinutes`, default 10 minutes,
+0 disables. They are not stopped while running, in a REPL, or while the
+target tab is shown. Imported Python modules and REPL variables are lost).
+
+High CPU for a few seconds right after opening a C file or on first
+Python load is wasm background compilation (including optimizing
+compilation), not clangd spinning. clangd's `-j=2` cap and Module cache
+and the Python warm pool's serial preparation keep peaks down, but the
+first compilation itself cannot be avoided.
 
 ## Use in education
 
-Designed to be usable as-is for programming classes at school.
+The aim is something usable as-is for programming classes in schools.
 
-- **No installation**: everything runs inside the browser sandbox, so
-  no software deployment or administrator rights are needed on student
-  devices. Opening a URL gives everyone the same environment, removing
-  the time usually lost to setup problems
-- **Works on iPads**: runs in Chrome / Edge / Safari / Firefox, so the
-  same materials and steps work on school Chromebooks and iPads alike.
-  Flashing real Arduino hardware (WebSerial) is Chrome / Edge only
-- **No account, free**: no sign-up or login. Data is stored in the
-  browser (IndexedDB) by default and workspace contents are not sent
-  to a server (except features explicitly used, such as collaborative
-  editing, preview serving, and git push)
-- **Offline revisits**: after the first fetch, assets are cached by
-  the service worker, so revisiting and running code works even on
-  unstable classroom networks (not-yet-fetched toolchains and package
-  installs still need connectivity)
-- **Many subjects in one environment**: C / C++ (clang), Python,
-  Node.js, HTML/CSS/JS preview, Arduino (compile, upload, serial
-  monitor/plotter, emulator), and Linux ELF execution, without
-  switching environments per lesson. Completion and diagnostics
-  (clangd / Pyright) also run in the browser
-- **Collaboration and git**: collaborative editing (shared cursors,
-  chat, shared terminal) supports pair work and teacher walkthroughs,
-  and git integration connects to submission and history workflows.
-  `?initgitrepo=` can distribute a course repository and open it
-  directly
+- **No installation**: everything stays inside the browser sandbox, so no
+  software installation or admin rights on the device are needed.
+  Everyone can start in the same environment just by opening the URL
+- **Works on iPads too**: runs in Chrome / Edge / Safari / Firefox, so
+  GIGA-school devices and iPads can use the same materials and procedure
+  (the current version requires SharedArrayBuffer; use the legacy version
+  where unsupported. Arduino hardware upload and pyserial real ports are
+  Chrome / Edge only)
+- **No account, free**: usable with no registration or login.
+  Data is stored in the browser (OPFS/IndexedDB) in principle, and
+  workspace contents are not sent to a server (except features you
+  explicitly use, such as collaborative editing, preview hosting,
+  git push, and Drive sync)
+- **Offline revisits**: after the first fetch, assets are cached by the
+  Service Worker, so revisiting and running work even on an unstable
+  classroom network (fetching not-yet-fetched toolchains or packages
+  needs connectivity)
+- **Many subjects in one environment**: C / C++, Python, Node.js,
+  HTML/CSS/JS preview, Arduino (compile, upload, serial monitor/plotter,
+  emulator), Linux ELF, and Java, without switching environments per
+  class. Completion and diagnostics (clangd / Pyright) also run in the
+  browser
+- **Collaborative editing and git**: collaborative editing (shared
+  cursors, chat, shared terminal) supports pair work and teacher
+  walk-around guidance, and git integration leads into learning
+  submission and history management.
+  `?initgitrepo=` can distribute a course-material repository and have
+  students open it directly
 
 Notes for adoption:
 
-- Whether this works under school filtering (i-FILTER and similar)
-  depends on the category assigned to the hosting domains and on
-  whether each feature's endpoints pass. **Verify on actual school
-  devices and the school network before adopting it** (category
-  decisions vary by product and configuration; nothing here is
-  guaranteed). Current domains are the IDE at
-  `code-static.pages.dev`, preview at
-  `code-static-prev-host.pages.dev`, and apt proxy at
-  `code-static-apt-cors.aokpcgithub.workers.dev` (the emulator is
-  built in and has no dedicated domain; the former version at
-  `aokpc.github.io` and the former domain `staticode.f5.si`,
-  which redirects to the current URL, also remain).
-  There is no guarantee pages.dev / workers.dev passes either, so
-  confirm on real devices first and, if needed, ask the
-  administrator about categorization or whitelisting. See the
-  "教育機関フィルタリング対策" (educational filtering) section of
-  [DESIGN.md](DESIGN.md) for the migration history
-- Endpoints (contacted only when the feature is used; most are cached
-  after first fetch): toolchain CDNs (cdn.jsdelivr.net, unpkg.com),
-  package fetching (registry.npmjs.org, PyPI, downloads.arduino.cc,
-  open-vsx.org), git remotes (through cors.isomorphic-git.org), apt
-  (through the proxy to Debian mirrors), and collaborative editing
-  (y-webrtc public signaling + WebRTC P2P, which may fail where UDP
-  is blocked). See [domains.md](domains.md) for the measured
-  per-feature domain/path list (required/optional, for whitelist
-  applications)
-- Do not persist git tokens on shared machines. Changing the origin
-  (domain) does not carry IndexedDB data over, so back up via zip
-  export or git push before migrating
+- Whether it works under school filtering depends on how the hosting
+  domains are categorized and whether each feature's endpoints pass.
+  **Before adopting, verification on the actual school devices and school
+  network is essential.** The current domains are the IDE
+  `code-static.pages.dev`, preview `code-static-prev-host.pages.dev`, and
+  apt proxy `code-static-apt-cors.aokpcgithub.workers.dev`
+  (the emulator is built into the IDE and has no dedicated domain.
+  The legacy `aokpc.github.io` and the old domain `staticode.f5.si`
+  (root-only redirect to the current URL) also remain).
+  There is no guarantee pages.dev / workers.dev will pass either, so ask
+  the administrator for a category check / whitelist entry as needed.
+  For the per-feature endpoint domain/path list (measured, marked
+  required/optional), see [domains.md](domains.md)
+  (for whitelist requests)
+- Endpoint overview (traffic occurs only when a feature is used, and most
+  of it is cached after the first fetch): toolchain CDNs
+  (cdn.jsdelivr.net, unpkg.com), package fetching (registry.npmjs.org,
+  PyPI, downloads.arduino.cc, open-vsx.org), git remotes (via
+  cors.isomorphic-git.org), apt (Debian mirrors via the proxy),
+  Google Drive (only if connected), collaborative editing (y-webrtc
+  public signaling + WebRTC P2P; may fail to connect on networks where
+  UDP is blocked)
+- On shared devices, do not use persistent git-token storage.
+  Changing the origin (domain) does not carry over in-browser data, so
+  migration needs a backup such as a zip export or git push
 
 ## Development
 
 ```sh
 git clone --recurse-submodules https://github.com/aokpc/code-static.git
-# existing clone: git submodule update --init
+# In an existing clone: git submodule update --init
 npm install
 npm run dev        # http://localhost:5173 (with COOP/COEP headers)
 npm run typecheck
-npm run check-i18n # ja/en catalog key/placeholder consistency
-npx tsc -p tsconfig.checkjs.json  # type-check plain JS (SW / preview-host / apt-proxy-worker)
-npm run build      # outputs dist/ (about 52 MB; injects SW version/precache list)
-python3 scripts/generate-icons.py  # regenerate icon PNGs (uses PIL)
+npm run check-i18n # checks ja/en catalog key and placeholder agreement
+npm run test:avfs  # runtime tests (node --test)
+npm run build      # outputs to dist/ (injects SW version / precache list)
 npm run preview
 ```
 
-Development environment: Node.js per Vite 8 / TypeScript 7 requirements
-(Node 20.19+ / 22.12+ as a guide). Dependencies are pinned in
-package.json (@codingame packages exactly). When updating toolchains,
-check versions and SHA-256 values in `src/core/toolchain.ts` together.
+Development environment: Node.js follows the Vite 8 / TypeScript 7
+requirements (Node 20.19+ / 22.12+ as a guide). Dependencies are
+version-pinned in package.json (the @codingame packages exactly).
+When updating a toolchain, check the version and SHA-256 verification
+value in `src/core/toolchain.ts` together.
+The initial-files, avfs-files, and feature-docs zips are generated
+deterministically by `scripts/build-*-zip.py`, and tests verify they
+match the sources (catching forgotten regeneration).
+
+Headless Chrome QA reaches real CDNs via the standard procedure in
+`scripts/qa-browser.mjs` (relay proxy + ignoring certificate errors).
+Check reachability with `node scripts/qa-cdn-smoke.mjs`.
 
 ## Deployment
 
-### IDE itself (Cloudflare Pages / GitHub Pages)
+### The IDE itself (Cloudflare Pages / GitHub Pages)
 
-The current deployment is Cloudflare Pages at
-`code-static.pages.dev` (deployed on pushes to main); the former
-version is on GitHub Pages at `aokpc.github.io/code-static/`,
-served from the archive branch `legacy/github-io` (branched at
-`c081f2e`) and not updated by pushes to main. To fix the former
-version, commit and push to `legacy/github-io`, then redeploy by
-manually running the workflow on main or pushing to main.
-Environments without SharedArrayBuffer support use the former
-version; the current version (pages.dev) requires it. Bug fixes
-from the full-operation test and the Google Drive account feature
-go to both branches; after that, the new runtime work updates
-main only and the former version stays frozen.
+The current version is served from Cloudflare Pages
+`code-static.pages.dev` (deployed on push to main); the legacy version
+from GitHub Pages `aokpc.github.io/code-static/`. The legacy version is
+served from the archive branch `legacy/github-io`, so pushing to main
+alone does not change its contents (the main-side workflow checks out the
+legacy branch and redeploys it). To fix the legacy version, commit and
+push to `legacy/github-io`, then push to main or run the main-side
+workflow manually to redeploy.
+The new runtime (async-vfs) is main-only; the legacy version is a frozen
+no-SAB build that takes in only shared bug fixes, individually.
 
-- Cloudflare Pages: Workers & Pages → Pages → Connect to Git,
-  production branch `main`, build command
+- Cloudflare Pages: Workers & Pages → Pages → Connect to Git, connect the
+  repository, production branch `main`, build command
   `npm run typecheck && npm run build`, output directory `dist`,
   environment variable `NODE_VERSION=24`
-- GitHub Pages: Settings → Pages → Source "GitHub Actions";
+- GitHub Pages: Settings → Pages → Source set to "GitHub Actions";
   `.github/workflows/pages.yml` builds and deploys
-  (`base: './'`, so project-site subpaths work too)
+  (`base: './'`, so it also works served from a project-site subpath)
 
-COOP/COEP are not fixed to a single static header value; the
-service worker adds them per browser (credentialless for
-Chromium/Firefox, require-corp for WebKit). The first visit
-reloads once automatically to enable isolation. Submodule
-contents are not needed to build or deploy the IDE. The former
-domain `staticode.f5.si` redirects to the current URL via a
-Cloudflare redirect rule.
+COOP/COEP are not fixed to a single value via static headers; the
+Service Worker adds them per browser (credentialless for
+Chromium/Firefox, require-corp for WebKit). Building and deploying the
+IDE itself does not need the submodule contents. The old domain
+`staticode.f5.si` 301-redirects only its root to the current URL
+(subdomains are not redirected).
 
 ### Preview host / apt proxy (submodules)
 
-- `preview-host/` (aokpc/code-static-prev-host): served by
-  Cloudflare Pages at `code-static-prev-host.pages.dev`, with
-  COEP/CORP headers for Safari set via `_headers`. See
+- `preview-host/` (aokpc/code-static-prev-host): served from Cloudflare
+  Pages `code-static-prev-host.pages.dev`. See
   [preview-host/README.md](preview-host/README.md)
 - `apt-proxy-worker/` (aokpc/code-static-apt-cors): a single-file
-  Cloudflare Worker relaying only allowlisted official mirrors.
-  Deployment is an operator task (redeployable from the repository via
-  the dashboard's GitHub integration). See
-  [apt-proxy-worker/README.md](apt-proxy-worker/README.md)
+  Cloudflare Worker. Allowlist-based; relays only official mirrors.
+  See [apt-proxy-worker/README.md](apt-proxy-worker/README.md)
 
-To update a submodule, commit and push in the submodule repository
-first, then commit the new reference in this repository.
+To update a submodule, first commit and push to the submodule repository,
+then commit the referenced commit in the main repository.
 
-For the migration history to the pages.dev / workers.dev setup,
-see the educational-filtering section of [DESIGN.md](DESIGN.md).
+## Project layout
 
-## Layout
+`src/` is layered by feature (core / shell / avfs / arduino / collab /
+git / preview / deb / node / lsp / workers / i18n; only the entry point
+`src/main.ts` sits at the top level).
 
-`src/` is organized by feature (core / shell / arduino / collab / git /
-preview / deb / node / lsp / workers / i18n; only the entry
-`src/main.ts` sits at the top).
-
-- `src/main.ts` … bootstrap that decides the display language and
-  loads the app
-- `src/core/` … workbench setup (setup.ts / app.ts), virtual FS
-  (vfs.ts), folder mounting (folder.ts), initial workspace
-  (workspace.ts; seed files are real files under
-  `src/sample-workspace/`), built-in extension definitions
-  (builtin-extensions.ts), VSIX (vsix.ts), built-in file serving
-  (builtin-files.ts), upload (upload.ts), extensions list UI
-  (extensions-view.ts), debug info (debug.ts), lightweight preset
-  (lightweight.ts), cache clearing (cache.ts), CDN verification
-  (integrity.ts), single toolchain URL definition (toolchain.ts),
-  MIME table (mime.ts), and shared walking/limits/validation helpers
-- `src/shell/` … shell core (shell.ts), runtime host side (tools.ts),
-  pseudo-terminal (terminal.ts), SAB stdin (stdin-channel.ts),
-  worker protocol (tool-protocol.ts)
-- `src/workers/` … clang / wasm / elf / python / arduino / node workers
-  (fs-sync.ts is the shared write-time sync)
+- `src/main.ts` … bootstrap that decides the display language and loads
+  the app
+- `src/core/` … workbench initialization, virtual FS, folder mounting,
+  initial workspace and initial files (initial-files), avfs-files zip
+  extraction, built-in extension definitions, VSIX, upload, debug info,
+  lightweight preset, cache deletion, CDN verification, single definition
+  of toolchain URLs (toolchain.ts)
+- `src/shell/` … the shell itself, runtime main-side code, pseudo-terminal
+  (including line-redraw-core), SAB channels
+- `src/avfs/` … the async-vfs runtime (VFS daemon, ProcessManager,
+  Node/WASI/ELF/Python/clang/Java runtimes, Wayland display foundation,
+  localhost sockets, guest stubs, Python shims)
+- `src/workers/` … Arduino / emulator Workers
 - `src/lsp/` … LSP client, VSCode API bridge, clangd / Pyright startup
-- `src/git/` … shell git (git.ts), SCM integration (scm.ts),
-  token host binding (git-auth-host.ts)
-- `src/preview/` … preview serving engine (preview-server.ts) and UI
-  (preview-ui.ts)
+- `src/git/` … shell git (including manual merge), SCM integration,
+  host-bound tokens
+- `src/preview/` … preview hosting implementation and UI
 - `src/collab/` … collaborative editing (file sync, chat, shared terminal)
 - `src/arduino/` … Arduino compile/upload, library management, examples,
-  serial UI, emulator integration
+  serial UI, emulator integration, diagram.json editor
 - `src/deb/` … .deb installation (dpkg / apt, rootfs management)
-- `src/node/` … npm command (npm.ts, host-side implementation)
-- `src/i18n/` … message catalogs (messages.ja.ts / messages.en.ts) and
-  `t()` / display-language resolution
-- `public/coi-serviceworker.js` … service worker (COOP/COEP injection +
-  PWA cache; version, precache list, toolchain URLs, and MIME table are
+- `src/node/` … the npm command and Node host delegation
+- `src/i18n/` … message catalogs (messages.ja.ts / messages.en.ts)
+- `src/sample-workspace/` … first-run seed files (README.md etc.)
+- `docs/features/` … per-feature markdown (the source of the initial-files
+  zip)
+- `public/coi-serviceworker.js` … the Service Worker (COOP/COEP retrofit
+  + PWA cache; version, precache list, toolchain URLs, and MIME table are
   injected at build time)
-- `public/lsp/clangd.worker.js` … classic worker running clangd.wasm
-- `preview-host/` / `apt-proxy-worker/` … git submodules (above)
-- `public/manifest.webmanifest` / `public/icons/` … PWA manifest and icons
-- `scripts/` … icon generation, catalog checking
+- `public/lsp/clangd.worker.js` … classic Worker that runs clangd.wasm
+- `public/avfs-files/` / `public/feature-docs/` / `public/pyside6/` /
+  `public/tkinter/` … same-origin distributed assets (zips, separately
+  distributed packages)
+- `preview-host/` / `apt-proxy-worker/` … Git submodules
+- `scripts/` … zip generation, catalog checks, QA helpers, icon generation
 
-`window.__browserIde` is exposed for verification (to be removed when
-complete).
+The verification hook `window.__browserIde` is not installed normally; it
+is exposed only with `?testhook=1` in the URL or localStorage
+`browser-ide.testHook`=`1`.
 
-## Limitations
+## Limitations and unverified areas
 
-- Target browsers are current Chrome / Edge / Firefox / Safari
-  (build target esnext; ES2022+, service workers, Cache Storage,
-  IndexedDB, WebAssembly, and module workers are assumed)
-- Per-feature requirements: opening folders needs the File System
-  Access API (Chrome/Edge only), Arduino upload needs WebSerial (same),
-  clangd and interactive stdin need SharedArrayBuffer (cross-origin
-  isolation required; Safari gets there via COEP require-corp, and
-  clangd startup is decided by actually probing shared-memory
-  postMessage — where sharing is impossible, editing/compiling/running
-  still work without clangd), collaborative editing needs WebRTC
-- Extensions are web extensions only. The extension host iframe is
-  same-origin, so external web extensions show a sandbox warning.
-  Disabling a built-in extension takes effect on reload
-- Runtimes only see the current directory tree (limits/exclusions as
-  above); run from the project root. Stdin is line-based (cooked mode);
-  character-at-a-time input does not arrive until Enter. Pipelines run
-  stages sequentially and captured output is truncated at 32 MB.
-  Using the same runtime from multiple terminals serializes
-- External changes under /mnt are detected by polling, up to 3 seconds
-  late; .git / node_modules and beyond 5000 entries are excluded;
-  detection is by mtime+size only
-- LSP covers /workspace and /mnt only (max 2000 files / 32 MB).
-  Pyright's virtual FS is seeded at startup, so a .py created later and
-  never opened may not join import resolution until opened or Pyright
-  is restarted. clangd's generated compile_commands likewise reflects
-  the source list at startup
-- Preview limitations as described above (same-origin execution in
-  same-origin mode; snapshot limits and shared session origin in
-  cross-origin mode; anyone with the URL can view)
-- No debugger, tasks.json, real processes (parallel execution, job
-  control, fork, signals), Remote SSH / Dev Containers, Jupyter, or
-  Settings Sync. Node.js and shell compatibility have ceilings and are
-  not fully compatible with the real thing
-- `/home` uses OPFS storage (IndexedDB fallback when unavailable)
-  and the old workspace is not migrated (see "File system" above).
-  Opening multiple tabs of the same origin at once is not supported
-  yet (the later tab fails to start). Browsers without
-  SharedArrayBuffer cannot use the new runtime and are directed to
-  the legacy version (aokpc.github.io/code-static)
+- Target browsers are current Chrome / Edge / Firefox / Safari (assuming
+  ES2022 or later, Service Worker, Cache Storage, IndexedDB, WebAssembly,
+  and module Workers). The current version requires SharedArrayBuffer
+  (cross-origin isolation); where unsupported it does not start and shows
+  a screen pointing to the legacy version
+- Additional per-feature requirements: opening folders = File System
+  Access API (Chrome / Edge only), Arduino upload and pyserial real
+  ports = WebSerial (same), collaborative editing = WebRTC
+- Extensions are Web extensions only. Disabling a built-in extension
+  takes effect on reload
+- Runtimes see the whole shared FS (/home, /tmp, /mnt, rootfs overlay)
+  directly. C produces wasm32 output only and cannot generate ELF.
+  Node.js and shell compatibility have ceilings and are not fully
+  compatible with the real thing
+- External-change detection (/mnt) is polling-based, so it can lag up to
+  3 seconds. Paths under .git / node_modules and beyond 5000 entries are
+  excluded. Judged by mtime+size only
+- LSP covers only the workspace and under /mnt. clangd's automatic
+  compile_commands generation is based on the source list at startup, so
+  Arduino files appearing later may require a restart
+- No debugger, tasks.json, Remote SSH / Dev Containers, Settings Sync, or
+  similar VSCode features. LaTeX is highlighting only
+- Unverified areas: the whole IDE on real Safari hardware (parts of
+  display, PySide6/QThread, initial-files generation migration, etc.),
+  operations after changing the sync scope with a real Google Drive
+  account, pyserial with real serial hardware, git pull conflicts against
+  a real remote (the fetch+merge path shares code), the real-world flow
+  for delete/modify conflicts (DU/UD), and full X clients such as GTK
 
 ## Libraries used
 
@@ -834,36 +795,35 @@ complete).
 
 | Library | Purpose | License |
 |---|---|---|
-| @codingame/monaco-vscode-api 41.0.0 and other @codingame packages | VSCode workbench, services, default extensions, Japanese pack | MIT |
+| @codingame/monaco-vscode-api 41.0.0 and other @codingame packages | VSCode workbench, services, default extensions (including LaTeX), Japanese pack | MIT |
 | @zenfs/core 3.0.0 / @zenfs/dom 1.4.0 | Virtual FS | MIT |
-| @bjorn3/browser_wasi_shim 0.4.2 | WASI execution | MIT / Apache-2.0 |
 | isomorphic-git 1.45.10 / buffer 6.0.3 | git | MIT |
 | yjs 13.6 / y-webrtc 10.3 | Collaborative editing | MIT |
-| memfs 4.80.1 | Node-compatible fs | Apache-2.0 |
 | acorn 8.15 / semver 7.8 | ESM specifier rewriting / npm semver resolution | MIT / ISC |
-| events 3.3 / path-browserify 1.0 | Node compatibility polyfills | MIT |
-| esbuild-wasm 0.28.2 | TypeScript/JSX transform (lazy-loaded, 14 MB wasm) | MIT |
-| Vite 8.3 / TypeScript 7 (dev) | Build / type checking | MIT / Apache-2.0 |
+| esbuild-wasm 0.28.2 | TypeScript/JSX transpilation (lazy-loaded, wasm 14MB) | MIT |
+| Vite 8.3.5 / TypeScript 7 (dev) | Build / type checking | MIT / Apache-2.0 |
 
-### Lazy-fetched from CDNs (not in dist; service-worker cached)
+### Fetched lazily from CDN / same origin (SW-cached)
 
 | Asset | Purpose | License |
 |---|---|---|
-| @yowasp/clang 22.0.0-git20695-13 (jsDelivr) | clang/clang++, sysroot headers | Apache-2.0 with LLVM exceptions, etc. |
-| Pyodide 314.0.8 (jsDelivr) | Python execution, pip | MPL-2.0 |
-| @decompme/clangd-wasm-core-small 23.1.5 (unpkg) | clangd | Apache-2.0 with LLVM exceptions |
+| YoWASP clang (jsDelivr) | clang/clang++, sysroot headers | Apache-2.0 (with LLVM exception) etc. |
+| Pyodide 314.0.8 (jsDelivr) | Python execution, pip, pygame-ce 2.5.7 | MPL-2.0 |
+| @decompme/clangd-wasm-core-small 23.1.5 (unpkg) | clangd | Apache-2.0 (with LLVM exception) |
 | browser-basedpyright / basedpyright 1.40.2 (jsDelivr) | Pyright, typeshed | MIT |
-| @specy/x86 7.0.0 (jsDelivr) | Linux ELF execution (blink) | ISC |
+| blink fork (same origin) | Linux ELF execution (x86-64) | ISC |
+| OpenJDK 21 Zero (same origin, split placement) | Java execution, javac | GPL-2.0 (with Classpath exception) |
+| Tcl/Tk 9.0.5 + Noto Sans CJK JP subset (same origin) | Upstream tkinter, Japanese font | Tcl/Tk license / OFL-1.1 |
+| PySide6 6.12.1 (same origin, separately distributed, corresponding source alongside) | Qt (opt-in) | GPL-3.0-only |
 | @horang-corp/avr-gcc-wasm 0.2.0 (jsDelivr) | avr-gcc / binutils | GPL-3.0 |
-| Arduino core / avr-libc / Wire / SPI / Servo / LiquidCrystal / examples | Arduino assets | LGPL-2.1+ / BSD-style, etc. |
-| xz-decompress 0.2.3 / fzstd 0.1.1 (jsDelivr) | .deb extraction | MIT |
+| Arduino core / avr-libc / Wire / SPI / Servo / LiquidCrystal / examples | Arduino assets | LGPL-2.1+ / BSD-family etc. |
+| xz-decompress / fzstd (jsDelivr) | .deb extraction | MIT |
 | pdfjs-dist 6.5.438 (jsDelivr) | PDF viewing (pdf.js) | Apache-2.0 |
 | @wokwi/elements 1.9.2 (jsDelivr) | Part images in the diagram.json editor | MIT |
-| avr8js 0.21.1 (jsDelivr) | Arduino emulator (ATmega328P execution) | MIT |
-| Open VSX (open-vsx.org) | Extension gallery | Per-extension licenses |
+| avr8js 0.21.1 (jsDelivr) | Arduino emulator | MIT |
+| Open VSX (open-vsx.org) | Extension gallery | Each extension's license |
 | cors.isomorphic-git.org | Public CORS proxy for git remotes | — |
 
-The former circuit emulator avr-circuit-emu (which used CircuitJS1)
-is retired and frozen; the emulator is now built into the IDE
-(avr8js MIT, parts view + wiring display). No CircuitJS1-derived code
-is in this repository.
+The old circuit emulator avr-circuit-emu (which used CircuitJS1) has been
+retired and frozen; the emulator is now built into the IDE (avr8js).
+No CircuitJS1-derived code exists in this repository.
