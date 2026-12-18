@@ -143,34 +143,11 @@ export const PYSIDE6_MANIFEST_SHA256 =
   '50494904ebc9b227aa95bb207d6c33105a3e3d6ce5d88f9dc44140f90530fe29'
 
 /**
- * nano / find / tar / zip / unzip / vi / vim の単一 deb
- * （browser-ide-cli-tools）。初期 FS には実体を置かず、対象コマンドの
- * 初回実行時に public/cli-tools/ から遅延取得し、SHA-256 照合して
- * 永続 rootfs へ展開する（src/deb/lazy-cli-tools.ts）。
- * 生成は scripts/build-cli-tools-deb.py、出所は public/cli-tools/README.md。
+ * 初回起動FSへの遅延追加ファイル（CLIツールdeb、デモzip）の
+ * 資産パス・サイズ・SHA-256 pinは src/core/initial-files-core.js。
+ * 起動後に通知を出して取得し、~/workspace/<file> へ追加する
+ * （展開はしない）。
  */
-export const CLI_TOOLS_ASSET_DIR = 'cli-tools/'
-export const CLI_TOOLS_DEB_NAME =
-  'browser-ide-cli-tools_1.0+debian13_amd64.deb'
-export const CLI_TOOLS_DEB_BYTES = 2_953_296
-export const CLI_TOOLS_DEB_SHA256 =
-  'dfc9963549fd392b225a278037583cc10d0fca0e731ddbf0443e63129422a9c4'
-export const CLI_TOOLS_PACKAGE = 'browser-ide-cli-tools'
-export const CLI_TOOLS_VERSION = '1.0+debian13'
-
-/**
- * デモプログラム群 zip（browser-ide-demos）。初期 FS には実体を
- * 置かず、`demos` コマンド初回実行時に public/demos/ から遅延取得し、
- * SHA-256 照合して workspace/demos へ展開する
- * （src/demos/lazy-demos.ts）。生成は scripts/build-demos-zip.py、
- * ソースは demos/ 配下。
- */
-export const DEMOS_ASSET_DIR = 'demos/'
-export const DEMOS_VERSION = '1.0.0'
-export const DEMOS_ZIP_NAME = 'browser-ide-demos-1.0.0.zip'
-export const DEMOS_ZIP_BYTES = 1_048_252
-export const DEMOS_ZIP_SHA256 =
-  'a7b0f65c614e4db50a2a1b242bfa7a4fdb6968841edec91ebeae7c354f046327'
 
 /** .deb展開（data.tar.xz / .zst）。 */
 export const XZ_DECOMPRESS_URL =

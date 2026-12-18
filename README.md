@@ -396,18 +396,19 @@ child_process / worker_threads子にはソケットチャネルが
   maintainer scriptは実行しない。依存不足は警告＋リンク表示。
   例: `apt install ghostscript` 後、`ps2pdf input.ps` でPDF変換できる
   （blink解釈実行のため1ページでも数十秒かかる場合がある）。
-  nano / find / tar / zip / unzip / vi / vim は遅延読み込み対象で、
-  初期FSに実体は無く、初回実行時に単一deb（約2.9MB、SHA-256照合付き）
-  を取得してrootfsへ展開する。2回目以降・オフライン時は展開済み実体を使う。
-  設定 `browser-ide.apt.lazyCliTools` で無効化できる
-- デモプログラム群: シェルで `demos` と打つと、追加実装機能
-  （cv2.imshow / tkinter / Qt / socket / serial / pygame /
-  threading / subprocess / Node http・net/dgram・child_process /
-  C Wayland・socket・termios / ELF Wayland、複合テスト含む）の
-  デモzip（約1.0MB、SHA-256照合付き）を遅延取得して
-  `workspace/demos` へ展開する。初期FSに実体は無く、2回目以降は
-  キャッシュ（再取得は `demos --force`）。一覧と実行方法は
-  `workspace/demos/README.md`
+  初回起動時に「追加ファイルをダウンロードしています」の通知を出し、
+  nano / find / tar / zip / unzip / vi / vim / make 入りの単一deb
+  （約3.1MB、SHA-256照合付き）を
+  `~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb` へ追加する。
+  展開は自動では行わず、`dpkg -i` で導入する。既存ファイルは上書きせず、
+  完了後は通知も再取得もしない
+- デモプログラム群: 追加実装機能（cv2.imshow / tkinter / Qt /
+  socket / serial / pygame / threading / subprocess /
+  Node http・net/dgram・child_process / C Wayland・socket・termios /
+  ELF Wayland、複合テスト含む）のzip（約1.0MB、SHA-256照合付き）も
+  初回起動時に `~/workspace/browser-ide-demos-1.0.0.zip` へ追加する。
+  deb導入後に `unzip` で `~/workspace/demos` へ展開する。一覧と
+  実行方法は展開後の `demos/README.md`
 
 ### Arduino（ATmega328Pのみ、Uno/Nano）
 

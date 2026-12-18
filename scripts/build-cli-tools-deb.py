@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""nano / find / tar / zip / unzip / vi(vim-tiny) を単一debへ統合する。
+"""nano / find / tar / zip / unzip / vi(vim-tiny) / make を単一debへ統合する。
 
 Debian stable (amd64) の Packages 索引から依存閉包を解決し、各debの
 SHA-256 を索引と照合してから展開・マージする。初期FSへの組み込みは
@@ -32,7 +32,7 @@ import tempfile
 import urllib.request
 
 MIRROR = "https://deb.debian.org/debian"
-ROOTS = ["nano", "findutils", "tar", "zip", "unzip", "vim-tiny"]
+ROOTS = ["nano", "findutils", "tar", "zip", "unzip", "vim-tiny", "make"]
 EXCLUDE = {"libc6", "libgcc-s1", "gcc-14-base"}
 TRIM_DIRS = [
     "usr/share/locale", "usr/share/man", "usr/share/info",
@@ -139,10 +139,10 @@ def main():
         with open(os.path.join(pkg, "DEBIAN/control"), "w") as f:
             f.write(
                 "Package: browser-ide-cli-tools\n"
-                "Version: 1.0+debian13\n"
+                "Version: 1.1+debian13\n"
                 "Architecture: amd64\n"
                 "Maintainer: browser-ide\n"
-                "Description: nano find tar zip unzip vi/vim with "
+                "Description: nano find tar zip unzip vi/vim make with "
                 "dependencies merged from Debian 13\n"
             )
         subprocess.run(

@@ -42,10 +42,15 @@
 - .deb: `dpkg -i <file.deb>` で展開して `/usr/bin` 等から実行可能。
   `apt install <名前>` は自動取得を試み、失敗時は
   packages.debian.orgへのリンクと手動導入案内を表示します。
-  nano / find / tar / zip / unzip / vi / vim は初回実行時に
-  遅延取得して実行できます（設定 `browser-ide.apt.lazyCliTools` で無効化可）
-- デモ: `demos` でデモプログラム群を遅延取得して
-  `workspace/demos` へ展開できます（一覧は `demos/README.md`）
+  初回起動時に通知が出て、追加ファイル
+  `browser-ide-cli-tools_1.1+debian13_amd64.deb` と
+  `browser-ide-demos-1.0.0.zip` が `~/workspace` へ追加されます。
+  nano / find / tar / zip / unzip / vi / vim / make は
+  `dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb`
+  で導入できます
+- デモ: 上記deb導入後、
+  `unzip ~/workspace/browser-ide-demos-1.0.0.zip -d ~/workspace/demos`
+  で展開できます（一覧は `demos/README.md`）
 - git: `git init && git add . && git commit -m init`。SCMビューでも
   ステージ・コミット・diff確認ができます。clone/pushは公共CORSプロキシ経由
 - その他: `which <名前>` でコマンドの解決先表示、alias・パイプ・

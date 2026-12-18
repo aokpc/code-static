@@ -1,8 +1,8 @@
 # デモプログラム群
 
-追加実装機能を個別にテストできるデモです。初期FSには実体がなく、
-シェルで `demos` と打つと zip を遅延取得して `workspace/demos` へ
-展開されます（2回目以降はキャッシュ。再取得は `demos --force`）。
+追加実装機能を個別にテストできるデモです。初回起動時に
+`~/workspace/browser-ide-demos-1.0.0.zip` が追加されます。CLIツールdebを
+`dpkg -i` で導入した後、`unzip` で `~/workspace/demos` へ展開してください。
 
 ## 個別デモ
 

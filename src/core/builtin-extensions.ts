@@ -116,15 +116,7 @@ import {
   restoreLightweightPresetCommand
 } from './lightweight'
 import { findRootfsCommand, listRootfsCommands, setAptMirrorUrl } from '../deb/deb'
-import {
-  LAZY_CLI_COMMANDS,
-  ensureLazyCliTools,
-  isLazyCliCommand,
-  lazyCliToolsEnabled,
-  setLazyCliToolsEnabled
-} from '../deb/lazy-cli-tools'
 import { manCommand } from '../deb/man'
-import { demosCommand } from '../demos/lazy-demos'
 import {
   aptCommandHandler,
   avfsPipelineHandler,
@@ -731,11 +723,6 @@ const elfExtension: BuiltinExtension = {
             default: 'https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian',
             description:
               t('config.aptMirror')
-          },
-          'browser-ide.apt.lazyCliTools': {
-            type: 'boolean',
-            default: true,
-            description: t('config.aptLazyCliTools')
           }
         }
       }
@@ -747,27 +734,15 @@ const elfExtension: BuiltinExtension = {
       setAptMirrorUrl(
         config.get<string>('mirrorUrl', 'https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian')
       )
-      setLazyCliToolsEnabled(config.get<boolean>('lazyCliTools', true))
     }
     applyMirror()
-    // which用: rootfsのbinをゲストパス（/usr/bin/...）で返す。
-    // 遅延読み込み対象は未展開でも実行可能として /usr/bin/<名前> を返す
+    // which用: rootfsのbinをゲストパス（/usr/bin/...）で返す
     setRootfsCommandFinder(async (name) => {
       const path = await findRootfsCommand(name)
-      if (path != null) {
-        return path.replace(/^\/home\/user\/.local\/rootfs/, '')
-      }
-      return lazyCliToolsEnabled() && isLazyCliCommand(name)
-        ? `/usr/bin/${name}`
-        : null
+      return path?.replace(/^\/home\/user\/.local\/rootfs/, '') ?? null
     })
-    // 入力行ハイライト用: rootfsのbinにあるコマンド名一覧＋遅延対象
-    setRootfsCommandLister(async () => {
-      const names = await listRootfsCommands()
-      return lazyCliToolsEnabled()
-        ? [...new Set([...names, ...LAZY_CLI_COMMANDS])]
-        : names
-    })
+    // 入力行ハイライト用: rootfsのbinにあるコマンド名一覧
+    setRootfsCommandLister(listRootfsCommands)
     // shebangスクリプト（ps2pdf等）実行用: rootfsコマンドの実FSパス
     setRootfsCommandPathFinder(findRootfsCommand)
     return [
@@ -802,12 +777,6 @@ const elfExtension: BuiltinExtension = {
         handler: dpkgCommandHandler
       }),
       registerExternalCommand({
-        // デモプログラム群 zip の遅延ロード（初期FSには実体なし）
-        names: ['demos'],
-        helpLines: [t('help.demos')],
-        handler: demosCommand
-      }),
-      registerExternalCommand({
         names: ['man'],
         helpLines: [t('help.man')],
         handler: manCommand
@@ -818,20 +787,6 @@ const elfExtension: BuiltinExtension = {
           t('help.apt')
         ],
         handler: aptCommandHandler
-      }),
-      registerExternalCommand({
-        // 遅延バイナリ読み込み対象。未展開なら初回実行時に単一debを
-        // 取得・展開してからrootfs経路で実行する。無効化時はnullで
-        // 次へ回し、通常のコマンド不在になる
-        names: [...LAZY_CLI_COMMANDS],
-        priority: -1,
-        helpLines: [t('help.lazyCliTools')],
-        handler: async (ctx) => {
-          const result = await ensureLazyCliTools(ctx)
-          if (result === 'disabled') return null
-          if (result === 'failed') return 1
-          return rootfsPathHandler(ctx)
-        }
       }),
       registerExternalCommand({
         // rootfsの/usr/bin等にあるコマンドのPATH解決（他に担当が無い場合のみ）

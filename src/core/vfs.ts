@@ -1091,6 +1091,25 @@ export async function writeBytes(path: string, data: Uint8Array): Promise<void> 
 }
 
 /**
+ * 無い場合だけバイナリを書く（既存ファイル・リンクは上書きしない）。
+ * 書いたら true、既にあったら false。
+ */
+export async function writeBytesIfAbsent(
+  path: string,
+  data: Uint8Array
+): Promise<boolean> {
+  await pfs.mkdir(parentOf(path), { recursive: true })
+  try {
+    await pfs.writeFile(path, data, { flag: 'wx' })
+  } catch (e) {
+    if ((e as { code?: string })?.code === 'EEXIST') return false
+    throw e
+  }
+  notifyChange(path, FileChangeType.ADDED)
+  return true
+}
+
+/**
  * パス削除（pip uninstallの書き戻し等）。無ければ何もしない。
  * lstatで判定する: シンボリックリンク（リンク切れ含む）はリンク自体を
  * unlinkし（リンク先のディレクトリを消さない）、ディレクトリは

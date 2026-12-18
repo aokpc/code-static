@@ -3,7 +3,7 @@
 
 demos/ 配下（事前コンパイル済み ELF バイナリ含む）を決定的な zip に
 まとめ、public/demos/browser-ide-demos-<version>.zip へ置く。
-生成後、src/core/toolchain.ts の DEMOS_ZIP_BYTES / DEMOS_ZIP_SHA256 を
+生成後、src/core/initial-files-core.js の bytes / sha256 を
 更新すること（このスクリプトが値を表示する）。
 
 ELF バイナリの再ビルドは各ソース冒頭の手順を参照
@@ -34,8 +34,8 @@ def main() -> None:
             zf.writestr(info, path.read_bytes())
     data = OUT.read_bytes()
     print(f"{OUT.relative_to(ROOT)}: {len(files)} files")
-    print(f"DEMOS_ZIP_BYTES = {len(data)}")
-    print(f"DEMOS_ZIP_SHA256 = {hashlib.sha256(data).hexdigest()}")
+    print(f"bytes = {len(data)}")
+    print(f"sha256 = {hashlib.sha256(data).hexdigest()}")
 
 
 if __name__ == "__main__":

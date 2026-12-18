@@ -4778,33 +4778,33 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   write/受信/排他/終了時エラー、ホスト CPython + 偽ブリッジで
   シム API）。実機ポートでの送受信は未検証
 
-## 遅延バイナリ読み込み（browser-ide-cli-tools、2026-12-18）
+## 初回起動FSへの遅延追加（2026-12-18訂正）
 
-- 指示: 遅延バイナリ読み込みで初期FS組み込みする機構を作り、
-  browser-ide-cli-tools の deb を実際に組み込む
-- 方式: 初期 FS には実体を置かない。対象コマンド
-  （nano / find / tar / zip / unzip / vi / vim）の初回実行時に
-  `public/cli-tools/browser-ide-cli-tools_1.0+debian13_amd64.deb`
-  （2,953,296 B）を同一オリジンから取得し、サイズと SHA-256
-  （`src/core/toolchain.ts` の pin）を照合して永続 rootfs へ
-  展開してから通常の rootfs ELF 経路で実行する
-  （`src/deb/lazy-cli-tools.ts`、判定は `lazy-cli-tools-core.js`）
-- キャッシュ: 展開済み実体が永続 rootfs に残るため、2 回目以降は
-  取得しない。オフラインでも展開済みなら実行できる。
-  未展開で取得できない場合は理由と対処（オンライン再実行、
-  apt / dpkg 手動導入、無効化設定）を標準エラーへ出し終了コード 1。
-  進捗表示も標準エラー（パイプ出力を汚さない）
-- 設定: `browser-ide.apt.lazyCliTools`（既定 true）。無効時は
-  未導入対象コマンドは通常のコマンド不在になる。導入済み実体は
-  無効でも実行できる
-- 既存実体の扱い: apt で個別導入済みの実体は上書きしない。
-  自前パッケージの旧版が入っている場合のみ次回実行で更新する。
-  `dpkg -r browser-ide-cli-tools` で消すと次回実行で再取得する
-- which / 入力行ハイライト: 未展開でも対象コマンドは
-  `/usr/bin/<名前>` として解決・既知扱いする（無効時はしない）
-- 同時実行: 取得・展開は 1 本にまとめ、並行実行は同じ完了を待つ
-- deb の出所・ライセンス: `public/cli-tools/README.md`
-  （copyright は deb 内 `usr/share/doc/` に保持）
+- 訂正指示: 遅延ロードはコマンド初回実行時の取得・展開ではなく、
+  初回起動時に「追加ファイルをダウンロードしています」の通知を
+  出しながら `~/workspace/<file>` へファイルを追加するだけの
+  初回起動FS遅延追加機能。`browser-ide.apt.lazyCliTools` 設定と
+  シェル `demos` コマンドの遅延ロード機能は撤去した
+- 対象: `browser-ide-cli-tools_1.1+debian13_amd64.deb`
+  （3,090,406 B、nano / find / tar / zip / unzip / vi / vim / make）と
+  `browser-ide-demos-1.0.0.zip`（1,048,229 B）。同一オリジン
+  `public/cli-tools/` / `public/demos/` から取得し、サイズと
+  SHA-256 pin（`src/core/initial-files-core.js`）を照合して
+  `~/workspace/` 直下へファイルとして追加する。展開はしない。
+  debは `dpkg -i`、デモzipはdeb導入後に `unzip` で展開する
+- 実装: `src/core/initial-files.ts` がworkbench起動後に進捗通知
+  （`window.withProgress`）を出して不足分だけ取得する。
+  既存ファイルは `writeBytesIfAbsent`（`wx`）で上書きしない。
+  完了マーカー（localStorage `browser-ide.initialFiles.v1.completed`）
+  を付けたら以後は通知も取得もしない（削除されても再追加しない）。
+  既存プロファイルでもマーカーが無ければ一度だけ不足分を追加し、
+  両ファイル既存なら通知・取得なしで完了扱いにする。
+  複数タブ同時起動はWeb Locksで1本にまとめる
+- 失敗時: 完了扱いにせずエラー通知を出す。再試行ボタン、または
+  次回起動で不足分だけ再試行する（取得自体は既存の自動再試行付き）。
+  専用設定は無い
+- debの出所・ライセンス: `public/cli-tools/README.md`
+  （copyrightはdeb内 `usr/share/doc/` に保持）
 
 ## ELF uplatex / TeX拡張の可否（2026-12-17調査）
 
@@ -4851,27 +4851,23 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   （tinymist web版、wasm LSP+コンパイラ内蔵）はweb完結の組版
   代替候補だが未インストール検証。
 
-## デモプログラム群の遅延ロード（2026-12-18）
+## デモプログラム群（2026-12-18）
 
 - 追加実装機能を個別にテストできるデモ群を `demos/` に置き、
-  zip（`public/demos/browser-ide-demos-1.0.0.zip`、1,048,252 B、
-  SHA-256 pinを `src/core/toolchain.ts` に固定）として遅延ロード
-  行きにした。初期FSには実体を置かない。
-- シェル `demos` コマンド（`src/demos/lazy-demos.ts`）が初回実行時に
-  zipを取得・SHA-256照合し、`workspace/demos` へ展開する。
-  展開済み判定は `demos/.browser-ide-demos.json` の
-  version/sha256一致で、一致すれば取得しない（キャッシュ）。
-  `demos --force` で再取得。zip-slip対策としてエントリ名を検証し、
-  事前コンパイル済みELFには実行ビットを付ける。
+  zip（`public/demos/browser-ide-demos-1.0.0.zip`、1,048,229 B、
+  SHA-256 pinは `src/core/initial-files-core.js`）として配布する。
+  初回起動FS遅延追加で `~/workspace/browser-ide-demos-1.0.0.zip`
+  へ追加され、展開は利用者が `unzip` で行う
+  （シェル `demos` コマンドは撤去）
 - 内容: Python（cv2.imshow/tkinter/Qt/socket/serial/pygame/
   threading/subprocess）、Node（http/net・dgram/child_process）、
   C（Wayland/socket/termios、guestスタブ前提）、ELF
   （wayland-demo-app事前コンパイル、x86-64静的、Wayland直接
   プロトコル実装でlibwayland不要）、複合（ctypes+C shared、
   tkinter→Qt subprocess、UDP 40000ハブ方式の4シェルGUI、
-  TCP待ち受け/接続切替CLIのC/Node/Python/ELF）。
+  TCP待ち受け/接続切替CLIのC/Node/Python/ELF）
 - 生成は `scripts/build-demos-zip.py`（決定的zip）。ELF再ビルドは
-  各ソース冒頭の手順（gcc -static）。
+  各ソース冒頭の手順（gcc -static）
 
 ## 追加実装機能example検証と修正（2026-12-18）
 

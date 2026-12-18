@@ -10,6 +10,7 @@ import {
   startupHomeBackend
 } from './setup'
 import { promptPendingInitGitRepo } from './init-git-repo'
+import { ensureInitialFiles } from './initial-files'
 import {
   notifyHomeBackendGuidance,
   notifyOriginGuidance
@@ -33,6 +34,12 @@ if (loading) {
   loading.classList.add('done')
   setTimeout(() => loading.remove(), 400)
 }
+
+// 初回起動FSへの遅延追加（通知を出して追加ファイルを
+// ~/workspace へダウンロードする。完了後は以後何もしない）
+void ensureInitialFiles().catch((e) =>
+  console.warn('追加ファイルのダウンロードに失敗:', e)
+)
 
 // ?initgitrepo= の起動済みclone確認・エラー表示（ダイアログは
 // workbench初期化後でないと出せないためここで行う）

@@ -378,18 +378,22 @@ not receive the socket channel. Java sockets are unsupported.
   Maintainer scripts are not run. Missing dependencies are reported
   with links. Example: after `apt install ghostscript`,
   `ps2pdf input.ps` converts to PDF (blink interpretation is slow;
-  even one page can take tens of seconds). nano / find / tar / zip /
-  unzip / vi / vim are lazy-loaded: nothing is in the initial FS, and
-  on first run a single .deb (about 2.9 MB, SHA-256 verified) is
-  downloaded and extracted into the rootfs. Later and offline runs use
-  the extracted copy. Disable with `browser-ide.apt.lazyCliTools`
-- Demo programs: run `demos` in the shell to lazy-download a demo
-  zip (about 1.0 MB, SHA-256 verified) covering the added features
-  (cv2.imshow / tkinter / Qt / socket / serial / pygame / threading /
-  subprocess / Node http, net/dgram, child_process / C Wayland,
-  socket, termios / ELF Wayland, plus composite tests) into
-  `workspace/demos`. Nothing is in the initial FS; later runs use the
-  cache (`demos --force` to refetch). See `workspace/demos/README.md`
+  even one page can take tens of seconds). On first startup, a
+  "Downloading additional files" notification is shown while a single
+  .deb (about 3.1 MB, SHA-256 verified) containing nano / find / tar /
+  zip / unzip / vi / vim / make is added as
+  `~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb`. It is not
+  extracted automatically; install it with `dpkg -i`. Existing files are
+  not overwritten, and after completion there is no notification or
+  re-download
+- Demo programs: a zip (about 1.0 MB, SHA-256 verified) covering the
+  added features (cv2.imshow / tkinter / Qt / socket / serial / pygame /
+  threading / subprocess / Node http, net/dgram, child_process /
+  C Wayland, socket, termios / ELF Wayland, plus composite tests) is
+  also added on first startup as
+  `~/workspace/browser-ide-demos-1.0.0.zip`. After installing the .deb,
+  extract it with `unzip` into `~/workspace/demos`; see
+  `demos/README.md` there
 
 ### Arduino (ATmega328P only, Uno/Nano)
 
