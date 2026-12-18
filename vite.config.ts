@@ -126,6 +126,10 @@ function serviceWorkerPlugin(): Plugin {
       // （browser-ide-extensions/vsix、src/core/vsix.ts）から直接読む。
       // 対象は自スコープ直下の vsix-files/ のみで、保存済みファイルへの
       // 完全一致だけを返す（本体SW側の配信範囲を広げない）。
+      // あわせてギャラリー拡張のwebview資源
+      // （open-vsx.org/vscode/unpkg/配下のみ）も中継する。実サーバは
+      // .jsでもtext/plain・CORP無しでCOEPに弾かれるため、正しい
+      // MIME・CORPを付けて返す（詳細は vsix-webview-sw-patch.js）。
       const vsixFilesPatch = buildVsixFilesWebviewPatch(MIME_TABLE)
       const assetsDir = path.join(distDir, 'assets')
       for (const name of fs.readdirSync(assetsDir)) {

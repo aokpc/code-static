@@ -5324,7 +5324,8 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - 制限: devサーバ（vite dev）ではWebview用SWへのビルド時パッチが
   当たらないため、devでは従来どおり一覧が出ない可能性がある
   （未検証）。ギャラリー（Open VSX）由来拡張のwebview資源は
-  実サーバ配信のため本修正の対象外
+  実サーバ配信のため本修正の対象外だったが、後節
+  「ギャラリー拡張のwebview資源を中継する」で対応した
 ## preview系リンクをiframeで開く（2026-12-18）
 
 - ユーザー指示により、preview系URLのリンクは新規タブではなく
@@ -5346,3 +5347,33 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   iframe表示し、配信停止で閉じない
 - 設定 `browser-ide.preview.openLinksInIframe`（boolean、既定true）
   で従来の新規タブ表示へ戻せる
+
+## ギャラリー拡張のwebview資源を中継する（2026-12-18）
+
+- 症状: Open VSXギャラリーからインストールしたZip Toolsでは、
+  zipを開いても一覧が出ず、
+  `https://open-vsx.org/vscode/unpkg/adamraichu/zip-viewer/3.18.0/extension/dist/ZipEditor.js`
+  が `ERR_BLOCKED_BY_RESPONSE.NotSameOriginAfterDefaultedToSameOriginByCoep`
+  でブロックされた（ユーザー実測）。手動VSIX版は前節の修正で
+  動くようになっていたが、ギャラリー版のwebview資源は実サーバ
+  配信のため対象外だった
+- 原因: 実サーバ応答は `Access-Control-Allow-Origin: *` で
+  CORSでは読めるが、.jsでも `Content-Type: text/plain` で
+  CORPヘッダが無く、COEP下のwebview内ではスクリプトとして
+  実行できない
+- 修正: Webview用SWパッチ（src/core/vsix-webview-sw-patch.js）の
+  対象を広げ、`https://open-vsx.org/vscode/unpkg/` 配下の
+  GET/HEADのみを横取りしてCORS fetch（credentials omit）し、
+  拡張子からMIME表（src/core/mime.ts単一定義）でContent-Typeを
+  付け直し、CORP cross-origin・COEP require-corp付きで返す。
+  任意クロスオリジン資源の汎用プロキシにはしない。URLに拡張
+  バージョンが含まれるため200応答はCache Storage
+  （browser-ide-gallery-webview-v1）へ保存し、オフライン再訪
+  でも使える。取得失敗は502、上流の404等はステータスを
+  そのまま返す。既存のvsix-files配信・同一オリジンプレビュー
+  JS拒否・iframe限定403等の防御には触れていない
+- 検証: `tests/avfs/vsix-webview-sw.test.js` へ中継・キャッシュ・
+  対象限定・502/404の確認を追加。ヘッドレスChromeでの実測は
+  作業報告参照。旧版（legacy/github-io）にも同じ修正を入れる
+- 制限: devサーバ（vite dev）ではビルド時パッチが当たらない
+  ため、devでは従来どおりブロックされる可能性がある（未検証）
