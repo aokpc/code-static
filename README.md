@@ -409,6 +409,14 @@ child_process / worker_threads子にはソケットチャネルが
   初回起動時に `~/workspace/browser-ide-demos-1.0.0.zip` へ追加する。
   deb導入後に `unzip` で `~/workspace/demos` へ展開する。一覧と
   実行方法は展開後の `demos/README.md`
+- 機能ドキュメント: 追加実装機能（tkinter / PySide6 / pygame-ce /
+  cv2_imshow / pyserial / localhostソケット / Wayland表示 /
+  Java GUI / ELF・make / threading / Node互換 / C guestスタブ等）の
+  使い方・実装方法・制限を書いたmd集（原本は `docs/features/`）の
+  zipも初回起動時に `~/workspace/browser-ide-feature-docs-1.0.0.zip`
+  へ追加する。deb導入後に `unzip` で `~/workspace/feature-docs` へ
+  展開する。既に初回追加が完了済みのプロファイルにも、このzipだけ
+  一度届く（削除済みのdeb / demos zipは再追加されない）
 
 ### Arduino（ATmega328Pのみ、Uno/Nano）
 

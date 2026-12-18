@@ -1,37 +1,49 @@
 // 初回起動FSへの遅延追加。
 //
-// 大きめの追加ファイル（CLIツールdeb、デモzip）は初期FSの実体には
-// 含めず、workbench起動後に「追加ファイルをダウンロードしています」
-// の進捗通知を出しながら取得し、~/workspace/<file> へ追加する。
-// 展開はしない。既存ファイルは上書きせず、不足分だけ取得する。
-// 完了マーカーを付けたら以後は通知も取得もしない（削除されても
-// 再追加しない）。取得失敗時は完了扱いにせず、エラー通知の
-// 再試行ボタンか次回起動で不足分だけ再試行する。
+// 大きめの追加ファイル（CLIツールdeb、デモzip、機能ドキュメントzip）は
+// 初期FSの実体には含めず、workbench起動後に「追加ファイルを
+// ダウンロードしています」の進捗通知を出しながら取得し、
+// ~/workspace/<file> へ追加する。展開はしない。既存ファイルは
+// 上書きせず、不足分だけ取得する。
+// 完了判定は世代番号（initial-files-core.js の since）で行う。
+// 完了済み世代以下のファイルは削除されても再追加せず、後から
+// 追加された新しい世代のファイルだけが完了済みプロファイルにも
+// 一度届く。取得失敗時は完了扱いにせず、エラー通知の再試行
+// ボタンか次回起動で不足分だけ再試行する。
 import * as vscode from 'vscode'
 import { t } from '../i18n'
 import { fetchBytesCapped, verifySha256 } from './integrity'
 import {
   INITIAL_FILES,
+  INITIAL_FILES_VERSION,
   initialFilesToDownload,
   type InitialFile
 } from './initial-files-core.js'
 import { withNotificationProgress } from './progress'
 import { REAL_WORKSPACE_DIR, writeBytesIfAbsent, zenfsPromises } from './vfs'
 
-const COMPLETED_KEY = 'browser-ide.initialFiles.v1.completed'
+const COMPLETED_VERSION_KEY = 'browser-ide.initialFiles.completedVersion'
+// 世代管理導入前の完了マーカー。あれば世代1完了として扱う。
+const LEGACY_COMPLETED_KEY = 'browser-ide.initialFiles.v1.completed'
 const LOCK_NAME = 'browser-ide.initialFiles.v1'
 
-function isCompleted(): boolean {
+function completedVersion(): number {
   try {
-    return localStorage.getItem(COMPLETED_KEY) != null
+    const stored = Number(localStorage.getItem(COMPLETED_VERSION_KEY))
+    if (Number.isInteger(stored) && stored > 0) return stored
+    if (localStorage.getItem(LEGACY_COMPLETED_KEY) != null) return 1
   } catch {
-    return false
+    // localStorage不可環境では既存ファイルの有無で判定する
   }
+  return 0
 }
 
 function markCompleted(): void {
   try {
-    localStorage.setItem(COMPLETED_KEY, '1')
+    localStorage.setItem(
+      COMPLETED_VERSION_KEY,
+      String(INITIAL_FILES_VERSION)
+    )
   } catch {
     // localStorage不可環境では既存ファイルの有無で判定する
   }
@@ -65,15 +77,17 @@ async function download(file: InitialFile): Promise<void> {
 }
 
 async function ensureInitialFilesInner(): Promise<void> {
-  if (isCompleted()) return
+  const done = completedVersion()
+  if (done >= INITIAL_FILES_VERSION) return
   const existingFileNames: string[] = []
   for (const file of INITIAL_FILES) {
+    if (file.since <= done) continue
     if (await pathExists(`${REAL_WORKSPACE_DIR}/${file.fileName}`)) {
       existingFileNames.push(file.fileName)
     }
   }
   const missing = initialFilesToDownload({
-    completed: false,
+    completedVersion: done,
     existingFileNames
   })
   if (missing.length === 0) {

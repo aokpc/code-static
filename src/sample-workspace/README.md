@@ -44,13 +44,21 @@
   packages.debian.orgへのリンクと手動導入案内を表示します。
   初回起動時に通知が出て、追加ファイル
   `browser-ide-cli-tools_1.1+debian13_amd64.deb` と
-  `browser-ide-demos-1.0.0.zip` が `~/workspace` へ追加されます。
+  `browser-ide-demos-1.0.0.zip` と
+  `browser-ide-feature-docs-1.0.0.zip` が `~/workspace` へ
+  追加されます。
   nano / find / tar / zip / unzip / vi / vim / make は
   `dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb`
   で導入できます
 - デモ: 上記deb導入後、
   `unzip ~/workspace/browser-ide-demos-1.0.0.zip -d ~/workspace/demos`
   で展開できます（一覧は `demos/README.md`）
+- 機能ドキュメント: 追加実装機能（tkinter / PySide6 / pygame /
+  cv2_imshow / pyserial / ソケット / Wayland表示 / Java GUI /
+  ELF・make / Node互換等）の使い方・実装方法・制限を書いたmd集です。
+  上記deb導入後、
+  `unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs`
+  で展開できます（索引は `feature-docs/README.md`）
 - git: `git init && git add . && git commit -m init`。SCMビューでも
   ステージ・コミット・diff確認ができます。clone/pushは公共CORSプロキシ経由
 - その他: `which <名前>` でコマンドの解決先表示、alias・パイプ・

@@ -394,6 +394,15 @@ not receive the socket channel. Java sockets are unsupported.
   `~/workspace/browser-ide-demos-1.0.0.zip`. After installing the .deb,
   extract it with `unzip` into `~/workspace/demos`; see
   `demos/README.md` there
+- Feature documentation: a zip of Markdown docs (usage, implementation
+  notes, and limitations for the added features: tkinter, PySide6,
+  pygame-ce, cv2_imshow, pyserial, localhost sockets, Wayland display,
+  Java GUI, ELF/make, threading, Node compatibility, C guest stubs,
+  etc.; sources in `docs/features/`) is also added on first startup as
+  `~/workspace/browser-ide-feature-docs-1.0.0.zip`. After installing
+  the .deb, extract it with `unzip` into `~/workspace/feature-docs`.
+  Profiles that already completed the initial download receive only
+  this zip once (deleted .deb / demos zip files are not re-added)
 
 ### Arduino (ATmega328P only, Uno/Nano)
 

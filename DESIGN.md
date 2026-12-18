@@ -5169,3 +5169,26 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   ブラウザ側で制御できず、緩和は同時ロード回避（prewarm 直列化）
   と再起動時の再コンパイル回避（clangd Module キャッシュ）まで。
   Safari 実機でのピーク変化は未確認。
+
+## 追加実装機能ドキュメント集と初期ファイル世代管理（2026-12-18）
+
+- 追加実装機能ごとに「使い方・実装方法・制限」を書いた md 集を
+  `docs/features/`（索引 README + 15件: tkinter / PySide6 /
+  pygame-ce / cv2_imshow / pyserial / localhostソケット /
+  Wayland表示 / Java GUI / ELF・make / threading / Node互換 /
+  C guestスタブ / 初期ファイル・avfs-files / clangd CPU・メモリ /
+  プレビューJS拒否・Drive同期対象）へ作成。
+  `scripts/build-feature-docs-zip.py` で決定的 zip 化し
+  `public/feature-docs/browser-ide-feature-docs-1.0.0.zip`
+  （38,634 B、SHA-256ピン留め）へ配置。原本との一致は
+  `tests/avfs/initial-files.test.js` が検証（再生成忘れ検出）
+- 初期ファイル機構へ世代管理（`since`）を導入。deb / demos zip は
+  世代1、feature-docs zip は世代2。完了マーカーは
+  `browser-ide.initialFiles.completedVersion` へ世代番号を記録し、
+  旧マーカー `browser-ide.initialFiles.v1.completed` は世代1完了と
+  して移行する。完了済みプロファイルには新しい世代のファイルだけ
+  一度届き、削除済みの旧世代ファイルは再追加されない。失敗時は
+  完了扱いにせず不足分だけ再試行する既存挙動は維持
+- 初期README（seed）・README・README-enへ docs zip の存在と
+  展開方法を追記。seed変更のため avfs-files zip を 1.2.0 へ
+  版上げ・再生成しピンを更新（101,799 B）
