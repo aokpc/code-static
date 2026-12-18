@@ -84,7 +84,6 @@ import { loadInstalledVsixExtensions } from './vsix'
 import {
   HOME_DIR,
   REAL_WORKSPACE_DIR,
-  WORKSPACE_DIR,
   WORKSPACE_FILE,
   initWorkspace
 } from './workspace'
@@ -136,7 +135,7 @@ window.MonacoEnvironment = {
 // ダイアログ確認でcloneする（init-git-repo.ts）。パラメーターは
 // ここでURLから除去され、再読み込みで繰り返さない
 const initGitRepoRaw = takeInitGitRepoParam()
-const { firstLaunch } = await initWorkspace({
+const { firstLaunch, workspaceDir } = await initWorkspace({
   skipSeedIfFirstLaunch:
     initGitRepoRaw != null && validateInitGitRepoUrl(initGitRepoRaw) != null,
   knownInitialized: knownInitialized()
@@ -316,8 +315,11 @@ export const constructOptions: IWorkbenchConstructionOptions = {
   },
   defaultLayout: {
     editors: [
-      { uri: vscode.Uri.file(`${WORKSPACE_DIR}/main.c`), viewColumn: 1 },
-      { uri: vscode.Uri.file(`${WORKSPACE_DIR}/README.md`), viewColumn: 2 }
+      // 初回は実体 ~/workspace 配下。既存ユーザーは保存済みfolders先頭に
+      // 合わせる（workspaceDirはinitVfsが決める。レイアウト保存済みなら
+      // defaultLayout自体が使われない）
+      { uri: vscode.Uri.file(`${workspaceDir}/main.c`), viewColumn: 1 },
+      { uri: vscode.Uri.file(`${workspaceDir}/README.md`), viewColumn: 2 }
     ],
     layout: {
       editors: {

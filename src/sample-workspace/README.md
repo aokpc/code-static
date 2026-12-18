@@ -88,7 +88,8 @@ C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
   右クリックから再度開く・マウント解除もできます
 - フォルダのアップロード: エクスプローラでフォルダを右クリック→
   「Browser IDE: フォルダをアップロード」で中身をコピーできます
-- `/home/user/workspace`（`~/workspace`、`/workspace` はリンク）は
+- 初回起動時に開くワークスペースは `/home/user/workspace`
+  （`~/workspace`、`/workspace` は互換用リンク）で、
   IndexedDBに永続化されます（リロードしても残ります）
 
 ## Google Drive連携

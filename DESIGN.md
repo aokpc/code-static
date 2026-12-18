@@ -3421,3 +3421,30 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   GIS初期化成功を確認
 - Safari実機確認（2026-12-17、ユーザー報告）: SW素通し修正後、
   SafariでGIS 504問題が解消した
+
+## 初回起動workspaceを~/workspaceに（2026-12-18、旧版）
+
+- 従来は実体 /home/user/workspace を /workspace シンボリックリンク
+  経由で開き、workspaceファイル（実体
+  /home/user/workspace.code-workspace）も起動のたびに
+  folders=[/workspace] で上書きしていた
+- ユーザー指示で、初回起動時に開くワークスペースを実体
+  ~/workspace（/home/user/workspace）に変更した（main側 552631b と
+  同じ方式）。workspaceファイルが無い（または空の）ときだけ
+  folders=[/home/user/workspace] で作成し、既存ファイルは
+  保存済みのワークスペース選択（folders・settings等）として
+  上書きしない。初期エディタ（main.c / README.md）も
+  保存済みfolders先頭のパスに合わせる（初回は ~/workspace 配下）
+- 既存データの扱い: /workspace は従来から実体 ~/workspace への
+  リンクで、データ移行は不要。既存ユーザーのworkspaceファイル
+  （folders=[/workspace] を含む）はそのまま尊重されるため、
+  表示パスは従来どおり /workspace のまま変わらない
+- seed投入先（実体 ~/workspace）・ターミナルcwd・シェル初期cwdは
+  従来どおり実体パスで整合。/workspace リンクは互換用に残し、
+  LSP・SCM等の /workspace 前提経路もそのまま（aliasPathsで両経路通知）
+- 検証: ヘッドレスChrome新規プロファイルで初回起動し、
+  workspaceFolders=/home/user/workspace、workspaceファイル内容、
+  seed投入、初期タブ2件が実体パスであることを確認。続けて
+  folders=[/workspace]+独自settingsへ書き換えてリロードし、
+  foldersとファイル内容が上書きされないことを確認。pageerrorなし。
+  typecheck / check-i18n（1018キー）/ build通過

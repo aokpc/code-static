@@ -89,7 +89,10 @@ shell operations act on the same FS directly.
   (README.md / main.c / main.py / main.js / main.mjs / site/) are seeded
   only when empty; an existing workspace is never overwritten.
   `~/.bashrc` and `~/.bash_history` also live here
-- `/workspace` … symlink to `/home/user/workspace`
+- On first launch the workspace opened is `~/workspace`
+  (`/home/user/workspace`). If a workspace file already exists, its
+  saved folders are respected and never overwritten
+- `/workspace` … symlink to `/home/user/workspace` (compatibility)
 - `/tmp` … in-memory
 - `/mnt/<name>` … an opened real folder (edited in place; Chrome/Edge
   only. The handle is stored in IndexedDB and restored on revisit after

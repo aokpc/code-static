@@ -716,6 +716,13 @@ export interface InitVfsOptions {
 export interface InitVfsResult {
   /** ワークスペース未作成の初回起動か */
   firstLaunch: boolean
+  /**
+   * 初期表示に使うワークスペースフォルダのパス。
+   * 初回作成時は実体 ~/workspace（/home/user/workspace）。
+   * 既存のworkspaceファイルがある場合は、そのfolders先頭を尊重する
+   * （保存済みの選択を上書きしないため）。
+   */
+  workspaceDir: string
 }
 
 let initPromise: Promise<InitVfsResult> | null = null
@@ -793,17 +800,43 @@ async function initVfsInner(
     await pfs.writeFile(BASH_HISTORY_PATH, '')
   }
   // ワークスペースファイルの実体は /home/user 側に置く。
-  // folders は /workspace（リンク経由）にして、エクスプローラの
-  // ルート表示と既存の /workspace 前提の経路をそのまま使う
-  await pfs.writeFile(
-    '/home/user/workspace.code-workspace',
-    JSON.stringify({ folders: [{ path: WORKSPACE_DIR }] }, null, 2)
-  )
+  // 無いとき（初回）だけ作成し、folders は実体 ~/workspace
+  // （/home/user/workspace）を指す。/workspace は互換用リンクとして残す。
+  // 既存ファイルは保存済みのワークスペース選択（folders・設定等）として
+  // 上書きしない。空ファイルだけは壊れた残骸として作り直す。
+  const workspaceFileReal = '/home/user/workspace.code-workspace'
+  const existingWorkspaceFile = await pfs
+    .readFile(workspaceFileReal, 'utf8')
+    .catch(() => null)
+  let workspaceDir = REAL_WORKSPACE_DIR
+  if (existingWorkspaceFile == null || existingWorkspaceFile.trim() === '') {
+    await pfs.writeFile(
+      workspaceFileReal,
+      JSON.stringify({ folders: [{ path: REAL_WORKSPACE_DIR }] }, null, 2)
+    )
+  } else {
+    // 初期エディタのパスを保存済みfolders先頭に合わせる。
+    // JSONC（コメント等）で解析できない場合は従来の /workspace 表記に倒す
+    // （ファイル自体はそのまま残し、VSCode側の解釈に任せる）。
+    try {
+      const parsed = JSON.parse(existingWorkspaceFile) as {
+        folders?: { path?: unknown }[]
+      }
+      const first = parsed.folders?.[0]?.path
+      if (typeof first === 'string' && first.startsWith('/')) {
+        workspaceDir = first
+      } else {
+        workspaceDir = WORKSPACE_DIR
+      }
+    } catch {
+      workspaceDir = WORKSPACE_DIR
+    }
+  }
   // ルート（InMemory）にシンボリックリンクを張る。ZenFSはマウント跨ぎの
   // リンク解決に対応している（readdir/readFile/writeFileともリンク先へ届く）
   for (const [target, link] of [
     [REAL_WORKSPACE_DIR, WORKSPACE_DIR],
-    ['/home/user/workspace.code-workspace', '/workspace.code-workspace']
+    [workspaceFileReal, '/workspace.code-workspace']
   ] as const) {
     await pfs.symlink(target, link).catch((e: { code?: string }) => {
       if (e?.code !== 'EEXIST') throw e
@@ -816,7 +849,7 @@ async function initVfsInner(
     1,
     new ZenFSProvider() as Parameters<typeof registerFileSystemOverlay>[1]
   )
-  return { firstLaunch }
+  return { firstLaunch, workspaceDir }
 }
 
 // --- シェル用FSアダプタ（同じZenFSを共有） ---

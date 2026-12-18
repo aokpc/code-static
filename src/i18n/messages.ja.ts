@@ -564,7 +564,7 @@ export const ja = {
   'cmd.driveSync': 'Browser IDE: Google Driveと今すぐ同期',
   'cmd.driveImport': 'Browser IDE: Google Driveからファイルを取り込み',
   'cmd.driveOpenFolder': 'Browser IDE: Google Drive専用フォルダを開く',
-  'config.driveFolderName': 'Google Drive内に作成する専用フォルダ名。ワークスペース（/workspace）配下がこのフォルダと同期されます（.git / node_modules / __pycache__は除く）。pages.devとgithub.ioでは同一フォルダを共有します',
+  'config.driveFolderName': 'Google Drive内に作成する専用フォルダ名。ワークスペース（~/workspace）配下がこのフォルダと同期されます（.git / node_modules / __pycache__は除く）。pages.devとgithub.ioでは同一フォルダを共有します',
   'config.driveSyncInterval': 'Google Drive自動同期の間隔（分）。0で手動同期のみ。トークン失効時は自動同期を止めて通知します',
   'cmd.driveSignIn': 'Google Driveにサインイン',
   'drive.accountProviderLabel': 'Google Drive',
