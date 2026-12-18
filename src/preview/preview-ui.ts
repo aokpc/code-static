@@ -86,9 +86,26 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;')
 }
 
+const ALLOW_SCRIPTS_SETTING =
+  'browser-ide.preview.sameOrigin.allowScripts'
+
+function openAllowScriptsSettings(api: typeof vscode): void {
+  void api.commands.executeCommand(
+    'workbench.action.openSettings',
+    ALLOW_SCRIPTS_SETTING
+  )
+}
+
 function previewTabHtml(session: PreviewSessionInfo): string {
   const modeLabel =
     session.mode === 'same' ? t('preview.sameOrigin') : t('preview.crossOrigin')
+  const scriptsBlocked = session.mode === 'same' && !session.scriptsAllowed
+  const banner = scriptsBlocked
+    ? `<div id="browser-ide-preview-scripts-blocked" role="alert">
+  <span>${escapeHtml(t('preview.scriptsBlockedBanner'))}</span>
+  <button type="button" id="browser-ide-preview-open-settings">${escapeHtml(t('preview.openSettings'))}</button>
+</div>`
+    : ''
   // 別オリジンホストはcredentialless属性で埋め込む（IDEのCOEP下で
   // クロスオリジンiframeを表示する正規の方法）
   const credentialless = session.mode === 'host' ? ' credentialless' : ''
@@ -103,6 +120,10 @@ function previewTabHtml(session: PreviewSessionInfo): string {
   header { display: flex; gap: .5rem; align-items: center; padding: .35rem .6rem; }
   code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #status { color: #89d185; white-space: nowrap; }
+  #browser-ide-preview-scripts-blocked { display: flex; gap: .5rem;
+    align-items: center; padding: .35rem .6rem; background: #5a3d00;
+    color: #ffd479; }
+  #browser-ide-preview-scripts-blocked span { flex: 1; }
   button { cursor: pointer; }
   iframe { flex: 1; border: 0; background: #fff; width: 100%; }
 </style>
@@ -114,6 +135,7 @@ function previewTabHtml(session: PreviewSessionInfo): string {
   <button type="button" id="browser-ide-preview-reload">${escapeHtml(t('boot.reload'))}</button>
   <button type="button" id="browser-ide-preview-external">${escapeHtml(t('common.openInNewTab'))}</button>
 </header>
+${banner}
 <iframe id="browser-ide-preview-iframe"${credentialless} src="${escapeHtml(session.url)}"></iframe>
 <script>
   const vscode = acquireVsCodeApi()
@@ -126,6 +148,9 @@ function previewTabHtml(session: PreviewSessionInfo): string {
   })
   document.getElementById('browser-ide-preview-external').addEventListener('click', () => {
     vscode.postMessage({ type: 'openExternal' })
+  })
+  document.getElementById('browser-ide-preview-open-settings')?.addEventListener('click', () => {
+    vscode.postMessage({ type: 'openSettings' })
   })
   window.addEventListener('message', (event) => {
     // VSCode Webviewホスト（親）からの指示だけ受ける。プレビュー
@@ -157,7 +182,15 @@ async function openExternal(
 ): Promise<void> {
   const target = await server.prepareExternal(session)
   window.open(target.url, '_blank')
-  if (target.warning) void api.window.showWarningMessage(target.warning)
+  if (target.warning) {
+    void api.window
+      .showWarningMessage(target.warning, t('preview.openSettings'))
+      .then((choice) => {
+        if (choice === t('preview.openSettings')) {
+          openAllowScriptsSettings(api)
+        }
+      })
+  }
 }
 
 function showPanel(api: typeof vscode, session: PreviewSessionInfo): void {
@@ -186,6 +219,8 @@ function showPanel(api: typeof vscode, session: PreviewSessionInfo): void {
     if (message?.type === 'openExternal') {
       const server = getPreviewServerApi()
       if (server) void openExternal(api, server, tab.session)
+    } else if (message?.type === 'openSettings') {
+      openAllowScriptsSettings(api)
     }
   })
   panel.onDidDispose(() => {
@@ -247,6 +282,18 @@ async function serveCommand(
       } else {
         throw e
       }
+    }
+    if (session.mode === 'same' && !session.scriptsAllowed) {
+      void api.window
+        .showWarningMessage(
+          t('preview.scriptsBlockedWarning'),
+          t('preview.openSettings')
+        )
+        .then((choice) => {
+          if (choice === t('preview.openSettings')) {
+            openAllowScriptsSettings(api)
+          }
+        })
     }
     if (external) await openExternal(api, server, session)
     else showPanel(api, session)
@@ -349,7 +396,14 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
       server.onDidChangeSessions(syncUiState),
       server.onDidUpdateSession((session) => {
         const tab = previewTabs.get(session.root)
+        if (tab && tab.session.scriptsAllowed !== session.scriptsAllowed) {
+          // JS許可設定の変更: バナー表示とiframeを新しいCSPで読み直す
+          tab.session = session
+          tab.panel.webview.html = previewTabHtml(session)
+          return
+        }
         if (tab) {
+          tab.session = session
           const now = new Date()
           const hh = String(now.getHours()).padStart(2, '0')
           const mm = String(now.getMinutes()).padStart(2, '0')

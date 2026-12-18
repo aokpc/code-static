@@ -125,11 +125,41 @@ function argumentsFor(file: string, arduino: boolean): string[] {
   return ['clang', ...defaultFlags(file), '-c', file]
 }
 
+// clangd.wasm（61.6MB）のコンパイル済み Module をメインスレッドで
+// 保持し、clangd 再起動（アイドル停止後の再開・DB 再読込等）では
+// Worker へ渡して再コンパイルを避ける。Module は structured clone
+// 可能で、pthread Worker 群も同じ Module から instantiate する
+// （Emscripten グルーが wasmModule を各 pthread へ渡す）。
+// 初回は compileStreaming でダウンロードと並行にコンパイルする。
+// 失敗時は null を返し、Worker 側の従来経路（locateFile から
+// instantiateStreaming）に任せる
+let clangdModulePromise: Promise<WebAssembly.Module | null> | null = null
+function ensureClangdModule(): Promise<WebAssembly.Module | null> {
+  clangdModulePromise ??= (async () => {
+    const url = `${CLANGD_BASE_URL}/clangd.wasm`
+    try {
+      return await WebAssembly.compileStreaming(fetch(url))
+    } catch {
+      // compileStreaming 不可（MIME 等）ならバイト列経由で一度だけ試す
+      try {
+        const response = await fetch(url)
+        if (!response.ok) return null
+        return await WebAssembly.compile(await response.arrayBuffer())
+      } catch {
+        return null
+      }
+    }
+  })()
+  return clangdModulePromise
+}
+
 async function startClangd(
   onProgress: (message: string) => void
 ): Promise<StartedServer> {
   const unavailable = clangdUnavailableReason()
   if (unavailable != null) throw new Error(unavailable)
+  // ファイル収集と並行に wasm コンパイルを始める（初回のみ実働）
+  const clangdModule = ensureClangdModule()
   onProgress(t('clangd.collecting'))
   const { files, roots } = await collectWorkspaceFiles(CLANGD_EXTENSIONS, [
     '.clangd',
@@ -292,11 +322,16 @@ async function startClangd(
   worker.postMessage({
     type: 'init',
     baseURL: CLANGD_BASE_URL,
+    // コンパイル済み Module（取得失敗時は null で従来経路）
+    wasmModule: await clangdModule,
     sysrootURL: SYSROOT_TAR_URL,
     args: [
       '--background-index=false',
       '--header-insertion=never',
       '--pch-storage=memory',
+      // 既定はhardwareConcurrency分だけ非同期スレッドを作る。ブラウザ内では
+      // 解析の並列度よりCPUピーク抑制を優先し2本に制限する
+      '-j=2',
       '--log=error'
     ],
     files

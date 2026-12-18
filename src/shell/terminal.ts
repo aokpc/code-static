@@ -13,6 +13,12 @@ import {
   type ShellColorMode,
   type ShellIO
 } from './shell'
+import {
+  adjustLineRedrawForResize,
+  createLineRedrawState,
+  lineRedrawSequence,
+  resetLineRedraw
+} from './line-redraw-core'
 
 /** 文字の表示幅（東アジア全角=2、それ以外=1。結合文字は0）。 */
 function charWidth(cp: number): number {
@@ -131,6 +137,8 @@ class ShellSession {
   private pendingCommands: string[] = []
   /** ターミナルの現在の寸法（winsize相当。TUIへCOLUMNS/LINESで渡す） */
   private dimensions: { cols: number; rows: number } | null = null
+  /** 入力行再描画の状態（折り返し行数。line-redraw-core参照） */
+  private redrawState = createLineRedrawState()
   /**
    * TUI raw入力中か。trueの間は行編集・エコーをせず、キー入力を
    * そのまま実行中プロセスへ送る（Ctrl+Cもバイトとして届く）。
@@ -143,7 +151,15 @@ class ShellSession {
   private disposed = false
 
   setDimensions(cols: number, rows: number): void {
-    if (cols > 0 && rows > 0) this.dimensions = { cols, rows }
+    if (cols <= 0 || rows <= 0) return
+    const colsChanged = this.dimensions != null && this.dimensions.cols !== cols
+    this.dimensions = { cols, rows }
+    if (colsChanged && this.started && !this.running && this.line !== '') {
+      // xtermのリフローで折り返し位置が変わるため、カーソル行を
+      // 新しい横幅で再計算してから描き直す
+      adjustLineRedrawForResize(this.redrawState, cols)
+      this.redrawLine()
+    }
   }
 
   /**
@@ -222,6 +238,7 @@ class ShellSession {
     if (this.disposed) return
     this.started = true
     this.write(banner() + this.shell.prompt())
+    resetLineRedraw(this.redrawState)
     if (this.line !== '') this.redrawLine()
   }
 
@@ -358,19 +375,31 @@ class ShellSession {
     }
   }
 
-  /** プロンプト＋ハイライト済み入力行を再描画し、カーソル位置へ戻す。 */
+  /**
+   * プロンプト＋ハイライト済み入力行を再描画し、カーソル位置へ戻す。
+   * 横幅を超えて折り返した行でも複製されないよう、折り返し行数を
+   * 数えてプロンプト先頭行まで戻ってから描き直す（line-redraw-core）。
+   */
   private redrawLine(): void {
     const rendered = this.shell.colorEnabled()
       ? highlightShellLine(this.line, (name) => this.shell.isExternalCommand(name))
       : this.line
-    let out = '\r\x1b[K' + this.shell.prompt() + rendered
-    if (this.cursor < this.line.length) {
-      const col =
-        displayWidth(this.shell.promptPlain()) +
-        displayWidth(this.line.slice(0, this.cursor))
-      out += `\r\x1b[${col}C`
-    }
-    this.write(out)
+    const promptWidths = [...this.shell.promptPlain()].map((ch) =>
+      charWidth(ch.codePointAt(0) ?? 0)
+    )
+    const lineWidths = [...this.line].map((ch) =>
+      charWidth(ch.codePointAt(0) ?? 0)
+    )
+    this.write(
+      lineRedrawSequence(this.redrawState, {
+        cols: this.dimensions?.cols ?? 80,
+        prompt: this.shell.prompt(),
+        rendered,
+        widths: [...promptWidths, ...lineWidths],
+        cursorCount:
+          promptWidths.length + [...this.line.slice(0, this.cursor)].length
+      })
+    )
   }
 
   private moveCursor(delta: 1 | -1): void {
@@ -425,6 +454,7 @@ class ShellSession {
       this.cursor = this.line.length
       this.redrawLine()
       this.write('\r\n')
+      resetLineRedraw(this.redrawState)
       void this.runLine()
     } else if (c === '\x7f' || c === '\b') {
       if (this.cursor > 0) {
@@ -434,11 +464,14 @@ class ShellSession {
         this.redrawLine()
       }
     } else if (c === '\x03') {
-      // Ctrl+C
+      // Ctrl+C（折り返し行の途中からでも行末へ移ってから改行する）
+      this.cursor = this.line.length
+      this.redrawLine()
       this.line = ''
       this.cursor = 0
       this.historyIndex = -1
       this.write('^C\r\n' + this.shell.prompt())
+      resetLineRedraw(this.redrawState)
     } else if (c === '\x01') {
       this.moveCursorTo(0) // Ctrl+A
     } else if (c === '\x05') {
@@ -460,6 +493,7 @@ class ShellSession {
     } else if (c === '\x0c') {
       // Ctrl+L
       this.write('\x1b[2J\x1b[H')
+      resetLineRedraw(this.redrawState)
       this.redrawLine()
     } else if (c >= ' ') {
       this.line =
@@ -696,6 +730,7 @@ class ShellSession {
       // dpkg install等でrootfs/PATHのコマンドが増減しているかもしれない
       void this.shell.refreshPathCommands(true)
       this.write(this.shell.prompt())
+      resetLineRedraw(this.redrawState)
       if (queued.length > 0) {
         const [first, ...rest] = queued
         this.pendingCommands = rest

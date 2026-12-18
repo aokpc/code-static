@@ -27,8 +27,11 @@
       postMessageで問い合わせてZenFS（/workspace・/mnt）から配信する。
       セッション登録（ID→フォルダ）はCache Storageに永続化するので
       SW再起動後もURLは生きるが、IDEタブが開いていないと配信できない
-      （503を返す）。配信コンテンツは同一オリジンで動くため、
-      信頼できる自分のコード専用。別オリジン版は preview-host/ 参照。 */
+      （503を返す）。配信コンテンツのJSは既定で拒否する
+      （CSP script-src 'none'。設定
+      browser-ide.preview.sameOrigin.allowScripts を明示的に有効化した
+      場合のみ許可し、その場合はIDEと同一オリジンで動くため
+      信頼できる自分のコード専用）。別オリジン版は preview-host/ 参照。 */
 const BUILD_VERSION = '__BROWSER_IDE_BUILD_VERSION__'
 const PRECACHE_URLS =
   typeof __BROWSER_IDE_PRECACHE__ !== 'undefined' ? __BROWSER_IDE_PRECACHE__ : []
@@ -445,7 +448,7 @@ if (typeof window === 'undefined') {
 
   // ---- プレビュー配信 ----
   const PREVIEW_REGISTRY_CACHE = 'browser-ide-preview-registry'
-  const previewSessions = new Map() // id -> root
+  const previewSessions = new Map() // id -> {root, allowScripts}
   // 独自Nodeのhttp疑似サーバ（id集合。永続化しない。SW再起動時は
   // IDE側の実行も終わっているか、再listenで登録し直される）
   const nodeHttpSessions = new Set()
@@ -469,8 +472,17 @@ if (typeof window === 'undefined') {
       const stored = await cache.match('./__registry__')
       if (stored) {
         const registry = await stored.json()
-        for (const [id, root] of Object.entries(registry)) {
-          if (!previewSessions.has(id)) previewSessions.set(id, root)
+        for (const [id, entry] of Object.entries(registry)) {
+          if (previewSessions.has(id)) continue
+          // 旧形式（id -> root文字列）はJS拒否として読む
+          if (typeof entry === 'string') {
+            previewSessions.set(id, { root: entry, allowScripts: false })
+          } else if (entry && typeof entry.root === 'string') {
+            previewSessions.set(id, {
+              root: entry.root,
+              allowScripts: entry.allowScripts === true
+            })
+          }
         }
       }
     } catch (e) {
@@ -582,7 +594,10 @@ if (typeof window === 'undefined') {
       ) {
         return
       }
-      previewSessions.set(data.id, data.root)
+      previewSessions.set(data.id, {
+        root: data.root,
+        allowScripts: data.allowScripts === true
+      })
       previewRegistryLoaded = true
       ;/** @type {ExtendableMessageEvent} */ (event).waitUntil(
         savePreviewRegistry()
@@ -610,7 +625,7 @@ if (typeof window === 'undefined') {
     }
   })
 
-  function previewHeaders(contentType, request) {
+  function previewHeaders(contentType, request, blockScripts, scriptNonce) {
     const headers = {
       'Content-Type': contentType,
       'Cache-Control': 'no-store',
@@ -618,6 +633,18 @@ if (typeof window === 'undefined') {
         request && request.destination === 'iframe' ? 'require-corp' : COEP_VALUE,
       'Cross-Origin-Resource-Policy': 'cross-origin',
       'X-Content-Type-Options': 'nosniff'
+    }
+    // 同一オリジン版は既定でJS実行を拒否する。文書のmeta CSPでは
+    // 緩められないヘッダCSPで、インライン/外部/イベントハンドラ/
+    // javascript: URL/Workerをまとめて止める。ライブリロード用
+    // スクリプトだけは応答ごとに生成するnonceで通す（配信コンテンツ
+    // 側はnonceを知り得ない）
+    if (blockScripts) {
+      headers['Content-Security-Policy'] =
+        (scriptNonce
+          ? "script-src 'nonce-" + scriptNonce + "'; "
+          : "script-src 'none'; ") +
+        "script-src-attr 'none'; worker-src 'none'; object-src 'none'"
     }
     // COOPは新規タブ（トップレベル）時のみ。iframe埋め込み時に付けると
     // sandbox化されたWebview内iframe等でブロックされる
@@ -695,12 +722,27 @@ if (typeof window === 'undefined') {
     )
   }
 
-  const LIVERELOAD_SNIPPET =
-    '<script>(function(){async function poll(){try{' +
-    "var r=await fetch('__browser_ide_livereload__', {cache:'no-store'});" +
-    'if(r.status===200){location.reload();return;}' +
-    '}catch(e){await new Promise(function(res){setTimeout(res,1000)});}' +
-    'poll();}poll();})();</' + 'script>'
+  function livereloadSnippet(nonce) {
+    return (
+      '<script' +
+      (nonce ? ' nonce="' + nonce + '"' : '') +
+      '>(function(){async function poll(){try{' +
+      "var r=await fetch('__browser_ide_livereload__', {cache:'no-store'});" +
+      'if(r.status===200){location.reload();return;}' +
+      '}catch(e){await new Promise(function(res){setTimeout(res,1000)});}' +
+      'poll();}poll();})();</' +
+      'script>'
+    )
+  }
+
+  function randomNonce() {
+    const bytes = new Uint8Array(16)
+    crypto.getRandomValues(bytes)
+    return btoa(String.fromCharCode(...bytes))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '')
+  }
 
   async function serveNodeHttp(request, id, relPath) {
     const url = new URL(request.url)
@@ -821,7 +863,9 @@ if (typeof window === 'undefined') {
       })
     }
     await loadPreviewRegistry()
-    const root = previewSessions.get(id)
+    const entry = previewSessions.get(id)
+    const root = entry && entry.root
+    const blockScripts = !(entry && entry.allowScripts)
     if (!root) {
       return previewErrorPage(
         404,
@@ -847,7 +891,7 @@ if (typeof window === 'undefined') {
       return new Response(null, {
         status: 301,
         headers: {
-          ...previewHeaders('text/plain; charset=utf-8', request),
+          ...previewHeaders('text/plain; charset=utf-8', request, blockScripts),
           Location: scopePath + 'preview/' + id + '/' + result.location
         }
       })
@@ -858,15 +902,26 @@ if (typeof window === 'undefined') {
     const isIndex = relPath === '' || relPath.endsWith('/')
     const contentType = previewMime(isIndex ? 'index.html' : relPath)
     let body = result.data
-    // HTMLにはライブリロード用スクリプトを注入する
+    // HTMLにはライブリロード用スクリプトを注入する（JS拒否中は
+    // nonce付きで注入し、CSPでそれだけを通す）
+    const scriptNonce =
+      blockScripts && contentType.startsWith('text/html')
+        ? randomNonce()
+        : undefined
     if (contentType.startsWith('text/html')) {
       const html = new TextDecoder().decode(body)
+      const snippet = livereloadSnippet(scriptNonce)
       const injected = html.includes('</body>')
-        ? html.replace('</body>', LIVERELOAD_SNIPPET + '</body>')
-        : html + LIVERELOAD_SNIPPET
+        ? html.replace('</body>', snippet + '</body>')
+        : html + snippet
       body = new TextEncoder().encode(injected)
     }
-    const headers = previewHeaders(contentType, request)
+    const headers = previewHeaders(
+      contentType,
+      request,
+      blockScripts,
+      scriptNonce
+    )
     // Rangeリクエスト（メディアのシーク等）には部分応答を返す
     const range = request.headers.get('range')
     const total = body.byteLength

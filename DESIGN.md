@@ -3448,3 +3448,31 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   folders=[/workspace]+独自settingsへ書き換えてリロードし、
   foldersとファイル内容が上書きされないことを確認。pageerrorなし。
   typecheck / check-i18n（1018キー）/ build通過
+
+## main側修正の旧版取り込み（2026-12-18）
+
+- nano terminfo末尾欠落（main bfb757c）: 同梱xterm terminfoが
+  3977Bで末尾欠落していたため完全版3991Bへ差し替え
+  （xterm-256color 4071Bは既に完全版と同一）。末尾欠落だと
+  setupterm（nano/tput）が "Error opening terminal" で失敗する
+- clangd解析スレッド制限（main e337aa5の一部）: 起動引数へ
+  `-j=2` を追加し、Cファイルを開いた時のCPUピークを緩和
+- `ls`循環シンボリックリンク（main 993260d）: stat失敗で一覧
+  全体が中断しないよう、対象自体はreadlinkできればリンクとして
+  表示し、一覧内は失敗をnull扱いにして継続する
+- ターミナル入力行の折り返し複製（main 27c42e9）:
+  line-redraw-coreを移植し、折り返し行数分戻って消去してから
+  再描画する（リサイズ・全角・行末境界対応）。回帰テスト
+  tests/avfs/line-redraw.test.js 6件を同梱
+- 同一オリジンプレビューのJS既定拒否（main a2511eb）: CSPで
+  スクリプト実行を拒否し警告・バナー・設定導線を表示する。
+  許可は設定 browser-ide.preview.sameOrigin.allowScripts の
+  明示有効化のみ。旧版はwebviewスクリプト埋め込みのため、
+  設定ボタンのリスナーはpreview-ui.ts内の埋め込みスクリプトへ
+  適応した。別オリジン版には影響しない
+- clangd Moduleキャッシュ（main ec1a60b）: メインスレッドで
+  compileStreamingしたclangd.wasmのModuleを保持し、clangd
+  再起動時はWorkerへ渡して再取得・再コンパイルを避ける。
+  グルーにinstantiateWasmフックが無いためWorker側で
+  instantiateStreamingを横取りし、失敗時は従来経路へ
+  フォールバックする。Safari実機は未検証

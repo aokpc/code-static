@@ -1665,7 +1665,21 @@ export class Shell {
         case 'ls': {
           const { flags, operands } = splitFlags(rest)
           const dir = this.resolve(operands[0] ?? '.')
-          const st = await this.fs.stat(dir)
+          // 循環リンクは stat が ELOOP を投げる。ls はリンク自体を
+          // 表示するのが正しいので、readlink できればリンクとして扱う
+          const st: ShellFileStat | null = await this.fs
+            .stat(dir)
+            .catch(async (e: unknown) => {
+              const linkTarget = await this.fs.readlink(dir).catch(() => null)
+              if (linkTarget == null) throw e
+              return {
+                directory: false,
+                size: linkTarget.length,
+                mtime: 0,
+                symlink: true,
+                linkTarget
+              }
+            })
           if (st == null) {
             writeErr(t('shell.lsNotExist', { path: operands[0] ?? '.' }))
             return 1
@@ -1707,13 +1721,18 @@ export class Shell {
           }
           if (flags.has('l')) {
             for (const entry of entries) {
-              const child = await this.fs.stat(`${dir}/${entry.name}`)
+              // 循環リンク等で stat が失敗しても一覧全体を止めない
+              const child = await this.fs
+                .stat(`${dir}/${entry.name}`)
+                .catch(() => null)
               const mode = child?.mode ?? entry.mode
               const perms = permissionString(
                 entry.symlink ? 'l' : entry.directory ? 'd' : '-',
                 mode ?? (entry.directory ? 0o755 : 0o644)
               )
-              const size = String(child?.size ?? 0).padStart(8)
+              const size = String(
+                child?.size ?? entry.linkTarget?.length ?? 0
+              ).padStart(8)
               const date = formatLsDate(child?.mtime ?? 0)
               line(`${perms} 1 user user ${size} ${date} ${displayName(entry)}`)
             }
