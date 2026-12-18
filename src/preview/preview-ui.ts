@@ -16,6 +16,8 @@ import {
   type PreviewSessionInfo
 } from './preview-server'
 import { mountedFolders, zenfsPromises } from '../core/vfs'
+import { parsePreviewLink } from './preview-link-core.js'
+import { getService, IOpenerService } from '@codingame/monaco-vscode-api/services'
 
 const pfs = zenfsPromises
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules'])
@@ -71,6 +73,10 @@ async function pickFolder(api: typeof vscode): Promise<string | undefined> {
 interface PreviewTab {
   panel: vscode.WebviewPanel
   session: PreviewSessionInfo
+  /** iframeに表示中のURL（リンクのサブパス含む）。 */
+  displayUrl: string
+  /** 配信セッションに紐付かないリンク表示タブ（停止で閉じない）。 */
+  standalone?: boolean
 }
 
 const previewTabs = new Map<string, PreviewTab>()
@@ -97,7 +103,10 @@ function openAllowScriptsSettings(api: typeof vscode): void {
   )
 }
 
-function previewTabHtml(session: PreviewSessionInfo): string {
+function previewTabHtml(
+  session: PreviewSessionInfo,
+  displayUrl: string = session.url
+): string {
   const modeLabel =
     session.mode === 'same' ? t('preview.sameOrigin') : t('preview.crossOrigin')
   const scriptsBlocked = session.mode === 'same' && !session.scriptsAllowed
@@ -131,13 +140,13 @@ function previewTabHtml(session: PreviewSessionInfo): string {
 </head>
 <body>
 <header>
-  <code id="browser-ide-preview-label" title="${escapeHtml(session.root)} → ${escapeHtml(session.url)}（${modeLabel}）">${escapeHtml(session.root)} → ${escapeHtml(session.url)}</code>
+  <code id="browser-ide-preview-label" title="${escapeHtml(session.root)} → ${escapeHtml(displayUrl)}（${modeLabel}）">${escapeHtml(session.root)} → ${escapeHtml(displayUrl)}</code>
   <span id="status">${escapeHtml(t('preview.serving'))}</span>
   <button type="button" id="browser-ide-preview-reload">${escapeHtml(t('boot.reload'))}</button>
   <button type="button" id="browser-ide-preview-external">${escapeHtml(t('common.openInNewTab'))}</button>
 </header>
 ${banner}
-<iframe id="browser-ide-preview-iframe"${credentialless} src="${escapeHtml(session.url)}"></iframe>
+<iframe id="browser-ide-preview-iframe"${credentialless} src="${escapeHtml(displayUrl)}"></iframe>
 <script type="module">${previewTabScript}</script>
 </body>
 </html>`
@@ -152,13 +161,14 @@ function reloadPanel(): void {
 async function openExternal(
   api: typeof vscode,
   server: PreviewServerApi,
-  session: PreviewSessionInfo
+  session: PreviewSessionInfo,
+  displayUrl: string = session.url
 ): Promise<void> {
   const target = await server.prepareExternal(session)
   if (target.iframeOnly) {
     // JS拒否中の同一オリジンプレビューはiframe表示のみ許可され、
     // 新規タブではSWが403を返す。開かずに案内し、タブ表示へ寄せる
-    showPanel(api, session)
+    showPanel(api, session, displayUrl)
     void api.window
       .showWarningMessage(
         t('preview.externalIframeOnly'),
@@ -171,7 +181,12 @@ async function openExternal(
       })
     return
   }
-  window.open(target.url, '_blank')
+  // 同一オリジン版はサブパス込みのURLをそのまま新規タブで開ける
+  const url =
+    session.mode === 'same' && displayUrl !== session.url
+      ? displayUrl
+      : target.url
+  window.open(url, '_blank')
   if (target.warning) {
     void api.window
       .showWarningMessage(target.warning, t('preview.openSettings'))
@@ -183,11 +198,18 @@ async function openExternal(
   }
 }
 
-function showPanel(api: typeof vscode, session: PreviewSessionInfo): void {
-  const existing = previewTabs.get(session.root)
+function showPanel(
+  api: typeof vscode,
+  session: PreviewSessionInfo,
+  displayUrl: string = session.url,
+  standalone = false
+): void {
+  const key = standalone ? `link:${session.mode}:${session.id}` : session.root
+  const existing = previewTabs.get(key)
   if (existing) {
     existing.session = session
-    existing.panel.webview.html = previewTabHtml(session)
+    existing.displayUrl = displayUrl
+    existing.panel.webview.html = previewTabHtml(session, displayUrl)
     existing.panel.reveal(api.ViewColumn.Beside)
     return
   }
@@ -202,21 +224,107 @@ function showPanel(api: typeof vscode, session: PreviewSessionInfo): void {
       retainContextWhenHidden: true
     }
   )
-  panel.webview.html = previewTabHtml(session)
-  const tab: PreviewTab = { panel, session }
-  previewTabs.set(session.root, tab)
+  panel.webview.html = previewTabHtml(session, displayUrl)
+  const tab: PreviewTab = { panel, session, displayUrl, standalone }
+  previewTabs.set(key, tab)
   panel.webview.onDidReceiveMessage((message: { type?: string }) => {
     if (message?.type === 'openExternal') {
       const server = getPreviewServerApi()
-      if (server) void openExternal(api, server, tab.session)
+      if (server) void openExternal(api, server, tab.session, tab.displayUrl)
     } else if (message?.type === 'openSettings') {
       openAllowScriptsSettings(api)
     }
   })
   panel.onDidDispose(() => {
     // タブを閉じても配信は継続する（停止は通知/ステータスバーから）
-    if (previewTabs.get(session.root) === tab) previewTabs.delete(session.root)
+    if (previewTabs.get(key) === tab) previewTabs.delete(key)
   })
+}
+
+// --- preview系リンクをiframeで開く ---
+// エディタ・ターミナル・Markdownプレビュー等のリンクや拡張機能の
+// env.openExternal でpreview系URLが開かれたら、新規タブではなく
+// プレビュータブのiframeで表示する（設定
+// browser-ide.preview.openLinksInIframe、既定true）。
+// タブ内「新規タブで開く」ボタンと serveExternal コマンドは
+// window.open直行のため対象外で、従来どおり新規タブで開く。
+
+const DEFAULT_PREVIEW_HOST_URL = 'https://code-static-prev-host.pages.dev/'
+
+function openPreviewLinkInIframe(api: typeof vscode, href: string): boolean {
+  const config = api.workspace.getConfiguration('browser-ide.preview')
+  if (!config.get<boolean>('openLinksInIframe', true)) return false
+  const link = parsePreviewLink(href, {
+    hostUrls: [
+      config.get<string>('hostUrl', DEFAULT_PREVIEW_HOST_URL),
+      DEFAULT_PREVIEW_HOST_URL
+    ],
+    ideBaseUrl: new URL('.', window.location.href).href
+  })
+  if (!link) return false
+  const server = getPreviewServerApi()
+  const session = server
+    ?.list()
+    .find((s) => s.id === link.id && s.mode === link.mode)
+  if (session) {
+    showPanel(api, session, link.url)
+  } else {
+    // 配信セッションに紐付かないpreview URL（Node http疑似サーバー、
+    // 停止済みセッション等）もそのままiframeで表示する。未配信なら
+    // SW/ホストのエラー表示がそのまま出る
+    showPanel(
+      api,
+      {
+        id: link.id,
+        root: link.url,
+        mode: link.mode,
+        hostUrl: link.mode === 'host' ? new URL(link.url).origin + '/' : '',
+        url: link.url,
+        scriptsAllowed:
+          link.mode === 'host' ||
+          config.get<boolean>('sameOrigin.allowScripts', false)
+      },
+      link.url,
+      true
+    )
+  }
+  return true
+}
+
+/**
+ * IOpenerServiceへpreview系リンク用openerを登録する。
+ * registerOpenerは先頭に入るため通常リンク判定より先に呼ばれ、
+ * preview系でなければfalseを返して従来経路（新規タブ）に任せる。
+ * env.openExternal の allowContributedOpeners 経路にも効くよう
+ * registerExternalOpener も併せて登録する。
+ */
+function registerPreviewLinkOpener(api: typeof vscode): vscode.Disposable {
+  let disposed = false
+  let registrations: vscode.Disposable[] = []
+  void (async () => {
+    try {
+      const openerService = await getService(IOpenerService)
+      if (disposed) return
+      registrations = [
+        openerService.registerOpener({
+          open: async (resource) =>
+            openPreviewLinkInIframe(api, resource.toString())
+        }),
+        openerService.registerExternalOpener({
+          openExternal: async (href) => openPreviewLinkInIframe(api, href)
+        })
+      ]
+    } catch (e) {
+      console.warn('previewリンクopenerの登録に失敗:', e)
+    }
+  })()
+  return {
+    dispose: () => {
+      disposed = true
+      for (const registration of registrations) registration.dispose()
+      registrations = []
+    }
+  }
 }
 
 function closeAllPanels(): void {
@@ -355,9 +463,9 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
         resolveDone()
       }
     }
-    // 配信が止まったセッションのタブは閉じる
+    // 配信が止まったセッションのタブは閉じる（リンク表示タブは残す）
     for (const [root, tab] of [...previewTabs]) {
-      if (!roots.has(root)) tab.panel.dispose()
+      if (!tab.standalone && !roots.has(root)) tab.panel.dispose()
     }
     if (sessions.length === 0) {
       statusBar.hide()
@@ -379,7 +487,8 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
     api.commands.registerCommand('browser-ide.preview.serveExternal', (arg?: unknown) =>
       serveCommand(api, arg, true)
     ),
-    api.commands.registerCommand('browser-ide.preview.refresh', () => reloadPanel())
+    api.commands.registerCommand('browser-ide.preview.refresh', () => reloadPanel()),
+    registerPreviewLinkOpener(api)
   ]
   if (server) {
     disposables.push(
@@ -389,7 +498,7 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
         if (tab && tab.session.scriptsAllowed !== session.scriptsAllowed) {
           // JS許可設定の変更: バナー表示とiframeを新しいCSPで読み直す
           tab.session = session
-          tab.panel.webview.html = previewTabHtml(session)
+          tab.panel.webview.html = previewTabHtml(session, tab.displayUrl)
           return
         }
         if (tab) {

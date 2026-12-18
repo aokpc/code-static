@@ -120,6 +120,7 @@ export const ja = {
   'cmd.previewStop': 'Browser IDE: プレビュー配信を停止',
   'config.previewHost': '別オリジンプレビューホストのURL。設定すると配信を別オリジンで行いIDEから隔離する。空なら同一オリジン。接続できない場合は同一オリジンへのフォールバックを確認する',
   'config.previewSameOriginAllowScripts': '同一オリジンプレビューでJavaScript実行を許可する。既定は無効で、無効時は表示もプレビュータブ（iframe）内に限られ、新規タブや直接のURL指定では開けない。配信コンテンツのJSがワークスペースへアクセスし得るため、信頼できる自分のコードでのみ有効化すること。別オリジンには影響しない',
+  'config.previewOpenLinksInIframe': 'preview系リンク（プレビューホスト／同一オリジンの preview/<id>/ URL）を新規タブではなくプレビュータブのiframeで開く。既定は有効。無効にすると従来どおり新規タブで開く。通常のwebリンクと「新規タブで開く」ボタンには影響しない',
   'ext.previewUi.description': 'プレビュータブと配信操作',
   'cmd.previewServe': 'Browser IDE: フォルダをプレビュー配信',
   'cmd.previewServeExternal': 'Browser IDE: フォルダをプレビュー配信して新規タブで開く',

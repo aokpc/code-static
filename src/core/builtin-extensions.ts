@@ -1066,6 +1066,12 @@ const previewServerExtension: BuiltinExtension = {
             default: false,
             description:
               t('config.previewSameOriginAllowScripts')
+          },
+          'browser-ide.preview.openLinksInIframe': {
+            type: 'boolean',
+            default: true,
+            description:
+              t('config.previewOpenLinksInIframe')
           }
         }
       }

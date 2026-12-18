@@ -517,6 +517,11 @@ live reload on file change are supported.
   content's JS runs on the same origin as the IDE and can access the
   workspace. For your own trusted code only. Serving is unavailable while
   the IDE tab is closed
+- Links to preview URLs (`{hostUrl}preview/<id>/...` and same-origin
+  `preview/<id>/...`, including Node http pseudo-server URLs) open in
+  the preview tab iframe instead of a new browser tab (setting
+  `browser-ide.preview.openLinksInIframe`, enabled by default).
+  Ordinary web links and the tab's open-in-new-tab button are unchanged
 - If the host cannot be reached, it asks whether to fall back to the
   same-origin variant. New-tab display of the cross-origin variant is
   capped at 700KB total. With either variant, anyone who knows the URL

@@ -5325,3 +5325,24 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   当たらないため、devでは従来どおり一覧が出ない可能性がある
   （未検証）。ギャラリー（Open VSX）由来拡張のwebview資源は
   実サーバ配信のため本修正の対象外
+## preview系リンクをiframeで開く（2026-12-18）
+
+- ユーザー指示により、preview系URLのリンクは新規タブではなく
+  プレビュータブのiframeで開く。対象は
+  `{hostUrl}preview/<id>/...`（設定値と既定ホストの両方）と
+  同一オリジン `{IDEベース}preview/<id>/...`（Node http疑似
+  サーバーのプレビューURLも同形式）。判定は
+  `src/preview/preview-link-core.js`（単体テスト付き）。
+  ホストの `index.html#import=...`（外部タブ転送用）は対象外
+- 経路は IOpenerService への registerOpener（先頭に入るため
+  通常の外部オープン判定より先に呼ばれ、preview系でなければ
+  falseを返して従来経路へ任せる）と registerExternalOpener
+  （拡張機能 env.openExternal の allowContributedOpeners 経路用）。
+  タブ内「新規タブで開く」ボタンと serveExternal コマンドは
+  window.open直行のため従来どおり新規タブで開く
+- 配信中セッションに一致すればそのタブを再利用してサブパス込み
+  URLを表示する。一致しないpreview URL（Node http疑似サーバー、
+  停止済み等）はセッションに紐付かないリンク表示タブでそのまま
+  iframe表示し、配信停止で閉じない
+- 設定 `browser-ide.preview.openLinksInIframe`（boolean、既定true）
+  で従来の新規タブ表示へ戻せる
