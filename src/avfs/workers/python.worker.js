@@ -64,21 +64,27 @@ import { DisplayBridge } from '../display/python-shim/bridge.js'
 import { SpawnClient } from '../process/spawn.js'
 import { NetClient, netError } from '../net/sockets.js'
 import { SUBPROCESS_PY, makeSubprocessHost } from './python-subprocess.js'
-import threadingShimPy from '../display/python-shim/_avfs_threading.py?raw'
-import unimplementedShimPy from '../display/python-shim/_avfs_unimplemented.py?raw'
-import threadingPy from '../display/python-shim/threading.py?raw'
-import lowThreadPy from '../display/python-shim/_thread.py?raw'
-import queuePy from '../display/python-shim/queue.py?raw'
-import socketPy from '../display/python-shim/socket.py?raw'
-import selectPy from '../display/python-shim/select.py?raw'
-import avfsDisplayPy from '../display/python-shim/_avfs_display.py?raw'
-import cv2ImshowPy from '../display/python-shim/cv2_imshow.py?raw'
-import opencvImshowPy from '../display/python-shim/opencv_imshow.py?raw'
-import pygamePy from '../display/python-shim/pygame.py?raw'
-import serialInitPy from '../display/python-shim/serial/__init__.py?raw'
-import serialUtilPy from '../display/python-shim/serial/serialutil.py?raw'
-import serialToolsInitPy from '../display/python-shim/serial/tools/__init__.py?raw'
-import serialListPortsPy from '../display/python-shim/serial/tools/list_ports.py?raw'
+
+
+// Python シム実体は同梱 zip から実 FS の管理ディレクトリへ展開され
+// （core/avfs-files.ts）、ここでは共有 FS から読んで MEMFS の
+// /avfs-shims へ設置する。展開前・欠落時は例外になり、各設置
+// 関数の警告フォールバックに落ちる。
+const SHIM_DIR = '/home/user/.local/avfs-files/python-shim'
+function readShimFile(name) {
+  const fsSync = currentGuest?.fsSync
+  if (fsSync == null) throw new Error('no active FS session')
+  return new TextDecoder().decode(fsSync.readFile(`${SHIM_DIR}/${name}`))
+}
+function installShimFiles(names) {
+  for (const name of names) {
+    const dir = name.includes('/')
+      ? `/avfs-shims/${name.slice(0, name.lastIndexOf('/'))}`
+      : '/avfs-shims'
+    pyodide.FS.mkdirTree(dir)
+    pyodide.FS.writeFile(`/avfs-shims/${name}`, readShimFile(name))
+  }
+}
 
 const SITE_PACKAGES_DIR = '/home/user/.local/lib/python3.14/site-packages'
 
@@ -297,13 +303,10 @@ function installTtyOps(guest) {
 function installThreadingShims() {
   if (threadingShimsInstalled || pyodide == null) return true
   try {
-    pyodide.FS.mkdirTree('/avfs-shims')
-    pyodide.FS.writeFile('/avfs-shims/_avfs_threading.py', threadingShimPy)
-    pyodide.FS.writeFile(
-      '/avfs-shims/_avfs_unimplemented.py', unimplementedShimPy)
-    pyodide.FS.writeFile('/avfs-shims/threading.py', threadingPy)
-    pyodide.FS.writeFile('/avfs-shims/_thread.py', lowThreadPy)
-    pyodide.FS.writeFile('/avfs-shims/queue.py', queuePy)
+    installShimFiles([
+      '_avfs_threading.py', '_avfs_unimplemented.py', 'threading.py',
+      '_thread.py', 'queue.py'
+    ])
   } catch (e) {
     currentGuest?.emitStderr(new TextEncoder().encode(
       `warning: threading shim unavailable (${e}); ` +
@@ -592,9 +595,7 @@ let socketShimInstalled = false
 function installSocketShim() {
   if (socketShimInstalled || pyodide == null) return true
   try {
-    pyodide.FS.mkdirTree('/avfs-shims')
-    pyodide.FS.writeFile('/avfs-shims/socket.py', socketPy)
-    pyodide.FS.writeFile('/avfs-shims/select.py', selectPy)
+    installShimFiles(['socket.py', 'select.py'])
   } catch (e) {
     currentGuest?.emitStderr(new TextEncoder().encode(
       `warning: socket shim unavailable (${e}); ` +
@@ -653,16 +654,10 @@ let serialShimInstalled = false
 function installSerialShim() {
   if (serialShimInstalled || pyodide == null) return true
   try {
-    pyodide.FS.mkdirTree('/avfs-shims/serial/tools')
-    const files = {
-      'serial/__init__.py': serialInitPy,
-      'serial/serialutil.py': serialUtilPy,
-      'serial/tools/__init__.py': serialToolsInitPy,
-      'serial/tools/list_ports.py': serialListPortsPy
-    }
-    for (const [name, text] of Object.entries(files)) {
-      pyodide.FS.writeFile(`/avfs-shims/${name}`, text)
-    }
+    installShimFiles([
+      'serial/__init__.py', 'serial/serialutil.py',
+      'serial/tools/__init__.py', 'serial/tools/list_ports.py'
+    ])
   } catch (e) {
     currentGuest?.emitStderr(new TextEncoder().encode(
       `warning: serial shim unavailable (${e})\n`))
@@ -733,20 +728,13 @@ let displayShimsInstalled = false
 function installDisplayShims() {
   if (displayShimsInstalled || pyodide == null) return true
   try {
-    pyodide.FS.mkdirTree('/avfs-shims')
-    const files = {
-      '_avfs_display.py': avfsDisplayPy,
-      '_avfs_unimplemented.py': unimplementedShimPy,
-      'cv2_imshow.py': cv2ImshowPy,
-      'opencv_imshow.py': opencvImshowPy,
-      // pygame.py は実 pygame-ce（Pyodide 公式パッケージ）への
-      // ラッパ。表示チャネル付き実行でのみ設置され、display /
-      // event / key / mouse の入出力面だけを差し替える
-      'pygame.py': pygamePy
-    }
-    for (const [name, text] of Object.entries(files)) {
-      pyodide.FS.writeFile(`/avfs-shims/${name}`, text)
-    }
+    // pygame.py は実 pygame-ce（Pyodide 公式パッケージ）への
+    // ラッパ。表示チャネル付き実行でのみ設置され、display /
+    // event / key / mouse の入出力面だけを差し替える
+    installShimFiles([
+      '_avfs_display.py', '_avfs_unimplemented.py', 'cv2_imshow.py',
+      'opencv_imshow.py', 'pygame.py'
+    ])
   } catch (e) {
     currentGuest?.emitStderr(new TextEncoder().encode(
       `warning: display shim unavailable (${e})\n`))

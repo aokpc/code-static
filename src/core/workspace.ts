@@ -1,9 +1,11 @@
 import {
   initVfs,
+  seedWorkspaceIfEmpty,
   seedWorkspaceMissingFiles,
   type InitVfsOptions,
   type InitVfsResult
 } from './vfs'
+import { ensureAvfsFiles } from './avfs-files'
 
 export {
   BASHRC_PATH,
@@ -15,25 +17,34 @@ export {
   shellFileSystem
 } from './vfs'
 
-// 初期ファイル群は src/sample-workspace/ 配下の実ファイルとして定義し、
-// ビルド時に文字列として取り込む。ドットファイルも漏れないよう
-// 明示パターンを併記する（現行サンプルにドットファイルはない）
-const sampleModules = import.meta.glob<string>(
-  ['../sample-workspace/**/*', '../sample-workspace/**/.*'],
-  { query: '?raw', import: 'default', eager: true }
-)
-
-const SAMPLE_FILES: Record<string, string> = Object.fromEntries(
-  Object.entries(sampleModules)
-    .map(([path, content]) => [path.replace('../sample-workspace/', ''), content])
-    .sort(([a], [b]) => a.localeCompare(b))
-)
-
-/** ZenFSを初期化し、オーバーレイFSプロバイダを登録する。workbench初期化前に呼ぶ。 */
+/**
+ * ZenFSを初期化し、オーバーレイFSプロバイダを登録する。
+ * workbench初期化前に呼ぶ。
+ *
+ * 初期ファイル群（sample-workspace）は同梱 zip
+ * （public/avfs-files/）から取得し、guest スタブ・Python シムと
+ * 一緒に実 FS の管理ディレクトリへ展開する（avfs-files.ts）。
+ * シード投入は展開後に行う（ワークスペースが空のときだけ。
+ * 編集内容は上書きしない）。zip 取得に失敗しても起動は続ける
+ * （シード・guest・シムが欠けるだけ）。
+ */
 export async function initWorkspace(
   options: InitVfsOptions = {}
 ): Promise<InitVfsResult> {
-  return initVfs(SAMPLE_FILES, options)
+  const result = await initVfs({}, options)
+  const sampleFiles = await ensureAvfsFiles()
+    .then((r) => r.sampleFiles)
+    .catch((e) => {
+      console.warn(
+        `avfs-files: unavailable (${e instanceof Error ? e.message : e})`
+      )
+      return {}
+    })
+  // ?initgitrepo= 初回clone時は投入せず、直下はclone先フォルダのみ
+  if (!(result.firstLaunch && options.skipSeedIfFirstLaunch === true)) {
+    await seedWorkspaceIfEmpty(sampleFiles)
+  }
+  return result
 }
 
 /**
@@ -41,5 +52,6 @@ export async function initWorkspace(
  * 初回clone失敗時のフォールバック用で、clone残骸フォルダがあっても投入する。
  */
 export async function seedSampleWorkspace(): Promise<void> {
-  await seedWorkspaceMissingFiles(SAMPLE_FILES)
+  const { sampleFiles } = await ensureAvfsFiles()
+  await seedWorkspaceMissingFiles(sampleFiles)
 }

@@ -43,23 +43,12 @@ import {
 } from '../vfs/backend-overlay.js'
 import { ROOTFS_BASICS } from '../vfs/rootfs-basics.js'
 import { WebAccessProvider } from '../vfs/backend-webaccess.js'
-// guest スタブ群（第4段階で移管）。sysroot overlay の下層へ
-// ヘッダ（/usr/include/）とソース（/usr/share/avfs-guest/）として
+// guest スタブ群（第4段階で移管）。実体は同梱 zip から実 FS の
+// 管理ディレクトリ（/home/user/.local/avfs-files/guest/）へ展開
+// され（core/avfs-files.ts）、sysroot overlay の下層へヘッダ
+// （/usr/include/）とソース（/usr/share/avfs-guest/）として
 // 混ぜ込む。termios/spawn は avfs_tty / avfs_spawn 拡張へ接続し、
 // wayland/egl は表示チャネル（第5段階）前提のスタブ。
-import termiosH from '../guest/termios.h?raw'
-import termiosC from '../guest/termios.c?raw'
-import spawnH from '../guest/spawn.h?raw'
-import spawnC from '../guest/spawn.c?raw'
-import waitH from '../guest/sys/wait.h?raw'
-import waylandClientH from '../guest/wayland-client.h?raw'
-import waylandClientC from '../guest/wayland-client.c?raw'
-import waylandEglH from '../guest/wayland-egl.h?raw'
-import eglH from '../guest/egl.h?raw'
-import eglC from '../guest/egl.c?raw'
-import glH from '../guest/gl.h?raw'
-import socketH from '../guest/socket.h?raw'
-import socketC from '../guest/socket.c?raw'
 
 const OPFS_NAME = 'code-static-home'
 const IDB_NAME = 'code-static-home-avfs'
@@ -289,28 +278,49 @@ async function mountRootfsOverlays() {
  * /usr の mount を差し替える。開いているハンドルは旧 provider
  * への参照を保持するため、実行中プロセスの読み書きは壊れない。
  */
-const GUEST_STUBS = {
-  '/include/termios.h': termiosH,
-  '/include/spawn.h': spawnH,
-  '/include/sys/wait.h': waitH,
-  '/include/wayland-client.h': waylandClientH,
-  '/include/wayland-egl.h': waylandEglH,
-  '/include/EGL/egl.h': eglH,
-  '/include/GLES2/gl2.h': glH,
-  '/include/socket.h': socketH,
-  '/share/avfs-guest/termios.h': termiosH,
-  '/share/avfs-guest/termios.c': termiosC,
-  '/share/avfs-guest/spawn.h': spawnH,
-  '/share/avfs-guest/spawn.c': spawnC,
-  '/share/avfs-guest/sys/wait.h': waitH,
-  '/share/avfs-guest/wayland-client.h': waylandClientH,
-  '/share/avfs-guest/wayland-client.c': waylandClientC,
-  '/share/avfs-guest/wayland-egl.h': waylandEglH,
-  '/share/avfs-guest/egl.h': eglH,
-  '/share/avfs-guest/egl.c': eglC,
-  '/share/avfs-guest/gl.h': glH,
-  '/share/avfs-guest/socket.h': socketH,
-  '/share/avfs-guest/socket.c': socketC
+// 管理ディレクトリ内の guest ファイル -> overlay 下層パス群
+const GUEST_STUB_FILES = {
+  'termios.h': ['/include/termios.h', '/share/avfs-guest/termios.h'],
+  'termios.c': ['/share/avfs-guest/termios.c'],
+  'spawn.h': ['/include/spawn.h', '/share/avfs-guest/spawn.h'],
+  'spawn.c': ['/share/avfs-guest/spawn.c'],
+  'sys/wait.h': ['/include/sys/wait.h', '/share/avfs-guest/sys/wait.h'],
+  'wayland-client.h': [
+    '/include/wayland-client.h', '/share/avfs-guest/wayland-client.h'
+  ],
+  'wayland-client.c': ['/share/avfs-guest/wayland-client.c'],
+  'wayland-egl.h': [
+    '/include/wayland-egl.h', '/share/avfs-guest/wayland-egl.h'
+  ],
+  'egl.h': ['/include/EGL/egl.h', '/share/avfs-guest/egl.h'],
+  'egl.c': ['/share/avfs-guest/egl.c'],
+  'gl.h': ['/include/GLES2/gl2.h', '/share/avfs-guest/gl.h'],
+  'socket.h': ['/include/socket.h', '/share/avfs-guest/socket.h'],
+  'socket.c': ['/share/avfs-guest/socket.c']
+}
+const GUEST_DIR = '/home/user/.local/avfs-files/guest'
+
+/** 展開済み guest スタブを実 FS から読む。欠けていれば警告して除く。 */
+async function loadGuestStubs() {
+  const stubEntries = {}
+  const missing = []
+  for (const [name, paths] of Object.entries(GUEST_STUB_FILES)) {
+    const data = await vfs
+      .readFile(rootSession, `${GUEST_DIR}/${name}`)
+      .catch(() => null)
+    if (data == null) {
+      missing.push(name)
+      continue
+    }
+    const text = new TextDecoder().decode(data)
+    for (const path of paths) stubEntries[path] = { data: text }
+  }
+  if (missing.length > 0) {
+    console.warn(
+      'avfs-files: guest stubs missing (zip not expanded?): ' +
+        missing.join(', '))
+  }
+  return stubEntries
 }
 
 async function mountSysroot(tarBytes) {
@@ -323,10 +333,7 @@ async function mountSysroot(tarBytes) {
   for (const [path, node] of staticTree(ROOTFS_BASICS.usr ?? {})) {
     if (!lower.has(path)) lower.set(path, node)
   }
-  const stubEntries = {}
-  for (const [path, data] of Object.entries(GUEST_STUBS)) {
-    stubEntries[path] = { data }
-  }
+  const stubEntries = await loadGuestStubs()
   for (const [path, node] of staticTree(stubEntries)) {
     if (!lower.has(path)) lower.set(path, node)
   }

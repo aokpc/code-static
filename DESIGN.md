@@ -4955,3 +4955,49 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   clangd FSの `/sysroot/include` へ供給し、デモ類の誤診断
   （socket_demo.cで21件）を解消した。コンパイル時のsysroot
   overlayと同じ配置・優先順位。
+## 同梱ファイル zip 化と実 FS 展開（2026-12-18）
+
+- 従来 JS が `?raw` で取り込んで FS へ供給していたファイル群
+  （C guest スタブ `src/avfs/guest/` 13件、Python シム
+  `src/avfs/display/python-shim/` の .py 14件、初期 FS シード
+  `src/sample-workspace/` 15件。計42件・297,383 B）を zip 化し、
+  `public/avfs-files/browser-ide-avfs-files-1.0.0.zip`
+  （97,401 B、manifest.json 同梱）として同一オリジンに置く方式へ
+  移した。生成は `scripts/build-avfs-files-zip.py`（決定的 zip）。
+  内容を変えたら version を上げて再生成し、
+  `src/core/avfs-files-core.js` の bytes / sha256 を更新する
+  （`tests/avfs/avfs-files.test.js` が zip とソースの一致を検証し、
+  再生成忘れを検出する）。
+- 起動時（`src/core/avfs-files.ts`）にサイズ・zip SHA-256・
+  manifest のファイルごと SHA-256 を照合して実 FS の管理
+  ディレクトリ `/home/user/.local/avfs-files/`
+  （guest/ python-shim/ sample-workspace/ manifest.json）へ展開
+  する。マーカー（manifest.json）の version + zip sha256 が現行と
+  一致し全ファイルが存在すれば取得しない。更新時は管理下で
+  未変更のファイルだけ書き換え、利用者が書き換えたファイルは
+  上書きせず警告する（マーカーに旧ハッシュを残し次回も検出）。
+  削除されたファイルは再取得して補う。複数タブ同時起動は
+  Web Locks で展開を1本にまとめる。
+- 供給経路の意味論は従来どおり: guest スタブはデーモンが
+  sysroot overlay 下層へ混ぜ込み（`/usr/include/` と
+  `/usr/share/avfs-guest/`。apt 導入分が上層で優先される点も
+  同じ）、Python シムは worker が共有 FS から読んで MEMFS の
+  `/avfs-shims` へ設置し、シードはワークスペースが空のときだけ
+  投入する。変わったのは実体の置き場所（JS バンドル内文字列 →
+  実 FS 管理ディレクトリ）だけ。
+- zip は SW プリキャッシュ対象（vite.config.ts）なので
+  インストール後のオフライン起動でも展開できる。取得失敗時は
+  既存の展開済みコピーがあればそれを使い、無ければ警告して
+  起動を続ける（シード・guest・シムが欠けるだけ）。
+- サイズ実測（同一 HEAD 基準の前後ビルド比較）: assets 合計
+  82,131,841 → 81,837,074 B（-294,767 B）。zip 97,401 B を
+  加えた dist 全体でも -197,222 B。vfs-daemon Worker チャンクは
+  200,608 → 64,215 B。初回展開はヘッドレス Chrome 実測で
+  起動フック到達まで約7秒（IDE 起動全体。zip 取得1回、再訪時は
+  取得0回を確認）。Python シム import（threading/socket/serial）
+  と guest termios.c をリンクする clang コンパイルの成功も確認。
+- 制限: 管理ディレクトリのファイルを直接編集しても、次回更新時に
+  上書きはされないが、guest ヘッダの overlay 反映は sysroot
+  マウント時（clang 初回実行時）に読むため、編集後の再読込は
+  デーモン再起動（リロード）後になる。Python シムも worker 設置
+  時点の内容で固定される（従来の ?raw でも同じ）。
