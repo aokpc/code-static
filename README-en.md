@@ -510,7 +510,9 @@ live reload on file change are supported.
   intercepts and serves directly.
   **JavaScript execution in served content is denied by default**
   (blocked by CSP, with a warning and a link to the setting; only live
-  reload passes, via nonce). To run JS, explicitly enable
+  reload passes, via nonce). While denied, display is also limited to
+  the preview tab (iframe); it cannot be opened in a new tab, by direct
+  URL, or embedded by an external site (403). To run JS, explicitly enable
   `browser-ide.preview.sameOrigin.allowScripts`. In that case the served
   content's JS runs on the same origin as the IDE and can access the
   workspace. For your own trusted code only. Serving is unavailable while

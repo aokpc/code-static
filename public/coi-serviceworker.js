@@ -31,7 +31,10 @@
       （CSP script-src 'none'。設定
       browser-ide.preview.sameOrigin.allowScripts を明示的に有効化した
       場合のみ許可し、その場合はIDEと同一オリジンで動くため
-      信頼できる自分のコード専用）。別オリジン版は preview-host/ 参照。 */
+      信頼できる自分のコード専用）。JS拒否中はプレビュータブの
+      iframe表示とその配下のサブリソースだけを通し、新規タブ等の
+      トップレベル遷移や無関係クライアントからの取得は403にする。
+      別オリジン版は preview-host/ 参照。 */
 const BUILD_VERSION = '__BROWSER_IDE_BUILD_VERSION__'
 const PRECACHE_URLS =
   typeof __BROWSER_IDE_PRECACHE__ !== 'undefined' ? __BROWSER_IDE_PRECACHE__ : []
@@ -644,7 +647,10 @@ if (typeof window === 'undefined') {
         (scriptNonce
           ? "script-src 'nonce-" + scriptNonce + "'; "
           : "script-src 'none'; ") +
-        "script-src-attr 'none'; worker-src 'none'; object-src 'none'"
+        "script-src-attr 'none'; worker-src 'none'; object-src 'none'; " +
+        // 外部サイトのiframe埋め込みも塞ぐ。プレビュータブの祖先は
+        // 全てIDEオリジン（Webview含む。2026-12-18実測）なので通る
+        "frame-ancestors 'self'"
     }
     // COOPは新規タブ（トップレベル）時のみ。iframe埋め込み時に付けると
     // sandbox化されたWebview内iframe等でブロックされる
@@ -676,6 +682,69 @@ if (typeof window === 'undefined') {
       status,
       headers: previewHeaders('text/html; charset=utf-8', request)
     })
+  }
+
+  // JS拒否中の同一オリジンプレビューはiframe表示のみ許可する。
+  // 判定材料:
+  // - プレビュータブのiframe遷移: request.destination === 'iframe'
+  // - プレビュー内ページからのサブリソース（CSS・画像・fetch・
+  //   ライブリロード）: 発信クライアント（event.clientId）のURLが
+  //   当該 preview/<id>/ 配下。clientIdが取れない環境向けに
+  //   referrer（同一オリジンではパスまで残る）でも判定する。
+  //   referrerは発信ページのURLそのものなので、無関係ページが
+  //   preview配下を名乗ることはできない
+  // トップレベル遷移（新規タブ・直打ち・リンククリック）は
+  // destination === 'document' になり、ここで弾かれる
+  function isPreviewPathUrl(rawUrl, id) {
+    try {
+      const url = new URL(rawUrl)
+      const scopePath = new URL(swSelf.registration.scope).pathname
+      return (
+        url.origin === swSelf.location.origin &&
+        url.pathname.startsWith(scopePath + 'preview/' + id + '/')
+      )
+    } catch (e) {
+      return false
+    }
+  }
+
+  async function previewIframeOnlyAllows(event, request, id) {
+    if (request.destination === 'iframe') {
+      // 外部サイトからの埋め込みは弾く。プレビュータブ内iframeの
+      // referrerは同一オリジン（Webview文書。2026-12-18実測）。
+      // referrerが無い場合はここでは通し、CSP frame-ancestors
+      // 'self' が外部埋め込みの描画を止める
+      if (!request.referrer) return true
+      try {
+        return new URL(request.referrer).origin === swSelf.location.origin
+      } catch (e) {
+        return false
+      }
+    }
+    if (request.referrer && isPreviewPathUrl(request.referrer, id)) {
+      return true
+    }
+    if (!event.clientId) return false
+    try {
+      const client = await swSelf.clients.get(event.clientId)
+      return !!client && isPreviewPathUrl(client.url, id)
+    } catch (e) {
+      return false
+    }
+  }
+
+  function previewIframeOnlyError(request) {
+    return previewErrorPage(
+      403,
+      'Forbidden',
+      '同一オリジンプレビューのJavaScript拒否設定中は、プレビューは' +
+        'IDE内のプレビュータブ（iframe）でのみ表示できます。' +
+        '新規タブや直接のURL指定では開けません。' +
+        '新規タブで開くには設定 ' +
+        'browser-ide.preview.sameOrigin.allowScripts を有効化してください' +
+        '（信頼できる自分のコードでのみ有効化してください）。',
+      request
+    )
   }
 
   // IDEページへファイル内容を問い合わせる。複数タブがあれば順に試す
@@ -835,10 +904,25 @@ if (typeof window === 'undefined') {
     )
   }
 
-  async function servePreview(request, id, relPath) {
-    // 独自Nodeのhttp疑似サーバ: 全メソッドをIDEページ経由でWorkerへ転送
+  async function servePreview(event, request, id, relPath) {
+    // 独自Nodeのhttp疑似サーバ: 全メソッドをIDEページ経由でWorkerへ転送。
+    // JS拒否設定の対象は同一オリジンの静的プレビューのみで、
+    // Node http疑似サーバは対象外（従来どおり新規タブでも開ける）
     if (nodeHttpSessions.has(id)) {
       return serveNodeHttp(request, id, relPath)
+    }
+    await loadPreviewRegistry()
+    const entry = previewSessions.get(id)
+    const root = entry && entry.root
+    const blockScripts = !(entry && entry.allowScripts)
+    // JS拒否中はiframe表示とその配下のサブリソースだけ通す
+    // （ライブリロードのロングポーリングもこの判定を通る）
+    if (
+      entry &&
+      blockScripts &&
+      !(await previewIframeOnlyAllows(event, request, id))
+    ) {
+      return previewIframeOnlyError(request)
     }
     // ライブリロードのロングポーリング
     if (relPath.endsWith('__browser_ide_livereload__')) {
@@ -862,10 +946,6 @@ if (typeof window === 'undefined') {
         headers: previewHeaders('text/plain; charset=utf-8', request)
       })
     }
-    await loadPreviewRegistry()
-    const entry = previewSessions.get(id)
-    const root = entry && entry.root
-    const blockScripts = !(entry && entry.allowScripts)
     if (!root) {
       return previewErrorPage(
         404,
@@ -1059,7 +1139,7 @@ if (typeof window === 'undefined') {
             )
           )
         } else {
-          event.respondWith(servePreview(request, id, relPath))
+          event.respondWith(servePreview(event, request, id, relPath))
         }
         return
       }

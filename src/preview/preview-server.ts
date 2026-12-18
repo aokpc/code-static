@@ -60,6 +60,11 @@ export interface PreviewExternalTarget {
   url: string
   /** 同一オリジン版に切り替えた等の注意書き（UIが表示する）。 */
   warning?: string
+  /**
+   * JS拒否中の同一オリジンURLで、iframe表示のみ許可されるため
+   * 新規タブでは開けない（SWが403を返す）。UIは開かずに案内する。
+   */
+  iframeOnly?: boolean
 }
 
 /** 拡張間API。preview-ui拡張はこれ経由でのみ配信実体に触る。 */
@@ -730,7 +735,12 @@ async function prepareExternal(
   info: PreviewSessionInfo
 ): Promise<PreviewExternalTarget> {
   const session = sessions.get(info.root)
-  if (!session || session.mode !== 'host') return { url: info.url }
+  if (!session || session.mode !== 'host') {
+    return {
+      url: info.url,
+      iframeOnly: info.mode === 'same' && !info.scriptsAllowed
+    }
+  }
   // credentialless iframe経由の同期は分離パーティションに入りトップレベル
   // 表示から見えないため、ファイル群をURLフラグメントでホストへ渡して
   // 取り込ませる。大きすぎる場合は同一オリジン版のURLを返す。
@@ -745,6 +755,7 @@ async function prepareExternal(
     await registerSameOrigin(session).catch(() => {})
     return {
       url: sameOriginUrl(session.id),
+      iframeOnly: !session.allowSameOriginScripts,
       warning:
         t('preview.externalTooLarge') +
         (session.allowSameOriginScripts
