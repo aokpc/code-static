@@ -33,7 +33,7 @@ export const INITIAL_FILES = [
     fileName: 'browser-ide-feature-docs-1.0.0.zip',
     bytes: 38_907,
     sha256:
-      '31d32e15f9db0006fa1e78d4adfe383073486074dc462c1288fad8dcd8d6fba0',
+      '63e2a1e12c67282c58027371ffa900dcef2ca5c24b20bf6087fe6cf5f6bd7fe8',
     since: 2
   }
 ]

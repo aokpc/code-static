@@ -53,6 +53,7 @@ import {
   setRootfsCommandPathFinder
 } from '../shell/shell'
 import { registerPdfViewer } from '../pdf/pdf-viewer'
+import { registerArchiveEditor } from '../archive/archive-editor'
 import {
   registerDisplay,
   setDisplayEnabled,
@@ -1530,6 +1531,33 @@ const pdfExtension: BuiltinExtension = {
   activate: (api) => registerPdfViewer(api)
 }
 
+const archiveExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'archive',
+    displayName: 'Browser IDE Archive Installer',
+    description: t('ext.archive.description'),
+    activationEvents: [
+      'onStartupFinished',
+      'onCustomEditor:browser-ide.archiveEditor'
+    ],
+    contributes: {
+      customEditors: [
+        {
+          viewType: 'browser-ide.archiveEditor',
+          displayName: 'Archive Installer',
+          selector: [
+            { filenamePattern: '*.vsix' },
+            { filenamePattern: '*.zip' },
+            { filenamePattern: '*.deb' }
+          ],
+          priority: 'default'
+        }
+      ]
+    }
+  }),
+  activate: (api) => registerArchiveEditor(api)
+}
+
 const jupyterExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'jupyter',
@@ -1802,6 +1830,7 @@ const builtinExtensions: BuiltinExtension[] = [
   coreExtension,
   shellExtension,
   pdfExtension,
+  archiveExtension,
   jupyterExtension,
   clangExtension,
   elfExtension,

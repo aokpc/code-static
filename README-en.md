@@ -69,6 +69,10 @@ version (subdomains are not redirected).
 - PDF viewing: opening a .pdf shows it in the built-in PDF viewer
   (pdf.js fetched lazily from a CDN; page-image rendering, zoom, redraw on
   change). No text selection or search
+- Archives: opening a .vsix / .zip / .deb shows a simple one-button screen.
+  A .vsix installs as an extension (web extensions only, with a trust
+  confirmation), a .zip extracts into a `<name>_unzipped` folder next to the
+  original file, and a .deb installs into the rootfs via dpkg
 - Jupyter notebooks: .ipynb files can be viewed, edited, and saved in the
   standard VSCode UI, and code cells run on Python (Pyodide) (variables
   persist across cells; last expression, display(), matplotlib figures,

@@ -19,7 +19,7 @@ import pathlib
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-VERSION = "1.2.3"
+VERSION = "1.2.4"
 OUT = ROOT / "public" / "avfs-files" / f"browser-ide-avfs-files-{VERSION}.zip"
 
 SOURCES = [

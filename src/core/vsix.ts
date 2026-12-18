@@ -402,6 +402,18 @@ async function installFromBytes(
     })
 }
 
+/**
+ * ファイル（.vsixカスタムエディタ）からインストールする。
+ * 信頼確認・web拡張判定・ID衝突判定は手動インストールと共通。
+ */
+export async function installVsixFromFile(
+  api: typeof vscode,
+  bytes: Uint8Array,
+  sourceName: string
+): Promise<void> {
+  await installFromBytes(api, bytes, sourceName)
+}
+
 /** 検証用: バイト列から直接インストールする。 */
 export async function installVsixBytes(
   api: typeof vscode,

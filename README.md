@@ -62,6 +62,10 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
 - PDF表示: .pdfを開くと内蔵PDFビューア（pdf.jsをCDNから遅延取得、
   ページ画像描画・ズーム・変更時の再描画）で表示する。
   テキスト選択・検索は無い
+- アーカイブ: .vsix / .zip / .debを開くとボタン1つの簡易画面が出る。
+  .vsixは拡張機能としてインストール（Web拡張のみ、信頼確認付き）、
+  .zipは元ファイルと同じ場所の `<名前>_unzipped` フォルダへ展開、
+  .debはdpkgでrootfsへインストールする
 - Jupyterノートブック: .ipynbをVSCode標準UIで表示・編集・保存でき、
   codeセルはPython（Pyodide）で実行できる（変数はセル間で保持、
   最後の式・display()・matplotlib図・input()対応、カーネル再起動付き）。
