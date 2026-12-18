@@ -12,7 +12,7 @@ test('python reuse: GUI不使用（tkinter未import）は再利用できる', ()
   assert.equal(pythonWorkerReusable({
     tkinterNative: true,
     moduleNames: ['sys', 'os', 'json'],
-    pyside6Mode: 'disabled'
+    pyside6Imported: false
   }), true)
 })
 
@@ -26,22 +26,23 @@ test('python reuse: tkinter import済みは再利用しない', () => {
     assert.equal(pythonWorkerReusable({
       tkinterNative: true,
       moduleNames,
-      pyside6Mode: 'disabled'
+      pyside6Imported: false
     }), false)
   }
 })
 
-test('python reuse: 表示なし・PySide6 nativeの判定', () => {
+test('python reuse: PySide6はimportした場合だけ再利用しない', () => {
+  // 設定 native でも未 import なら Qt は読み込まれていないため
+  // 再利用できる（import トリガー読み込み）
   assert.equal(pythonWorkerReusable({
     tkinterNative: false,
     moduleNames: ['sys'],
-    pyside6Mode: 'disabled'
+    pyside6Imported: false
   }), true)
-  // ローダーがimport確認済みのため一律再利用不可
   assert.equal(pythonWorkerReusable({
     tkinterNative: false,
-    moduleNames: ['sys'],
-    pyside6Mode: 'native'
+    moduleNames: ['sys', 'PySide6'],
+    pyside6Imported: true
   }), false)
 })
 
@@ -53,7 +54,7 @@ test('python reuse: C拡張import済みは再利用しない（cv2/numpy回帰�
   assert.equal(pythonWorkerReusable({
     tkinterNative: false,
     moduleNames: ['sys', 'cv2', 'numpy'],
-    pyside6Mode: 'disabled',
+    pyside6Imported: false,
     extensionModules: ['numpy._core._multiarray_umath']
   }), false)
   // sys.modulesに残らない.so（cv2.soはパッケージへ差し替わる）は
@@ -61,7 +62,7 @@ test('python reuse: C拡張import済みは再利用しない（cv2/numpy回帰�
   assert.equal(pythonWorkerReusable({
     tkinterNative: false,
     moduleNames: ['sys', 'cv2'],
-    pyside6Mode: 'disabled',
+    pyside6Imported: false,
     dynamicLibraries: ['/home/user/.local/lib/python3.14/' +
       'site-packages/cv2/cv2.so']
   }), false)
@@ -69,7 +70,7 @@ test('python reuse: C拡張import済みは再利用しない（cv2/numpy回帰�
   assert.equal(pythonWorkerReusable({
     tkinterNative: false,
     moduleNames: ['sys', 'json', 'hashlib'],
-    pyside6Mode: 'disabled',
+    pyside6Imported: false,
     extensionModules: [],
     dynamicLibraries: []
   }), true)

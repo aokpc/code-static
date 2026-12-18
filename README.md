@@ -322,11 +322,12 @@ GL描画・GLX/DRI3は未対応、Safari実機のIDE側確認は未検証。
   PySide6 6.12.1（QtCore / QtGui / QtWidgets のみ、Qml/Quick
   対象外）を有効化できる。本家は GPL-3.0-only の分離配布
   パッケージ（`public/pyside6/`、対応ソースも同所）で、
-  native 実行時のみ wheel 約13.4MB を取得し、使用後は Python
-  worker を再利用しない。日本語は Noto Sans CJK JP サブセット
+  native でも `import PySide6` した時点で初めて wheel 約13.4MB を
+  取得し、有効化表示もその時に出る（未 import の実行では取得も
+  表示もしない）。import した実行の後は Python worker を
+  再利用しない。日本語は Noto Sans CJK JP サブセット
   （JIS 第一水準核＋補遺まで・サブセット外は豆腐・IME未対応）。
-  取得・有効化に失敗した場合は無効のまま
-  （import は有効化案内で止まる）。native有効時は公式.pyi
+  取得・有効化に失敗した場合はその import がエラーで止まる。native有効時は公式.pyi
   （QtCore/QtGui/QtWidgets、約224KB）を遅延取得してPyrightへ
   供給し、補完・診断が効く（disabledでは供給しない。
   設定切替時はPyrightが自動再起動して反映される）。

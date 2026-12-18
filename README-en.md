@@ -308,12 +308,13 @@ is unverified for the IDE side.
   PySide6 6.12.1 (QtCore / QtGui / QtWidgets only, no
   Qml/Quick): a separately distributed GPL-3.0-only package
   (`public/pyside6/`, corresponding source alongside it) whose
-  ~13.4 MB wheel is downloaded only for native runs, after
-  which the Python worker is discarded. Japanese text uses a
+  ~13.4 MB wheel is downloaded only when PySide6 is imported
+  under native, with the enablement notice printed at that point
+  (runs that do not import it download and print nothing); the
+  Python worker is discarded after a run that imported it. Japanese text uses a
   Noto Sans CJK JP subset (JIS level-1 core plus supplement;
   outside the subset shows as tofu, no IME). Download or
-  enable failures leave it disabled (import stops with the
-  enablement message). When native is enabled, the official .pyi
+  enable failures make that import fail with an error. When native is enabled, the official .pyi
   stubs (QtCore/QtGui/QtWidgets, ~224 KB) are downloaded lazily
   and supplied to Pyright for completion and diagnostics (not
   supplied while disabled; toggling the setting restarts Pyright

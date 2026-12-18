@@ -10,8 +10,9 @@
 // 追いつかない環境（Safari 等）で「Pythonをロード中…」の
 // 冷起動が頻発する。
 //
-// PySide6 native はローダーが import 確認まで行い side module が
-// dlopen 済みになるため、従来どおり一律再利用不可とする。
+// PySide6 は import トリガー読み込みのため、設定 native でも
+// 実際に import していなければ side module は dlopen されておらず
+// 再利用できる。import した実行だけ再利用不可とする。
 //
 // C 拡張モジュール（numpy / cv2 等の .so）を import した Worker も
 // 再利用不可とする。warm 再利用時の resetInterpreter は baseline
@@ -66,7 +67,7 @@ export function addedDynamicLibraries(currentNames = [], baselineNames = []) {
  * @param {object} state
  * @param {boolean} state.tkinterNative 本家 tkinter 資産を配置済みか
  * @param {Iterable<string>} state.moduleNames 終了時の sys.modules キー
- * @param {string} state.pyside6Mode 'disabled' | 'native'
+ * @param {boolean} state.pyside6Imported PySide6 を実際に import したか
  * @param {Iterable<string>} state.extensionModules baseline 外の
  *   C 拡張モジュール名（extensionModuleNames の結果）
  * @param {Iterable<string>} state.dynamicLibraries baseline 外の
@@ -76,11 +77,11 @@ export function addedDynamicLibraries(currentNames = [], baselineNames = []) {
 export function pythonWorkerReusable({
   tkinterNative = false,
   moduleNames = [],
-  pyside6Mode = 'disabled',
+  pyside6Imported = false,
   extensionModules = [],
   dynamicLibraries = []
 } = {}) {
-  if (pyside6Mode === 'native') return false
+  if (pyside6Imported) return false
   for (const _name of extensionModules) return false
   for (const _name of dynamicLibraries) return false
   if (!tkinterNative) return true

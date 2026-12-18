@@ -25,7 +25,7 @@ export const ja = {
   'config.runtimePoolWasi': '同時に実行できるWASIプロセス数の上限（既定8）。リロード後に反映',
   'config.runtimePoolClang': '同時に実行できるclangプロセス数の上限（既定2）。リロード後に反映',
   'config.runtimePythonWarmPool': 'Pythonの事前起動数（既定2、0で無効）。起動が速くなるが、2個で約+130〜150MB常駐。リロード後に反映',
-  'config.runtimePythonPySide6': 'PySide6の実装。disabled: 無効（既定）。native: 本家PySide6 6.12.1（QtCore/QtGui/QtWidgetsのみ。日本語フォント同梱（サブセット外は豆腐）、IME未対応）。初回のみ約13.4MB取得し、使用後は次回起動が遅くなる。次回Python実行から反映（Jupyterはカーネル再起動後）',
+  'config.runtimePythonPySide6': 'PySide6の実装。disabled: 無効（既定）。native: 本家PySide6 6.12.1（QtCore/QtGui/QtWidgetsのみ。日本語フォント同梱（サブセット外は豆腐）、IME未対応）。importした時点で初回のみ約13.4MB取得し、有効化表示もその時に出る（未importの実行では取得も表示もしない）。importした実行の後は次回起動が遅くなる。次回Python実行から反映（Jupyterはカーネル再起動後）',
   'config.runtimePoolPython': '同時に実行できるPythonプロセス数の上限（既定0=自動で2〜6）。リロード後に反映',
   'config.runtimeMemoryBudget': 'Pythonのメモリ予算（MB、既定512）。超える分はキューで待つ。リロード後に反映',
   'config.runtimeFsBackend': '/homeの保存先。opfs: OPFS（既定、不可時はIndexedDB）。indexeddb: IndexedDB。旧ワークスペースは移行されず、切り替えてもファイルは自動で戻らない。リロード後に反映',

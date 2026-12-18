@@ -113,8 +113,8 @@ canvasをクリックしている間はキー・マウスがプログラム側�
   出して止まります。設定
   `browser-ide.runtime.python.pyside6=native` で本家
   PySide6 6.12.1（QtCore/QtGui/QtWidgetsのみ、Qml/Quick対象外、
-  GPL-3.0-onlyの分離配布パッケージを初回のみ約13.4MB取得）を
-  有効化できます。取得失敗時は無効のままです。
+  GPL-3.0-onlyの分離配布パッケージをimportした時点で初回のみ約13.4MB取得）を
+  有効化できます。未importの実行では取得も表示もありません。取得失敗時はimportが失敗します。
   native有効時はPySide6の型情報がPython言語拡張（Pyright）へ
   渡され、補完・診断が効きます（無効時は渡されません）。
   tkinterは本家Tcl/Tk固定（日本語フォント同梱）です

@@ -4975,14 +4975,16 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   clangd FSの `/sysroot/include` へ供給し、デモ類の誤診断
   （socket_demo.cで21件）を解消した。コンパイル時のsysroot
   overlayと同じ配置・優先順位。
+
 ## 同梱ファイル zip 化と実 FS 展開（2026-12-18）
 
 - 従来 JS が `?raw` で取り込んで FS へ供給していたファイル群
   （C guest スタブ `src/avfs/guest/` 13件、Python シム
   `src/avfs/display/python-shim/` の .py 14件、初期 FS シード
   `src/sample-workspace/` 15件。計42件・297,383 B）を zip 化し、
-  `public/avfs-files/browser-ide-avfs-files-1.0.0.zip`
-  （97,401 B、manifest.json 同梱）として同一オリジンに置く方式へ
+  `public/avfs-files/browser-ide-avfs-files-1.0.1.zip`
+  （98,023 B、manifest.json 同梱。1.0.1 で arduinosim シムと
+  PySide6 import トリガー化のシード README 変更を取り込んだ）として同一オリジンに置く方式へ
   移した。生成は `scripts/build-avfs-files-zip.py`（決定的 zip）。
   内容を変えたら version を上げて再生成し、
   `src/core/avfs-files-core.js` の bytes / sha256 を更新する
@@ -5021,3 +5023,49 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   マウント時（clang 初回実行時）に読むため、編集後の再読込は
   デーモン再起動（リロード）後になる。Python シムも worker 設置
   時点の内容で固定される（従来の ?raw でも同じ）。
+
+## PySide6 importトリガー読み込み（2026-12-18）
+
+- 従来は設定 `browser-ide.runtime.python.pyside6=native` の
+  Python 実行では、import の有無によらず起動時に wheel
+  （約13.4MB）を取得・展開・import 確認し、
+  「PySide6 native (GPL-3.0-only) enabled: Qt ...」を表示して
+  Worker も一律破棄していた。これを `import PySide6` を
+  トリガーとする読み込みへ変更した。native でも未 import の
+  実行では取得・読み込み・表示・Qt ブリッジ設置のいずれも
+  行わず、Worker も再利用できる。import した実行だけ従来どおり
+  破棄する。
+- 方式: sys.meta_path 先頭の finder
+  （`src/avfs/display/pyside6-import-gate.js`）が
+  PySide6 / shiboken6 / _pyside6_wasm の最初の find_spec を
+  捕捉し、ホスト側コールバックで取得・展開を完了させてから
+  PathFinder へ委譲する。`import PySide6` /
+  `from PySide6 import ...` / importlib.import_module /
+  subprocess 子（子プロセス側で同じ finder）/ Jupyter セルで
+  同じ経路になる。disabled 時は従来どおり import 時に
+  有効化案内を出して ImportError で止める。
+- 同期 import の中で非同期取得を待つ切り分け:
+  JSPI（pyodide.ffi.run_sync）が使える実行（スクリプト / -c /
+  -m / Jupyter / threading シムのスレッドは runPythonAsync の
+  promising スタック上）では、非同期ローダーの Promise を
+  run_sync で待つ。JSPI が無い実行（REPL の同期 push、Safari 等）
+  では、ローダーへ追加した同期版 API
+  （`enablePySide6Sync`、同期 XHR + 純 JS SHA-256 照合）で
+  ブロッキング取得する。ローダー自体も同期 XHR で取得して
+  `export ` を剥がして評価するため、ローダーは import 文を
+  持たない前提を冒頭に明記した。同期版は Cache Storage を
+  使わず HTTP キャッシュに委ねる。
+- ローダーの verify import は import トリガー経路では行わない
+  （find_spec の中で PySide6 を import すると import ロックと
+  競合するため）。実 import は finder が spec を返した後に
+  import システムが行い、失敗すればその import がエラーになる。
+  有効化表示の Qt 版は manifest 宣言値を使う。取得・有効化の
+  失敗は従来の「警告して disabled へ落とす」ではなく、その
+  import の ImportError として出す。Qt 表示チャネルが無い
+  native（設定変更直後の Jupyter 等）も import 時に理由付き
+  ImportError になる。
+- 制限: native ではワークスペース等に置いた同名 PySide6 より
+  本家パッケージが優先される（finder が先に有効化するため）。
+  同期経路の SHA-256 は純 JS 実装で wheel 全体約0.6秒
+  （Node 実測）かかる。ローダー URL へ `?lazy-import=1` を
+  付けて旧ローダーのキャッシュを避ける。

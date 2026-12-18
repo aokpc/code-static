@@ -270,7 +270,7 @@ function serviceWorkerPlugin(): Plugin {
         './lsp/clangd.worker.js',
         // avfs 同梱ファイル zip（guest/シム/シード。オフライン起動でも
         // 展開できるようプリキャッシュする）
-        './avfs-files/browser-ide-avfs-files-1.0.0.zip'
+        './avfs-files/browser-ide-avfs-files-1.0.1.zip'
       ]
       const precache = [...new Set([...core, ...referenced])]
       // プリキャッシュ対象がdistに無い＝不完全なプリキャッシュになる。

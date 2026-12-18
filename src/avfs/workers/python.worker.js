@@ -54,6 +54,7 @@ import {
   pythonWorkerReusable
 } from '../display/python-reuse.js'
 import { resolvePySide6Mode } from '../display/pyside6-mode.js'
+import { pySide6ImportGatePy } from '../display/pyside6-import-gate.js'
 import {
   installQtDisplay,
   uninstallQtDisplay
@@ -827,41 +828,140 @@ function applyNativeTkinterEnv() {
 }
 
 // 本家 PySide6（Qt 6.12.1 QtCore/QtGui/QtWidgets）。分離配布
-// パッケージ（GPL-3.0-only、public/pyside6/）を native 指定の
-// 実行でのみ取得する。ローダーも同所配置で動的 import し、
-// manifest の SHA-256 pin 照合 → wheel 照合 → 展開 → import 確認
-// までローダーが行う。表示は display.qtDisplay の SAB チャネルを
-// Qt プラグイン（avfs）が直接話す。日本語フォント（Noto Sans
-// CJK JP / Mono JP サブセット）は r2 から wheel 同梱で、import 時に
-// 既定設定されるためホスト側配置・env 設定は不要（JIS 第一水準核
-// ＋補遺、サブセット外は豆腐、IME 未対応）。
+// パッケージ（GPL-3.0-only、public/pyside6/）は、設定 native でも
+// Python 起動時には取得・読み込みしない。`import PySide6` 等の
+// 最初の import を meta_path finder（pyside6-import-gate.js）が
+// 捕捉し、その時点で初めてローダー経由で manifest（SHA-256 pin
+// 照合）→ wheel 取得・照合 → site-packages 展開を行い、有効化
+// 表示もその時に出す。表示は display.qtDisplay の SAB チャネルを
+// Qt プラグイン（avfs）が直接話すため、ブリッジ設置も import 時
+// （.so 読み込み前）に行う。日本語フォント（Noto Sans CJK JP /
+// Mono JP サブセット）は r2 から wheel 同梱で、import 時に既定
+// 設定されるためホスト側配置・env 設定は不要（JIS 第一水準核＋
+// 補遺、サブセット外は豆腐、IME 未対応）。
+//
+// 同期 import の中で非同期取得を待つ経路は finder 側で切り替える:
+// JSPI（run_sync）が使える実行では非同期ローダー、使えない実行
+// （REPL・Safari 等）では同期 XHR + ローダー同期版を使う。
 let nativePySide6Installed = false
-async function installNativePySide6(guest, options = {}) {
-  if (nativePySide6Installed || pyodide == null) return
-  const assets = options.pyside6Assets ?? {}
+let nativePySide6Announce = null
+
+function pyside6LoaderUrl(assets) {
+  // ローダーへ同期版 API を追加したため、旧ローダーの HTTP/SW
+  // キャッシュを掴まないようクエリで版を切る
+  const url = assets.loaderUrl
+  return url + (url.includes('?') ? '&' : '?') + 'lazy-import=1'
+}
+
+function pyside6AssetsOrThrow(guest) {
+  const assets = guest.pyside6Assets ?? {}
   if (assets.manifestUrl == null || assets.loaderUrl == null) {
     throw new Error('PySide6 native assets are not configured')
   }
-  const loader = await import(/* @vite-ignore */ assets.loaderUrl)
-  // warm 再利用で前 run の PySide6 が残っていても張り替える
-  pyodide.runPython(
-    'import sys\n' +
-    'for _name in [n for n in list(sys.modules) if ' +
-    'n == "PySide6" or n.startswith("PySide6.") or ' +
-    'n == "shiboken6" or n.startswith("shiboken6.")]:\n' +
-    '    sys.modules.pop(_name, None)')
+  return assets
+}
+
+function recordNativePySide6Installed(assets, result) {
+  nativePySide6Installed = true
+  nativePySide6Announce = {
+    qtVersion: result.qtVersion ?? '?',
+    // 対応ソース tarball はホスティング上限のため分割配置。
+    // manifest の URL（単一ファイル名）ではなく結合手順 README を案内する
+    sourceReadme: new URL(
+      'corresponding-source/README.md', assets.manifestUrl).href
+  }
+}
+
+async function ensureNativePySide6Installed(guest) {
+  if (nativePySide6Installed) return
+  const assets = pyside6AssetsOrThrow(guest)
+  const loader = await import(
+    /* @vite-ignore */ pyside6LoaderUrl(assets))
+  // verifyImport は行わない: find_spec の中で PySide6 を import
+  // すると import ロックと競合する。実 import は finder が spec を
+  // 返した後に import システムが行い、失敗すればその import が
+  // エラーになる。Qt 版表示は manifest 宣言値を使う。
   const result = await loader.enablePySide6(pyodide, {
     manifestUrl: assets.manifestUrl,
-    manifestSha256: assets.manifestSha256
+    manifestSha256: assets.manifestSha256,
+    verifyImport: false
   })
-  nativePySide6Installed = true
-  // 対応ソース tarball はホスティング上限のため分割配置。
-  // manifest の URL（単一ファイル名）ではなく結合手順 README を案内する
-  const sourceReadme = new URL(
-    'corresponding-source/README.md', assets.manifestUrl).href
-  guest.emitStderr(new TextEncoder().encode(
-    'PySide6 native (GPL-3.0-only) enabled: Qt ' +
-    `${result.qtVersion ?? '?'}, corresponding source: ${sourceReadme}\n`))
+  recordNativePySide6Installed(assets, result)
+}
+
+// JSPI が使えない実行向け: ローダー自体も同期 XHR で取得し、
+// `export ` を剥がして評価する（ローダーは import 文を持たない
+// 前提。pyside6-loader.mjs 冒頭の注記参照）。
+function loadPySide6LoaderSync(assets) {
+  const url = pyside6LoaderUrl(assets)
+  if (typeof XMLHttpRequest === 'undefined') {
+    throw new Error(
+      'synchronous XMLHttpRequest is not available in this worker')
+  }
+  const xhr = new XMLHttpRequest()
+  xhr.open('GET', url, false)
+  xhr.responseType = 'text'
+  xhr.send()
+  if (xhr.status < 200 || xhr.status >= 300) {
+    throw new Error(`PySide6 loader: HTTP ${xhr.status} (${url})`)
+  }
+  const source = String(xhr.responseText).replace(/^export\s+/gm, '')
+  const loader = new Function(
+    `${source}\nreturn { enablePySide6Sync, PySide6LoadError }`)()
+  if (typeof loader.enablePySide6Sync !== 'function') {
+    throw new Error('PySide6 loader has no enablePySide6Sync API')
+  }
+  return loader
+}
+
+function ensureNativePySide6InstalledSync(guest) {
+  if (nativePySide6Installed) return
+  const assets = pyside6AssetsOrThrow(guest)
+  const loader = loadPySide6LoaderSync(assets)
+  const result = loader.enablePySide6Sync(pyodide, {
+    manifestUrl: assets.manifestUrl,
+    manifestSha256: assets.manifestSha256,
+    verifyImport: false
+  })
+  recordNativePySide6Installed(assets, result)
+}
+
+// finder から呼ばれる有効化コールバック。useAsync=true では
+// Promise を返し finder が run_sync で待つ。false では同期取得を
+// ブロッキング実行してから戻る。失敗は例外として finder 側で
+// ImportError へ変換される（従来の「警告して disabled へ落とす」
+// ではなく、import した時点で失敗が見える）。
+function pyside6EnableOnImport(useAsync) {
+  const guest = currentGuest
+  if (guest == null || guest.pyside6Mode !== 'native') {
+    throw new Error(
+      'PySide6 native is not enabled in this Python session')
+  }
+  if (guest.pyside6Unavailable != null) {
+    throw new Error(guest.pyside6Unavailable)
+  }
+  const finish = () => {
+    // ブリッジは .so 読み込み（finder が spec を返した後の実
+    // import）より前に設置する。QApplication 生成時に接続する
+    if (!guest.pyside6BridgeInstalled) {
+      installQtDisplay(guest.qtDisplay)
+      guest.pyside6BridgeInstalled = true
+    }
+    guest.pyside6Imported = true
+    if (!guest.pyside6Announced && nativePySide6Announce != null) {
+      guest.pyside6Announced = true
+      guest.emitStderr(new TextEncoder().encode(
+        'PySide6 native (GPL-3.0-only) enabled: Qt ' +
+        `${nativePySide6Announce.qtVersion}, corresponding source: ` +
+        `${nativePySide6Announce.sourceReadme}\n`))
+    }
+    return true
+  }
+  if (useAsync) {
+    return ensureNativePySide6Installed(guest).then(finish)
+  }
+  ensureNativePySide6InstalledSync(guest)
+  return finish()
 }
 
 const PYSIDE6_DISABLED_MESSAGE =
@@ -871,27 +971,24 @@ const PYSIDE6_DISABLED_MESSAGE =
   '本家を使うには設定 browser-ide.runtime.python.pyside6 を ' +
   '"native" にして再実行してください。'
 
+const PYSIDE6_NO_QT_CHANNEL_MESSAGE =
+  'PySide6 native is enabled but no Qt display channel is ' +
+  'available in this Python session; rerun the script (or ' +
+  'restart the Jupyter kernel) after enabling it in settings'
+
 // disabled 時は import PySide6 で有効化を促すメッセージを出して
-// ImportError で止める。meta_path finder なので importlib 経由も
-// 止まる。native では finder を外す（warm 再利用で前 run の
-// 状態を持ち越さないよう毎 run 張り替える）
+// ImportError で止める。native 時は finder が import をトリガーに
+// 取得・展開してから PathFinder へ委譲する。meta_path finder
+// なので importlib 経由・from import でも同じ経路になる。
+// warm 再利用で前 run の状態を持ち越さないよう毎 run 張り替える。
 function applyPySide6ImportGate(mode) {
+  pyodide.globals.set('__avfs_pyside6_enable__', pyside6EnableOnImport)
   pyodide.runPython(
-    'import sys\n' +
-    'class _AvfsPySide6Gate:\n' +
-    '    def find_spec(self, fullname, path=None, target=None):\n' +
-    '        if fullname == "PySide6" or ' +
-    'fullname.startswith("PySide6."):\n' +
-    `            _msg = ${JSON.stringify(PYSIDE6_DISABLED_MESSAGE)}\n` +
-    '            print(_msg, file=sys.stderr)\n' +
-    '            raise ImportError(_msg)\n' +
-    '        return None\n' +
-    'sys.meta_path[:] = [f for f in sys.meta_path ' +
-    'if type(f).__name__ != "_AvfsPySide6Gate"]\n' +
-    (mode === 'disabled'
-      ? 'sys.meta_path.insert(0, _AvfsPySide6Gate())\n'
-      : '') +
-    'del _AvfsPySide6Gate')
+    'import builtins\n' +
+    'builtins.__avfs_pyside6_enable__ = __avfs_pyside6_enable__\n' +
+    'del __avfs_pyside6_enable__')
+  pyodide.runPython(
+    pySide6ImportGatePy(mode, PYSIDE6_DISABLED_MESSAGE))
 }
 
 function applyPySide6Mode(mode) {
@@ -942,32 +1039,20 @@ async function activateDisplay(guest, display, options = {}, env = {}) {
   // native は設定 browser-ide.runtime.python.pyside6
   // （options.pyside6）/ env.AVFS_PYSIDE6 / display.pyside6 で
   // 明示し、Qt 表示チャネル（display-tab が発行）が必須。
-  // 資産取得・有効化に失敗したら警告して disabled へ落とす
-  // （import は有効化案内で止まる。実行自体は続行する）
-  let pyside6Mode = resolvePySide6Mode({ env, options, display })
-  if (pyside6Mode === 'native' && display.qtDisplay == null) {
-    guest.emitStderr(new TextEncoder().encode(
-      'warning: pyside6=native but no Qt display channel in ' +
-      'display spec; PySide6 stays disabled\n'))
-    pyside6Mode = 'disabled'
-  }
-  if (pyside6Mode === 'native') {
-    try {
-      // env/gate を先に確定する（ローダーの verify import で
-      // disabled gate に当たらないように）
-      applyPySide6Mode('native')
-      // ブリッジは QApplication 生成前に設置する
-      installQtDisplay(display.qtDisplay)
-      await installNativePySide6(guest, options)
-    } catch (e) {
-      guest.emitStderr(new TextEncoder().encode(
-        `warning: native PySide6 unavailable (${e}); ` +
-        'PySide6 stays disabled\n'))
-      pyside6Mode = 'disabled'
-      uninstallQtDisplay()
-    }
-  }
+  // ここでは finder と資産情報を置くだけで、Qt ライブラリの取得・
+  // 読み込み・有効化表示・ブリッジ設置は import 時まで行わない。
+  // Qt チャネルが無い native は、起動時警告ではなく import 時の
+  // ImportError として理由を出す。
+  const pyside6Mode = resolvePySide6Mode({ env, options, display })
   guest.pyside6Mode = pyside6Mode
+  guest.qtDisplay = display.qtDisplay ?? null
+  if (options.pyside6Assets != null) {
+    guest.pyside6Assets = options.pyside6Assets
+  }
+  guest.pyside6Unavailable =
+    pyside6Mode === 'native' && guest.qtDisplay == null
+      ? PYSIDE6_NO_QT_CHANNEL_MESSAGE
+      : null
   applyPySide6Mode(pyside6Mode)
   const channel = display.channel ?? display
   const pool = display.buffers?.[0] ??
@@ -999,7 +1084,12 @@ function deactivateDisplay(guest, { closeBridge = true } = {}) {
   // warm 再利用する Worker が前 run の X11 SAB チャネルを
   // 次 run まで保持しないよう外す（次 run で張り替える）
   if (closeBridge) uninstallX11Bridge()
-  if (guest.pyside6Mode === 'native') uninstallQtDisplay()
+  // Qt ブリッジは import 時に設置した場合だけ外す（native 設定でも
+  // 未 import の実行では設置自体していない）
+  if (guest.pyside6BridgeInstalled) {
+    uninstallQtDisplay()
+    guest.pyside6BridgeInstalled = false
+  }
 }
 
 /**
@@ -1739,6 +1829,17 @@ function makeGuest(msg, session) {
     termiosState: null,
     threadingShim: false,
     displayBridge: null,
+    // PySide6 import トリガー読み込みの状態。qtDisplay /
+    // pyside6Assets は activateDisplay（Jupyter は session-init）で
+    // 確定し、imported / announced / bridgeInstalled は最初の
+    // import で立つ。Jupyter セッションではセル間で保持する
+    pyside6Mode: 'disabled',
+    pyside6Assets: null,
+    qtDisplay: null,
+    pyside6Unavailable: null,
+    pyside6Imported: false,
+    pyside6Announced: false,
+    pyside6BridgeInstalled: false,
     // exec / posix_spawn 委譲（subprocess 用。manager / カーネルが発行）
     spawnClient: msg.spawnSab != null
       ? new SpawnClient({
@@ -1796,14 +1897,24 @@ async function prepareGuest(guest, msg) {
   ensureMounted()
   // PySide6 切替は表示なし実行でも効かせる（disabled の import
   // gate と AVFS_PYSIDE6）。表示付き実行では activateDisplay が
-  // 最終モード（フォールバック含む）で上書きする。Jupyter は
-  // セルごとの options（現在の設定）で張り替えるため、native
-  // 有効化自体はカーネル再起動後の session-init で行われる
+  // Qt チャネル・資産情報と最終モードで上書きする。Jupyter は
+  // セルごとの options（現在の設定）で finder を張り替える。
+  // Qt チャネルは session-init のものを保持するため、設定を
+  // native へ変えただけではチャネルが無く、import 時に
+  // カーネル再起動を促す ImportError になる。いずれも Qt
+  // ライブラリの取得・読み込みは import 時まで行わない
   guest.pyside6Mode = resolvePySide6Mode({
     env: msg.env ?? {},
     options: msg.options ?? {},
     display: { pyside6: msg.displayPySide6 ?? undefined }
   })
+  if (msg.options?.pyside6Assets != null) {
+    guest.pyside6Assets = msg.options.pyside6Assets
+  }
+  guest.pyside6Unavailable =
+    guest.pyside6Mode === 'native' && guest.qtDisplay == null
+      ? PYSIDE6_NO_QT_CHANNEL_MESSAGE
+      : null
   applyPySide6Mode(guest.pyside6Mode)
   pyodide.setStdout({
     isatty: guest.stdoutIsTty,
@@ -1931,6 +2042,11 @@ self.addEventListener('message', async (event) => {
         activateSocketShim(guest, { fresh: true })
         activateSerialShim(guest, { fresh: true })
         deactivateDisplay(guest, { closeBridge: false })
+        // 再起動でモジュールが落ちるため、次に import した時点で
+        // Qt ブリッジ設置と有効化表示をやり直す（wheel 自体は
+        // 展開済みなので再取得はしない）
+        guest.pyside6Imported = false
+        guest.pyside6Announced = false
         // 再起動後も表示シムを使えるようブリッジを張り直す
         if (guest.displayBridge != null) {
           pyodide.globals.set(
@@ -2039,7 +2155,9 @@ self.addEventListener('message', async (event) => {
     // 表示有効時は資産配置だけでも tkinterNative が立つため、
     // 未 import の GUI 不使用実行まで一律破棄すると warm pool の
     // 補充が追いつかず冷起動（「Pythonをロード中…」）が頻発する。
-    // PySide6 native はローダーが import 確認済みのため一律破棄。
+    // PySide6 も import トリガー読み込みのため、実際に import
+    // した場合だけ破棄する（native 設定だけの未 import 実行は
+    // 再利用できる）。
     // C 拡張（numpy/cv2 等の .so）を import した Worker も破棄する:
     // 次 run の resetInterpreter が sys.modules から外すと単相初期化の
     // 拡張は再ロードできず ImportError になる（python-reuse.js）。
@@ -2067,7 +2185,7 @@ self.addEventListener('message', async (event) => {
       reusable: pythonWorkerReusable({
         tkinterNative: guest.tkinterNative === true,
         moduleNames,
-        pyside6Mode: guest.pyside6Mode,
+        pyside6Imported: guest.pyside6Imported === true,
         extensionModules,
         dynamicLibraries: addedDynamicLibraries(
           dynamicLibraryNames(), baselineDynamicLibraries ?? [])
