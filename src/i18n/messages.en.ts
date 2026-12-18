@@ -87,6 +87,7 @@ export const en: Messages = {
   'cmd.previewStop': 'Browser IDE: Stop Preview Server',
   'config.previewHost': 'URL of the cross-origin preview host. When set, previews are served from a separate origin, isolating served content from the IDE. Empty uses the same-origin version. If unreachable, you are asked about falling back to same-origin (see preview-host/README.md)',
   'config.previewSameOriginAllowScripts': 'Allow JavaScript execution in same-origin previews (empty hostUrl, or fallback). Disabled by default; scripts are refused via CSP and display is limited to the preview tab (iframe), so it cannot be opened in a new tab or by direct URL. When enabled, served JS runs on the IDE origin and can reach the workspace, so enable only for your own trusted code. Does not affect the cross-origin version',
+  'config.previewOpenLinksInIframe': 'Open preview links (preview-host / same-origin preview/<id>/ URLs) in the preview tab iframe instead of a new browser tab. Enabled by default; disable to restore new-tab opening. Does not affect ordinary web links or the open-in-new-tab button',
   'ext.previewUi.description': 'Preview iframe tab, reload/stop buttons, and serving notifications (backend is the preview-server extension)',
   'cmd.previewServe': 'Browser IDE: Serve Folder as Preview',
   'cmd.previewServeExternal': 'Browser IDE: Serve Folder as Preview and Open in New Tab',

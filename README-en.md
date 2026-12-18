@@ -382,6 +382,11 @@ serving.
   offered. New-tab viewing in cross-origin mode is limited to 700 KB
   total. In both modes anyone with the URL can view the content, so do
   not serve folders containing secrets
+- Links to preview URLs (`{hostUrl}preview/<id>/...` and same-origin
+  `preview/<id>/...`, including Node http pseudo-server URLs) open in
+  the preview tab iframe instead of a new browser tab (setting
+  `browser-ide.preview.openLinksInIframe`, enabled by default).
+  Ordinary web links and the tab's open-in-new-tab button are unchanged
 
 ### Collaborative editing
 

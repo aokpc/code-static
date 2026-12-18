@@ -87,6 +87,7 @@ export const ja = {
   'config.previewHost': '別オリジンプレビューホストのURL。設定するとプレビュー配信を別オリジンで行い、配信コンテンツをIDEから隔離する。空にすると同一オリジン版を使う。接続できない場合は同一オリジン版へのフォールバックを確認する（preview-host/README.md参照）',
   'config.previewSameOriginAllowScripts': '同一オリジン版プレビュー（hostUrlが空、またはフォールバック時）で配信コンテンツのJavaScript実行を許可する。既定は無効で、CSPによりスクリプト実行を拒否し、表示もプレビュータブ（iframe）内に限られ、新規タブや直接のURL指定では開けない。有効化すると配信コンテンツのJSがIDEと同一オリジンで動きワークスペースへアクセスし得るため、信頼できる自分のコードでのみ有効化すること。別オリジン版には影響しない',
   'ext.previewUi.description': 'プレビューのiframeタブ・再読み込み/停止ボタン・配信中通知（配信実体はpreview-server拡張）',
+  'config.previewOpenLinksInIframe': 'preview系リンク（プレビューホスト／同一オリジンの preview/<id>/ URL）を新規タブではなくプレビュータブのiframeで開く。既定は有効。無効にすると従来どおり新規タブで開く。通常のwebリンクと「新規タブで開く」ボタンには影響しない',
   'cmd.previewServe': 'Browser IDE: フォルダをプレビュー配信',
   'cmd.previewServeExternal': 'Browser IDE: フォルダをプレビュー配信して新規タブで開く',
   'cmd.previewRefresh': 'Browser IDE: プレビューを再読み込み',

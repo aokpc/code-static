@@ -379,6 +379,11 @@ UIを無効化しても配信は止まらない。
   別オリジン版の新規タブ表示は合計700KBまで。
   どちらの版もURLを知る人は閲覧できるため、秘密情報を含む
   フォルダは配信しないこと
+- preview系URL（`{hostUrl}preview/<id>/...` と同一オリジンの
+  `preview/<id>/...`、Node http疑似サーバーのURL含む）のリンクは、
+  新規タブではなくプレビュータブのiframeで開く（設定
+  `browser-ide.preview.openLinksInIframe`、既定有効）。通常の
+  webリンクとタブ内「新規タブで開く」ボタンは従来どおり
 
 ### 共同編集
 
