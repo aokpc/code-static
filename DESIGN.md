@@ -5127,3 +5127,45 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - 制限: guest スタブのコピーを削除しても次回起動・sysroot
   マウント時に再配置される（管理ファイル扱い）。PySide6 スタブの
   実 FS 展開は native 有効時の Pyright 起動時で、実機確認は未実施。
+
+## wasm Module 共有と compile/instantiate バースト（2026-12-18）
+
+- 実測（ヘッドレス Chrome、バイト列取得済み）: clangd.wasm
+  （61.6MB）は `WebAssembly.compile` 317〜421ms（2回目も同等で、
+  バイト列経由ではコードキャッシュの短縮は観測されず）、
+  `instantiate`（汎用 import）は16〜18ms。pyodide.asm.wasm
+  （9.2MB）は compile 37〜44ms、instantiate 22〜27ms。
+  どちらも instantiate 自体は軽く、バーストの主因は compile と、
+  実行に伴う最適化コンパイル（tier-up）のバックグラウンド
+  スレッド。未実行のままでは compile 後アイドル CPU はほぼ0で、
+  実行コードパスが増えるほど長く続く（前節の実測と整合）。
+- 共有状況:
+  - clang（llvm.core.wasm 74MB）: メインスレッドで1回 compile し
+    Module を各 Worker へ渡す（共有済み）。委譲子等のフォール
+    バック経路も Worker 内キャッシュあり。
+  - clangd: pthread Worker 群は Emscripten グルーが wasmModule を
+    渡し `new WebAssembly.Instance(wasmModule)` で共有（再
+    コンパイルなし）。ただし clangd 本体 Worker の再起動
+    （アイドル停止10分・DB 再読込）ごとに instantiateStreaming
+    で再コンパイルしていた。今回、メインスレッドで
+    compileStreaming した Module を保持し init で渡す形に変更。
+    グルーに instantiateWasm フックが無いため Worker 側で
+    instantiateStreaming を横取りしてキャッシュ Module から
+    instantiate する。取得・コンパイル失敗時は従来経路。
+  - Pyodide: loadPyodide に Module 注入の公開口が無く
+    （instantiateWasm は内部生成）、Worker ごとに
+    pyodide.asm.wasm をコンパイルする。warm pool（既定2）の
+    prewarm が並行だったため初回に2本同時コンパイルが走って
+    いた。prewarm を直列化しピークを抑制（2個目の用意は遅れる）。
+    Jupyter カーネルは pool 外の専用 Worker で別途コンパイル。
+  - blink（ELF）/ Java（openjdk21.wasm 7.5MB）/ Arduino ツール /
+    esbuild-wasm（14MB）: いずれも Worker・実行ごとに取得＋
+    instantiate（バイト列は SW キャッシュ）。Module 共有は
+    無いが、単発実行系で常駐再起動の繰り返しが無いため
+    優先度は低い。Arduino は Safari 無応答報告のため
+    instantiateStreaming を避けバイト列 instantiate のまま。
+  - Pyright は wasm ではなく JS Worker（18MB）で対象外。
+- 残る制限: 初回ロードの compile＋tier-up バースト自体は
+  ブラウザ側で制御できず、緩和は同時ロード回避（prewarm 直列化）
+  と再起動時の再コンパイル回避（clangd Module キャッシュ）まで。
+  Safari 実機でのピーク変化は未確認。

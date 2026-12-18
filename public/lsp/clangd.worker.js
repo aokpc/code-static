@@ -181,6 +181,27 @@ async function fetchWithProgress(url, label) {
 
 async function init(msg) {
   reportEnv()
+  // メインスレッドでコンパイル済みの Module が渡された場合は、
+  // Emscripten グルーの instantiateStreaming(fetch(clangd.wasm)) を
+  // 横取りして同じ Module から instantiate する（再起動時の
+  // 再ダウンロード・再コンパイル回避。グルーに instantiateWasm
+  // フックが無いため）。pthread Worker はグルーが wasmModule を
+  // 渡すので影響を受けない
+  if (msg.wasmModule != null) {
+    const cachedModule = msg.wasmModule
+    WebAssembly.instantiateStreaming = async (source, imports) => {
+      try {
+        const response = await source
+        await response?.body?.cancel()
+      } catch {
+        // 取得失敗でもキャッシュ済み Module で起動できる
+      }
+      return {
+        instance: await WebAssembly.instantiate(cachedModule, imports),
+        module: cachedModule
+      }
+    }
+  }
   stage = '資産取得（clangd.js/sysroot）'
   const [jsBytes, tarBytes] = await Promise.all([
     fetchWithProgress(msg.baseURL + '/clangd.js', 'clangd'),

@@ -441,12 +441,14 @@ export class ProcessManager {
   /** warm Worker を事前起動する（Python の起動コスト償却）。 */
   async prewarm(runtime, options = {}) {
     const target = this.#warmPool[runtime] ?? 0
-    const jobs = []
+    // 直列に作る。並行だと warmPool 個数分の wasm コンパイル
+    // （Pyodide 等）が同時に走り、初回読み込み時の CPU ピークが
+    // 個数倍になる（Chrome 約2秒280%台・Safari数秒300%台の報告）。
+    // 2個目以降は急がないため、ピーク抑制を優先する
     while ((this.#idleWarm.get(runtime) ?? []).length +
         (this.#warmCreating.get(runtime) ?? 0) < target) {
-      jobs.push(this.#createWarm(runtime, options))
+      await this.#createWarm(runtime, options)
     }
-    await Promise.all(jobs)
   }
 
   async #createWarm(runtime, options = {}) {
