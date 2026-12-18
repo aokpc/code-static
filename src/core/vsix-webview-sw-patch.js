@@ -11,6 +11,18 @@
 // （browser-ide-extensions/vsix、src/core/vsix.ts）から直接読む。
 // 対象は自スコープ直下の vsix-files/ のみで、保存済みファイルへの
 // 完全一致だけを返す（本体SW側の配信範囲を広げない）。
+//
+// あわせて、Open VSXギャラリーからインストールした拡張のwebview資源
+// （https://open-vsx.org/vscode/unpkg/<publisher>/<name>/<version>/...）
+// もここで中継する。実サーバ応答は Access-Control-Allow-Origin: *
+// でCORSでは読めるが、.jsでも Content-Type: text/plain でCORP
+// ヘッダが無く、COEP下のwebview内では
+// ERR_BLOCKED_BY_RESPONSE.NotSameOriginAfterDefaultedToSameOriginByCoep
+// になってスクリプトが実行できない（Zip Tools実測）。対象は
+// open-vsx.org の /vscode/unpkg/ 配下GET/HEADのみに限定し、
+// 任意クロスオリジン資源の汎用プロキシにはしない。URLに拡張
+// バージョンが含まれるため、200応答はCache Storageへ保存して
+// オフライン再訪でも使えるようにする。
 
 /**
  * @param {Readonly<Record<string, string>>} mimeTable
@@ -19,7 +31,7 @@
  */
 export function buildVsixFilesWebviewPatch(mimeTable) {
   return [
-    '// browser-ide: Webviewからのvsix-files配信（IndexedDB直読み）',
+    '// browser-ide: Webviewからのvsix-files配信（IndexedDB直読み）とギャラリー資源中継',
     '(() => {',
     `  const MIME = ${JSON.stringify(mimeTable)}`,
     '  let dbPromise = null',
@@ -76,10 +88,59 @@ export function buildVsixFilesWebviewPatch(mimeTable) {
     '      }',
     '    })',
     '  }',
+    '  async function serveGalleryResource(request, url) {',
+    "    const cacheName = 'browser-ide-gallery-webview-v1'",
+    '    let cache = null',
+    '    try { cache = await caches.open(cacheName) } catch { cache = null }',
+    '    if (cache && request.method === \'GET\') {',
+    '      const hit = await cache.match(request.url).catch(() => undefined)',
+    '      if (hit) return hit',
+    '    }',
+    '    let upstream',
+    '    try {',
+    '      upstream = await fetch(request.url, {',
+    '        method: request.method,',
+    "        mode: 'cors',",
+    "        credentials: 'omit'",
+    '      })',
+    '    } catch {',
+    "      return new Response('gallery resource fetch failed', {",
+    '        status: 502,',
+    "        headers: { 'Cross-Origin-Resource-Policy': 'cross-origin' }",
+    '      })',
+    '    }',
+    "    const ext = url.pathname.split('.').pop()?.toLowerCase() ?? ''",
+    '    const headers = {',
+    '      // 実サーバは .js でも text/plain を返すため、拡張子から',
+    '      // MIME表で付け直す。未知の拡張子は上流の値をそのまま使う',
+    "      'Content-Type':",
+    "        MIME[ext] ?? upstream.headers.get('content-type') ?? 'application/octet-stream',",
+    "      'Cross-Origin-Resource-Policy': 'cross-origin',",
+    "      'Cross-Origin-Embedder-Policy': 'require-corp',",
+    "      'Cache-Control': 'public, max-age=86400'",
+    '    }',
+    '    const body =',
+    "      request.method === 'HEAD' ? null : await upstream.arrayBuffer()",
+    '    const response = new Response(body, {',
+    '      status: upstream.status,',
+    '      statusText: upstream.statusText,',
+    '      headers',
+    '    })',
+    '    if (cache && request.method === \'GET\' && upstream.status === 200) {',
+    '      // URLに拡張バージョンが含まれるため古い資源を掴む心配は小さい',
+    '      await cache.put(request.url, response.clone()).catch(() => {})',
+    '    }',
+    '    return response',
+    '  }',
     "  self.addEventListener('fetch', (event) => {",
     '    const request = event.request',
     "    if (request.method !== 'GET' && request.method !== 'HEAD') return",
     '    const url = new URL(request.url)',
+    '    // ギャラリー拡張のwebview資源（open-vsx unpkg配下のみ）',
+    "    if (url.origin === 'https://open-vsx.org' && url.pathname.startsWith('/vscode/unpkg/')) {",
+    '      event.respondWith(serveGalleryResource(request, url))',
+    '      return',
+    '    }',
     '    if (url.origin !== self.location.origin) return',
     "    const base = new URL(self.registration.scope).pathname.replace(/assets\\/$/, '')",
     "    const prefix = base + 'vsix-files/'",
