@@ -3476,3 +3476,22 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   グルーにinstantiateWasmフックが無いためWorker側で
   instantiateStreamingを横取りし、失敗時は従来経路へ
   フォールバックする。Safari実機は未検証
+- Google Drive同期対象を workspace/gdrive へ固定（main b5cc7a5）:
+  ローカル同期対象をワークスペース全体から `workspace/gdrive`
+  （実体 `/home/user/workspace/gdrive`）配下のみへ変更した。
+  対象は固定で設定では変更できない（対象切替時の削除伝播事故を
+  防ぐため）。Drive側専用フォルダ名の設定
+  `browser-ide.drive.folderName` は従来どおり
+- `gdrive` が無い場合は接続時・同期時・一覧取得時に作成する。
+  `.gdignore` は `workspace/gdrive/.gdignore` へ移し、旧
+  `workspace/.gdignore` があれば内容を引き継ぐ（旧ファイルは消さない）。
+  SCM表示・変更行ガター・変更履歴・Picker取込先・履歴復元/コピー先も
+  `workspace/gdrive` 配下に合わせた。既存ユーザーの表示パスが
+  `/workspace` でも実体は `~/workspace` へのリンクのため実体パスで
+  一貫させる。workspace直下の既存ファイルは同期対象から外れるだけで
+  削除・移動しない
+- 既存の基準状態（baseline）は `localRoot` 識別子を持たない旧形式を
+  破棄し、初回同期として扱う。旧対象のファイルが「ローカルで削除」と
+  判定されてDrive側へ削除伝播することはない（Drive側ファイルは
+  `gdrive` へダウンロードされ、両側に同名があれば通常の競合・
+  自動マージ判定になる）

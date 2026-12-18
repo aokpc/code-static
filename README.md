@@ -323,7 +323,7 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
 
 ### Google Drive連携
 
-ワークスペースとGoogle Drive専用フォルダの同期。接続は
+ワークスペース内の `gdrive` フォルダ（`workspace/gdrive`、固定）とGoogle Drive専用フォルダの同期。`gdrive` 外のファイルは同期対象外。接続は
 左下アカウントメニュー「Google Driveにサインイン」または
 コマンド「Browser IDE: Google Driveに接続」。認証は専用ページ
 （drive-auth）のポップアップで行い、スコープは `drive.file`
@@ -342,11 +342,11 @@ Drive全体は読まない）。トークンはブラウザ内に保存され約
   グループ表示し、差分表示とエディタの変更行ガターに対応。
   競合は上書きせず残し、クリックで3-wayマージエディタを開いて
   解消できる（ローカル／Drive側採用も可）
-- 初回接続時にワークスペース直下へ `.gdignore`
+- 初回接続時に `workspace/gdrive` を作成し、その直下へ `.gdignore`
   （.gitignore互換）を作成し、除外判定が参照する。
   `.git` / `node_modules` / `__pycache__` は常時除外。
   空フォルダは同期しない
-- Picker取込（既存ファイルを個別選択してコピー）、
+- Picker取込（既存ファイルを個別選択して `workspace/gdrive` へコピー）、
   変更履歴ビュー（過去の版の差分・復元・別名コピー・保持固定）に
   対応。Googleドキュメント等のネイティブ形式は読み書き対象外
 
