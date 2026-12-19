@@ -788,6 +788,12 @@ export const PortAutoForwardAction = enumOf([
 export const TerminalExitReason = enumOf([
   'Unknown', 'Shutdown', 'Process', 'User', 'Extension'
 ])
+export const TerminalLocation = { Panel: 1, Editor: 2 }
+export const TerminalShellExecutionCommandLineConfidence = {
+  Low: 0,
+  Medium: 1,
+  High: 2
+}
 export const FilePermission = { Readonly: 1 }
 export const SyntaxTokenType = enumOf([
   'Other', 'Comment', 'String', 'RegEx'
@@ -832,6 +838,8 @@ export function createVscodeModule({ host, info, trackActive }) {
     activeTextEditor: undefined,
     visibleTextEditors: [],
     textDocuments: [],
+    terminals: [],
+    activeTerminal: undefined,
     config: {}, // section -> {key: value}
     configSections: [],
     extensions: [],
@@ -859,6 +867,14 @@ export function createVscodeModule({ host, info, trackActive }) {
     }
     if (value instanceof WorkspaceEdit) {
       return { __t: 'workspaceEdit', edits: serialize(value.__serialize()) }
+    }
+    if (
+      value.__kind === 'terminal' ||
+      value.__kind === 'terminalShellExecution'
+    ) {
+      return value.__handle != null
+        ? { __t: 'handle', id: value.__handle }
+        : { __t: 'clientHandle', id: value.__clientId }
     }
     if (value.__handle != null) return { __t: 'handle', id: value.__handle }
     if (seen.has(value)) return { __t: 'undefined' }
@@ -952,6 +968,11 @@ export function createVscodeModule({ host, info, trackActive }) {
       }
       case 'handle':
         return makeHandleProxy(value.id, value.kind, value)
+      case 'terminalShellIntegration': {
+        // イベント添付のshellIntegration。対応terminalのものへ寄せる
+        const terminal = deserialize(value.terminal)
+        return terminal?.shellIntegration
+      }
       case 'document':
         return makeTextDocument(value)
       case 'editor':
@@ -1097,6 +1118,15 @@ export function createVscodeModule({ host, info, trackActive }) {
     if ('textDocuments' in raw) {
       state.textDocuments = deserialize(raw.textDocuments ?? [])
     }
+    if ('terminals' in raw) {
+      state.terminals = deserialize(raw.terminals ?? [])
+    }
+    if ('activeTerminal' in raw) {
+      state.activeTerminal =
+        raw.activeTerminal == null
+          ? undefined
+          : deserialize(raw.activeTerminal)
+    }
     if ('config' in raw) state.config = raw.config ?? {}
     if ('extensions' in raw) state.extensions = raw.extensions ?? []
     if ('globalState' in raw) state.globalState = raw.globalState ?? {}
@@ -1127,19 +1157,293 @@ export function createVscodeModule({ host, info, trackActive }) {
   const eventOf = (name) => (listener, thisArgs, disposables) =>
     subscribe(name, listener, thisArgs, disposables)
 
+  // ハンドルの同一性保持。イベントで渡るterminal/executionが、
+  // createTerminal/executeCommandの戻り値と同一オブジェクトになるよう
+  // ハンドルIDとクライアント発行IDの両方で引けるようにする
+  const handleCache = new Map() // handleId -> object
+  const pendingClientObjects = new Map() // clientId -> {object, bind}
+  let nextClientObjectId = 1
+
+  function registerClientObject(object, bind) {
+    const clientId = `c${nextClientObjectId++}`
+    pendingClientObjects.set(clientId, { object, bind })
+    return clientId
+  }
+
+  function bindHandleId(object, handleId, bind) {
+    if (handleId == null) return
+    bind?.(handleId)
+    handleCache.set(handleId, object)
+  }
+
+  // TerminalShellExecution相当。read()はホストの実行記録を購読する
+  // AsyncIterableで、出力はホスト側に全て保持されるため購読が
+  // 遅れても取りこぼさない。exitCodeは終了まで待つThenable
+  function makeExecutionObject(local, handlePromise) {
+    let handleId = local.__handleId ?? null
+    let exitCodePromise = null
+    const resolvedHandle = Promise.resolve(handlePromise).then((id) => {
+      handleId = typeof id === 'number' ? id : local.__handleId ?? null
+      return handleId
+    })
+    const execution = {
+      __kind: 'terminalShellExecution',
+      __clientId: local.__clientId,
+      get __handle() {
+        return handleId ?? local.__handleId ?? null
+      },
+      get commandLine() {
+        return local.commandLine
+      },
+      get cwd() {
+        return local.cwd
+      },
+      get exitCode() {
+        if (exitCodePromise == null) {
+          exitCodePromise = resolvedHandle.then((id) =>
+            request('terminalExecutionWait', [id])
+          )
+        }
+        return exitCodePromise
+      },
+      read() {
+        const queue = []
+        let waiter = null
+        let done = false
+        let subscribed = false
+        const push = (item) => {
+          if (waiter != null) {
+            const resolve = waiter
+            waiter = null
+            resolve(item)
+          } else {
+            queue.push(item)
+          }
+        }
+        const subscribe = () => {
+          if (subscribed) return
+          subscribed = true
+          void resolvedHandle
+            .then((id) =>
+              request('terminalExecutionRead', [
+                id,
+                (item) => {
+                  if (item?.done) {
+                    done = true
+                    push({ done: true, value: undefined })
+                  } else if (typeof item?.data === 'string') {
+                    push({ done: false, value: item.data })
+                  }
+                }
+              ])
+            )
+            .catch(() => {
+              done = true
+              push({ done: true, value: undefined })
+            })
+        }
+        return {
+          [Symbol.asyncIterator]() {
+            subscribe()
+            return {
+              next() {
+                if (queue.length > 0) return Promise.resolve(queue.shift())
+                if (done) {
+                  return Promise.resolve({ done: true, value: undefined })
+                }
+                return new Promise((resolve) => {
+                  waiter = resolve
+                })
+              },
+              return() {
+                done = true
+                return Promise.resolve({ done: true, value: undefined })
+              }
+            }
+          }
+        }
+      },
+      __updateProps(props) {
+        if (props?.commandLine) local.commandLine = props.commandLine
+        if (props?.cwd) local.cwd = props.cwd
+      }
+    }
+    return execution
+  }
+
+  function quoteShellArg(arg) {
+    const text = String(arg)
+    if (text === '') return "''"
+    if (!/[\s'"`$\\!#&|;()<>*?[\]{}~]/.test(text)) return text
+    return `'${text.replace(/'/g, `'\\''`)}'`
+  }
+
+  // executeCommandの引数形（文字列／executable+args／オブジェクト形）を
+  // コマンド行へ寄せる
+  function commandLineOf(args) {
+    const [first, second] = args
+    if (typeof first === 'string') {
+      if (Array.isArray(second)) {
+        return [first, ...second.map(quoteShellArg)].join(' ')
+      }
+      return first
+    }
+    if (first != null && typeof first === 'object') {
+      if (typeof first.commandLine === 'string') return first.commandLine
+      if (typeof first.command === 'string') {
+        const list = Array.isArray(first.args) ? first.args : []
+        return [first.command, ...list.map(quoteShellArg)].join(' ')
+      }
+    }
+    throw new TypeError('executeCommand: invalid arguments')
+  }
+
+  // Terminal相当。shellIntegrationは自前シェルが常に対応するため
+  // 作成直後から使える（VSCode本家は活性化までundefined）。
+  // Node拡張が作っていないターミナルではshellIntegrationはundefined
+  function makeTerminalObject(local, handlePromise) {
+    let handleId = local.__handleId ?? null
+    const resolvedHandle = Promise.resolve(handlePromise).then((id) => {
+      handleId = typeof id === 'number' ? id : local.__handleId ?? null
+      return handleId
+    })
+    const call = (prop, args) =>
+      resolvedHandle.then((id) => request('handleCall', [id, prop, args]))
+    const shellIntegration = {
+      get cwd() {
+        return local.cwd
+      },
+      executeCommand(...args) {
+        const commandLine = commandLineOf(args)
+        const execLocal = {
+          commandLine: { value: commandLine, isTrusted: true, confidence: 2 },
+          cwd: local.cwd,
+          __clientId: undefined
+        }
+        let execution
+        const clientId = registerClientObject(null, (id) => {
+          execLocal.__handleId = id
+          bindHandleId(execution, id)
+        })
+        execLocal.__clientId = clientId
+        const execHandlePromise = resolvedHandle
+          .then((id) =>
+            request('terminalExecuteCommand', [id, commandLine, clientId])
+          )
+          .then((result) => {
+            const id = result?.__handle ?? result
+            bindHandleId(execution, id)
+            pendingClientObjects.delete(clientId)
+            if (result?.props) {
+              execution.__updateProps(deserialize(result.props))
+            }
+            return id
+          })
+        execution = makeExecutionObject(execLocal, execHandlePromise)
+        pendingClientObjects.get(clientId).object = execution
+        return execution
+      }
+    }
+    const terminal = {
+      __kind: 'terminal',
+      __clientId: local.__clientId,
+      get __handle() {
+        return handleId ?? local.__handleId ?? null
+      },
+      get name() {
+        return local.name ?? 'Terminal'
+      },
+      get processId() {
+        return Promise.resolve(undefined)
+      },
+      get creationOptions() {
+        return local.creationOptions ?? {}
+      },
+      get exitStatus() {
+        return local.exitStatus
+      },
+      get state() {
+        return local.state ?? { isInteractedWith: false, shell: 'bash' }
+      },
+      get shellIntegration() {
+        return local.shellIntegrationAvailable ? shellIntegration : undefined
+      },
+      sendText(text, shouldExecute = true) {
+        void call('sendText', [text, shouldExecute]).catch(() => {})
+      },
+      show(preserveFocus) {
+        void call('show', [preserveFocus]).catch(() => {})
+      },
+      hide() {
+        void call('hide', []).catch(() => {})
+      },
+      dispose() {
+        void call('dispose', []).catch(() => {})
+      },
+      __updateProps(props) {
+        if (props == null) return
+        for (const key of [
+          'name',
+          'cwd',
+          'creationOptions',
+          'exitStatus',
+          'state',
+          'shellIntegrationAvailable'
+        ]) {
+          if (key in props) local[key] = props[key]
+        }
+      }
+    }
+    return terminal
+  }
+
   // ホスト側実オブジェクトへのハンドルプロキシ。
   // プロパティ設定は非同期通知、メソッド呼び出しはRPC。
   // 同期読み取りはローカルキャッシュ（設定した値を返す）。
   function makeHandleProxy(handleId, kind, meta) {
+    const props = meta?.props ? deserialize(meta.props) : {}
+    // createTerminal/executeCommandの戻り値と同一オブジェクトへ寄せる
+    const clientId = props?.__clientId
+    if (clientId != null && pendingClientObjects.has(clientId)) {
+      const pending = pendingClientObjects.get(clientId)
+      pendingClientObjects.delete(clientId)
+      bindHandleId(pending.object, handleId, pending.bind)
+      pending.object.__updateProps?.(props)
+      return pending.object
+    }
+    if (handleCache.has(handleId)) {
+      const cached = handleCache.get(handleId)
+      cached.__updateProps?.(props)
+      return cached
+    }
+    if (kind === 'terminal') {
+      const terminal = makeTerminalObject(
+        { ...props, __handleId: handleId },
+        handleId
+      )
+      handleCache.set(handleId, terminal)
+      return terminal
+    }
+    if (kind === 'terminalShellExecution') {
+      const execution = makeExecutionObject(
+        { ...props, __handleId: handleId },
+        handleId
+      )
+      handleCache.set(handleId, execution)
+      return execution
+    }
     // ホストが添えた同期読み取り用スナップショット
     // （viewType/title/visible等とwebview.cspSource/options/html）
-    const local = { ...(meta?.props ? deserialize(meta.props) : {}) }
+    const local = { ...props }
     const webviewMeta = meta?.webview
     const target = { __handle: handleId, __kind: kind }
-    return new Proxy(target, {
+    const proxy = new Proxy(target, {
       get(t, prop) {
         if (prop === '__handle') return handleId
         if (prop === '__kind') return kind
+        if (prop === '__updateProps') {
+          return (next) => Object.assign(local, next ?? {})
+        }
         if (typeof prop === 'symbol') return undefined
         if (prop === 'then') return undefined
         if (prop in local) return local[prop]
@@ -1175,6 +1479,8 @@ export function createVscodeModule({ host, info, trackActive }) {
         return true
       }
     })
+    handleCache.set(handleId, proxy)
+    return proxy
   }
 
   function makeWebviewProxy(panelHandleId, meta) {
@@ -1483,10 +1789,10 @@ export function createVscodeModule({ host, info, trackActive }) {
       return []
     },
     get activeTerminal() {
-      return undefined
+      return state.activeTerminal
     },
     get terminals() {
-      return []
+      return state.terminals
     },
     get state() {
       return { focused: true, active: true }
@@ -1671,8 +1977,26 @@ export function createVscodeModule({ host, info, trackActive }) {
       )
       return new Disposable(() => {})
     },
-    registerTerminalLinkProvider() {
-      throw notImplemented('window.registerTerminalLinkProvider')
+    registerTerminalLinkProvider(provider) {
+      void request('registerTerminalLinkProvider', [
+        extractProvider(provider)
+      ]).catch((e) =>
+        console.error(`registerTerminalLinkProvider failed:`, e)
+      )
+      return new Disposable(() =>
+        notify('unregisterTerminalLinkProvider', [])
+      )
+    },
+    registerTerminalProfileProvider(id, provider) {
+      void request('registerTerminalProfileProvider', [
+        id,
+        extractProvider(provider)
+      ]).catch((e) =>
+        console.error(`registerTerminalProfileProvider ${id} failed:`, e)
+      )
+      return new Disposable(() =>
+        notify('unregisterTerminalProfileProvider', [id])
+      )
     },
     registerFileDecorationProvider(provider) {
       void request('registerFileDecorationProvider', [extractProvider(provider)]).catch(
@@ -1689,10 +2013,41 @@ export function createVscodeModule({ host, info, trackActive }) {
         typeof optionsOrName === 'string'
           ? { name: optionsOrName, shellPath, shellArgs }
           : optionsOrName ?? {}
-      const handlePromise = request('createTerminal', [options])
-      return makeDelayedHandle(handlePromise, {
-        name: options.name ?? 'Terminal'
+      const local = {
+        name: options.name ?? 'Terminal',
+        cwd:
+          options.cwd instanceof Uri
+            ? options.cwd
+            : typeof options.cwd === 'string'
+              ? Uri.file(options.cwd)
+              : Uri.file('/home/user/workspace'),
+        creationOptions: options,
+        exitStatus: undefined,
+        state: { isInteractedWith: false, shell: 'bash' },
+        shellIntegrationAvailable: true,
+        __clientId: undefined
+      }
+      let terminal
+      const clientId = registerClientObject(null, (id) => {
+        local.__handleId = id
+        bindHandleId(terminal, id)
       })
+      local.__clientId = clientId
+      const handlePromise = request('createTerminal', [options, clientId])
+        .then((result) => {
+          const id = result?.__handle ?? result
+          bindHandleId(terminal, id)
+          pendingClientObjects.delete(clientId)
+          if (result?.props) {
+            terminal.__updateProps(deserialize(result.props))
+          }
+          return id
+        })
+      terminal = makeTerminalObject(local, handlePromise)
+      pendingClientObjects.get(clientId).object = terminal
+      // window.terminalsへ即時反映（ホストのスナップショットで上書きされる）
+      state.terminals = [...(state.terminals ?? []), terminal]
+      return terminal
     },
     showTextDocument(documentOrUri, columnOrOptions, preserveFocus) {
       const uri =
@@ -1744,6 +2099,17 @@ export function createVscodeModule({ host, info, trackActive }) {
     onDidChangeWindowState: eventOf('window.onDidChangeWindowState'),
     onDidOpenTerminal: eventOf('window.onDidOpenTerminal'),
     onDidCloseTerminal: eventOf('window.onDidCloseTerminal'),
+    onDidChangeActiveTerminal: eventOf('window.onDidChangeActiveTerminal'),
+    onDidChangeTerminalState: eventOf('window.onDidChangeTerminalState'),
+    onDidChangeTerminalShellIntegration: eventOf(
+      'window.onDidChangeTerminalShellIntegration'
+    ),
+    onDidStartTerminalShellExecution: eventOf(
+      'window.onDidStartTerminalShellExecution'
+    ),
+    onDidEndTerminalShellExecution: eventOf(
+      'window.onDidEndTerminalShellExecution'
+    ),
     onDidChangeActiveColorTheme: eventOf('window.onDidChangeActiveColorTheme'),
     get activeColorTheme() {
       return { kind: state.env.colorThemeKind ?? 2 }
@@ -2298,6 +2664,8 @@ export function createVscodeModule({ host, info, trackActive }) {
     InlineCompletionTriggerKind,
     PortAutoForwardAction,
     TerminalExitReason,
+    TerminalLocation,
+    TerminalShellExecutionCommandLineConfidence,
     FilePermission,
     SyntaxTokenType,
     StandardTokenType,

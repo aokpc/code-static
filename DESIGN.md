@@ -5501,6 +5501,31 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   fs.statSync(throwIfNoEntry:false) / rmSync / cpSync / mkdtempSync /
   opendirSync / watch、タイマーunref/ref、mkdir recursive既存許容、
   FSエラーpath保持等）を追加した。
+- terminal shell integration（2026-12-19）: Cline実キー実行で
+  `window.onDidStartTerminalShellExecution is not a function` になったため
+  実装。`window.onDidStartTerminalShellExecution` /
+  `onDidEndTerminalShellExecution` /
+  `onDidChangeTerminalShellIntegration` / `onDidChangeActiveTerminal` /
+  `onDidChangeTerminalState`、`window.terminals` / `activeTerminal`、
+  `Terminal.shellIntegration`（`cwd`・`executeCommand` 文字列／
+  executable+args／オブジェクト形式）、`TerminalShellExecution`
+  （`commandLine`・`cwd`・`read()` AsyncIterable・`exitCode`）、
+  `TerminalLocation` / `TerminalShellExecutionCommandLineConfidence`、
+  `registerTerminalLinkProvider` / `registerTerminalProfileProvider`。
+  workbenchのOSC 633解析ではなく自前シェル（`ShellSession`）が
+  コマンド開始・出力・cwd・終了コードを直接知る形で実装する。
+  Node拡張が作るterminalは自前pty（`ShellPseudoterminal`）付きで作り
+  （name / cwd / env / iconPath / color / location / isTransient反映、
+  shellPath / shellArgsは自前シェルのため無視）、内蔵シェルのterminal
+  （creationOptions.ptyが自前pty）にもshell integrationが付く。
+  それ以外のterminalは `shellIntegration === undefined`。
+  手入力・sendTextも同じ実行経路を通るため開始・終了イベントが出る。
+  VSCode本家との差異: shellIntegrationは作成直後から使える（本家は
+  非同期活性化）、実行中・起動中のexecuteCommandは割り込まず直列に
+  キューする（本家はCtrl+Cで割り込む場合がある）、出力は開始時点から
+  保持するためread()が遅れても取りこぼさない、空行の終了コードは
+  undefined。イベントのterminal / executionはcreateTerminal /
+  executeCommandが返したオブジェクトと同一（clientIdで束縛）。
 - 検証（2026-12-19、ヘッドレスChrome、ローカルdist）: Cline
   （saoudrizwan.claude-dev 4.1.30）をギャラリーインストール→Nodeホスト
   移行→リロード→アクティビティバー表示（アイコン200）→有効化→

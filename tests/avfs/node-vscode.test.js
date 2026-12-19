@@ -7,6 +7,7 @@ import {
   Range,
   Disposable,
   EventEmitter,
+  TerminalShellExecutionCommandLineConfidence,
   createVscodeModule
 } from '../../src/avfs/runtimes/node-vscode.js'
 
@@ -135,4 +136,187 @@ test('webviewビューのハンドルマーカーでhtml設定・postMessageが�
   })
   await new Promise((r) => setTimeout(r, 10))
   assert.deepEqual(received, { type: 'fromWebview' })
+})
+
+test('terminal shell integration: executeCommand→read→exitCodeとイベント同一性', async () => {
+  const posted = []
+  let handler = null
+  const vscode = createVscodeModule({
+    host: {
+      post: (msg) => posted.push(msg),
+      onEvent: (h) => {
+        handler = h
+      }
+    },
+    info: { id: 'test.ext', extensionPath: '/tmp/ext', manifest: {} },
+    trackActive: () => {}
+  })
+  const respond = (msg, result) =>
+    handler({ type: 'node-vscode-response', seq: msg.seq, ok: true, result })
+  const tick = () => new Promise((r) => setTimeout(r, 5))
+
+  const started = []
+  const ended = []
+  vscode.window.onDidStartTerminalShellExecution((e) => started.push(e))
+  vscode.window.onDidEndTerminalShellExecution((e) => ended.push(e))
+  assert.ok(
+    posted.some(
+      (m) =>
+        m.method === 'subscribeEvent' &&
+        m.args[0] === 'window.onDidStartTerminalShellExecution'
+    )
+  )
+
+  const terminal = vscode.window.createTerminal({
+    name: 'test-term',
+    cwd: '/home/user/workspace'
+  })
+  assert.equal(terminal.name, 'test-term')
+  assert.ok(terminal.shellIntegration)
+  assert.equal(
+    terminal.shellIntegration.cwd.fsPath,
+    '/home/user/workspace'
+  )
+  const create = posted.find((m) => m.method === 'createTerminal')
+  const terminalClientId = create.args[1]
+  respond(create, {
+    __t: 'handle',
+    id: 11,
+    kind: 'terminal',
+    props: {
+      name: 'test-term',
+      cwd: { __t: 'uri', value: 'file:///home/user/workspace' },
+      shellIntegrationAvailable: true,
+      __clientId: terminalClientId
+    }
+  })
+  await tick()
+
+  const execution = terminal.shellIntegration.executeCommand(
+    'echo',
+    ['hello world']
+  )
+  assert.equal(execution.commandLine.value, "echo 'hello world'")
+  assert.equal(
+    execution.commandLine.confidence,
+    TerminalShellExecutionCommandLineConfidence.High
+  )
+  await tick()
+  const exec = posted.find((m) => m.method === 'terminalExecuteCommand')
+  assert.deepEqual(exec.args.slice(0, 2), [11, "echo 'hello world'"])
+  const execClientId = exec.args[2]
+  // 開始イベントがexecuteCommand応答より先に届いても同一オブジェクト
+  handler({
+    type: 'node-vscode-event',
+    event: 'window.onDidStartTerminalShellExecution',
+    data: {
+      terminal: {
+        __t: 'handle',
+        id: 11,
+        kind: 'terminal',
+        props: { name: 'test-term', shellIntegrationAvailable: true }
+      },
+      shellIntegration: {
+        __t: 'terminalShellIntegration',
+        terminal: {
+          __t: 'handle',
+          id: 11,
+          kind: 'terminal',
+          props: { name: 'test-term', shellIntegrationAvailable: true }
+        }
+      },
+      execution: {
+        __t: 'handle',
+        id: 12,
+        kind: 'terminalShellExecution',
+        props: {
+          commandLine: {
+            value: "echo 'hello world'",
+            isTrusted: true,
+            confidence: 2
+          },
+          cwd: { __t: 'uri', value: 'file:///home/user/workspace' },
+          __clientId: execClientId
+        }
+      }
+    }
+  })
+  assert.equal(started.length, 1)
+  assert.equal(started[0].terminal, terminal)
+  assert.equal(started[0].execution, execution)
+  assert.equal(started[0].shellIntegration, terminal.shellIntegration)
+  respond(exec, {
+    __t: 'handle',
+    id: 12,
+    kind: 'terminalShellExecution',
+    props: { __clientId: execClientId }
+  })
+  await tick()
+
+  const reading = (async () => {
+    let out = ''
+    for await (const data of execution.read()) out += data
+    return out
+  })()
+  await tick()
+  const read = posted.find((m) => m.method === 'terminalExecutionRead')
+  assert.equal(read.args[0], 12)
+  const readCallbackId = read.args[1].id
+  handler({
+    type: 'node-vscode-invoke',
+    seq: 90,
+    callbackId: readCallbackId,
+    args: [{ data: 'hello world\r\n' }]
+  })
+  handler({
+    type: 'node-vscode-invoke',
+    seq: 91,
+    callbackId: readCallbackId,
+    args: [{ done: true, exitCode: 0 }]
+  })
+  assert.equal(await reading, 'hello world\r\n')
+
+  const exitPromise = execution.exitCode
+  await tick()
+  const wait = posted.find((m) => m.method === 'terminalExecutionWait')
+  respond(wait, 0)
+  assert.equal(await exitPromise, 0)
+
+  handler({
+    type: 'node-vscode-event',
+    event: 'window.onDidEndTerminalShellExecution',
+    data: {
+      terminal: {
+        __t: 'handle',
+        id: 11,
+        kind: 'terminal',
+        props: {
+          name: 'test-term',
+          cwd: { __t: 'uri', value: 'file:///home/user' },
+          shellIntegrationAvailable: true
+        }
+      },
+      shellIntegration: {
+        __t: 'terminalShellIntegration',
+        terminal: {
+          __t: 'handle',
+          id: 11,
+          kind: 'terminal',
+          props: { name: 'test-term', shellIntegrationAvailable: true }
+        }
+      },
+      execution: {
+        __t: 'handle',
+        id: 12,
+        kind: 'terminalShellExecution',
+        props: {}
+      },
+      exitCode: 0
+    }
+  })
+  assert.equal(ended.length, 1)
+  assert.equal(ended[0].execution, execution)
+  assert.equal(ended[0].exitCode, 0)
+  // cwd更新がterminalへ反映される
+  assert.equal(terminal.shellIntegration.cwd.fsPath, '/home/user')
 })

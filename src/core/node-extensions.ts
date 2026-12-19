@@ -37,6 +37,10 @@ import { NodeHostBridge } from '../node/host-bridge'
 import { runNestedNodeForExtension } from '../shell/tools'
 import { fetchBytesCapped } from './integrity'
 import {
+  ShellPseudoterminal,
+  type ShellCommandExecution
+} from '../shell/terminal'
+import {
   GALLERY_TARGET_PLATFORMS,
   galleryDownloadUrl,
   galleryMetadataUrl,
@@ -74,6 +78,8 @@ interface NodeExtensionState {
     { resolve: (v: unknown) => void; reject: (e: Error) => void }
   >
   handles: Map<number, unknown>
+  handleIds: Map<object, number>
+  clientHandles: Map<string, unknown>
   nextHandleId: number
   handleSubscriptions: Map<string, vscode.Disposable>
   commands: Map<string, { callback: GuestCallback; disposable: vscode.Disposable }>
@@ -88,6 +94,8 @@ interface NodeExtensionState {
   providers: Map<string, vscode.Disposable>
   progress: Map<string, { resolve: () => void }>
   subscribedEvents: Set<string>
+  terminalLinkDisposable: vscode.Disposable | null
+  terminalProfileDisposables: Map<string, vscode.Disposable>
   log: vscode.OutputChannel | null
   activationError: string | null
 }
@@ -140,6 +148,23 @@ function serializeValue(
     return { __t: 'regexp', source: value.source, flags: value.flags }
   }
   const record = value as Record<string, unknown>
+  // 既にシリアライズ済みのマーカーはそのまま通す（イベント組み立て用）
+  if (
+    record.__t === 'handle' ||
+    record.__t === 'terminalShellIntegration' ||
+    record.__t === 'uri' ||
+    record.__t === 'undefined'
+  ) {
+    return value
+  }
+  // Terminal / TerminalShellExecution はハンドルで渡す
+  if (terminalEntries.has(value) || executionEntries.has(value)) {
+    return makeHandle(state, value)
+  }
+  if (isTerminalLike(value)) {
+    ensureTerminalEntry(value as vscode.Terminal)
+    return makeHandle(state, value)
+  }
   // TextDocument / TextEditor はスナップショットで渡す
   if (
     isUriLike(record.uri) &&
@@ -278,6 +303,8 @@ function deserializeValue(
     }
     case 'handle':
       return state.handles.get(Number(record.id))
+    case 'clientHandle':
+      return state.clientHandles.get(String(record.id))
     case 'position':
       return new vscode.Position(
         Number(record.line),
@@ -507,8 +534,42 @@ function invokeGuestCallback(
 }
 
 function makeHandle(state: NodeExtensionState, object: unknown): unknown {
-  const id = state.nextHandleId++
+  // 同一オブジェクトには同じハンドルIDを再利用する（同一性保持）
+  let id =
+    object != null && typeof object === 'object'
+      ? state.handleIds.get(object as object)
+      : undefined
+  if (id == null) {
+    id = state.nextHandleId++
+    if (object != null && typeof object === 'object') {
+      state.handleIds.set(object as object, id)
+    }
+  }
   state.handles.set(id, object)
+  const terminalEntry =
+    object != null && typeof object === 'object'
+      ? terminalEntries.get(object as object)
+      : undefined
+  if (terminalEntry != null) {
+    return {
+      __t: 'handle',
+      id,
+      kind: 'terminal',
+      props: terminalProps(state, terminalEntry)
+    }
+  }
+  const executionEntry =
+    object != null && typeof object === 'object'
+      ? executionEntries.get(object as object)
+      : undefined
+  if (executionEntry != null) {
+    return {
+      __t: 'handle',
+      id,
+      kind: 'terminalShellExecution',
+      props: executionProps(state, executionEntry)
+    }
+  }
   // 同期読み取り用スナップショット（webview.cspSource等、ゲスト側で
   // RPCを待たずに読むプロパティ）。webviewを持つオブジェクト
   // （WebviewView / WebviewPanel / カスタムエディタのパネル）では
@@ -575,6 +636,252 @@ function augmentWebviewOptions(
   }
   record.localResourceRoots = roots
   return record
+}
+
+// --- ターミナルシェル統合 ---
+//
+// 自前シェル（ShellPseudoterminal）はコマンド開始・終了・出力・
+// 終了コードを直接知っているため、VSCodeのshell integration API
+// （Terminal.shellIntegration / onDidStartTerminalShellExecution等）を
+// その上に実装する。Node拡張がcreateTerminalで作ったターミナルと、
+// creationOptions.ptyが自前シェルのターミナル（内蔵シェル等）が対象。
+// それ以外（既定バックエンド等）はshellIntegrationがundefinedのまま。
+
+interface TerminalEntry {
+  terminal: vscode.Terminal
+  pty: ShellPseudoterminal | null
+  clientId?: string
+  creationOptions: Record<string, unknown>
+  closed: boolean
+  exitStatus: vscode.TerminalExitStatus | undefined
+  lastCwd: string | undefined
+  listenersAttached: boolean
+}
+
+interface ExecutionEntry {
+  record: ShellCommandExecution
+  terminalEntry: TerminalEntry
+  object: Record<string, unknown>
+}
+
+const terminalEntries = new WeakMap<object, TerminalEntry>()
+const executionEntries = new WeakMap<object, ExecutionEntry>()
+const executionEntryByRecord = new WeakMap<
+  ShellCommandExecution,
+  ExecutionEntry
+>()
+
+function isTerminalLike(value: unknown): boolean {
+  if (value == null || typeof value !== 'object') return false
+  const record = value as Record<string, unknown>
+  return (
+    typeof record.name === 'string' &&
+    typeof record.sendText === 'function' &&
+    typeof record.show === 'function' &&
+    typeof record.hide === 'function' &&
+    typeof record.dispose === 'function' &&
+    'shellIntegration' in record &&
+    'exitStatus' in record &&
+    'creationOptions' in record
+  )
+}
+
+function terminalProps(
+  state: NodeExtensionState,
+  entry: TerminalEntry
+): Record<string, unknown> {
+  const cwd = entry.pty?.cwd
+  return {
+    name: entry.terminal.name,
+    cwd:
+      cwd != null
+        ? { __t: 'uri', value: vscode.Uri.file(cwd).toString() }
+        : { __t: 'undefined' },
+    creationOptions: serializeValue(state, entry.creationOptions),
+    exitStatus: serializeValue(state, entry.exitStatus ?? null),
+    state: serializeValue(state, entry.terminal.state ?? null),
+    shellIntegrationAvailable: entry.pty != null && !entry.closed,
+    __clientId: entry.clientId
+  }
+}
+
+function executionProps(
+  state: NodeExtensionState,
+  entry: ExecutionEntry
+): Record<string, unknown> {
+  return {
+    commandLine: {
+      value: entry.record.commandLine,
+      isTrusted: true,
+      confidence: 2
+    },
+    cwd: {
+      __t: 'uri',
+      value: vscode.Uri.file(entry.record.cwd).toString()
+    },
+    __clientId: entry.record.clientId
+  }
+}
+
+function ensureExecutionEntry(
+  terminalEntry: TerminalEntry,
+  record: ShellCommandExecution
+): ExecutionEntry {
+  const existing = executionEntryByRecord.get(record)
+  if (existing != null) return existing
+  const object: Record<string, unknown> = {
+    commandLine: {
+      value: record.commandLine,
+      isTrusted: true,
+      confidence: 2
+    },
+    cwd: vscode.Uri.file(record.cwd),
+    read: async function* () {
+      const queue: string[] = [...record.output]
+      let waiter: (() => void) | null = null
+      const sub = record.onOutput((data) => {
+        queue.push(data)
+        waiter?.()
+        waiter = null
+      })
+      try {
+        for (;;) {
+          while (queue.length > 0) yield queue.shift() as string
+          if (record.ended) return
+          await new Promise<void>((resolve) => {
+            waiter = resolve
+            record.onEnd(() => resolve())
+          })
+        }
+      } finally {
+        sub.dispose()
+      }
+    },
+    exitCode: new Promise<number | undefined>((resolve) => {
+      record.onEnd((code) => resolve(code))
+    })
+  }
+  const entry: ExecutionEntry = { record, terminalEntry, object }
+  executionEntries.set(object, entry)
+  executionEntryByRecord.set(record, entry)
+  return entry
+}
+
+function shellEventData(
+  state: NodeExtensionState,
+  entry: TerminalEntry,
+  executionEntry?: ExecutionEntry,
+  exitCode?: number
+): Record<string, unknown> {
+  const terminal = makeHandle(state, entry.terminal)
+  const data: Record<string, unknown> = {
+    terminal,
+    shellIntegration: { __t: 'terminalShellIntegration', terminal }
+  }
+  if (executionEntry != null) {
+    data.execution = makeHandle(state, executionEntry.object)
+  }
+  if (exitCode !== undefined || executionEntry != null) {
+    data.exitCode = exitCode
+  }
+  return data
+}
+
+function broadcastShellEvent(
+  eventName: string,
+  build: (state: NodeExtensionState) => Record<string, unknown>
+): void {
+  for (const state of states.values()) {
+    if (!state.subscribedEvents.has(eventName)) continue
+    pushEvent(state, eventName, build(state))
+  }
+}
+
+function ensureTerminalEntry(
+  terminal: vscode.Terminal,
+  pty?: ShellPseudoterminal | null,
+  clientId?: string,
+  creationOptions?: Record<string, unknown>
+): TerminalEntry {
+  const existing = terminalEntries.get(terminal)
+  if (existing != null) {
+    if (pty != null && existing.pty == null) existing.pty = pty
+    if (clientId != null) existing.clientId = clientId
+    if (creationOptions != null) existing.creationOptions = creationOptions
+    attachTerminalListeners(existing)
+    return existing
+  }
+  const options = (terminal.creationOptions ?? {}) as Record<string, unknown>
+  const optionPty =
+    options.pty instanceof ShellPseudoterminal ? options.pty : null
+  const entry: TerminalEntry = {
+    terminal,
+    pty: pty ?? optionPty,
+    clientId,
+    creationOptions: creationOptions ?? sanitizeCreationOptions(options),
+    closed: false,
+    exitStatus: terminal.exitStatus,
+    lastCwd: (pty ?? optionPty)?.cwd,
+    listenersAttached: false
+  }
+  terminalEntries.set(terminal, entry)
+  attachTerminalListeners(entry)
+  return entry
+}
+
+function sanitizeCreationOptions(
+  options: Record<string, unknown>
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const key of [
+    'name',
+    'shellPath',
+    'shellArgs',
+    'cwd',
+    'env',
+    'iconPath',
+    'color',
+    'location',
+    'isTransient',
+    'hideFromUser',
+    'message'
+  ]) {
+    if (key in options && typeof options[key] !== 'function') {
+      out[key] = options[key]
+    }
+  }
+  return out
+}
+
+function attachTerminalListeners(entry: TerminalEntry): void {
+  if (entry.listenersAttached || entry.pty == null) return
+  entry.listenersAttached = true
+  const pty = entry.pty
+  pty.onCommandStart((record) => {
+    const executionEntry = ensureExecutionEntry(entry, record)
+    broadcastShellEvent('window.onDidStartTerminalShellExecution', (state) =>
+      shellEventData(state, entry, executionEntry)
+    )
+  })
+  pty.onCommandEnd((record, exitCode) => {
+    const executionEntry = ensureExecutionEntry(entry, record)
+    broadcastShellEvent('window.onDidEndTerminalShellExecution', (state) =>
+      shellEventData(state, entry, executionEntry, exitCode)
+    )
+    if (entry.lastCwd !== pty.cwd) {
+      entry.lastCwd = pty.cwd
+      broadcastShellEvent(
+        'window.onDidChangeTerminalShellIntegration',
+        (state) => shellEventData(state, entry)
+      )
+    }
+  })
+  const closeSub = vscode.window.onDidCloseTerminal((closed) => {
+    if (closed !== entry.terminal) return
+    entry.closed = true
+    entry.exitStatus = closed.exitStatus
+    closeSub.dispose()
+  })
 }
 
 // --- 状態スナップショット（同期API用キャッシュ） ---
@@ -655,6 +962,8 @@ function stateSnapshot(state: NodeExtensionState): Record<string, unknown> {
     ),
     visibleTextEditors: serializeValue(state, api.window.visibleTextEditors),
     textDocuments: serializeValue(state, api.workspace.textDocuments),
+    terminals: serializeValue(state, api.window.terminals),
+    activeTerminal: serializeValue(state, api.window.activeTerminal ?? null),
     config: configSnapshot(api, state.manifest),
     extensions: api.extensions.all.map((ext) => ({
       id: ext.id,
@@ -940,10 +1249,178 @@ async function dispatch(
       return null
     }
     case 'createTerminal': {
-      const terminal = api.window.createTerminal(
-        args[0] as vscode.TerminalOptions
+      const options = (args[0] ?? {}) as Record<string, unknown>
+      const clientId =
+        typeof args[1] === 'string' ? (args[1] as string) : undefined
+      const cwd =
+        options.cwd instanceof vscode.Uri
+          ? options.cwd.fsPath
+          : typeof options.cwd === 'string'
+            ? options.cwd
+            : undefined
+      const env =
+        options.env != null && typeof options.env === 'object'
+          ? (options.env as Record<string, string | null>)
+          : undefined
+      // shellPath/shellArgsは自前シェルのため使わない。
+      // shell integrationが使えるよう自前ptyで作る
+      const pty = new ShellPseudoterminal({ cwd, env })
+      const terminalOptions: vscode.ExtensionTerminalOptions = {
+        name: typeof options.name === 'string' ? options.name : 'Terminal',
+        pty,
+        iconPath: options.iconPath as
+          | vscode.ThemeIcon
+          | { light: vscode.Uri; dark: vscode.Uri }
+          | undefined,
+        color: options.color as vscode.ThemeColor | undefined,
+        location: options.location as
+          | vscode.TerminalLocation
+          | vscode.TerminalEditorLocationOptions
+          | vscode.TerminalSplitLocationOptions
+          | undefined,
+        isTransient: options.isTransient as boolean | undefined
+      }
+      const terminal = api.window.createTerminal(terminalOptions)
+      const entry = ensureTerminalEntry(
+        terminal,
+        pty,
+        clientId,
+        sanitizeCreationOptions(options)
       )
+      if (clientId != null) state.clientHandles.set(clientId, terminal)
+      // shell integration活性化の通知（作成直後に購読者へ）。
+      // window.terminalsスナップショットも最新化する
+      queueMicrotask(() => {
+        for (const s of states.values()) {
+          if (s.handle != null) pushState(s)
+        }
+        broadcastShellEvent(
+          'window.onDidChangeTerminalShellIntegration',
+          (s) => shellEventData(s, entry)
+        )
+      })
       return makeHandle(state, terminal)
+    }
+    case 'terminalExecuteCommand': {
+      const terminal = state.handles.get(Number(args[0])) as
+        | vscode.Terminal
+        | undefined
+      if (terminal == null) throw new Error('terminal handle not found')
+      const entry = ensureTerminalEntry(terminal)
+      if (entry.pty == null) {
+        throw new Error('shell integration is not available for this terminal')
+      }
+      const clientId =
+        typeof args[2] === 'string' ? (args[2] as string) : undefined
+      const record = entry.pty.executeCommandLine(String(args[1]), clientId)
+      const executionEntry = ensureExecutionEntry(entry, record)
+      if (clientId != null) {
+        state.clientHandles.set(clientId, executionEntry.object)
+      }
+      return makeHandle(state, executionEntry.object)
+    }
+    case 'terminalExecutionRead': {
+      const object = state.handles.get(Number(args[0]))
+      const entry =
+        object != null && typeof object === 'object'
+          ? executionEntries.get(object as object)
+          : undefined
+      if (entry == null) throw new Error('execution handle not found')
+      const callback = args[1] as GuestCallback
+      const record = entry.record
+      // 保持済み出力を先に流し、以後はライブで届ける
+      for (const data of [...record.output]) {
+        void callback({ data }).catch(() => {})
+      }
+      if (record.ended) {
+        void callback({ done: true, exitCode: record.exitCode }).catch(
+          () => {}
+        )
+      } else {
+        const sub = record.onOutput((data) => {
+          void callback({ data }).catch(() => {})
+        })
+        record.onEnd((exitCode) => {
+          sub.dispose()
+          void callback({ done: true, exitCode }).catch(() => {})
+        })
+      }
+      return null
+    }
+    case 'terminalExecutionWait': {
+      const object = state.handles.get(Number(args[0]))
+      const entry =
+        object != null && typeof object === 'object'
+          ? executionEntries.get(object as object)
+          : undefined
+      if (entry == null) throw new Error('execution handle not found')
+      return new Promise<number | undefined>((resolve) => {
+        entry.record.onEnd((code) => resolve(code))
+      })
+    }
+    case 'registerTerminalLinkProvider': {
+      const provider = args[0] as Record<string, GuestCallback>
+      state.terminalLinkDisposable?.dispose()
+      state.terminalLinkDisposable = api.window.registerTerminalLinkProvider({
+        provideTerminalLinks: async (context, token) => {
+          const result = await provider.provideTerminalLinks?.(
+            { line: context.line, terminal: context.terminal },
+            token
+          )
+          return result as vscode.TerminalLink[] | undefined
+        },
+        handleTerminalLink: async (link) => {
+          await provider.handleTerminalLink?.(link)
+        }
+      })
+      return null
+    }
+    case 'unregisterTerminalLinkProvider':
+      state.terminalLinkDisposable?.dispose()
+      state.terminalLinkDisposable = null
+      return null
+    case 'registerTerminalProfileProvider': {
+      const id = String(args[0])
+      const provider = args[1] as Record<string, GuestCallback>
+      state.terminalProfileDisposables.get(id)?.dispose()
+      const disposable = api.window.registerTerminalProfileProvider(id, {
+        provideTerminalProfile: async (token) => {
+          const result = (await provider.provideTerminalProfile?.(token)) as
+            | { options?: Record<string, unknown> }
+            | Record<string, unknown>
+            | undefined
+          const options = ((result as { options?: unknown })?.options ??
+            result ??
+            {}) as Record<string, unknown>
+          const cwd =
+            options.cwd instanceof vscode.Uri
+              ? options.cwd.fsPath
+              : typeof options.cwd === 'string'
+                ? options.cwd
+                : undefined
+          const env =
+            options.env != null && typeof options.env === 'object'
+              ? (options.env as Record<string, string | null>)
+              : undefined
+          return {
+            options: {
+              name:
+                typeof options.name === 'string' ? options.name : id,
+              pty: new ShellPseudoterminal({ cwd, env }),
+              iconPath: options.iconPath as vscode.ThemeIcon | undefined,
+              color: options.color as vscode.ThemeColor | undefined
+            }
+          }
+        }
+      })
+      state.terminalProfileDisposables.set(id, disposable)
+      return null
+    }
+    case 'unregisterTerminalProfileProvider': {
+      const id = String(args[0])
+      state.terminalProfileDisposables.get(id)?.dispose()
+      state.terminalProfileDisposables.delete(id)
+      return null
     }
     case 'createInputBox':
       return makeHandle(state, api.window.createInputBox())
@@ -1336,6 +1813,9 @@ async function dispatch(
         | undefined
       object?.dispose?.()
       state.handles.delete(handleId)
+      if (object != null && typeof object === 'object') {
+        state.handleIds.delete(object as object)
+      }
       return null
     }
     default:
@@ -1381,6 +1861,19 @@ function subscribeHostEvent(state: NodeExtensionState, eventName: string): void 
       break
     case 'window.onDidCloseTerminal':
       disposables.push(api.window.onDidCloseTerminal(push))
+      break
+    case 'window.onDidChangeActiveTerminal':
+      disposables.push(api.window.onDidChangeActiveTerminal(push))
+      break
+    case 'window.onDidChangeTerminalState':
+      disposables.push(api.window.onDidChangeTerminalState(push))
+      break
+    case 'window.onDidChangeTerminalShellIntegration':
+    case 'window.onDidStartTerminalShellExecution':
+    case 'window.onDidEndTerminalShellExecution':
+      // 自前シェル統合のbroadcastで届ける（broadcastShellEvent）。
+      // 購読開始時点でterminalsスナップショットを最新化する
+      pushState(state)
       break
     case 'window.onDidChangeActiveColorTheme':
       disposables.push(api.window.onDidChangeActiveColorTheme(push))
@@ -2158,6 +2651,8 @@ function createState(stored: StoredExtension): NodeExtensionState {
     invokeSeq: 0,
     invokePending: new Map(),
     handles: new Map(),
+    handleIds: new Map(),
+    clientHandles: new Map(),
     nextHandleId: 1,
     handleSubscriptions: new Map(),
     commands: new Map(),
@@ -2172,6 +2667,8 @@ function createState(stored: StoredExtension): NodeExtensionState {
     providers: new Map(),
     progress: new Map(),
     subscribedEvents: new Set(),
+    terminalLinkDisposable: null,
+    terminalProfileDisposables: new Map(),
     log: null,
     activationError: null
   }

@@ -110,6 +110,75 @@ export function hasLiveShellSession(): boolean {
   return liveSessions.length > 0
 }
 
+/**
+ * シェル統合（VSCode TerminalShellExecution相当）の実行記録。
+ * コマンド行・開始時cwd・出力チャンク・終了コードを保持し、
+ * 出力と終了を購読できる。出力は開始から全て保持するため、
+ * read()相当の購読が遅れても取りこぼさない。
+ */
+export class ShellCommandExecution {
+  readonly output: string[] = []
+  exitCode: number | undefined = undefined
+  ended = false
+  private outputListeners = new Set<(data: string) => void>()
+  private endListeners = new Set<(exitCode: number | undefined) => void>()
+
+  constructor(
+    readonly commandLine: string,
+    readonly cwd: string,
+    /** Node拡張ホストが同一性保持に使うクライアント発行ID */
+    readonly clientId?: string
+  ) {}
+
+  appendOutput(data: string): void {
+    if (data === '' || this.ended) return
+    this.output.push(data)
+    for (const listener of [...this.outputListeners]) {
+      try {
+        listener(data)
+      } catch {
+        // 購読側の失敗でシェルを止めない
+      }
+    }
+  }
+
+  onOutput(listener: (data: string) => void): { dispose(): void } {
+    this.outputListeners.add(listener)
+    return { dispose: () => this.outputListeners.delete(listener) }
+  }
+
+  onEnd(
+    listener: (exitCode: number | undefined) => void
+  ): { dispose(): void } {
+    if (this.ended) {
+      listener(this.exitCode)
+      return { dispose: () => {} }
+    }
+    this.endListeners.add(listener)
+    return { dispose: () => this.endListeners.delete(listener) }
+  }
+
+  finish(exitCode: number | undefined): void {
+    if (this.ended) return
+    this.ended = true
+    this.exitCode = exitCode
+    for (const listener of [...this.endListeners]) {
+      try {
+        listener(exitCode)
+      } catch {
+        // 購読側の失敗でシェルを止めない
+      }
+    }
+    this.endListeners.clear()
+    this.outputListeners.clear()
+  }
+}
+
+export interface ShellSessionOptions {
+  cwd?: string
+  env?: Record<string, string | null | undefined>
+}
+
 /** 行編集つきのシェルセッション。疑似ターミナルとTerminalBackendで共有する。 */
 class ShellSession {
   private shell = new Shell(shellFileSystem, dispatchExternalCommand)
@@ -149,6 +218,94 @@ class ShellSession {
   private started = false
   private startCalled = false
   private disposed = false
+  /** シェル統合: コマンド開始・終了の購読者 */
+  private commandStartListeners = new Set<
+    (execution: ShellCommandExecution) => void
+  >()
+  private commandEndListeners = new Set<
+    (execution: ShellCommandExecution, exitCode: number | undefined) => void
+  >()
+  /** 実行中のコマンド記録（シェル統合の出力捕捉先） */
+  private currentExecution: ShellCommandExecution | null = null
+  /** executeCommandLineで投入され、実行待ちのコマンド */
+  private queuedExecutions: ShellCommandExecution[] = []
+
+  get cwd(): string {
+    return this.shell.cwd
+  }
+
+  get isRunning(): boolean {
+    return this.running
+  }
+
+  onCommandStart(
+    listener: (execution: ShellCommandExecution) => void
+  ): { dispose(): void } {
+    this.commandStartListeners.add(listener)
+    return { dispose: () => this.commandStartListeners.delete(listener) }
+  }
+
+  onCommandEnd(
+    listener: (
+      execution: ShellCommandExecution,
+      exitCode: number | undefined
+    ) => void
+  ): { dispose(): void } {
+    this.commandEndListeners.add(listener)
+    return { dispose: () => this.commandEndListeners.delete(listener) }
+  }
+
+  /**
+   * シェル統合のexecuteCommand相当。コマンド行をターミナルへ表示して
+   * 実行し、実行記録を即座に返す。起動前・実行中は順番待ちにする
+   * （VSCodeは実行中だと^Cで割り込むが、連続投入で前のコマンドを
+   * 殺さないよう、ここでは直列に実行する）。
+   */
+  executeCommandLine(
+    commandLine: string,
+    clientId?: string
+  ): ShellCommandExecution {
+    const execution = new ShellCommandExecution(
+      commandLine,
+      this.shell.cwd,
+      clientId
+    )
+    if (this.disposed) {
+      execution.finish(undefined)
+      return execution
+    }
+    this.queuedExecutions.push(execution)
+    this.pumpQueuedExecutions()
+    return execution
+  }
+
+  private pumpQueuedExecutions(): void {
+    if (!this.started || this.running || this.disposed) return
+    const execution = this.queuedExecutions.shift()
+    if (execution == null) return
+    // 打ちかけの入力行は捨て、コマンド行を表示してから実行する
+    this.line = execution.commandLine
+    this.cursor = this.line.length
+    this.redrawLine()
+    this.write('\r\n')
+    resetLineRedraw(this.redrawState)
+    void this.runLine(execution)
+  }
+
+  private finishExecution(
+    execution: ShellCommandExecution,
+    exitCode: number | undefined
+  ): void {
+    if (this.currentExecution === execution) this.currentExecution = null
+    execution.finish(exitCode)
+    for (const listener of [...this.commandEndListeners]) {
+      try {
+        listener(execution, exitCode)
+      } catch {
+        // 購読側の失敗でシェルを止めない
+      }
+    }
+  }
 
   setDimensions(cols: number, rows: number): void {
     if (cols <= 0 || rows <= 0) return
@@ -177,7 +334,20 @@ class ShellSession {
     }
   }
 
-  constructor(private writeRaw: (data: string) => void) {
+  constructor(
+    private writeRaw: (data: string) => void,
+    options?: ShellSessionOptions
+  ) {
+    if (options?.cwd) {
+      this.shell.cwd = options.cwd
+      this.shell.env.PWD = options.cwd
+    }
+    if (options?.env) {
+      for (const [key, value] of Object.entries(options.env)) {
+        if (value == null) delete this.shell.env[key]
+        else this.shell.env[key] = value
+      }
+    }
     activeSessions.add(this)
     liveSessions.push(this)
     // rootfs/PATHの既知コマンド一覧が更新されたら入力行の色を直す
@@ -240,6 +410,7 @@ class ShellSession {
     this.write(banner() + this.shell.prompt())
     resetLineRedraw(this.redrawState)
     if (this.line !== '') this.redrawLine()
+    this.pumpQueuedExecutions()
   }
 
   /** 設定 code-static.shell.color をシェルへ反映する。 */
@@ -263,6 +434,13 @@ class ShellSession {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    // シェル統合の読み取りがぶら下がらないよう実行中・待ちを終了させる
+    if (this.currentExecution != null) {
+      this.finishExecution(this.currentExecution, undefined)
+    }
+    for (const execution of this.queuedExecutions.splice(0)) {
+      this.finishExecution(execution, undefined)
+    }
     activeSessions.delete(this)
     const index = liveSessions.indexOf(this)
     if (index >= 0) liveSessions.splice(index, 1)
@@ -654,13 +832,26 @@ class ShellSession {
     this.redrawLine()
   }
 
-  private async runLine(): Promise<void> {
-    const line = this.line
+  private async runLine(
+    prepared?: ShellCommandExecution
+  ): Promise<void> {
+    const line = prepared?.commandLine ?? this.line
     this.line = ''
     this.cursor = 0
     this.historyIndex = -1
     this.historyStash = ''
     this.applyColorSetting()
+    // シェル統合の実行記録。手入力・sendText経由も同じ形で通知する
+    const execution =
+      prepared ?? new ShellCommandExecution(line, this.shell.cwd)
+    this.currentExecution = execution
+    for (const listener of [...this.commandStartListeners]) {
+      try {
+        listener(execution)
+      } catch {
+        // 購読側の失敗でシェルを止めない
+      }
+    }
     // 直前と同一コマンドの連続実行では履歴を増やさない（ignoredups相当）
     if (line.trim() !== '' && this.history[this.history.length - 1] !== line) {
       this.history.push(line)
@@ -672,8 +863,16 @@ class ShellSession {
     }
     this.running = true
     const io: ShellIO = {
-      write: (text) => this.write(text.replace(/\r?\n/g, '\r\n')),
-      writeErr: (text) => this.write(text.replace(/\r?\n/g, '\r\n')),
+      write: (text) => {
+        const data = text.replace(/\r?\n/g, '\r\n')
+        execution.appendOutput(data)
+        this.write(data)
+      },
+      writeErr: (text) => {
+        const data = text.replace(/\r?\n/g, '\r\n')
+        execution.appendOutput(data)
+        this.write(data)
+      },
       clear: () => this.write('\x1b[2J\x1b[H'),
       attachProcess: (proc) => {
         this.process = proc
@@ -698,15 +897,26 @@ class ShellSession {
           }
           this.pendingReadLine = { resolve, reject }
         }),
-      writeRaw: (text) => this.write(text),
+      writeRaw: (text) => {
+        execution.appendOutput(text)
+        this.write(text)
+      },
       setRawInput: (raw) => this.setRawInput(raw),
       terminalSize: () => this.dimensions
     }
     try {
       await this.shell.exec(line, io)
     } catch (e) {
-      this.write(`${e instanceof Error ? e.message : String(e)}\r\n`)
+      const message = `${e instanceof Error ? e.message : String(e)}\r\n`
+      execution.appendOutput(message)
+      this.write(message)
     } finally {
+      // シェル統合の終了通知（プロンプト再表示より前）。
+      // 空行は終了コード不明として扱う（VSCodeの仕様に合わせる）
+      this.finishExecution(
+        execution,
+        this.disposed || line.trim() === '' ? undefined : this.shell.lastExit
+      )
       // TUIが異常終了した場合も端末状態を必ず戻す
       this.setRawInput(false)
       if (this.disposed) {
@@ -743,6 +953,9 @@ class ShellSession {
         this.line = ahead
         this.cursor = ahead.length
         this.redrawLine()
+        this.pumpQueuedExecutions()
+      } else {
+        this.pumpQueuedExecutions()
       }
     }
   }
@@ -752,10 +965,48 @@ class ShellSession {
 export class ShellPseudoterminal implements vscode.Pseudoterminal {
   private writeEmitter = new vscode.EventEmitter<string>()
   private closeEmitter = new vscode.EventEmitter<number | void>()
-  private session = new ShellSession((data) => this.writeEmitter.fire(data))
+  private session: ShellSession
 
   onDidWrite = this.writeEmitter.event
   onDidClose = this.closeEmitter.event
+
+  constructor(options?: ShellSessionOptions) {
+    this.session = new ShellSession(
+      (data) => this.writeEmitter.fire(data),
+      options
+    )
+  }
+
+  /** シェル統合: 現在の作業ディレクトリ */
+  get cwd(): string {
+    return this.session.cwd
+  }
+
+  get isRunning(): boolean {
+    return this.session.isRunning
+  }
+
+  onCommandStart(
+    listener: (execution: ShellCommandExecution) => void
+  ): { dispose(): void } {
+    return this.session.onCommandStart(listener)
+  }
+
+  onCommandEnd(
+    listener: (
+      execution: ShellCommandExecution,
+      exitCode: number | undefined
+    ) => void
+  ): { dispose(): void } {
+    return this.session.onCommandEnd(listener)
+  }
+
+  executeCommandLine(
+    commandLine: string,
+    clientId?: string
+  ): ShellCommandExecution {
+    return this.session.executeCommandLine(commandLine, clientId)
+  }
 
   open(dimensions?: vscode.TerminalDimensions): void {
     if (dimensions != null) {

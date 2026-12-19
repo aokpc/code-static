@@ -65,6 +65,8 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
   Node拡張は信頼確認のうえ自前Nodeホストへ移して実行する。
   webviewビュー／パネル・カスタムエディタも動作する
   （Clineのプロバイダ設定画面表示を確認済み）。
+  terminal shell integration（`shellIntegration.executeCommand`、
+  出力読み取り・終了コード・開始/終了イベント）も使える。
   プラットフォーム別VSIXしか無い拡張はlinux-x64版を取得する
   （同梱ネイティブバイナリは原則動かない）。VSIXが64MBを超える
   拡張はインストールできない。ネイティブモジュール（.node）は使えない。自動更新は既定で無効。

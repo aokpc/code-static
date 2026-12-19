@@ -71,7 +71,9 @@ is deleted on startup. Files in the workspace are not deleted.
   (current version only; the legacy version runs Web extensions only).
   Node extensions from the gallery are moved to the built-in Node host
   after a trust confirmation. Webview views/panels and custom editors
-  work (Cline's provider setup screen verified).
+  work (Cline's provider setup screen verified). Terminal shell
+  integration (`shellIntegration.executeCommand`, output reading, exit
+  codes, start/end events) also works.
   Extensions with only platform-specific
   VSIX builds use the linux-x64 build (bundled native binaries generally
   do not run). Extensions whose VSIX exceeds 64 MB cannot be installed.
