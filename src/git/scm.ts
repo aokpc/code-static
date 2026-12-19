@@ -21,6 +21,7 @@ import {
   listRemoteBranches,
   loadGit,
   onGitChange,
+  readConflictStageContent,
   readHeadContent,
   readStageContent,
   stageFile,
@@ -62,7 +63,11 @@ let pendingAll = false
 let pendingDiscovery = false
 const pendingRoots = new Set<string>()
 
-function contentUri(root: string, filepath: string, ref: 'head' | 'index'): vscode.Uri {
+function contentUri(
+  root: string,
+  filepath: string,
+  ref: 'head' | 'index' | 'stage1' | 'stage2' | 'stage3'
+): vscode.Uri {
   return vscode.Uri.from({
     scheme: CONTENT_SCHEME,
     path: `/${filepath}`,
@@ -463,10 +468,13 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
       const params = new URLSearchParams(uri.query)
       const root = params.get('root') ?? '/workspace'
       const filepath = uri.path.replace(/^\//, '')
+      const ref = params.get('ref')
       const bytes =
-        params.get('ref') === 'index'
+        ref === 'index'
           ? await readStageContent(root, filepath)
-          : await readHeadContent(root, filepath)
+          : ref === 'stage1' || ref === 'stage2' || ref === 'stage3'
+            ? await readConflictStageContent(root, filepath, Number(ref.slice(5)))
+            : await readHeadContent(root, filepath)
       return bytes == null ? '' : new TextDecoder().decode(bytes)
     }
   }))
@@ -475,6 +483,13 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
     'code-static.git.openDiff',
     async (root: string, filepath: string, group: string, kind: string) => {
       const fileUri = vscode.Uri.file(`${root}/${filepath}`)
+      // 競合ファイルはマーカー入り作業ツリーをそのまま開く。
+      // vscode.merge-conflict拡張がハイライトと取り込みCodeLensを出す。
+      // 3-way表示はコンテキストメニューのマージエディタから開く
+      if (group === 'merge') {
+        await vscode.window.showTextDocument(fileUri)
+        return
+      }
       if (kind === 'untracked') {
         await vscode.window.showTextDocument(fileUri)
         return
@@ -497,6 +512,62 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
               file: filepath.split('/').pop() ?? filepath
             })
       await vscode.commands.executeCommand('vscode.diff', original, modified, title)
+    }
+  ))
+
+  // 競合ファイルを標準3-wayマージエディタで開く。基準・現在・入力は
+  // 未マージindexのstage 1/2/3、結果は作業ツリーのファイル。
+  // 引数はSCMリソース、エディタURI、省略時はアクティブエディタ
+  disposables.push(api.commands.registerCommand(
+    'code-static.git.openMergeEditor',
+    async (arg?: ResourceState | vscode.Uri) => {
+      let root: string | undefined
+      let filepath: string | undefined
+      if (arg != null && 'root' in arg && 'filepath' in arg) {
+        root = arg.root
+        filepath = arg.filepath
+      } else {
+        const uri =
+          arg instanceof vscode.Uri
+            ? arg
+            : vscode.window.activeTextEditor?.document.uri
+        if (uri?.scheme === 'file') {
+          // 所属リポジトリは既知ルートのうち最長一致
+          const match = [...repos.keys()]
+            .filter((r) => uri.path.startsWith(`${r}/`))
+            .sort((a, b) => b.length - a.length)[0]
+          if (match != null) {
+            root = match
+            filepath = uri.path.slice(match.length + 1)
+          }
+        }
+      }
+      if (root == null || filepath == null) return
+      const [ours, theirs] = await Promise.all([
+        readConflictStageContent(root, filepath, 2),
+        readConflictStageContent(root, filepath, 3)
+      ])
+      // 片側削除・両側追加等で3者揃わない場合はマージエディタに
+      // ならないため、作業ツリーを開いてCodeLensで解消してもらう
+      if (ours == null || theirs == null) {
+        await vscode.window.showTextDocument(
+          vscode.Uri.file(`${root}/${filepath}`)
+        )
+        return
+      }
+      const name = filepath.split('/').pop() ?? filepath
+      await vscode.commands.executeCommand('_open.mergeEditor', {
+        base: contentUri(root, filepath, 'stage1').toString(),
+        input1: {
+          uri: contentUri(root, filepath, 'stage2').toString(),
+          title: t('scm.mergeInputCurrent', { file: name })
+        },
+        input2: {
+          uri: contentUri(root, filepath, 'stage3').toString(),
+          title: t('scm.mergeInputIncoming', { file: name })
+        },
+        output: vscode.Uri.file(`${root}/${filepath}`).toString()
+      })
     }
   ))
 

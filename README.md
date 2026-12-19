@@ -429,7 +429,11 @@ child_process / worker_threads子にはソケットチャネルが
   無関係な変更は保持する。`git status` は `UU` 等の短縮コードと
   「Unmerged paths:」節を表示し、SCMビューには「マージの競合」
   グループと `!` バッジが出て、未解消の間はコミットボタンが
-  無効化される
+  無効化される。競合ファイルを開くと競合箇所がハイライトされ、
+  「現在の変更を取り込む」「入力側の変更を取り込む」
+  「両方の変更を取り込む」のCodeLensで解消できる。SCM競合
+  グループのコンテキストメニューやエディタタイトルからは
+  3-wayマージエディタでも開ける
 - リモート: clone / fetch / pull / push は公共CORSプロキシ
   https://cors.isomorphic-git.org 経由。pullはfetch+mergeに分解され、
   競合時は上記の手動解消フローに入る（SCM同期はpushへ進まず

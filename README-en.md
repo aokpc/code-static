@@ -464,7 +464,11 @@ The shell `git` command (isomorphic-git) plus SCM view integration.
   merge touched back to HEAD, preserving unrelated changes. `git status`
   shows short codes such as `UU` and an "Unmerged paths:" section, and
   the SCM view shows a "Merge conflicts" group with a `!` badge and
-  disables the commit button while conflicts are unresolved
+  disables the commit button while conflicts are unresolved. Opening a
+  conflicted file highlights the conflict blocks and offers CodeLens
+  actions (Accept Current / Accept Incoming / Accept Both). The SCM
+  conflict group's context menu and the editor title can also open it
+  in the 3-way merge editor
 - Remote: clone / fetch / pull / push go through the public CORS proxy
   https://cors.isomorphic-git.org. pull decomposes into fetch+merge, and
   on conflict enters the manual resolution flow above (SCM sync does not

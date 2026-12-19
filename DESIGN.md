@@ -5715,3 +5715,38 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   同期完了前にシェル等が実ファイルを読むと保存前の内容が見える場合が
   ある（エディタ経由の読み取りはオーバーレイで最新を返す）。
   main・旧版の両方に適用。実フォルダピッカーでの実機確認は未検証
+## git競合ファイルの表示改善（2026-12-19）
+
+- 報告「競合マーカーがテキストエディタにそのまま表示される」への
+  対応。原因は vscode.merge-conflict 拡張（競合ブロックの
+  ハイライトと「現在の変更を取り込む」等のCodeLensを出す本家内蔵
+  拡張）が同梱されていなかったこと。手動マージ対応時の記録
+  「競合マーカー用CodeLens拡張は同梱済みのものが効く」は誤り
+- `@codingame/monaco-vscode-merge-conflict-default-extension`
+  41.0.0（MIT、本体約175KB）を依存へ追加し、setup.tsで他の
+  default-extensionと同様にimportする。activationEventsは
+  onStartupFinishedで、開いたドキュメント内の競合マーカーを走査して
+  現在側／入力側の色分け装飾とCodeLens（現在の変更を取り込む／
+  入力側の変更を取り込む／両方の変更を取り込む／変更の比較）を
+  出す。SCM競合グループのコンテキストメニュー「すべて現在の
+  変更を取り込む／入力側を取り込む」も、プロバイダID `git`・
+  グループID `merge` が本家のwhen句と一致するため自動で出る
+- SCM「マージの競合」グループのファイルクリックは、従来の差分
+  表示ではなくマーカー入り作業ツリー自体を開くよう変更（CodeLens
+  でその場で解消できる）
+- 3-wayマージエディタへの導線を追加: コマンド
+  `code-static.git.openMergeEditor`（SCM競合グループの
+  コンテキストメニュー、競合マーカーのあるエディタのタイトル、
+  コマンドパレット）。基準・現在・入力は未マージindexの
+  stage 1/2/3（`parseGitIndexEntries`でindexからstage別oidを
+  読み、`readConflictStageContent`でblob取得）、結果は作業ツリー。
+  片側削除等で現在・入力が揃わない場合は作業ツリーを開く。
+  Drive/Dropbox競合のマージエディタとは別経路で、解消後は
+  保存→ステージ→commitの既存フロー
+- 検証: git-merge単体テストへstage別oid・内容の検証を追加。
+  ヘッドレスChrome（ローカルdist）で実際に競合を作り、CodeLens
+  表示、「現在の変更を取り込む」クリックでマーカーごと置換、
+  保存→`git add`→`git commit`でMERGE_HEADが消えること、
+  マージエディタが現在／入力／結果（基準）の3ペインで開くことを
+  確認
+- mainと旧版（legacy/github-io）の両方へ適用する

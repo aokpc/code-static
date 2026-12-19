@@ -989,6 +989,10 @@ const gitExtension: BuiltinExtension = {
         },
         { command: 'code-static.git.openDiff', title: t('cmd.gitOpenDiff') },
         {
+          command: 'code-static.git.openMergeEditor',
+          title: t('cmd.gitOpenMergeEditor')
+        },
+        {
           command: 'code-static.git.setToken',
           title: t('cmd.gitSetToken')
         },
@@ -1008,6 +1012,18 @@ const gitExtension: BuiltinExtension = {
             command: 'code-static.git.unstage',
             when: 'scmProvider == git && scmResourceGroup == index',
             group: 'inline'
+          },
+          {
+            command: 'code-static.git.openMergeEditor',
+            when: 'scmProvider == git && scmResourceGroup == merge',
+            group: '1_modification'
+          }
+        ],
+        'editor/title': [
+          {
+            command: 'code-static.git.openMergeEditor',
+            when: '!isMergeEditor && mergeConflictsCount && mergeConflictsCount != 0',
+            group: 'navigation'
           }
         ],
         'scm/title': [
