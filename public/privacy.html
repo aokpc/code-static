@@ -99,7 +99,9 @@
           アクセストークンとリフレッシュトークンはブラウザ内
           （IndexedDB）にのみ保存されます。切断操作で保存分は削除され、
           Dropbox側への失効要求も行われます。トークンやファイルを
-          第三者へ送信することはありません。
+          第三者へ送信することはありません。接続中アカウントの表示の
+          ため、アカウント名（<code>account_info.read</code>）を取得し、
+          ブラウザ内にのみ保存します。
         </li>
         <li>
           Dropboxへアップロードされたファイルは、利用者自身のDropbox
@@ -225,7 +227,9 @@
             The access token and refresh token are stored only in your
             browser (IndexedDB). Disconnecting deletes the stored
             tokens and requests revocation from Dropbox. Tokens and
-            files are never sent to third parties.
+            files are never sent to third parties. The account name
+            (<code>account_info.read</code>) is fetched to display the
+            connected account and is stored only in your browser.
           </li>
           <li>
             Files uploaded to Dropbox are stored in your own Dropbox

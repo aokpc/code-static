@@ -526,7 +526,8 @@ affiliated with or endorsed by Dropbox, Inc. Connect
 from the account menu ("Sign in to Dropbox") or the command
 "code-static: Connect to Dropbox". Auth is OAuth 2.0 authorization
 code + PKCE; the refresh token stays in the browser and is deleted
-on disconnect.
+on disconnect. The Dropbox account name is shown while connected
+(`account_info.read`).
 
 - On first connect, every folder and file directly under the Dropbox
   root is written to `workspace/dropbox/.dbignore` as an exclusion.

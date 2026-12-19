@@ -64,10 +64,10 @@
     </main>
     <script>
       'use strict'
-      // account_info.readは付けない（最小権限。表示名は取得しない）
+      // account_info.readはアカウント名表示に使う
       const SCOPES = [
+        'account_info.read',
         'files.metadata.read',
-        'files.metadata.write',
         'files.content.read',
         'files.content.write'
       ].join(' ')

@@ -50,7 +50,9 @@
   設定は不要です。code-staticはDropbox, Inc.と提携・推奨関係に
   ありません
 - 接続: アカウントメニュー「Dropboxにサインイン」または
-  コマンドパレット「code-static: Dropboxに接続」。接続だけでは
+  コマンドパレット「code-static: Dropboxに接続」。接続中は
+  Dropboxアカウント名が表示されます（`account_info.read`）。
+  接続だけでは
   アップロードされません（明示保存が既定）。自動保存は設定
   `code-static.dropbox.autoSave`
 - 初回連携時、Dropboxルート直下のフォルダ全て＋ファイル全てを

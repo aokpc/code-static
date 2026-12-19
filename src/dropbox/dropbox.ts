@@ -61,11 +61,13 @@ import {
 } from './sync-core'
 
 export const DROPBOX_AUTH_PROVIDER_ID = 'code-static-dropbox'
-// account_info.readは付けない（2026-12-19、最小権限のため）。
-// アカウント表示はトークン応答のaccount_idで代替する
+// account_info.readはアカウント名表示に使う（2026-12-19。
+// コンソール側で必須スコープのため外せないことも実測済み）。
+// files.metadata.writeは付けない（delete_v2の必須スコープは
+// files.content.writeで、現在の実装では不要。2026-12-19実測）
 const DROPBOX_SCOPES = [
+  'account_info.read',
   'files.metadata.read',
-  'files.metadata.write',
   'files.content.read',
   'files.content.write'
 ]
@@ -94,6 +96,8 @@ interface TokenState {
   refreshToken: string
   expiresAt: number
   accountId: string
+  /** users/get_current_accountの表示名。取得前・失敗時は未設定 */
+  accountName?: string
 }
 
 interface RemoteFile {
@@ -190,7 +194,7 @@ function currentAuthSession(): vscode.AuthenticationSession | null {
   if (!hasSession() || !tokenState) return null
   const account = sessionAccount ?? {
     id: tokenState.accountId || 'dropbox',
-    label: 'Dropbox'
+    label: tokenState.accountName || tokenState.accountId || 'Dropbox'
   }
   return {
     id: account.id,
@@ -271,9 +275,12 @@ async function restoreToken(): Promise<void> {
       tokenState = stored
       sessionAccount = {
         id: stored.accountId || 'dropbox',
-        label: stored.accountId || 'Dropbox'
+        label: stored.accountName || stored.accountId || 'Dropbox'
       }
       updateStatus()
+      // 表示名を裏で取り直す（失敗しても接続は維持し、
+      // 保存済み表示名／account_idのまま表示する）
+      void refreshAccountName()
       scheduleScmRefresh(true)
       refreshTimeline()
     }
@@ -360,16 +367,35 @@ function openAuthPage(): Promise<AuthPageResult> {
   })
 }
 
-// アカウント表示はトークン応答のaccount_idのみで作る。
-// 表示名取得（users/get_current_account）はaccount_info.readが
-// 要るため呼ばない（最小権限。既存の接続済みトークンでも動く）
+// アカウント表示は表示名（users/get_current_accountの
+// name.display_name、account_info.read）を優先し、取れない場合は
+// account_idへフォールバックする。account_info.read無しで発行
+// された既存トークンでは取得が失敗するが、接続自体は維持し
+// account_id表示のままになる（表示名が要る場合は再接続する）
 function syncSessionAccount(): void {
   const accountId = tokenState?.accountId ?? ''
   sessionAccount = {
     id: accountId || 'dropbox',
-    label: accountId || 'Dropbox'
+    label: tokenState?.accountName || accountId || 'Dropbox'
   }
   updateStatus()
+}
+
+async function refreshAccountName(): Promise<void> {
+  if (!hasSession() || !tokenState) return
+  try {
+    const account = await rpc<{
+      account_id?: string
+      name?: { display_name?: string }
+    }>('users/get_current_account', null)
+    if (account.account_id) tokenState.accountId = account.account_id
+    const displayName = account.name?.display_name?.trim()
+    if (displayName) tokenState.accountName = displayName
+    await persistToken()
+  } catch {
+    log('アカウント名を取得できませんでした（account_idで表示します）')
+  }
+  syncSessionAccount()
 }
 
 // --- Dropbox API ---
@@ -1212,6 +1238,7 @@ async function signIn(): Promise<vscode.AuthenticationSession> {
     }
     await persistToken()
     syncSessionAccount()
+    await refreshAccountName()
     // 初回連携: ルート直下全項目を除外した.dbignoreを用意する。
     // 既定は明示保存のため、接続直後に自動では同期しない
     const remote = await listRemoteTree()
@@ -1235,7 +1262,7 @@ async function connectCommand(): Promise<void> {
     if (hasSession()) {
       await withNotificationProgress(t('dropbox.progressConnect'), async () => {
         await ensureAccessToken()
-        syncSessionAccount()
+        await refreshAccountName()
         const remote = await listRemoteTree()
         await ensureDbignore(remote)
         await excludeNewRootItems(remote)

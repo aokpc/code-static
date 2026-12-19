@@ -243,7 +243,8 @@ Dropboxアカウント全体を `workspace/dropbox` へ同期できます
 code-staticはDropbox, Inc.と提携・推奨関係にありません。
 
 - 接続: 左下のアカウントメニュー「Dropboxにサインイン」、または
-  コマンドパレット「code-static: Dropboxに接続」
+  コマンドパレット「code-static: Dropboxに接続」。接続中は
+  Dropboxアカウント名が表示されます
 - 初回連携時、Dropboxルート直下のフォルダとファイルは全て
   `workspace/dropbox/.dbignore` へ除外として書かれます。初期状態では
   `.dbignore` 以外何も同期されません。同期したい項目は

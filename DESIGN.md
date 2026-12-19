@@ -5578,11 +5578,21 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   キャンセル確定する不具合があった。2026-12-19実機報告・修正）。
   認証ページ側の失敗（トークン交換・state不一致等）は理由を
   BroadcastChannelでIDEへ伝え、エラー通知と出力チャンネルに残す。
-  スコープは `files.metadata.read` / `files.metadata.write` /
+  スコープは `account_info.read` / `files.metadata.read` /
   `files.content.read` / `files.content.write` の4件。
-  `account_info.read` は最小権限のため外した（2026-12-19。
-  アカウント表示はトークン応答のaccount_idで代替し、表示名は
-  取得しない。コンソール側Permissionsのチェック外しは別途行う）。
+  `files.metadata.write` は付けない（`files/delete_v2` の
+  必須スコープは `files.content.write` で、現在の実装では
+  不要。2026-12-19実測。コンソール側Permissionsの
+  チェック外しは別途行う）。`account_info.read` は
+  アカウント名表示（`users/get_current_account` の
+  `name.display_name`）に使う（2026-12-19。一度最小権限のため
+  外したが、コンソール側で必須スコープのためチェックを外せない
+  ことが実測で判明し、アカウント名表示に使う形へ戻した）。
+  表示名はトークンと一緒にIndexedDBへ保存し、ステータスバー
+  ツールチップ・アカウント表示・接続通知に出す。取得失敗時は
+  account_id表示へフォールバックし接続は維持する
+  （`account_info.read` 無しで発行された既存トークンでも壊れず、
+  表示名が要る場合は再接続する）。
   `token_access_type=offline` のリフレッシュトークンとアクセス
   トークンはIndexedDB `code-static-secrets`（キー `dropbox-tokens`）
   へ保存し、失効時は自動更新、切断時は失効API＋保存分削除。

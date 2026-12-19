@@ -485,7 +485,8 @@ code-staticはDropbox, Inc.と提携・推奨関係にない。接続は左下
 「Dropboxにサインイン」
 またはコマンド「code-static: Dropboxに接続」。認証はOAuth 2.0
 authorization code + PKCEで、リフレッシュトークンはブラウザ内に
-保存され、切断で削除される。
+保存され、切断で削除される。接続中はDropboxアカウント名が
+表示される（`account_info.read`）。
 
 - 初回連携時、Dropboxルート直下のフォルダ全て＋ファイル全てを
   `workspace/dropbox/.dbignore` へ除外として書き込む。初期状態では
