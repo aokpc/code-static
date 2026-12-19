@@ -19,7 +19,7 @@ import pathlib
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-VERSION = "1.2.16"
+VERSION = "1.2.17"
 OUT = ROOT / "public" / "avfs-files" / f"code-static-avfs-files-{VERSION}.zip"
 
 SOURCES = [

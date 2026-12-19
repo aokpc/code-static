@@ -41,7 +41,7 @@ await activateNodeExtensions().catch((e) =>
   console.warn('Node拡張の有効化に失敗:', e)
 )
 
-// workbenchスマホ版（試作）: 下部タッチバーと初期レイアウト
+// workbenchスマホ版: 下部タッチバーと初期レイアウト
 if (isMobileWorkbench()) installMobileWorkbenchUi()
 
 // ローディング表示を消す

@@ -15,8 +15,8 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
 | 用途 | URL |
 |---|---|
 | 現行版 | https://code-static.pages.dev/ |
-| スマホ版 | https://code-static.pages.dev/mobile |
-| スマホ版（workbench試作） | https://code-static.pages.dev/mobile-workbench |
+| スマホ版（軽量） | https://code-static.pages.dev/mobile |
+| スマホ版（workbench・全機能） | https://code-static.pages.dev/mobile-workbench |
 | 旧版（SAB無し対応） | https://aokpc.github.io/code-static/ |
 | プレビューホスト | https://code-static-prev-host.pages.dev/ |
 | aptプロキシ | https://code-static-apt-cors.aokpcgithub.workers.dev/ |
@@ -772,19 +772,25 @@ collab / git / preview / deb / node / lsp / workers / i18n。
 `?testhook=1` を付けるか localStorage `code-static.testHook`=`1`
 のときだけ公開される。
 
-### スマホ版（別ページ）
+### スマホ版（軽量）
+
+スマホ版は軽量版とworkbench版の2種があり、利用者が選べる。
+軽量版は高速起動で、SAB不可でも閲覧・編集保存・同期・診断が
+使える。workbench版は全機能だが起動とメモリが重く、SAB必須。
+両者は同一オリジンでワークスペース・設定・拡張・トークンを共有し、
+互いの画面から移動できる（未保存があれば保存確認が出る）。
+小画面でIDE本体を開くと両方の誘導通知が出て、前回使った方が
+先頭ボタンになる（強制遷移はしない）。
 
 https://code-static.pages.dev/mobile に、スマホの小画面・タッチ操作
-向けの別ページがある。ファイル一覧→単一エディタ→ターミナル→表示の
+向けの軽量版がある。ファイル一覧→単一エディタ→ターミナル→表示の
 下部タブ構成で、タップ対象は44px目安、ソフトウェアキーボード表示時は
 高さに追随し、ターミナルにはCtrl/Esc/Tab/矢印等の修飾キー行がある。
-IDE本体のコマンド「code-static: スマホ版を開く」からも開ける。
-小画面でIDE本体を開くと誘導通知が出る（強制遷移はしない）。
+IDE本体のコマンド「code-static: スマホ版（軽量）を開く」からも
+開ける。画面上部の「workbench版」からworkbench版へ移動できる。
 
 - 同一オリジンのため、ワークスペース（OPFS/IndexedDB）・
-  Drive/Dropbox接続トークンはIDE本体と共有される。ただし
-  Drive/Dropboxの同期操作自体はIDE本体側で行う（スマホ版は
-  接続状態表示のみ）
+  Drive/Dropbox接続トークンはIDE本体・workbench版と共有される
 - シェルと実行系（Python / Node / C・C++ / ELF / Java / git /
   apt・dpkg）はIDE本体と同じ部品を使う。エディタの実行ボタンは
   .py / .js / .c / .cpp / .sh に対応する
@@ -828,20 +834,28 @@ IDE本体のコマンド「code-static: スマホ版を開く」からも開け�
 - 旧版（github.io）にはスマホ版は無い（別オリジンでデータ共有
   できないため）
 
-### スマホ版（workbench試作）
+### スマホ版（workbench・全機能）
 
 https://code-static.pages.dev/mobile-workbench に、VSCode workbench
 自体をスマホ用構成（単一エディタグループ、サイドバー・パネル初期
 非表示、ミニマップ・パンくず無効、フォント拡大、アクティビティバー・
-ステータスバー非表示、下部タッチバー）で起動する試作がある。
-ハイライト・LSP・SCM・拡張機能・Drive/Dropbox同期UI等はIDE本体と
-同じものが使える代わりに、起動とメモリはスマホ版（/mobile）より重い。
-IDE本体のコマンド「code-static: スマホ版（workbench試作）を開く」
-からも開ける。レイアウト状態はIDE本体と共有せず、ページ内だけに
-保持する（リロードで初期レイアウトへ戻る）。設定は共有されるため、
-settings.jsonで明示した項目はスマホ用既定値より優先される。
-SAB必須で、不可環境では旧版案内画面で止まる（縮退動作は無い）。
-実機未検証の試作であり、仕様は変わる可能性がある。
+ステータスバー非表示、下部タッチバー）で起動するworkbench版がある。
+ハイライト・LSP（補完・ホバー・clangd含む）・SCM・拡張機能・
+Drive/Dropbox同期UI等はIDE本体と同じものが使える代わりに、起動と
+メモリは軽量版（/mobile）より重い（転送量約22MB、JSヒープ
+約133〜150MB。軽量版は約8.3MB・約43〜45MB）。実機では
+「使えないほどの重さではなかった」ことが確認されている
+（2026-12-20、機種・ブラウザ詳細は不明）。
+IDE本体のコマンド「code-static: スマホ版（workbench・全機能）を
+開く」からも開け、下部タッチバーの「軽量版」から軽量版へ移動
+できる（未保存があれば保存確認が出る）。レイアウト状態はIDE本体と
+共有せず、ページ内だけに保持する（リロードで初期レイアウトへ
+戻る）。設定は共有されるため、settings.jsonで明示した項目は
+スマホ用既定値より優先される。SAB必須で、不可環境では旧版案内
+画面で止まる（縮退動作は無い。その場合は軽量版を使う）。
+両版を同時に開いてもワークスペースは共有されるが、同じファイルを
+両方で未保存のまま編集すると後から保存した方で上書きされる。
+Drive/Dropboxの同時同期はロックで止まる。
 
 ## 制約・未検証
 

@@ -351,7 +351,7 @@ export default defineConfig({
     target: 'esnext',
     chunkSizeWarningLimit: 10000,
     rollupOptions: {
-      // IDE本体・スマホ版（mobile.html）・workbenchスマホ版試作の3エントリ
+      // IDE本体・スマホ版（mobile.html）・workbenchスマホ版の3エントリ
       input: {
         main: path.resolve('index.html'),
         mobile: path.resolve('mobile.html'),

@@ -38,7 +38,7 @@ body {
   }
 }
 
-/* workbenchスマホ版（試作）: 下部タッチバー分だけworkbenchを縮め、
+/* workbenchスマホ版: 下部タッチバー分だけworkbenchを縮め、
    visualViewport高さへ追随する。タップ対象はCSS上書きで拡大を試みる
    （workbench内部DOM依存のため上流更新で壊れる可能性がある） */
 body.mobile-workbench #workbench {
@@ -70,7 +70,9 @@ body.mobile-workbench.mw-modifiers-open #workbench {
 }
 #mobile-touch-bar button {
   flex: 1 1 0;
-  min-width: 44px;
+  /* ボタン数が多いため幅は画面へ収める（高さ44pxは維持） */
+  min-width: 0;
+  padding: 0 2px;
   min-height: 44px;
   border: 0;
   background: transparent;

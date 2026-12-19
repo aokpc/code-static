@@ -310,7 +310,7 @@ export const services: IEditorOverrideServices = {
   ...getOutputServiceOverride(),
   ...getTerminalServiceOverride(new ShellTerminalBackend()),
   ...getAccessibilityServiceOverride(),
-  // workbenchスマホ版（試作）ではワークスペーススコープのストレージ
+  // workbenchスマホ版ではワークスペーススコープのストレージ
   // （レイアウト状態等）をメモリ内だけにし、IDE本体のレイアウトを
   // 上書きしない。設定・拡張・トークンは従来どおり共有する
   ...(isMobileWorkbench()
@@ -404,7 +404,7 @@ export const constructOptions: IWorkbenchConstructionOptions = {
   },
   defaultLayout: {
     editors: isMobileWorkbench()
-      ? // スマホ版試作: 単一エディタグループのみ
+      ? // workbenchスマホ版: 単一エディタグループのみ
         [{ uri: vscode.Uri.file(`${workspaceDir}/main.c`), viewColumn: 1 }]
       : [
           // 初回は実体 ~/workspace 配下。既存ユーザーは保存済みfolders先頭に

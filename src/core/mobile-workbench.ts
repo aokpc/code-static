@@ -1,9 +1,13 @@
-// workbenchスマホ版（試作）の判定・設定・下部タッチバー。
+// workbenchスマホ版の判定・設定・下部タッチバー。
 // 入口は mobile-workbench.html。IDE本体と同じinitializeをスマホ用
 // 構成で起動する。fork改造はせず、configurationDefaults・
 // defaultLayout・レイアウトコマンド・CSS上書きだけで組む。
 import * as vscode from 'vscode'
 import { t } from '../i18n'
+import {
+  mobileVariantUrl,
+  rememberMobileVariant
+} from './mobile-choice'
 
 export function isMobileWorkbench(): boolean {
   return /(^|\/)mobile-workbench(\.html)?$/.test(window.location.pathname)
@@ -116,6 +120,27 @@ async function runActiveFile(): Promise<void> {
   terminal.sendText(command)
 }
 
+/**
+ * 軽量版（/mobile）へ移動する。未保存ドキュメントがあれば
+ * 保存して移動するか確認する（閉じれば留まる）。同一オリジンで
+ * ワークスペースを共有するため、保存すれば続きを編集できる。
+ */
+async function openLightMobile(): Promise<void> {
+  const dirty = vscode.workspace.textDocuments.some((doc) => doc.isDirty)
+  if (dirty) {
+    const saveAndMove = t('mobileWb.saveAndMove')
+    const moveWithoutSave = t('mobileWb.moveWithoutSave')
+    const action = await vscode.window.showWarningMessage(
+      t('mobileWb.unsavedMove'), saveAndMove, moveWithoutSave)
+    if (action == null) return
+    if (action === saveAndMove) {
+      await vscode.workspace.saveAll(false)
+    }
+  }
+  rememberMobileVariant('light')
+  window.location.href = mobileVariantUrl('light').href
+}
+
 function sendToTerminal(text: string): void {
   const terminal = vscode.window.activeTerminal
   if (terminal != null) {
@@ -155,6 +180,7 @@ export function prepareMobileWorkbenchLayout(): void {
  * workbench初期化＋内蔵拡張有効化の後に呼ぶ。
  */
 export function installMobileWorkbenchUi(): void {
+  rememberMobileVariant('workbench')
   document.body.classList.add('mobile-workbench')
 
   const bar = document.createElement('nav')
@@ -213,6 +239,11 @@ export function installMobileWorkbenchUi(): void {
       label: t('mobileWb.extensions'),
       title: t('mobileWb.extensions'),
       action: () => void showView('workbench.view.extensions')
+    },
+    {
+      label: t('mobileWb.openLight'),
+      title: t('mobileWb.openLight'),
+      action: () => void openLightMobile()
     }
   ]
   const modifierButtons: BarButton[] = [

@@ -16,8 +16,8 @@ workbench, embedded). Static hosting is all the deployment it needs.
 | Purpose | URL |
 |---|---|
 | Current version | https://code-static.pages.dev/ |
-| Mobile version | https://code-static.pages.dev/mobile |
-| Mobile version (workbench prototype) | https://code-static.pages.dev/mobile-workbench |
+| Mobile version (lightweight) | https://code-static.pages.dev/mobile |
+| Mobile version (workbench, full features) | https://code-static.pages.dev/mobile-workbench |
 | Legacy version (no SAB required) | https://aokpc.github.io/code-static/ |
 | Preview host | https://code-static-prev-host.pages.dev/ |
 | apt proxy | https://code-static-apt-cors.aokpcgithub.workers.dev/ |
@@ -828,10 +828,19 @@ The verification hook `window.__codeStatic` is not installed normally; it
 is exposed only with `?testhook=1` in the URL or localStorage
 `code-static.testHook`=`1`.
 
-### Mobile version (separate page)
+### Mobile version (lightweight)
 
-https://code-static.pages.dev/mobile is a separate page for small
-touch screens: files, a single editor, terminal, and display in a
+There are two mobile versions to choose from: the lightweight
+version (fast startup; browsing, editing, sync, and diagnostics even
+without SAB) and the workbench version (all features, heavier, SAB
+required). Both share the workspace, settings, extensions, and
+tokens on the same origin, and each links to the other (with a save
+prompt when there are unsaved changes). On a small screen the full
+IDE shows a notice offering both, with the last-used one first; it
+never redirects automatically.
+
+https://code-static.pages.dev/mobile is the lightweight page for
+small touch screens: files, a single editor, terminal, and display in a
 bottom-tab layout, with 44px touch targets, software-keyboard height
 tracking, and a terminal modifier row (Ctrl/Esc/Tab/arrows).
 It shares the workspace and Drive/Dropbox tokens with the full IDE
@@ -866,19 +875,27 @@ degraded (file browsing, editing, Drive/Dropbox sync, and Pyright
 diagnostics only). There is no mobile version on the
 legacy github.io site (different origin).
 
-### Mobile version (workbench prototype)
+### Mobile version (workbench, full features)
 
-https://code-static.pages.dev/mobile-workbench is a prototype that
-starts the VSCode workbench itself in a mobile configuration (single
-editor group, sidebar and panel initially hidden, minimap and
-breadcrumbs off, larger fonts, activity and status bars hidden, and a
-bottom touch bar). Highlighting, LSP, SCM, extensions, and the
-Drive/Dropbox sync UI are the same as the full IDE, at the cost of
-heavier startup and memory than the mobile version (/mobile). Layout
+https://code-static.pages.dev/mobile-workbench starts the VSCode
+workbench itself in a mobile configuration (single editor group,
+sidebar and panel initially hidden, minimap and breadcrumbs off,
+larger fonts, activity and status bars hidden, and a bottom touch
+bar). Highlighting, LSP (including completion, hover, and clangd),
+SCM, extensions, and the Drive/Dropbox sync UI are the same as the
+full IDE, at the cost of heavier startup and memory than the
+lightweight version (/mobile): about 22 MB transferred and a
+133-150 MB JS heap, versus about 8.3 MB and 43-45 MB. It was
+confirmed usable on a real device on 2026-12-20 (device and browser
+unspecified). The bottom bar's Light button switches to the
+lightweight version, prompting to save unsaved changes first. Layout
 state is kept in-page only and does not overwrite the full IDE layout.
 Settings are shared, so explicit settings.json values win over the
 mobile defaults. SharedArrayBuffer is required; there is no degraded
-mode. This is an unverified-on-real-devices prototype.
+mode (use the lightweight version there). If both versions are open
+at once they share the workspace, but editing the same file unsaved
+in both means the later save wins; simultaneous Drive/Dropbox sync
+is blocked by a lock.
 
 ## Limitations and unverified areas
 

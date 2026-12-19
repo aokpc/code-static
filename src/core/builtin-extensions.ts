@@ -30,6 +30,11 @@ import {
 } from '../i18n'
 import { retryRealFolderSync } from './vfs'
 import {
+  mobileVariantUrl,
+  preferredMobileVariant,
+  rememberMobileVariant
+} from './mobile-choice'
+import {
   installTestHook,
   openFolderCommand,
   promptReopenLastFolder,
@@ -436,11 +441,12 @@ const coreExtension: BuiltinExtension = {
       ...attachConsoleChannel(api),
       ...registerDisplay(api),
       api.commands.registerCommand('code-static.openMobile', () => {
-        window.open(new URL('mobile.html', window.location.href), '_blank')
+        rememberMobileVariant('light')
+        window.open(mobileVariantUrl('light'), '_blank')
       }),
       api.commands.registerCommand('code-static.openMobileWorkbench', () => {
-        window.open(
-          new URL('mobile-workbench.html', window.location.href), '_blank')
+        rememberMobileVariant('workbench')
+        window.open(mobileVariantUrl('workbench'), '_blank')
       }),
       api.commands.registerCommand('code-static.installVsix', () =>
         installVsixCommand(api)
@@ -488,22 +494,31 @@ const coreExtension: BuiltinExtension = {
         if (action === t('common.reloadNow')) window.location.reload()
       })
     ]
-    // 小画面ではスマホ版への誘導を一度だけ出す（強制遷移はしない）
+    // 小画面ではスマホ版2種への誘導を一度だけ出す（強制遷移は
+    // しない）。前回使った方を先頭ボタンにする
     if (
       window.innerWidth < 600 &&
       !/(^|\/)mobile-workbench(\.html)?$/.test(window.location.pathname) &&
       localStorage.getItem('code-static.mobileNoticeDismissed') == null
     ) {
+      const light = t('mobile.openMobile')
+      const workbench = t('mobile.openMobileWorkbench')
+      const choices = preferredMobileVariant() === 'workbench'
+        ? [workbench, light]
+        : [light, workbench]
       void api.window
         .showInformationMessage(
           t('mobile.narrowNotice'),
-          t('mobile.openMobile'),
+          ...choices,
           t('mobile.dontShow')
         )
         .then((action) => {
-          if (action === t('mobile.openMobile')) {
-            window.open(
-              new URL('mobile.html', window.location.href), '_blank')
+          if (action === light) {
+            rememberMobileVariant('light')
+            window.open(mobileVariantUrl('light'), '_blank')
+          } else if (action === workbench) {
+            rememberMobileVariant('workbench')
+            window.open(mobileVariantUrl('workbench'), '_blank')
           } else if (action === t('mobile.dontShow')) {
             localStorage.setItem('code-static.mobileNoticeDismissed', '1')
           }

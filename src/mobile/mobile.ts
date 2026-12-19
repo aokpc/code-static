@@ -68,6 +68,10 @@ import {
   setMobileDisplayVisible
 } from '../display/display-tab'
 import { setSyncHost } from '../core/sync-host'
+import {
+  mobileVariantUrl,
+  rememberMobileVariant
+} from '../core/mobile-choice'
 import type { MobileSyncState } from '../drive/drive'
 import {
   highlightToHtml,
@@ -96,6 +100,7 @@ import {
 import './mobile.css'
 
 cleanLegacyBrowserIdeData()
+rememberMobileVariant('light')
 document.documentElement.lang = currentLocale()
 document.title = t('mobile.title')
 
@@ -106,6 +111,7 @@ app.innerHTML = `
 <header id="bar">
   <span id="bar-title"></span>
   <span id="bar-status" role="status"></span>
+  <a id="bar-workbench" href="./mobile-workbench.html"></a>
   <a id="bar-ide" href="./"></a>
 </header>
 <main>
@@ -179,6 +185,7 @@ const $ = <T extends HTMLElement>(id: string): T =>
 
 $('bar-title').textContent = t('mobile.title')
 $('bar-ide').textContent = t('mobile.openIde')
+$('bar-workbench').textContent = t('mobile.openWorkbench')
 $('files-up').textContent = `↑ ${t('mobile.parent')}`
 $('editor-save').textContent = t('mobile.save')
 $('editor-undo').setAttribute('aria-label', t('mobile.undo'))
@@ -1154,6 +1161,26 @@ updateUndoButtons()
 
 window.addEventListener('beforeunload', (event) => {
   if (editorDirty) event.preventDefault()
+})
+
+// workbench版・IDE本体への移動。未保存があれば保存してから移動する
+// か確認する（キャンセルで留まる）。移動先は同一オリジンで
+// ワークスペースを共有するため、保存すればそのまま続きを編集できる
+async function navigateFromMobile(url: URL): Promise<void> {
+  if (editorDirty && editorPath != null) {
+    if (!window.confirm(t('mobile.unsavedMoveConfirm'))) return
+    await saveFile()
+  }
+  window.location.href = url.href
+}
+$('bar-workbench').addEventListener('click', (event) => {
+  event.preventDefault()
+  rememberMobileVariant('workbench')
+  void navigateFromMobile(mobileVariantUrl('workbench'))
+})
+$('bar-ide').addEventListener('click', (event) => {
+  event.preventDefault()
+  void navigateFromMobile(new URL('./', window.location.href))
 })
 
 // --- ターミナル ---
