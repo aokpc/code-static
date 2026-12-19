@@ -195,8 +195,22 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive }) {
       try { fsSync.write(handle, toBytes(data)) } finally { fsSync.close(handle) }
     },
     existsSync(path) { return fsSync.exists(abs(path)) },
-    statSync(path) { return new Stats(fsSync.stat(abs(path))) },
-    lstatSync(path) { return new Stats(fsSync.lstat(abs(path))) },
+    statSync(path, options) {
+      try { return new Stats(fsSync.stat(abs(path))) } catch (e) {
+        if (options?.throwIfNoEntry === false && e.code === 'ENOENT') {
+          return undefined
+        }
+        throw e
+      }
+    },
+    lstatSync(path, options) {
+      try { return new Stats(fsSync.lstat(abs(path))) } catch (e) {
+        if (options?.throwIfNoEntry === false && e.code === 'ENOENT') {
+          return undefined
+        }
+        throw e
+      }
+    },
     readdirSync(path, options) {
       const entries = fsSync.readdir(abs(path))
       if (options?.withFileTypes) {
@@ -216,7 +230,11 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive }) {
       for (const part of parts) {
         current += '/' + part
         try { fsSync.mkdir(current) } catch (e) {
-          if (e.code !== 'EEXIST') throw e
+          // 既存ディレクトリ（overlay下層等）はEEXIST以外で返る場合が
+          // あるため、実在確認できれば継続する
+          let isDir = false
+          try { isDir = fsSync.stat(current).kind === 'directory' } catch {}
+          if (!isDir && e.code !== 'EEXIST') throw e
         }
       }
     },
@@ -524,7 +542,9 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive }) {
         for (const part of parts) {
           current += '/' + part
           try { await fsAsync.mkdir(current) } catch (e) {
-            if (e.code !== 'EEXIST') throw e
+            let isDir = false
+            try { isDir = (await fsAsync.stat(current)).kind === 'directory' } catch {}
+            if (!isDir && e.code !== 'EEXIST') throw e
           }
         }
       },
@@ -567,6 +587,118 @@ export function createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive }) {
       }
     }
   }
+  // rm/cp/mkdtemp/opendir/watch等（同期クライアントで実装）
+  const rmSyncImpl = (path, options) => {
+    let st
+    try { st = fsSync.lstat(abs(path)) } catch (e) {
+      if (options?.force && e.code === 'ENOENT') return
+      throw e
+    }
+    if (st.kind === 'directory') {
+      if (!options?.recursive) {
+        try { fsSync.rmdir(abs(path)); return } catch (e) {
+          if (e.code === 'ENOTEMPTY' || e.code === 'EEXIST') {
+            const err = new Error(`ENOTEMPTY: directory not empty, rmdir '${path}'`)
+            err.code = 'ENOTEMPTY'; err.path = path; throw err
+          }
+          throw e
+        }
+      }
+      for (const entry of fsSync.readdir(abs(path))) {
+        rmSyncImpl(`${String(path).replace(/\/$/, '')}/${entry.name}`, options)
+      }
+      fsSync.rmdir(abs(path))
+    } else {
+      fsSync.unlink(abs(path))
+    }
+  }
+  fs.rmSync = rmSyncImpl
+  fs.rm = (path, options, cb) => {
+    if (typeof options === 'function') { cb = options; options = undefined }
+    trackedCallback(Promise.resolve().then(() => rmSyncImpl(path, options)),
+      (e) => cb(e))
+  }
+  fs.promises.rm = async (path, options) => rmSyncImpl(path, options)
+  const cpSyncImpl = (from, to, options) => {
+    const st = fsSync.stat(abs(from))
+    if (st.kind === 'directory') {
+      if (!options?.recursive) {
+        const err = new Error(`EISDIR: illegal operation on a directory, cp '${from}'`)
+        err.code = 'EISDIR'; err.path = from; throw err
+      }
+      fs.mkdirSync(to, { recursive: true })
+      for (const entry of fsSync.readdir(abs(from))) {
+        cpSyncImpl(`${from}/${entry.name}`, `${to}/${entry.name}`, options)
+      }
+    } else {
+      fsSync.writeFile(abs(to), fsSync.readFile(abs(from)))
+    }
+  }
+  fs.cpSync = cpSyncImpl
+  fs.cp = (from, to, options, cb) => {
+    if (typeof options === 'function') { cb = options; options = undefined }
+    trackedCallback(Promise.resolve().then(() => cpSyncImpl(from, to, options)),
+      (e) => cb(e))
+  }
+  fs.promises.cp = async (from, to, options) => cpSyncImpl(from, to, options)
+  fs.mkdtempSync = (prefix) => {
+    for (let i = 0; i < 100; i++) {
+      const dir = `${prefix}${Math.random().toString(36).slice(2, 8)}`
+      try { fsSync.mkdir(abs(dir)); return dir } catch (e) {
+        if (e.code !== 'EEXIST') throw e
+      }
+    }
+    throw new Error('EEXIST: mkdtemp failed')
+  }
+  fs.mkdtemp = (prefix, cb) => {
+    trackedCallback(Promise.resolve().then(() => fs.mkdtempSync(prefix)),
+      (e, dir) => cb(e, dir))
+  }
+  fs.promises.mkdtemp = async (prefix) => fs.mkdtempSync(prefix)
+  fs.opendirSync = (path) => {
+    const entries = fs.readdirSync(path, { withFileTypes: true })
+    let index = 0
+    return {
+      path,
+      readSync: () => entries[index++] ?? null,
+      closeSync: () => {},
+      close: (cb) => cb?.(),
+      [Symbol.asyncIterator]: async function* () {
+        for (const entry of entries) yield entry
+      }
+    }
+  }
+  fs.opendir = (path, cb) => {
+    trackedCallback(Promise.resolve().then(() => fs.opendirSync(path)),
+      (e, dir) => cb(e, dir))
+  }
+  fs.promises.opendir = async (path) => fs.opendirSync(path)
+  fs.watch = () => {
+    const watcher = new EventEmitter()
+    watcher.close = () => {}
+    watcher.ref = () => watcher
+    watcher.unref = () => watcher
+    return watcher
+  }
+  fs.watchFile = () => ({})
+  fs.unwatchFile = () => {}
+  fs.promises.watch = async function* () {}
+  fs.globSync = () => []
+  fs.promises.glob = async function* () {}
+  fs.exists = (path, cb) => cb(fs.existsSync(path))
+  fs.ftruncateSync = (handle, length = 0) => fsSync.ftruncate?.(handle, length)
+  fs.fchmodSync = () => {}
+  fs.fchownSync = () => {}
+  fs.chownSync = () => {}
+  fs.lchownSync = () => {}
+  fs.utimesSync = () => {}
+  fs.lutimesSync = () => {}
+  fs.futimesSync = () => {}
+  fs.promises.utimes = async () => {}
+  fs.promises.lutimes = async () => {}
+  fs.promises.chown = async () => {}
+  fs.promises.lchown = async () => {}
+  fs.promises.truncate = async (path, length = 0) => fs.truncateSync(path, length)
   // promises API は完了までプロセスを延命する
   for (const [name, fn] of Object.entries(fs.promises)) {
     if (typeof fn === 'function') {
@@ -1303,7 +1435,7 @@ export function createModuleSystem(
           'exports', 'require', 'module', '__filename', '__dirname',
           'process', 'console', 'Buffer', 'setTimeout', 'clearTimeout',
           'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate',
-          'fetch',
+          'fetch', 'global',
           rewriteDynamicImport(
             jsSource.startsWith('#!')
               ? jsSource.replace(/^#![^\n]*/, '') : jsSource,
@@ -1313,7 +1445,7 @@ export function createModuleSystem(
           globals.setTimeout, globals.clearTimeout,
           globals.setInterval, globals.clearInterval,
           globals.setImmediate, globals.clearImmediate,
-          globals.fetch ?? globalThis.fetch)
+          globals.fetch ?? globalThis.fetch, globalThis)
       }
       mod.loaded = true
       return mod.exports
@@ -2454,6 +2586,46 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
     new Server(options, connectionListener)
   const connect = (...args) => new Socket().connect(...args)
 
+  class SocketAddress {
+    constructor(options = {}) {
+      this.address = options.address ?? '127.0.0.1'
+      this.port = options.port ?? 0
+      this.family = options.family ?? (isIPv6(this.address) ? 'ipv6' : 'ipv4')
+      this.flowlabel = options.flowlabel ?? 0
+    }
+  }
+  class BlockList {
+    #addresses = new Set()
+    #ranges = []
+    #subnets = []
+    addAddress(address, type) { this.#addresses.add(String(address)) }
+    addRange(start, end, type) { this.#ranges.push([String(start), String(end)]) }
+    addSubnet(network, prefix, type) { this.#subnets.push([String(network), prefix]) }
+    check(address, type) {
+      const addr = String(address)
+      if (this.#addresses.has(addr)) return true
+      const toNum = (ip) => ip.split('.').reduce((a, o) => a * 256 + Number(o), 0)
+      if (isIPv4(addr)) {
+        const n = toNum(addr)
+        for (const [start, end] of this.#ranges) {
+          if (isIPv4(start) && isIPv4(end) && n >= toNum(start) && n <= toNum(end)) return true
+        }
+        for (const [network, prefix] of this.#subnets) {
+          if (!isIPv4(network)) continue
+          const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0
+          if ((n & mask) === (toNum(network) & mask)) return true
+        }
+      }
+      return false
+    }
+    get rules() {
+      return [
+        ...[...this.#addresses].map((a) => `Address: ${a}`),
+        ...this.#ranges.map(([a, b]) => `Range: ${a}-${b}`),
+        ...this.#subnets.map(([a, p]) => `Subnet: ${a}/${p}`)
+      ]
+    }
+  }
   return {
     createServer,
     connect,
@@ -2462,7 +2634,13 @@ export function createNetModule({ netClient, trackActive = () => () => {} }) {
     Server,
     isIP,
     isIPv4,
-    isIPv6
+    isIPv6,
+    BlockList,
+    SocketAddress,
+    getDefaultAutoSelectFamily: () => false,
+    setDefaultAutoSelectFamily: () => {},
+    getDefaultAutoSelectFamilyAttemptTimeout: () => 250,
+    setDefaultAutoSelectFamilyAttemptTimeout: () => {}
   }
 }
 
@@ -2871,17 +3049,68 @@ export function createNodeRuntime({
   const fs = createNodeFs({ fsSync, fsAsync, getCwd, stdin, trackActive })
 
   const timerDone = new Map()
+  // NodeのTimeoutオブジェクト形（unref/ref/refresh/hasRef）。数値IDも
+  // clear系で受け付ける
+  class TimeoutHandle {
+    constructor(id, kind, fn, ms, args) {
+      this._id = id
+      this._kind = kind
+      this._fn = fn
+      this._ms = ms
+      this._args = args
+      this._refed = true
+      this._destroyed = false
+    }
+    unref() {
+      if (this._refed) {
+        this._refed = false
+        const done = timerDone.get(this._id)
+        if (done != null) { timerDone.delete(this._id); done() }
+      }
+      return this
+    }
+    ref() {
+      if (!this._refed && !this._destroyed && this._kind !== 'interval') {
+        this._refed = true
+        timerDone.set(this._id, trackActive())
+      }
+      return this
+    }
+    hasRef() { return this._refed }
+    refresh() {
+      if (this._kind === 'timeout') {
+        nativeClearTimeout(this._id)
+        const done = timerDone.get(this._id)
+        const id = nativeSetTimeout(() => {
+          timerDone.delete(id)
+          this._destroyed = true
+          done?.()
+          this._fn(...this._args)
+        }, this._ms)
+        this._id = id
+        if (done != null) timerDone.set(id, done)
+      }
+      return this
+    }
+    [Symbol.toPrimitive]() { return this._id }
+    valueOf() { return this._id }
+  }
   const armTimer = (fn, ms, args) => {
     const done = trackActive()
+    const handle = new TimeoutHandle(null, 'timeout', fn, ms, args)
     const id = nativeSetTimeout(() => {
       timerDone.delete(id)
+      handle._destroyed = true
       done()
       fn(...args)
     }, ms)
+    handle._id = id
     timerDone.set(id, done)
-    return id
+    return handle
   }
-  const disarmTimer = (id) => {
+  const disarmTimer = (handle) => {
+    const id = handle instanceof TimeoutHandle ? handle._id : handle
+    if (handle instanceof TimeoutHandle) handle._destroyed = true
     nativeClearTimeout(id)
     const done = timerDone.get(id)
     if (done != null) {
@@ -2892,10 +3121,14 @@ export function createNodeRuntime({
   const timers = {
     setTimeout: (fn, ms, ...args) => armTimer(fn, ms, args),
     clearTimeout: disarmTimer,
-    setInterval: (fn, ms, ...args) => nativeSetInterval(fn, ms, ...args),
-    clearInterval: (id) => nativeClearInterval(id),
+    setInterval: (fn, ms, ...args) => new TimeoutHandle(
+      nativeSetInterval(fn, ms, ...args), 'interval', fn, ms, args),
+    clearInterval: (handle) => nativeClearInterval(
+      handle instanceof TimeoutHandle ? handle._id : handle),
     setImmediate: (fn, ...args) => armTimer(fn, 0, args),
-    clearImmediate: disarmTimer
+    clearImmediate: disarmTimer,
+    Timeout: TimeoutHandle,
+    Immediate: TimeoutHandle
   }
 
   const stdinStream = new EventEmitter()
@@ -3270,6 +3503,99 @@ export function createNodeRuntime({
     TextDecoder
   }
   util.inspect.custom = Symbol.for('nodejs.util.inspect.custom')
+  util.inspect.defaultOptions = {}
+  util.inspect.colors = {}
+  util.inspect.styles = {}
+  util.promisify.custom = Symbol.for('nodejs.util.promisify.custom')
+  util.callbackify.custom = Symbol.for('nodejs.util.callbackify.custom')
+  util.formatWithOptions = (options, ...args) => formatValue(...args)
+  util.parseArgs = (config = {}) => {
+    const args = config.args ?? processShim.argv.slice(2)
+    const values = {}
+    const positionals = []
+    const options = config.options ?? {}
+    for (let i = 0; i < args.length; i++) {
+      const arg = String(args[i])
+      if (arg.startsWith('--')) {
+        const eq = arg.indexOf('=')
+        const name = eq >= 0 ? arg.slice(2, eq) : arg.slice(2)
+        const def = options[name]
+        if (def?.type === 'boolean') values[name] = eq >= 0 ? arg.slice(eq + 1) !== 'false' : true
+        else if (eq >= 0) values[name] = arg.slice(eq + 1)
+        else values[name] = args[++i]
+      } else if (arg.startsWith('-') && arg.length > 1) {
+        for (const ch of arg.slice(1)) {
+          const entry = Object.entries(options).find(([, d]) => d.short === ch)
+          if (entry) values[entry[0]] = entry[1].type === 'boolean' ? true : args[++i]
+        }
+      } else positionals.push(arg)
+    }
+    for (const [name, def] of Object.entries(options)) {
+      if (values[name] === undefined && def.default !== undefined) values[name] = def.default
+    }
+    return { values, positionals, tokens: [] }
+  }
+  util.styleText = (format, text) => String(text)
+  util.stripVTControlCharacters = (text) =>
+    String(text).replace(/\x1b\[[0-9;]*m/g, '')
+  util.getCallSites = () => []
+  util.MIMEType = class MIMEType {
+    constructor(input) {
+      const [essence, ...params] = String(input).split(';')
+      const [type, subtype] = essence.trim().split('/')
+      this.type = type ?? ''
+      this.subtype = subtype ?? ''
+      this.essence = `${this.type}/${this.subtype}`
+      this.params = new Map(params.map((p) => {
+        const [k, v] = p.split('=')
+        return [k.trim(), (v ?? '').trim().replace(/^"|"$/g, '')]
+      }))
+    }
+    toString() { return this.essence }
+  }
+  util.MIMEParams = class MIMEParams extends Map {}
+  util.aborted = (signal) => new Promise((resolve) => {
+    if (signal?.aborted) resolve()
+    else signal?.addEventListener?.('abort', () => resolve(), { once: true })
+  })
+  util.transferableAbortSignal = (signal) => signal
+  util.transferableAbortController = () => new AbortController()
+  util.setTraceSigInt = () => {}
+  util.debug = util.debuglog
+  util.isDeepStrictEqual = (a, b) => {
+    try { return JSON.stringify(a) === JSON.stringify(b) } catch { return a === b }
+  }
+  util.toUSVString = (value) => String(value)
+  util._extend = (target, source) => Object.assign(target, source)
+  Object.assign(util.types, {
+    isAnyArrayBuffer: (v) => v instanceof ArrayBuffer ||
+      (typeof SharedArrayBuffer !== 'undefined' && v instanceof SharedArrayBuffer),
+    isArrayBuffer: (v) => v instanceof ArrayBuffer,
+    isSharedArrayBuffer: (v) =>
+      typeof SharedArrayBuffer !== 'undefined' && v instanceof SharedArrayBuffer,
+    isArgumentsObject: (v) => Object.prototype.toString.call(v) === '[object Arguments]',
+    isBigIntObject: (v) => Object.prototype.toString.call(v) === '[object BigInt]',
+    isBooleanObject: (v) => Object.prototype.toString.call(v) === '[object Boolean]',
+    isBoxedPrimitive: (v) => v != null && typeof v === 'object' &&
+      ['String', 'Number', 'Boolean', 'BigInt', 'Symbol'].includes(v.constructor?.name),
+    isDataView: (v) => v instanceof DataView,
+    isExternal: () => false,
+    isGeneratorFunction: (v) => v?.constructor?.name === 'GeneratorFunction',
+    isGeneratorObject: (v) => v != null && typeof v.next === 'function' &&
+      typeof v.throw === 'function',
+    isAsyncFunction: (v) => v?.constructor?.name === 'AsyncFunction',
+    isMapIterator: () => false,
+    isSetIterator: () => false,
+    isModuleNamespaceObject: () => false,
+    isNumberObject: (v) => Object.prototype.toString.call(v) === '[object Number]',
+    isStringObject: (v) => Object.prototype.toString.call(v) === '[object String]',
+    isSymbolObject: (v) => Object.prototype.toString.call(v) === '[object Symbol]',
+    isWeakMap: (v) => v instanceof WeakMap,
+    isWeakSet: (v) => v instanceof WeakSet,
+    isProxy: () => false,
+    isKeyObject: () => false,
+    isCryptoKey: () => false
+  })
   const os = {
     platform: () => 'linux',
     arch: () => 'x64',
@@ -3296,7 +3622,46 @@ export function createNodeRuntime({
       }]
     }),
     EOL: '\n',
-    constants: { signals: {}, errno: {} }
+    version: () => 'async-vfs',
+    machine: () => 'x86_64',
+    availableParallelism: () =>
+      globalThis.navigator?.hardwareConcurrency ?? 4,
+    getPriority: () => 0,
+    setPriority: () => {},
+    devNull: '/dev/null',
+    constants: {
+      signals: {
+        SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGILL: 4, SIGTRAP: 5,
+        SIGABRT: 6, SIGBUS: 7, SIGFPE: 8, SIGKILL: 9, SIGUSR1: 10,
+        SIGSEGV: 11, SIGUSR2: 12, SIGPIPE: 13, SIGALRM: 14,
+        SIGTERM: 15, SIGCHLD: 17, SIGCONT: 18, SIGSTOP: 19,
+        SIGTSTP: 20, SIGTTIN: 21, SIGTTOU: 22, SIGURG: 23,
+        SIGXCPU: 24, SIGXFSZ: 25, SIGVTALRM: 26, SIGPROF: 27,
+        SIGWINCH: 28, SIGIO: 29, SIGPWR: 30, SIGSYS: 31
+      },
+      errno: {
+        EPERM: 1, ENOENT: 2, ESRCH: 3, EINTR: 4, EIO: 5, ENXIO: 6,
+        E2BIG: 7, ENOEXEC: 8, EBADF: 9, ECHILD: 10, EAGAIN: 11,
+        ENOMEM: 12, EACCES: 13, EFAULT: 14, EBUSY: 16, EEXIST: 17,
+        EXDEV: 18, ENODEV: 19, ENOTDIR: 20, EISDIR: 21, EINVAL: 22,
+        ENFILE: 23, EMFILE: 24, ENOTTY: 25, EFBIG: 27, ENOSPC: 28,
+        ESPIPE: 29, EROFS: 30, EMLINK: 31, EPIPE: 32, ERANGE: 34,
+        ENAMETOOLONG: 36, ENOSYS: 38, ENOTEMPTY: 39, ELOOP: 40,
+        ENOMSG: 42, ENOTSOCK: 88, EDESTADDRREQ: 89, EMSGSIZE: 90,
+        EPROTOTYPE: 91, ENOPROTOOPT: 92, EPROTONOSUPPORT: 93,
+        EAFNOSUPPORT: 97, EADDRINUSE: 98, EADDRNOTAVAIL: 99,
+        ENETDOWN: 100, ENETUNREACH: 101, ECONNABORTED: 103,
+        ECONNRESET: 104, ENOBUFS: 105, EISCONN: 106, ENOTCONN: 107,
+        ETIMEDOUT: 110, ECONNREFUSED: 111, EHOSTUNREACH: 113,
+        EALREADY: 114, EINPROGRESS: 115
+      },
+      priority: {
+        PRIORITY_LOW: 19, PRIORITY_BELOW_NORMAL: 10,
+        PRIORITY_NORMAL: 0, PRIORITY_ABOVE_NORMAL: -7,
+        PRIORITY_HIGH: -14, PRIORITY_HIGHEST: -20
+      },
+      dlopen: { RTLD_LAZY: 1, RTLD_NOW: 2, RTLD_GLOBAL: 256, RTLD_LOCAL: 0 }
+    }
   }
 
   const builtins = {}
@@ -3308,12 +3673,50 @@ export function createNodeRuntime({
   builtins['fs/promises'] = fs.promises
   builtins['node:fs/promises'] = fs.promises
   addBuiltin('path', path)
-  addBuiltin('events', { EventEmitter, default: EventEmitter })
+  addBuiltin('events', Object.assign(EventEmitter, {
+    EventEmitter,
+    default: EventEmitter,
+    once: (emitter, event) => new Promise((resolve, reject) => {
+      const onError = (e) => { cleanup(); reject(e) }
+      const onEvent = (...args) => { cleanup(); resolve(args) }
+      const cleanup = () => {
+        emitter.off?.(event, onEvent)
+        if (event !== 'error') emitter.off?.('error', onError)
+      }
+      emitter.once(event, onEvent)
+      if (event !== 'error') emitter.once('error', onError)
+    }),
+    on: async function* (emitter, event) {
+      const queue = []
+      let waiter = null
+      const listener = (...args) => {
+        if (waiter) { const w = waiter; waiter = null; w(args) }
+        else queue.push(args)
+      }
+      emitter.on(event, listener)
+      try {
+        for (;;) {
+          yield queue.length > 0
+            ? queue.shift()
+            : await new Promise((resolve) => { waiter = resolve })
+        }
+      } finally {
+        emitter.off?.(event, listener)
+      }
+    },
+    getEventListeners: (emitter, event) => emitter.listeners?.(event) ?? [],
+    listenerCount: (emitter, event) => emitter.listenerCount?.(event) ?? 0,
+    setMaxListeners: () => {},
+    getMaxListeners: () => Infinity,
+    EventEmitterAsyncResource: class extends EventEmitter {}
+  }))
   addBuiltin('util', util)
+  builtins['util/types'] = util.types
+  builtins['node:util/types'] = util.types
   addBuiltin('os', os)
   addBuiltin('child_process', childProcess)
   addBuiltin('worker_threads', workerThreads)
-  addBuiltin('buffer', { Buffer })
+  addBuiltin('buffer', Object.assign(Buffer, { Buffer, default: Buffer, constants: {}, kMaxLength: 2 ** 31 - 1, kStringMaxLength: 2 ** 29 - 24 }))
   addBuiltin('process', processShim)
   addBuiltin('timers', timers)
   addBuiltin('assert', Object.assign(
@@ -3355,11 +3758,383 @@ export function createNodeRuntime({
     addBuiltin('net', createNetModule({ netClient, trackActive }))
     addBuiltin('dgram', createDgramModule({ netClient, trackActive }))
   }
+  // async_hooks: ブラウザには非同期コンテキスト追跡が無いため、
+  // AsyncLocalStorageは「run中はstoreを保持し、Promiseが落ち着いたら
+  // 戻す」近似。並行実行が混ざる場合は実Nodeと異なるが、拡張の
+  // 有効化・単一タスク実行では実用になる（Clineがrequireする）
+  addBuiltin('async_hooks', (() => {
+    let nextAsyncId = 1
+    class AsyncLocalStorage {
+      #store = undefined
+      #disabled = false
+      run(store, callback, ...args) {
+        const previous = this.#store
+        this.#store = store
+        let result
+        try {
+          result = callback(...args)
+        } catch (e) {
+          this.#store = previous
+          throw e
+        }
+        if (result != null && typeof result.then === 'function') {
+          return result.then(
+            (value) => { this.#store = previous; return value },
+            (e) => { this.#store = previous; throw e })
+        }
+        this.#store = previous
+        return result
+      }
+      enterWith(store) { this.#store = store }
+      exit(callback, ...args) { return this.run(undefined, callback, ...args) }
+      getStore() { return this.#disabled ? undefined : this.#store }
+      disable() { this.#disabled = true; this.#store = undefined }
+      static bind(fn) { return fn }
+      static snapshot() { return (fn, thisArg, ...args) => fn.apply(thisArg, args) }
+    }
+    class AsyncResource {
+      constructor(type, options = {}) {
+        this.type = type
+        this._asyncId = nextAsyncId++
+        this._triggerAsyncId = options.triggerAsyncId ?? 0
+      }
+      runInAsyncScope(fn, thisArg, ...args) { return fn.apply(thisArg, args) }
+      asyncId() { return this._asyncId }
+      triggerAsyncId() { return this._triggerAsyncId }
+      emitDestroy() { return this }
+      bind(fn) { return fn }
+      static bind(fn) { return fn }
+    }
+    return {
+      AsyncLocalStorage,
+      AsyncResource,
+      createHook: () => ({ enable() { return this }, disable() { return this } }),
+      executionAsyncId: () => 0,
+      triggerAsyncId: () => 0,
+      executionAsyncResource: () => ({}),
+      asyncWrapProviders: {}
+    }
+  })())
+  addBuiltin('diagnostics_channel', (() => {
+    const channels = new Map()
+    const channel = (name) => {
+      let ch = channels.get(name)
+      if (ch == null) {
+        const subscribers = new Set()
+        ch = {
+          name,
+          get hasSubscribers() { return subscribers.size > 0 },
+          subscribe: (fn) => subscribers.add(fn),
+          unsubscribe: (fn) => subscribers.delete(fn),
+          publish: (message) => {
+            for (const fn of [...subscribers]) {
+              try { fn(message, name) } catch { /* ignore */ }
+            }
+          },
+          bindStore: () => {},
+          unbindStore: () => {},
+          runStores: (context, fn, thisArg, ...args) =>
+            fn.apply(thisArg, args)
+        }
+        channels.set(name, ch)
+      }
+      return ch
+    }
+    return {
+      channel,
+      hasSubscribers: (name) => channel(name).hasSubscribers,
+      subscribe: (name, fn) => channel(name).subscribe(fn),
+      unsubscribe: (name, fn) => channel(name).unsubscribe(fn),
+      tracingChannel: (name) => ({
+        start: channel(`tracing:${name}:start`),
+        end: channel(`tracing:${name}:end`),
+        asyncStart: channel(`tracing:${name}:asyncStart`),
+        asyncEnd: channel(`tracing:${name}:asyncEnd`),
+        error: channel(`tracing:${name}:error`),
+        subscribe: () => {},
+        unsubscribe: () => {},
+        traceSync: (fn, context, thisArg, ...args) => fn.apply(thisArg, args),
+        tracePromise: (fn, context, thisArg, ...args) =>
+          fn.apply(thisArg, args),
+        traceCallback: (fn, position, context, thisArg, ...args) =>
+          fn.apply(thisArg, args)
+      })
+    }
+  })())
+  addBuiltin('perf_hooks', {
+    performance: globalThis.performance,
+    PerformanceObserver: class {
+      observe() {}
+      disconnect() {}
+      takeRecords() { return [] }
+    },
+    monitorEventLoopDelay: () => ({
+      enable() {}, disable() {}, reset() {},
+      mean: 0, stddev: 0, max: 0, min: 0, percentile: () => 0
+    }),
+    constants: {}
+  })
+  // tls / dns / http2 / vm: require自体で拡張有効化が落ちないよう
+  // stubを返す。実操作は未対応として明示エラーにする（httpsは
+  // fetch委譲の自前実装が別にあるため、通常経路はtlsを経由しない）
+  addBuiltin('tls', {
+    connect: () => { throw unsupportedError('tls') },
+    createServer: () => { throw unsupportedError('tls') },
+    createSecureContext: () => ({}),
+    createSecurePair: () => { throw unsupportedError('tls') },
+    TLSSocket: class TLSSocket extends streamModule.Duplex {
+      constructor() {
+        super()
+        this.encrypted = true
+        this.authorized = false
+      }
+      _read() {}
+      _write(chunk, encoding, callback) { callback(unsupportedError('tls')) }
+      getPeerCertificate() { return {} }
+      getCipher() { return {} }
+      getProtocol() { return null }
+      setServername() {}
+    },
+    Server: class Server extends EventEmitter {
+      listen() { throw unsupportedError('tls') }
+      close(callback) { callback?.() }
+    },
+    getCiphers: () => [],
+    rootCertificates: [],
+    DEFAULT_MIN_VERSION: 'TLSv1.2',
+    DEFAULT_MAX_VERSION: 'TLSv1.3',
+    DEFAULT_CIPHERS: '',
+    checkServerIdentity: () => undefined
+  })
+  addBuiltin('dns', (() => {
+    const lookup = (hostname, options, callback) => {
+      if (typeof options === 'function') { callback = options; options = {} }
+      const host = String(hostname)
+      if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+        const address = host === '::1' ? '::1' : '127.0.0.1'
+        const family = host === '::1' ? 6 : 4
+        if (options?.all) callback(null, [{ address, family }])
+        else callback(null, address, family)
+        return
+      }
+      const e = new Error(`getaddrinfo ENOTFOUND ${host}`)
+      e.code = 'ENOTFOUND'
+      e.hostname = host
+      callback(e)
+    }
+    const notFound = (name) => (hostname, callback) => {
+      const e = new Error(`query${name} ENOTFOUND ${hostname}`)
+      e.code = 'ENOTFOUND'
+      callback(e)
+    }
+    const promises = {
+      lookup: (hostname, options) => new Promise((resolve, reject) => {
+        lookup(hostname, options, (e, address, family) => {
+          if (e) reject(e)
+          else if (options?.all) resolve(address)
+          else resolve({ address, family })
+        })
+      }),
+      resolve: async () => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) },
+      resolve4: async () => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) },
+      resolve6: async () => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) },
+      reverse: async () => { throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' }) },
+      getServers: () => [],
+      setServers: () => {}
+    }
+    return {
+      lookup,
+      lookupService: (address, port, callback) =>
+        callback(null, String(address), String(port)),
+      resolve: notFound('A'),
+      resolve4: notFound('A'),
+      resolve6: notFound('AAAA'),
+      resolveTxt: notFound('Txt'),
+      resolveMx: notFound('Mx'),
+      resolveSrv: notFound('Srv'),
+      resolveNs: notFound('Ns'),
+      resolveCname: notFound('Cname'),
+      reverse: notFound('Ptr'),
+      getServers: () => [],
+      setServers: () => {},
+      promises,
+      ADDRCONFIG: 32, V4MAPPED: 8, ALL: 16
+    }
+  })())
+  builtins['dns/promises'] = builtins.dns.promises
+  builtins['node:dns/promises'] = builtins.dns.promises
+  addBuiltin('http2', {
+    connect: () => { throw unsupportedError('http2') },
+    createServer: () => { throw unsupportedError('http2') },
+    createSecureServer: () => { throw unsupportedError('http2') },
+    getDefaultSettings: () => ({}),
+    getPackedSettings: () => Buffer.alloc(0),
+    getUnpackedSettings: () => ({}),
+    constants: {},
+    sensitiveHeaders: Symbol('sensitiveHeaders')
+  })
+  addBuiltin('vm', (() => {
+    class Script {
+      constructor(code, options = {}) {
+        this.code = String(code)
+        this.filename = options.filename
+      }
+      runInThisContext() { return (0, eval)(this.code) }
+      runInNewContext(sandbox = {}) {
+        const keys = Object.keys(sandbox)
+        const fn = new Function(...keys, `return eval(${JSON.stringify(this.code)})`)
+        return fn(...keys.map((k) => sandbox[k]))
+      }
+      runInContext(context) { return this.runInNewContext(context) }
+      createCachedData() { return Buffer.alloc(0) }
+    }
+    return {
+      Script,
+      createContext: (sandbox = {}) => sandbox,
+      isContext: () => false,
+      runInThisContext: (code) => (0, eval)(String(code)),
+      runInNewContext: (code, sandbox) =>
+        new Script(code).runInNewContext(sandbox),
+      runInContext: (code, context) =>
+        new Script(code).runInNewContext(context),
+      compileFunction: (code, params = []) =>
+        new Function(...params, String(code)),
+      constants: { USE_MAIN_CONTEXT_DEFAULT_LOADER: Symbol('loader') }
+    }
+  })())
+  addBuiltin('v8', {
+    getHeapStatistics: () => ({
+      total_heap_size: 0, total_heap_size_executable: 0,
+      total_physical_size: 0, total_available_size: 0,
+      used_heap_size: 0, heap_size_limit: 0,
+      malloced_memory: 0, peak_malloced_memory: 0,
+      does_zap_garbage: 0, number_of_native_contexts: 1,
+      number_of_detached_contexts: 0
+    }),
+    getHeapSpaceStatistics: () => [],
+    getHeapCodeStatistics: () => ({}),
+    setFlagsFromString: () => {},
+    serialize: () => { throw unsupportedError('v8.serialize') },
+    deserialize: () => { throw unsupportedError('v8.deserialize') },
+    Serializer: class { writeHeader() {} writeValue() {} releaseBuffer() { return Buffer.alloc(0) } },
+    Deserializer: class { readHeader() { return true } readValue() { return undefined } },
+    DefaultSerializer: class { writeHeader() {} writeValue() {} releaseBuffer() { return Buffer.alloc(0) } },
+    DefaultDeserializer: class { readHeader() { return true } readValue() { return undefined } },
+    promiseHooks: { onInit: () => () => {}, onSettled: () => () => {}, onBefore: () => () => {}, onAfter: () => () => {} },
+    startupSnapshot: { isBuildingSnapshot: () => false, addSerializeCallback: () => {}, addDeserializeCallback: () => {}, setDeserializeMainFunction: () => {} }
+  })
+  addBuiltin('domain', (() => {
+    class Domain extends EventEmitter {
+      run(fn) { return fn() }
+      add() {}
+      remove() {}
+      bind(fn) { return fn }
+      intercept(fn) { return fn }
+      enter() {}
+      exit() {}
+    }
+    return { create: () => new Domain(), createDomain: () => new Domain(), Domain, active: null }
+  })())
+  addBuiltin('inspector', {
+    url: () => undefined,
+    open: () => {},
+    close: () => {},
+    waitForDebugger: () => {},
+    console: globalThis.console,
+    Session: class extends EventEmitter {
+      connect() {}
+      connectToMainThread() {}
+      disconnect() {}
+      post(method, params, callback) {
+        if (typeof params === 'function') callback = params
+        callback?.(null, {})
+      }
+    }
+  })
+  addBuiltin('cluster', Object.assign(new EventEmitter(), {
+    isPrimary: true, isMaster: true, isWorker: false,
+    workers: {}, settings: {}, schedulingPolicy: 2,
+    fork: () => { throw unsupportedError('cluster') },
+    disconnect: (callback) => callback?.(),
+    setupPrimary: () => {}, setupMaster: () => {}
+  }))
+  addBuiltin('trace_events', {
+    createTracing: () => ({ enable() {}, disable() {}, enabled: false, categories: '' }),
+    getEnabledCategories: () => undefined
+  })
+  addBuiltin('wasi', {
+    WASI: class { constructor() { throw unsupportedError('wasi') } },
+    getImportObject: () => ({})
+  })
+  addBuiltin('sea', {
+    isSea: () => false,
+    getAsset: () => { throw unsupportedError('sea') },
+    getAssetAsBlob: () => { throw unsupportedError('sea') },
+    getRawAsset: () => { throw unsupportedError('sea') }
+  })
+  addBuiltin('sqlite', {
+    DatabaseSync: class { constructor() { throw unsupportedError('sqlite') } },
+    StatementSync: class {}
+  })
+  addBuiltin('test', Object.assign(
+    () => { throw unsupportedError('test') },
+    {
+      test: () => { throw unsupportedError('test') },
+      describe: () => { throw unsupportedError('test') },
+      it: () => { throw unsupportedError('test') },
+      before: () => {}, after: () => {}, beforeEach: () => {}, afterEach: () => {},
+      mock: { fn: () => () => {}, method: () => {}, getter: () => {}, setter: () => {}, timers: { enable() {}, reset() {} } }
+    }))
+  builtins['test/reporters'] = {}
+  builtins['node:test/reporters'] = {}
+  addBuiltin('repl', {
+    start: () => { throw unsupportedError('repl') },
+    REPLServer: class extends EventEmitter {},
+    writer: { options: {} }
+  })
+  addBuiltin('sys', {})
+  addBuiltin('punycode', {
+    encode: (s) => String(s), decode: (s) => String(s),
+    toASCII: (s) => String(s), toUnicode: (s) => String(s),
+    ucs2: { decode: (s) => [...String(s)].map((c) => c.codePointAt(0)), encode: (a) => String.fromCodePoint(...a) },
+    version: '2.3.1'
+  })
   addBuiltin('console', consoleShim)
   addBuiltin('crypto', makeCryptoModule(Buffer, (name) => unsupportedError(name)))
   addBuiltin('zlib', makeZlibModule(Buffer,
     (name) => unsupportedError(name), trackActive))
   builtins['assert/strict'] = builtins.assert
+  builtins['stream/web'] = {
+    ReadableStream: globalThis.ReadableStream,
+    WritableStream: globalThis.WritableStream,
+    TransformStream: globalThis.TransformStream,
+    ByteLengthQueuingStrategy: globalThis.ByteLengthQueuingStrategy,
+    CountQueuingStrategy: globalThis.CountQueuingStrategy,
+    TextEncoderStream: globalThis.TextEncoderStream,
+    TextDecoderStream: globalThis.TextDecoderStream,
+    CompressionStream: globalThis.CompressionStream,
+    DecompressionStream: globalThis.DecompressionStream
+  }
+  builtins['node:stream/web'] = builtins['stream/web']
+  builtins['stream/consumers'] = {
+    text: async (stream) => { let out=''; for await (const c of stream) out += c; return out },
+    json: async (stream) => JSON.parse(await builtins['stream/consumers'].text(stream)),
+    buffer: async (stream) => { const parts=[]; for await (const c of stream) parts.push(Buffer.from(c)); return Buffer.concat(parts) },
+    arrayBuffer: async (stream) => (await builtins['stream/consumers'].buffer(stream)).buffer,
+    blob: async (stream) => new Blob([await builtins['stream/consumers'].buffer(stream)])
+  }
+  builtins['node:stream/consumers'] = builtins['stream/consumers']
+  builtins['timers/promises'] ??= builtins['node:timers/promises']
+  builtins['readline/promises'] = {
+    createInterface: () => { throw unsupportedError('readline/promises') },
+    Interface: class {}
+  }
+  builtins['node:readline/promises'] = builtins['readline/promises']
+  builtins['fs/constants'] = fs.constants ?? {}
+  builtins['node:fs/constants'] = builtins['fs/constants']
+  builtins['path/win32'] = path
+  builtins['node:path/win32'] = path
+  builtins['worker_threads'] ??= builtins['node:worker_threads']
   builtins['node:assert/strict'] = builtins.assert
   builtins['path/posix'] = path
   builtins['node:path/posix'] = path
@@ -3623,6 +4398,126 @@ export function createNodeRuntime({
       'not the real Node.js module')
   }
 
+  // クラスexportの補完（class X extends require('fs').ReadStream 等で
+  // 有効化が落ちないよう、実Nodeにあるクラス名は一通り揃える）
+  {
+    class FsReadStream extends streamModule.Readable {
+      constructor(path, options) {
+        super()
+        this.path = path
+        this.fd = null
+        this.bytesRead = 0
+        this.pending = true
+        const inner = fs.createReadStream(path, options)
+        inner.on('data', (chunk) => this.push(chunk))
+        inner.on('end', () => this.push(null))
+        inner.on('error', (e) => this.destroy(e))
+        inner.on('open', (fd) => { this.fd = fd; this.pending = false; this.emit('open', fd) })
+        this._inner = inner
+      }
+      _read() { this._inner.resume() }
+      close(callback) { this._inner.close(callback) }
+    }
+    class FsWriteStream extends streamModule.Writable {
+      constructor(path, options) {
+        super()
+        this.path = path
+        this.fd = null
+        this.bytesWritten = 0
+        this.pending = true
+        this._inner = fs.createWriteStream(path, options)
+        this._inner.on('error', (e) => this.destroy(e))
+        this._inner.on('open', (fd) => { this.fd = fd; this.pending = false; this.emit('open', fd) })
+      }
+      _write(chunk, encoding, callback) { this._inner.write(chunk, encoding, callback) }
+      _final(callback) { this._inner.end(callback) }
+      close(callback) { this._inner.close(callback) }
+    }
+    fs.ReadStream = FsReadStream
+    fs.WriteStream = FsWriteStream
+    fs.FileReadStream = FsReadStream
+    fs.FileWriteStream = FsWriteStream
+    builtins.assert.AssertionError = class AssertionError extends Error {
+      constructor(options = {}) {
+        super(options.message ?? 'Assertion failed')
+        this.name = 'AssertionError [ERR_ASSERTION]'
+        this.code = 'ERR_ASSERTION'
+        this.actual = options.actual
+        this.expected = options.expected
+        this.operator = options.operator
+      }
+    }
+    builtins.dns.Resolver = class Resolver {
+      constructor() { Object.assign(this, builtins.dns) }
+      setServers() {}
+      getServers() { return [] }
+      cancel() {}
+    }
+    builtins.dns.promises.Resolver = builtins.dns.Resolver
+    for (const name of ['Http2Session', 'ClientHttp2Session', 'ServerHttp2Session', 'Http2Stream', 'ClientHttp2Stream', 'ServerHttp2Stream', 'Http2Server', 'Http2SecureServer']) {
+      builtins.http2[name] = class extends EventEmitter {
+        constructor() { super(); throw unsupportedError('http2') }
+      }
+    }
+    const zlibClasses = {
+      Gzip: 'createGzip', Gunzip: 'createGunzip', Deflate: 'createDeflate',
+      Inflate: 'createInflate', DeflateRaw: 'createDeflateRaw',
+      InflateRaw: 'createInflateRaw', Unzip: 'createUnzip',
+      BrotliCompress: 'createBrotliCompress',
+      BrotliDecompress: 'createBrotliDecompress',
+      ZstdCompress: 'createZstdCompress', ZstdDecompress: 'createZstdDecompress'
+    }
+    for (const [name, factory] of Object.entries(zlibClasses)) {
+      builtins.zlib[name] ??= class extends streamModule.Transform {
+        constructor(options) {
+          super(options)
+          const inner = builtins.zlib[factory]?.(options)
+          if (inner == null) throw unsupportedError(`zlib.${name}`)
+          inner.on('data', (chunk) => this.push(chunk))
+          inner.on('end', () => this.push(null))
+          inner.on('error', (e) => this.destroy(e))
+          this._inner = inner
+        }
+        _transform(chunk, encoding, callback) { this._inner.write(chunk, encoding, callback) }
+        _flush(callback) { this._inner.end(callback) }
+      }
+    }
+    builtins.zlib.constants ??= {}
+    builtins.zlib.codes ??= {}
+    // http/https のクラスexport（common経由で入っている分以外）
+    for (const mod of [builtins.http, builtins.https]) {
+      mod.Server ??= class extends EventEmitter {
+        listen() { throw unsupportedError('http.Server') }
+        close(callback) { callback?.() }
+      }
+      mod.ClientRequest ??= class extends streamModule.Writable {}
+      mod.IncomingMessage ??= class extends streamModule.Readable {}
+      mod.OutgoingMessage ??= class extends streamModule.Writable {}
+      mod.ServerResponse ??= class extends streamModule.Writable {}
+    }
+    builtins.module.Module._nodeModulePaths = (from) => {
+      const parts = String(from).split('/')
+      const paths = []
+      for (let i = parts.length; i > 0; i--) {
+        if (parts[i - 1] === 'node_modules') continue
+        paths.push(`${parts.slice(0, i).join('/')}/node_modules`)
+      }
+      return paths
+    }
+    builtins.module.Module._resolveFilename = (request) => request
+    builtins.module.Module.wrap = (script) =>
+      `(function (exports, require, module, __filename, __dirname) { ${script}\n})`
+    builtins.module.Module.wrapper = [
+      '(function (exports, require, module, __filename, __dirname) { ', '\n})'
+    ]
+    builtins.module.globalPaths = []
+    builtins.module.syncBuiltinESMExports = () => {}
+    builtins.module.findPackageJSON = () => undefined
+    builtins.module.findSourceMap = () => undefined
+    builtins.module.SourceMap = class SourceMap {}
+    builtins.module.constants = {}
+  }
+
   const moduleSystem = createModuleSystem({
     fsSync, builtins, getCwd, onBuiltinAccess,
     globals: { process: processShim, console: consoleShim, fetch: fetchShim, ...timers }
@@ -3642,6 +4537,7 @@ export function createNodeRuntime({
   globalThis.console = consoleShim
   globalThis.process = processShim
   globalThis.Buffer = Buffer
+  globalThis.global = globalThis
 
   // イベントループが空になるまで待つ。beforeExit を通知し、
   // 新たにスケジュールされたら待ち続ける（legacy と同じ）。

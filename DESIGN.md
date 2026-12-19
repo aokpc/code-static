@@ -5468,6 +5468,36 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   リロード案内を出す）。拡張機能ビューでの無効化は自前管理に反映されない
   （除去はアンインストール。アンインストール時はホスト停止・プレースホルダ
   解除・展開ファイル削除を行う）。
+- webviewビュー空白修正（2026-12-19）: 原因は2つ。(1) webviewビュー／
+  カスタムエディタ解決時にホストがハンドルマーカー `{__t:'handle'}` を
+  実オブジェクトへ戻してからゲストへ渡しており、シリアライズ時に
+  ハンドル情報が落ちて `webview.html` / `webview.options` 設定・
+  `onDidReceiveMessage`・`postMessage` がホストへ届かなかった。
+  マーカーのまま渡し、viewType / title / visible等と
+  `webview.cspSource` / `options` / `html` のスナップショットを添えて
+  ゲスト側同期読み取りに対応した。`localResourceRoots` へ当該拡張の
+  `vsix-files/<id>` と展開先パスを補完する（当該拡張配下のみ）。
+  manifest内のアイコン画像は `registerFileUrl` でvsix-files経路へ登録し、
+  `extension-file://` のCORS回避で表示できるようにした。
+  (2) provider登録時にproviderオブジェクト全体をシリアライズしており、
+  実拡張（Cline）が保持するcontroller等の巨大・循環オブジェクトグラフで
+  登録がホストへ届かなかった。provider登録（webviewビュー・カスタム
+  エディタ・ツリー・FS・言語provider等）は関数プロパティ
+  （own＋prototype）だけを抽出して渡す。プレースホルダ解決時は
+  provider登録を最大10秒待つ。有効化失敗は即時伝播し、タイムアウトは
+  180秒。あわせてCline有効化を塞いでいたNode互換不足
+  （async_hooks / diagnostics_channel / perf_hooks / tls / dns /
+  http2 / vm / v8等のbuiltin、events / bufferのexport形、global、
+  util/types等サブパス、net.BlockList、Buffer数値メソッド、os.version、
+  fs.statSync(throwIfNoEntry:false) / rmSync / cpSync / mkdtempSync /
+  opendirSync / watch、タイマーunref/ref、mkdir recursive既存許容、
+  FSエラーpath保持等）を追加した。
+- 検証（2026-12-19、ヘッドレスChrome、ローカルdist）: Cline
+  （saoudrizwan.claude-dev 4.1.30）をギャラリーインストール→Nodeホスト
+  移行→リロード→アクティビティバー表示（アイコン200）→有効化→
+  webview UI表示（「How will you use Cline?」）→Bring my own API key
+  選択→プロバイダ設定・APIキー入力欄到達まで確認（実キー不使用）。
+  webview資源（index.js / index.css）はvsix-files経由200。
 - 検証（ヘッドレスChrome、ローカルdist）: 自作最小Node拡張
   （fs読み書き＋コマンド＋通知＋child_process＋configuration）で
   インストール→コマンド実行→リロード後再実行。実在拡張

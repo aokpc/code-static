@@ -57,3 +57,82 @@ test('未実装namespaceは明示エラーになる', () => {
     (error) => error.code === 'ERR_NOT_IMPLEMENTED'
   )
 })
+
+test('webviewビューのハンドルマーカーでhtml設定・postMessageがホストへ届く', async () => {
+  const posted = []
+  let handler = null
+  const vscode = createVscodeModule({
+    host: {
+      post: (msg) => posted.push(msg),
+      onEvent: (h) => {
+        handler = h
+      }
+    },
+    info: { id: 'test.ext', extensionPath: '/tmp/ext', manifest: {} },
+    trackActive: () => {}
+  })
+  let received = null
+  // クラスインスタンスprovider（メソッドはprototype側）
+  class Provider {
+    constructor() {
+      // 実拡張のように巨大・循環するオブジェクトグラフを保持する
+      this.controller = { self: this, deep: { list: [this] } }
+    }
+    resolveWebviewView(view) {
+      // 同期読み取り用スナップショット
+      assert.equal(view.viewType, 'test.view')
+      assert.equal(view.visible, true)
+      assert.equal(view.webview.cspSource, 'vscode-webview:')
+      assert.equal(view.webview.options.enableScripts, true)
+      view.webview.html = '<html>hi</html>'
+      view.webview.onDidReceiveMessage((msg) => {
+        received = msg
+      })
+      void view.webview.postMessage({ type: 'ready' })
+    }
+  }
+  vscode.window.registerWebviewViewProvider('test.view', new Provider())
+  const register = posted.find((m) => m.method === 'registerWebviewViewProvider')
+  assert.ok(register)
+  assert.deepEqual(Object.keys(register.args[1]), ['resolveWebviewView'])
+  const callbackId = register.args[1].resolveWebviewView.id
+  handler({
+    type: 'node-vscode-invoke',
+    seq: 1,
+    callbackId,
+    args: [
+      {
+        __t: 'handle',
+        id: 7,
+        kind: 'webviewHost',
+        props: { viewType: 'test.view', visible: true },
+        webview: {
+          cspSource: 'vscode-webview:',
+          options: { enableScripts: true },
+          html: ''
+        }
+      },
+      {},
+      {}
+    ]
+  })
+  await new Promise((r) => setTimeout(r, 10))
+  const htmlSet = posted.find(
+    (m) => m.method === 'handleSet' && m.args[1] === 'webview.html'
+  )
+  assert.deepEqual(htmlSet.args, [7, 'webview.html', '<html>hi</html>'])
+  const post = posted.find(
+    (m) => m.method === 'handleCall' && m.args[1] === 'webview.postMessage'
+  )
+  assert.deepEqual(post.args, [7, 'webview.postMessage', [{ type: 'ready' }]])
+  const subscribe = posted.find((m) => m.method === 'handleSubscribe')
+  assert.equal(subscribe.args[1], 'webview.onDidReceiveMessage')
+  handler({
+    type: 'node-vscode-invoke',
+    seq: 2,
+    callbackId: subscribe.args[2].id,
+    args: [{ type: 'fromWebview' }]
+  })
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(received, { type: 'fromWebview' })
+})

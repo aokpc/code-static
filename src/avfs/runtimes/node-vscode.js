@@ -874,6 +874,22 @@ export function createVscodeModule({ host, info, trackActive }) {
           out[k] = serialize(v, seen)
         }
       }
+      // クラスインスタンスのproviderはメソッドがprototype側にあり
+      // Object.entriesへ現れない（ClineのWebviewViewProviderで実測:
+      // resolveWebviewViewが落ちてprovider未登録扱いになった）。
+      // prototype連鎖の関数プロパティもコールバックとして渡す
+      let proto = Object.getPrototypeOf(value)
+      while (proto != null && proto !== Object.prototype) {
+        for (const [k, desc] of Object.entries(
+          Object.getOwnPropertyDescriptors(proto)
+        )) {
+          if (k === 'constructor' || k in out) continue
+          if (typeof desc.value === 'function') {
+            out[k] = serialize(desc.value.bind(value), seen)
+          }
+        }
+        proto = Object.getPrototypeOf(proto)
+      }
       // クラス名を残す（Position/Range/MarkdownString等の復元用）
       const ctor = value.constructor?.name
       if (ctor && ctor !== 'Object') out.__class = ctor
@@ -881,6 +897,27 @@ export function createVscodeModule({ host, info, trackActive }) {
     } finally {
       seen.delete(value)
     }
+  }
+
+
+  // provider登録ではproviderオブジェクト全体をシリアライズしない。
+  // 実拡張のproviderはcontroller等の巨大なオブジェクトグラフを保持し、
+  // 全体を送ると循環・巨大化で登録が届かなくなる（Clineで実測）。
+  // 関数プロパティ（own＋prototype）だけを束ねて渡す
+  function extractProvider(provider) {
+    if (provider == null || typeof provider !== 'object') return provider
+    const out = {}
+    let obj = provider
+    while (obj != null && obj !== Object.prototype) {
+      for (const [k, desc] of Object.entries(
+        Object.getOwnPropertyDescriptors(obj)
+      )) {
+        if (k === 'constructor' || k in out) continue
+        if (typeof desc.value === 'function') out[k] = desc.value.bind(provider)
+      }
+      obj = Object.getPrototypeOf(obj)
+    }
+    return out
   }
 
   function deserialize(value) {
@@ -914,7 +951,7 @@ export function createVscodeModule({ host, info, trackActive }) {
         return err
       }
       case 'handle':
-        return makeHandleProxy(value.id, value.kind)
+        return makeHandleProxy(value.id, value.kind, value)
       case 'document':
         return makeTextDocument(value)
       case 'editor':
@@ -1093,8 +1130,11 @@ export function createVscodeModule({ host, info, trackActive }) {
   // ホスト側実オブジェクトへのハンドルプロキシ。
   // プロパティ設定は非同期通知、メソッド呼び出しはRPC。
   // 同期読み取りはローカルキャッシュ（設定した値を返す）。
-  function makeHandleProxy(handleId, kind) {
-    const local = {}
+  function makeHandleProxy(handleId, kind, meta) {
+    // ホストが添えた同期読み取り用スナップショット
+    // （viewType/title/visible等とwebview.cspSource/options/html）
+    const local = { ...(meta?.props ? deserialize(meta.props) : {}) }
+    const webviewMeta = meta?.webview
     const target = { __handle: handleId, __kind: kind }
     return new Proxy(target, {
       get(t, prop) {
@@ -1123,7 +1163,7 @@ export function createVscodeModule({ host, info, trackActive }) {
           return () => notify('disposeHandle', [handleId])
         }
         if (prop === 'webview') {
-          local.webview = makeWebviewProxy(handleId)
+          local.webview = makeWebviewProxy(handleId, webviewMeta)
           return local.webview
         }
         // メソッドとして扱う（呼び出しでRPC）
@@ -1137,8 +1177,14 @@ export function createVscodeModule({ host, info, trackActive }) {
     })
   }
 
-  function makeWebviewProxy(panelHandleId) {
-    const local = { options: {}, html: '', cspSource: "'self'" }
+  function makeWebviewProxy(panelHandleId, meta) {
+    const local = {
+      options: meta?.options ? deserialize(meta.options) : {},
+      html: meta?.html ?? '',
+      // 実webviewのcspSource（CSPメタへ埋め込む）。取れない場合のみ
+      // 同一オリジン資源を許可する 'self' へ寄せる
+      cspSource: meta?.cspSource ?? "'self'"
+    }
     return new Proxy(
       { __handle: panelHandleId },
       {
@@ -1581,7 +1627,7 @@ export function createVscodeModule({ host, info, trackActive }) {
       }
     },
     registerTreeDataProvider(viewId, provider) {
-      void request('registerTreeDataProvider', [viewId, provider]).catch(
+      void request('registerTreeDataProvider', [viewId, extractProvider(provider)]).catch(
         (e) => console.error(`registerTreeDataProvider ${viewId} failed:`, e)
       )
       return new Disposable(() => notify('disposeTreeView', [viewId]))
@@ -1599,14 +1645,14 @@ export function createVscodeModule({ host, info, trackActive }) {
     registerWebviewPanelSerializer(viewType, serializer) {
       void request('registerWebviewPanelSerializer', [
         viewType,
-        serializer
+        extractProvider(serializer)
       ]).catch(() => {})
       return new Disposable(() => {})
     },
     registerCustomEditorProvider(viewType, provider, options) {
       void request('registerCustomEditorProvider', [
         viewType,
-        provider,
+        extractProvider(provider),
         options
       ]).catch((e) =>
         console.error(`registerCustomEditorProvider ${viewType} failed:`, e)
@@ -1618,7 +1664,7 @@ export function createVscodeModule({ host, info, trackActive }) {
     registerWebviewViewProvider(viewId, provider, options) {
       void request('registerWebviewViewProvider', [
         viewId,
-        provider,
+        extractProvider(provider),
         options
       ]).catch((e) =>
         console.error(`registerWebviewViewProvider ${viewId} failed:`, e)
@@ -1629,13 +1675,13 @@ export function createVscodeModule({ host, info, trackActive }) {
       throw notImplemented('window.registerTerminalLinkProvider')
     },
     registerFileDecorationProvider(provider) {
-      void request('registerFileDecorationProvider', [provider]).catch(
+      void request('registerFileDecorationProvider', [extractProvider(provider)]).catch(
         () => {}
       )
       return new Disposable(() => {})
     },
     registerUriHandler(handler) {
-      void request('registerUriHandler', [handler]).catch(() => {})
+      void request('registerUriHandler', [extractProvider(handler)]).catch(() => {})
       return new Disposable(() => {})
     },
     createTerminal(optionsOrName, shellPath, shellArgs) {
@@ -1891,7 +1937,7 @@ export function createVscodeModule({ host, info, trackActive }) {
     registerFileSystemProvider(scheme, provider, options) {
       void request('registerFileSystemProvider', [
         scheme,
-        provider,
+        extractProvider(provider),
         options
       ]).catch((e) =>
         console.error(`registerFileSystemProvider ${scheme} failed:`, e)
@@ -1903,7 +1949,7 @@ export function createVscodeModule({ host, info, trackActive }) {
     registerTextDocumentContentProvider(scheme, provider) {
       void request('registerTextDocumentContentProvider', [
         scheme,
-        provider
+        extractProvider(provider)
       ]).catch(() => {})
       return new Disposable(() => {})
     },
@@ -1985,7 +2031,7 @@ export function createVscodeModule({ host, info, trackActive }) {
   }
 
   const providerRegistration = (kind) => (selector, provider, ...rest) => {
-    void request('registerProvider', [kind, selector, provider, rest]).catch(
+    void request('registerProvider', [kind, selector, extractProvider(provider), rest]).catch(
       (e) => console.error(`registerProvider ${kind} failed:`, e)
     )
     return new Disposable(() => notify('unregisterProvider', [kind]))
@@ -2134,6 +2180,7 @@ export function createVscodeModule({ host, info, trackActive }) {
     get isTelemetryEnabled() {
       return false
     },
+    onDidChangeTelemetryEnabled: new EventEmitter().event,
     get isNewAppInstall() {
       return false
     },

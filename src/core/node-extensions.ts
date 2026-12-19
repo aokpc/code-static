@@ -509,7 +509,72 @@ function invokeGuestCallback(
 function makeHandle(state: NodeExtensionState, object: unknown): unknown {
   const id = state.nextHandleId++
   state.handles.set(id, object)
+  // 同期読み取り用スナップショット（webview.cspSource等、ゲスト側で
+  // RPCを待たずに読むプロパティ）。webviewを持つオブジェクト
+  // （WebviewView / WebviewPanel / カスタムエディタのパネル）では
+  // cspSource・options・htmlと表示系プロパティを添える
+  const record = object as Record<string, unknown> | null
+  const webview = record?.webview as Record<string, unknown> | undefined
+  if (record != null && webview != null && typeof webview === 'object') {
+    const props: Record<string, unknown> = {}
+    for (const key of [
+      'viewType',
+      'title',
+      'visible',
+      'active',
+      'viewColumn',
+      'badge',
+      'description'
+    ]) {
+      if (key in record) props[key] = serializeValue(state, record[key])
+    }
+    return {
+      __t: 'handle',
+      id,
+      kind: 'webviewHost',
+      props,
+      webview: {
+        cspSource: webview.cspSource,
+        options: serializeValue(state, webview.options ?? {}),
+        html: typeof webview.html === 'string' ? webview.html : ''
+      }
+    }
+  }
   return { __t: 'handle', id }
+}
+
+/** vsix-files配信ベースURL（Node拡張のwebview資源・アイコン用）。 */
+function vsixFilesBaseUrl(state: NodeExtensionState): string {
+  return new URL(
+    `vsix-files/${encodeURIComponent(state.id)}`,
+    window.location.href
+  ).href
+}
+
+/**
+ * webview optionsのlocalResourceRootsへ、asWebviewUriが返す
+ * vsix-files配信URLと拡張展開先の両方を足す。ゲストは拡張配下
+ * ファイルをvsix-files URLへ変換するため、元のfile URIルートだけ
+ * では資源が許可範囲外になる。
+ */
+function augmentWebviewOptions(
+  state: NodeExtensionState,
+  options: unknown
+): unknown {
+  if (options == null || typeof options !== 'object') return options
+  const record = { ...(options as Record<string, unknown>) }
+  const roots = Array.isArray(record.localResourceRoots)
+    ? [...(record.localResourceRoots as unknown[])]
+    : []
+  const extra = [
+    vscode.Uri.parse(vsixFilesBaseUrl(state)),
+    vscode.Uri.file(extensionPath(state.id))
+  ]
+  for (const uri of extra) {
+    if (!roots.some((r) => String(r) === uri.toString())) roots.push(uri)
+  }
+  record.localResourceRoots = roots
+  return record
 }
 
 // --- 状態スナップショット（同期API用キャッシュ） ---
@@ -608,10 +673,7 @@ function stateSnapshot(state: NodeExtensionState): Record<string, unknown> {
       machineId: api.env.machineId,
       sessionId: api.env.sessionId,
       colorThemeKind: api.window.activeColorTheme.kind,
-      vsixFilesBase: new URL(
-        `vsix-files/${encodeURIComponent(state.id)}`,
-        window.location.href
-      ).href
+      vsixFilesBase: vsixFilesBaseUrl(state)
     },
     version: api.version,
     language: api.env.language
@@ -828,7 +890,8 @@ async function dispatch(
         String(args[0]),
         String(args[1]),
         args[2] as vscode.ViewColumn | { viewColumn: vscode.ViewColumn },
-        args[3] as vscode.WebviewPanelOptions & vscode.WebviewOptions
+        augmentWebviewOptions(state, args[3]) as vscode.WebviewPanelOptions &
+          vscode.WebviewOptions
       )
       return makeHandle(state, panel)
     }
@@ -1226,7 +1289,9 @@ async function dispatch(
       }
       if (prop.startsWith('webview.')) {
         const webview = object.webview as Record<string, unknown>
-        webview[prop.slice('webview.'.length)] = args[2]
+        const key = prop.slice('webview.'.length)
+        webview[key] =
+          key === 'options' ? augmentWebviewOptions(state, args[2]) : args[2]
         return null
       }
       object[prop] = args[2]
@@ -1495,6 +1560,22 @@ function ensureTreePlaceholder(
   }
 }
 
+// ゲスト側のprovider登録は非同期RPCのため、有効化完了直後は
+// まだホストへ届いていない場合がある（Clineで実測: 有効化完了と
+// ビュー復元が競合しprovider未登録扱いになった）。短時間待つ
+async function waitForGuestProvider<T>(
+  get: () => T | undefined,
+  timeoutMs = 10_000
+): Promise<T | undefined> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = get()
+    if (value != null) return value
+    if (Date.now() >= deadline) return undefined
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
 function ensureCustomEditorPlaceholder(
   state: NodeExtensionState,
   viewType: string
@@ -1524,7 +1605,9 @@ function ensureCustomEditorPlaceholder(
     },
     resolveCustomEditor: async (document, webviewPanel, token) => {
       await activateNodeExtension(state)
-      const guest = state.customEditorProviders.get(viewType)
+      const guest = await waitForGuestProvider(() =>
+        state.customEditorProviders.get(viewType)
+      )
       if (guest?.resolveCustomEditor == null) {
         throw new Error(
           t('nodeExt.customEditorNotRegistered', { id: state.id, viewType })
@@ -1534,11 +1617,11 @@ function ensureCustomEditorPlaceholder(
       const guestDocument =
         (document as unknown as Record<string, unknown>).__guestDocument ??
         { uri: document.uri }
-      await guest.resolveCustomEditor(
-        guestDocument,
-        deserializeValue(state, panelHandle),
-        token
-      )
+      // panelHandleは {__t:'handle'} マーカーのまま渡す。
+      // deserializeValueで実オブジェクトへ戻すと、シリアライズ時に
+      // ハンドル情報が落ちてゲスト側でwebview.html設定等が
+      // ホストへ届かなくなる（webview空白の原因だった）
+      await guest.resolveCustomEditor(guestDocument, panelHandle, token)
     }
   }
   try {
@@ -1564,7 +1647,9 @@ function ensureWebviewViewPlaceholder(
     const disposable = (state.api as typeof vscode).window.registerWebviewViewProvider(viewId, {
       resolveWebviewView: async (webviewView, context, token) => {
         await activateNodeExtension(state)
-        const guest = state.webviewViewProviders.get(viewId)
+        const guest = await waitForGuestProvider(() =>
+          state.webviewViewProviders.get(viewId)
+        )
         if (guest?.resolveWebviewView == null) {
           console.warn(
             `Node拡張 ${state.id} がwebviewビュー ${viewId} のproviderを登録していません`
@@ -1573,11 +1658,8 @@ function ensureWebviewViewPlaceholder(
         }
         const viewHandle = makeHandle(state, webviewView)
         try {
-          await guest.resolveWebviewView(
-            deserializeValue(state, viewHandle),
-            context,
-            token
-          )
+          // viewHandleは {__t:'handle'} マーカーのまま渡す（同上）
+          await guest.resolveWebviewView(viewHandle, context, token)
         } catch (e) {
           console.warn(
             `Node拡張 ${state.id} のwebviewビュー ${viewId} 解決に失敗:`,
@@ -1898,7 +1980,7 @@ const vscode = require('vscode');
       rejectActivated(
         new Error(t('nodeExt.activationTimeout', { id: state.id }))
       )
-    }, 60_000)
+    }, 180_000)
     const handle = await manager.spawn({
       runtime: 'node',
       code: bootstrapCode,
@@ -1944,6 +2026,11 @@ const vscode = require('vscode');
           void dispatch(state, String(msg.method), msg.args ?? [])
             .then((result) => {
               if (msg.method === 'activated') resolveActivated()
+              if (msg.method === 'activationFailed') {
+                rejectActivated(
+                  new Error(state.activationError ?? 'activation failed')
+                )
+              }
               if (msg.seq != null && msg.seq !== 0) {
                 reply({
                   type: 'node-vscode-response',
@@ -2118,6 +2205,47 @@ function registerNodeExtension(state: NodeExtensionState): void {
     ExtensionHostKind.LocalProcess,
     { system: true, path: extensionPath(state.id) }
   )
+  // manifest内のアイコン画像は extension-file:// スキームで参照され、
+  // そのままだとCORSで弾かれて表示されない。vsix-files配信URLを
+  // ファイルURLとして登録し、同一オリジンから読めるようにする。
+  // 対象はmanifestに現れる画像パス文字列のみ（保存済みファイルに
+  // 実在するものだけ）
+  const storedPaths = new Set(state.stored.files.map((f) => f.path))
+  const iconPaths = new Set<string>()
+  const collect = (value: unknown): void => {
+    if (typeof value === 'string') {
+      const rel = value.replace(/^\.\//, '')
+      if (
+        /\.(png|svg|jpe?g|gif|webp|ico)$/i.test(rel) &&
+        storedPaths.has(rel)
+      ) {
+        iconPaths.add(rel)
+      }
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const entry of value) collect(entry)
+      return
+    }
+    if (value != null && typeof value === 'object') {
+      for (const entry of Object.values(value)) collect(entry)
+    }
+  }
+  collect(manifest)
+  for (const rel of iconPaths) {
+    try {
+      const disposable = state.result.registerFileUrl(
+        rel,
+        `${vsixFilesBaseUrl(state)}/${rel
+          .split('/')
+          .map(encodeURIComponent)
+          .join('/')}`
+      )
+      state.disposables.push(disposable)
+    } catch {
+      // アイコン登録失敗は表示上の問題に留める
+    }
+  }
 }
 
 /**
