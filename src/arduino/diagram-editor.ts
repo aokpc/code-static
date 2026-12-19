@@ -168,7 +168,7 @@ export function registerDiagramEditor(api: typeof vscode): vscode.Disposable[] {
   }
   return [
     api.window.registerCustomEditorProvider(
-      'browser-ide.diagramEditor',
+      'code-static.diagramEditor',
       provider,
       {
         webviewOptions: { retainContextWhenHidden: true },

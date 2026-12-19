@@ -1,6 +1,6 @@
 // @ts-check
 // Webview内スクリプト。ホスト側TSから ?raw import で読み込み、
-// HTMLへ埋め込む。設定値はホストが window.__browserIdeConfig へ渡す。
+// HTMLへ埋め込む。設定値はホストが window.__codeStaticConfig へ渡す。
 const vscode = acquireVsCodeApi()
 const output = document.getElementById('output')
 const status = document.getElementById('status')
@@ -80,7 +80,7 @@ window.addEventListener('message', (event) => {
   else if (msg.type === 'status') {
     connected = msg.connected
     status.textContent = msg.text
-    connectBtn.textContent = connected ? window.__browserIdeConfig.disconnect : window.__browserIdeConfig.connect
+    connectBtn.textContent = connected ? window.__codeStaticConfig.disconnect : window.__codeStaticConfig.connect
     baudSelect.disabled = connected
     if (msg.baud) baudSelect.value = String(msg.baud)
   }

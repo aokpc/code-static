@@ -56,7 +56,7 @@ class InstalledExtensionsProvider implements vscode.TreeDataProvider<Node> {
         node.label,
         vscode.TreeItemCollapsibleState.Expanded
       )
-      item.contextValue = 'browserIdeExtensionGroup'
+      item.contextValue = 'codeStaticExtensionGroup'
       return item
     }
     const item = new vscode.TreeItem(
@@ -66,7 +66,7 @@ class InstalledExtensionsProvider implements vscode.TreeDataProvider<Node> {
     item.description = node.description
     item.tooltip = node.tooltip
     item.iconPath = new vscode.ThemeIcon(node.icon)
-    item.contextValue = 'browserIdeExtension'
+    item.contextValue = 'codeStaticExtension'
     // 標準の拡張詳細を開く（有効/無効切り替えはそちらで行う）
     item.command = {
       command: 'workbench.extensions.action.showExtensionsWithIds',
@@ -155,11 +155,11 @@ export function registerInstalledExtensionsView(
   let disposed = false
   const disposables: vscode.Disposable[] = [
     api.window.registerTreeDataProvider(
-      'browser-ide.installedExtensionsView',
+      'code-static.installedExtensionsView',
       provider
     ),
     api.commands.registerCommand(
-      'browser-ide.installedExtensions.refresh',
+      'code-static.installedExtensions.refresh',
       () => provider.refresh()
     ),
     // インストール/アンインストールで一覧を更新する

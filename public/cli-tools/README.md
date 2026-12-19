@@ -1,4 +1,4 @@
-# browser-ide-cli-tools
+# code-static-cli-tools
 
 nano / find / tar / zip / unzip / vi / vim / make を、依存ライブラリごと
 単一 .deb に統合したもの。初回起動時に IDE が通知を出して取得し

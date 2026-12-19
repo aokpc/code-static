@@ -29,7 +29,7 @@ const MAX_STUBS_TOTAL_BYTES = 8 * 1024 * 1024
 export function isPySide6NativeEnabled(): boolean {
   return (
     vscode.workspace
-      .getConfiguration('browser-ide.runtime.python')
+      .getConfiguration('code-static.runtime.python')
       .get<string>('pyside6', 'disabled') === 'native'
   )
 }

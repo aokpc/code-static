@@ -207,7 +207,7 @@ def serial_for_url(url, *args, **kwargs):
         return instance
     if isinstance(url, str) and '://' in url:
         raise ValueError(
-            f'unsupported URL protocol in browser-ide serial shim: '
+            f'unsupported URL protocol in code-static serial shim: '
             f'{url!r} (only loop://, arduinosim:// and plain '
             f'port names)')
     instance = Serial(None, *args, **kwargs)

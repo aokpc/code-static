@@ -5,7 +5,7 @@ import { isRecord } from './validate'
 import { t, type PlainMessageKey } from '../i18n'
 import * as vscode from 'vscode'
 
-const BACKUP_KEY = 'browser-ide.lightweight.backup'
+const BACKUP_KEY = 'code-static.lightweight.backup'
 
 interface PresetEntry {
   key: string
@@ -60,7 +60,7 @@ const PRESET: PresetEntry[] = [
     effectKey: 'lightweight.effect.scrollback'
   },
   {
-    key: 'browser-ide.memory.idleShutdownMinutes',
+    key: 'code-static.memory.idleShutdownMinutes',
     value: 3,
     effectKey: 'lightweight.effect.idle'
   }
@@ -86,7 +86,7 @@ function formatValue(value: unknown): string {
   return value === undefined ? t('lightweight.unset') : JSON.stringify(value)
 }
 
-/** 「Browser IDE: 軽量設定プリセットを適用」コマンド本体。 */
+/** 「code-static: 軽量設定プリセットを適用」コマンド本体。 */
 export async function applyLightweightPresetCommand(): Promise<void> {
   const changes = PRESET.map((entry) => ({
     ...entry,
@@ -126,7 +126,7 @@ export async function applyLightweightPresetCommand(): Promise<void> {
   )
 }
 
-/** 「Browser IDE: 軽量設定プリセットを復元」コマンド本体。 */
+/** 「code-static: 軽量設定プリセットを復元」コマンド本体。 */
 export async function restoreLightweightPresetCommand(): Promise<void> {
   const raw = localStorage.getItem(BACKUP_KEY)
   if (raw == null) {

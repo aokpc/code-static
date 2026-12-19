@@ -62,7 +62,7 @@
   </head>
   <body>
     <main>
-      <h1><span class="prompt">&gt;</span> browser-ide 復旧</h1>
+      <h1><span class="prompt">&gt;</span> code-static 復旧</h1>
       <p class="lead">
         IDEが起動しない・状態が壊れたときに、ブラウザ内に保存されたデータを項目ごとに消去するページです。
         このページ自体はService Workerを通らず、IDE本体の読み込みなしで動作します。
@@ -107,7 +107,7 @@
         {
           id: 'home-idb',
           name: 'ホーム / ワークスペース（IndexedDB・フォールバック/ロールバック実体）',
-          desc: 'OPFS不可時のフォールバック、または設定 browser-ide.runtime.fs.backend=indexeddb のときに使う /home 実体。OPFS実体とは別で、切り替えてもファイルは自動では戻りません。',
+          desc: 'OPFS不可時のフォールバック、または設定 code-static.runtime.fs.backend=indexeddb のときに使う /home 実体。OPFS実体とは別で、切り替えてもファイルは自動では戻りません。',
           dbs: [
             'code-static-home-avfs',
             'code-static-home-avfs-chunks',
@@ -125,7 +125,7 @@
           id: 'old-workspace',
           name: '旧ワークスペース',
           desc: '旧構成の /workspace（現在はマウントされていません）。残っていればここから消せます。',
-          dbs: ['browser-ide-workspace']
+          dbs: ['code-static-workspace', 'browser-ide-workspace']
         },
         {
           id: 'userdata',
@@ -143,26 +143,26 @@
           id: 'extensions',
           name: '拡張機能（VSIX・バックアップ）',
           desc: '手動インストールしたVSIXのファイル群と、Open VSX拡張の記録バックアップ。Open VSXから入れた拡張の本体と記録は「設定・ユーザーデータ」側にあるため、完全に消す場合はそちらも消してください。',
-          dbs: ['browser-ide-extensions', 'browser-ide-gallery-backup']
+          dbs: ['code-static-extensions', 'code-static-gallery-backup', 'browser-ide-extensions', 'browser-ide-gallery-backup']
         },
         {
           id: 'secrets',
           name: 'gitトークン',
           desc: '保存済みのGit HTTPSトークン（ホスト別）。消すと次回のclone/fetch/pull/pushで再入力が必要になります。',
-          dbs: ['browser-ide-secrets']
+          dbs: ['code-static-secrets', 'browser-ide-secrets']
         },
         {
           id: 'folder-handles',
           name: '開いたフォルダのハンドル',
           desc: 'フォルダを開く機能で保存した実フォルダへの参照。実フォルダ内のファイル自体は消えません。',
-          dbs: ['browser-ide']
+          dbs: ['code-static', 'browser-ide']
         },
         {
           id: 'arduino-cache',
           name: 'Arduinoキャッシュ',
           desc: 'Arduinoライブラリのオブジェクトキャッシュとライブラリ索引キャッシュ。消しても再取得・再コンパイルで復旧します。',
-          dbs: ['browser-ide-arduino-cache'],
-          caches: ['browser-ide-arduino-index']
+          dbs: ['code-static-arduino-cache', 'browser-ide-arduino-cache'],
+          caches: ['code-static-arduino-index']
         },
         {
           id: 'cache-storage',

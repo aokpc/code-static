@@ -5,11 +5,11 @@
 「使い方 / code-staticでの実装方法 / 制限」の3節構成です。
 
 この文書集は初回起動時に `~/workspace` へ追加される
-`browser-ide-feature-docs-1.0.0.zip` として配布されます。
+`code-static-feature-docs-1.0.0.zip` として配布されます。
 展開方法（CLIツールdeb導入後）:
 
 ```sh
-unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
+unzip ~/workspace/code-static-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
 ```
 
 ## 一覧

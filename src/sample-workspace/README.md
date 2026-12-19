@@ -10,14 +10,14 @@
 
 1. 初回起動時に「追加ファイルをダウンロードしています」の通知が出て、
    次の3ファイルが `~/workspace` へ追加されます。
-   - `browser-ide-cli-tools_1.1+debian13_amd64.deb`
-   - `browser-ide-demos-1.0.0.zip`
-   - `browser-ide-feature-docs-1.0.0.zip`
+   - `code-static-cli-tools_1.1+debian13_amd64.deb`
+   - `code-static-demos-1.0.0.zip`
+   - `code-static-feature-docs-1.0.0.zip`
 2. まずターミナルでdebを導入します。`unzip` 自体がこのdebに
    入っているため、この順序が必要です。
 
    ```sh
-   dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb
+   dpkg -i ~/workspace/code-static-cli-tools_1.1+debian13_amd64.deb
    ```
 
    nano / find / tar / zip / unzip / vi / vim / make が使えるように
@@ -28,7 +28,7 @@
    あります。
 
    ```sh
-   unzip ~/workspace/browser-ide-demos-1.0.0.zip -d ~/workspace/demos
+   unzip ~/workspace/code-static-demos-1.0.0.zip -d ~/workspace/demos
    ```
 
 4. 機能ドキュメント（tkinter / PySide6 / pygame / cv2_imshow /
@@ -37,7 +37,7 @@
    索引は `feature-docs/README.md` です。
 
    ```sh
-   unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
+   unzip ~/workspace/code-static-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
    ```
 
 ## エディタ・言語
@@ -51,13 +51,13 @@
 - 拡張機能タブからOpen VSXのWeb拡張をインストールできます
   （.vsixファイルからの手動インストールも可。Web拡張のみ動作）
 - `site/` のサンプルはコマンドパレット
-  「Browser IDE: フォルダをプレビュー配信」で `site` を選ぶと
+  「code-static: フォルダをプレビュー配信」で `site` を選ぶと
   エディタ横にプレビュー表示され、保存でライブリロードされます。
   既定は別オリジンプレビューでJSも動きます。同一オリジン版
-  （設定 `browser-ide.preview.hostUrl` を空にした場合）は、既定で
+  （設定 `code-static.preview.hostUrl` を空にした場合）は、既定で
   JavaScript実行を拒否し警告を表示します。拒否中は表示も
   プレビュータブ内に限られ、新規タブでは開けません。許可するには設定
-  `browser-ide.preview.sameOrigin.allowScripts` を明示的に
+  `code-static.preview.sameOrigin.allowScripts` を明示的に
   有効化してください（信頼できる自分のコード専用）
 
 ## ターミナル（シェル）
@@ -140,20 +140,20 @@ python main.py
 
 Python / Java / C / ELF のGUIプログラムは、Wayland仮想ディスプレイ
 （表示タブ、既定640×400）の中へ表示されます。解像度は設定
-`browser-ide.runtime.display.width` / `height` で変更でき、
+`code-static.runtime.display.width` / `height` で変更でき、
 表示タブ左下の拡大/縮小・フィットボタンは解像度そのものを変えます。
 タブはウィンドウが開いたときに自動で立ち上がり、閉じても
 プログラムは止まりません（新規ウィンドウを開くと再表示されます）。
 canvasをクリックしている間はキー・マウスがプログラム側へ行くので、
 タブ操作はタブバーをクリックしてから行ってください。
 GL描画は未対応です。表示自体を止めたい場合は設定
-`browser-ide.runtime.display.enabled` を無効にしてください。
+`code-static.runtime.display.enabled` を無効にしてください。
 
 - tkinter: 本家Tcl/Tk 9.0.5（日本語フォント同梱、初回のみ約9.6MB取得）。
   IME・絵文字は未対応です
 - PySide6: 既定で無効で、importすると有効化を促すメッセージを
   出して止まります。設定
-  `browser-ide.runtime.python.pyside6=native` で本家
+  `code-static.runtime.python.pyside6=native` で本家
   PySide6 6.12.1（QtCore/QtGui/QtWidgetsのみ）を有効化できます。
   読み込みはimportした時点で初めて行われます（初回のみ約13.4MB取得）。
   native有効時は補完・診断も効きます
@@ -193,10 +193,10 @@ ELFは通常のAF_INETソケットが使えます。
 ## フォルダ
 
 - フォルダを開く: Ctrl+K Ctrl+O、またはエクスプローラ右クリック
-  「Browser IDE: フォルダを開く」でChromeの実フォルダを
+  「code-static: フォルダを開く」でChromeの実フォルダを
   `/mnt/<名前>` にマウントして直接編集できます（Chrome/Edgeのみ）
 - フォルダのアップロード: エクスプローラでフォルダを右クリック→
-  「Browser IDE: フォルダをアップロード」で中身をコピーできます
+  「code-static: フォルダをアップロード」で中身をコピーできます
 - ワークスペースは `~/workspace`（`/home/user/workspace`、
   `/workspace` は互換用リンク）で、OPFS（不可時はIndexedDB）に
   永続化されます（リロードしても残ります）。
@@ -209,15 +209,15 @@ Google Driveと同期できます。`gdrive` 外のファイルは同期され�
 接続だけではアップロードされません（明示保存が既定です）。
 
 - 接続: 左下のアカウントメニュー「Google Driveにサインイン」、
-  またはコマンドパレット「Browser IDE: Google Driveに接続」。
+  またはコマンドパレット「code-static: Google Driveに接続」。
   接続は約1時間有効で、期限切れ後は再接続が必要です
-- 同期先: Drive内に専用フォルダ `browser-ide` が作られ、
+- 同期先: Drive内に専用フォルダ `code-static` が作られ、
   `workspace/gdrive` 配下と同期されます（Drive側フォルダ名は設定
-  `browser-ide.drive.folderName` で変更可）。
+  `code-static.drive.folderName` で変更可）。
   アクセス範囲はこの専用フォルダと、Pickerで選んだファイルだけです
 - 保存・同期: ソース管理ビューの大きなボタン「同期」で実行します
   （Drive側の更新取り込みも含む双方向）。
-  自動保存したい場合は設定 `browser-ide.drive.autoSave` を
+  自動保存したい場合は設定 `code-static.drive.autoSave` を
   有効にしてください（既定は無効）
 - 競合: 両側で変更されたファイルは、重ならない変更なら自動マージされ、
   重なる変更だけが「競合」に残ります。クリックすると
@@ -225,7 +225,7 @@ Google Driveと同期できます。`gdrive` 外のファイルは同期され�
 - 除外: `workspace/gdrive/.gdignore`（.gitignore互換）に
   同期したくないものを書いてください。`.git` / `node_modules` /
   `__pycache__` は常時除外です。空フォルダは同期されません
-- 取り込み: 「Browser IDE: Google Driveからファイルを取り込み」
+- 取り込み: 「code-static: Google Driveからファイルを取り込み」
   で、PickerからDrive上の既存ファイルを個別に選んで
   `workspace/gdrive` へコピーできます
 - 変更履歴: エクスプローラ下部の「Google Drive 変更履歴」に、
@@ -243,7 +243,7 @@ Dropboxアカウント全体を `workspace/dropbox` へ同期できます
 code-staticはDropbox, Inc.と提携・推奨関係にありません。
 
 - 接続: 左下のアカウントメニュー「Dropboxにサインイン」、または
-  コマンドパレット「Browser IDE: Dropboxに接続」
+  コマンドパレット「code-static: Dropboxに接続」
 - 初回連携時、Dropboxルート直下のフォルダとファイルは全て
   `workspace/dropbox/.dbignore` へ除外として書かれます。初期状態では
   `.dbignore` 以外何も同期されません。同期したい項目は
@@ -252,7 +252,7 @@ code-staticはDropbox, Inc.と提携・推奨関係にありません。
   通知します
 - 保存・同期: 明示保存が既定です。ソース管理ビューの「同期」
   ボタンで双方向同期します。自動保存は設定
-  `browser-ide.dropbox.autoSave`
+  `code-static.dropbox.autoSave`
 - 競合・変更履歴・除外はGoogle Drive連携と同じです。
   `.git` / `node_modules` / `__pycache__` は常時除外です
 
@@ -274,7 +274,7 @@ code-staticはDropbox, Inc.と提携・推奨関係にありません。
 
 ## 共同編集
 
-コマンドパレット「Browser IDE: 共同編集を開始 / 参加」でルーム名を
+コマンドパレット「code-static: 共同編集を開始 / 参加」でルーム名を
 指定すると、ワークスペースを相手とリアルタイム同期できます
 （チャット・参加者表示・共有ターミナル付き、招待リンク共有可）。
 ルーム名を知る者は誰でも読み書きできるため、秘密情報を含む
@@ -283,13 +283,13 @@ code-staticはDropbox, Inc.と提携・推奨関係にありません。
 ## 困ったとき
 
 - 表示が壊れた・古い資産を掴んだ疑い: コマンドパレット
-  「Browser IDE: キャッシュを全て削除して再読み込み」
+  「code-static: キャッシュを全て削除して再読み込み」
   （ワークスペース等のデータは消えません）
 - IDE自体が起動しない: 復旧ページ `recovery.html` から
   データを項目ごとに消去できます
-- 状態確認: 「Browser IDE: デバッグ情報を表示」
+- 状態確認: 「code-static: デバッグ情報を表示」
 - メモリ節約のため、大型Workerはアイドル10分で自動停止します
-  （設定 `browser-ide.memory.idleShutdownMinutes`、0で無効。
+  （設定 `code-static.memory.idleShutdownMinutes`、0で無効。
   次回利用時に再初期化され、Pythonのimport済みモジュールは失われます）
 - Cファイルを開いた直後やPython初回読み込み時にCPUが数秒
   高くなるのは、wasmのコンパイルが原因です（異常ではありません）

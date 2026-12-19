@@ -88,7 +88,7 @@
       let navigating = false
       function openChannel(nonce) {
         if (!nonce || channel) return
-        channel = new BroadcastChannel(`browser-ide-dropbox-${nonce}`)
+        channel = new BroadcastChannel(`code-static-dropbox-${nonce}`)
         channel.postMessage({ type: 'ready' })
         let closedSent = false
         const notifyClosed = () => {
@@ -135,7 +135,7 @@
         )
         const challenge = base64Url(new Uint8Array(digest))
         sessionStorage.setItem(
-          'browser-ide-dropbox-auth',
+          'code-static-dropbox-auth',
           JSON.stringify({ appKey, nonce, verifier })
         )
         const url = new URL('https://www.dropbox.com/oauth2/authorize')
@@ -156,10 +156,10 @@
         let saved = null
         try {
           saved = JSON.parse(
-            sessionStorage.getItem('browser-ide-dropbox-auth') || 'null'
+            sessionStorage.getItem('code-static-dropbox-auth') || 'null'
           )
         } catch {}
-        sessionStorage.removeItem('browser-ide-dropbox-auth')
+        sessionStorage.removeItem('code-static-dropbox-auth')
         if (!saved || saved.nonce !== state) {
           setStatus('認証状態が一致しません。IDEからもう一度接続してください。', true)
           // 理由をIDE側へ伝える（キャンセルに丸めない）

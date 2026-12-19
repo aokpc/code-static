@@ -2,7 +2,7 @@
 // 表示スケーリングではなく解像度そのものを変える:
 // - 拡大/縮小: 比率を維持して 10/9 倍 / 9/10 倍
 // - フィット: 高さを基準に 幅 = 高さ ×（タブ表示領域の幅/高さ）
-// 上下限は設定 browser-ide.runtime.display.width/height の
+// 上下限は設定 code-static.runtime.display.width/height の
 // minimum/maximum と同じ。整数へ丸めるため比率には最大で
 // 1px 未満の誤差が出る（拡大→縮小でほぼ元の寸法へ戻る）。
 

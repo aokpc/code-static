@@ -38,7 +38,7 @@ code-static（ブラウザIDE）が通信するドメイン／パスを、使用
 | `cdn.jsdelivr.net/npm/xz-decompress@0.2.3/+esm` | 任意（apt機能） | .deb内xz展開ライブラリ | ○ |
 
 プロキシは公式Debian/Ubuntu/AlpineミラーへのGET/HEADのみ許可する
-allowlist方式。設定 `browser-ide.apt.mirrorUrl` で変更可能。
+allowlist方式。設定 `code-static.apt.mirrorUrl` で変更可能。
 
 ## ツールチェーンCDN（jsDelivr / unpkg）
 
@@ -102,7 +102,7 @@ gitの通信先ホストはcloneするリポジトリのURL次第で変わる
 
 | ドメイン／パス | 必須/任意 | 用途 | 実測 |
 |---|---|---|---|
-| `y-webrtc-eu.fly.dev`（wss） | 任意（共同編集開始時） | y-webrtc既定の公開シグナリングサーバ。設定 `browser-ide.collab.signalingUrls` で差し替え可能 | ○（接続試行を実測。実測時はサーバが503を返し接続成立せず） |
+| `y-webrtc-eu.fly.dev`（wss） | 任意（共同編集開始時） | y-webrtc既定の公開シグナリングサーバ。設定 `code-static.collab.signalingUrls` で差し替え可能 | ○（接続試行を実測。実測時はサーバが503を返し接続成立せず） |
 | 参加者同士のWebRTC DataChannel（P2P、UDP） | 任意 | ファイル同期・チャット本体 | 未実測（シグナリングサーバ503のため接続成立せず） |
 
 ## Google Drive連携

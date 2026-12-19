@@ -94,7 +94,7 @@ def closure(pkgs, roots):
 
 
 def main():
-    out = sys.argv[1] if len(sys.argv) > 1 else "browser-ide-cli-tools.deb"
+    out = sys.argv[1] if len(sys.argv) > 1 else "code-static-cli-tools.deb"
     pkgs = parse_index(fetch(f"{MIRROR}/dists/stable/main/binary-amd64/Packages.gz"))
     seen = closure(pkgs, ROOTS)
     total = sum(int(p["Size"]) for p in seen.values())
@@ -138,10 +138,10 @@ def main():
         os.chmod(os.path.join(pkg, "DEBIAN"), 0o755)
         with open(os.path.join(pkg, "DEBIAN/control"), "w") as f:
             f.write(
-                "Package: browser-ide-cli-tools\n"
+                "Package: code-static-cli-tools\n"
                 "Version: 1.1+debian13\n"
                 "Architecture: amd64\n"
-                "Maintainer: browser-ide\n"
+                "Maintainer: code-static\n"
                 "Description: nano find tar zip unzip vi/vim make with "
                 "dependencies merged from Debian 13\n"
             )

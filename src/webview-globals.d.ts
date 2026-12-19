@@ -11,11 +11,11 @@ declare function acquireVsCodeApi(): VsCodeWebviewApi
 
 interface Window {
   /** ホストがwebviewConfigScriptで渡す設定値（i18n文字列等） */
-  __browserIdeConfig: Record<string, any>
+  __codeStaticConfig: Record<string, any>
   /** 表示タブ直接接続口（display-tab.tsがtopへ設置） */
   CATALOG: Record<string, any>
   rowPins: (names: string[], w: number, h: number) => Record<string, any>
-  __browserIdeDisplayHost?: {
+  __codeStaticDisplayHost?: {
     attach(canvas: HTMLCanvasElement): boolean
   }
 }

@@ -1,19 +1,19 @@
 // @ts-check
 // Webview内スクリプト。ホスト側TSから ?raw import で読み込み、
-// HTMLへ埋め込む。設定値はホストが window.__browserIdeConfig へ渡す。
+// HTMLへ埋め込む。設定値はホストが window.__codeStaticConfig へ渡す。
 const vscode = acquireVsCodeApi()
-const iframe = document.getElementById('browser-ide-preview-iframe')
+const iframe = document.getElementById('code-static-preview-iframe')
 const status = document.getElementById('status')
-document.getElementById('browser-ide-preview-reload').addEventListener('click', () => {
+document.getElementById('code-static-preview-reload').addEventListener('click', () => {
   const url = new URL(iframe.src)
   url.searchParams.set('__lr', String(Date.now()))
   iframe.src = url.href
 })
-document.getElementById('browser-ide-preview-external').addEventListener('click', () => {
+document.getElementById('code-static-preview-external').addEventListener('click', () => {
   vscode.postMessage({ type: 'openExternal' })
 })
 document
-  .getElementById('browser-ide-preview-open-settings')
+  .getElementById('code-static-preview-open-settings')
   ?.addEventListener('click', () => {
     vscode.postMessage({ type: 'openSettings' })
   })

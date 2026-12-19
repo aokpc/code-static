@@ -34,7 +34,7 @@ print(sorted(results))  # [1, 4, 9, 16, 25]
 
 ### PySide6 QThread
 
-設定 `browser-ide.runtime.python.pyside6=native` で有効化
+設定 `code-static.runtime.python.pyside6=native` で有効化
 した本家 PySide6（Qt 6.12.1、QtCore / QtGui / QtWidgets）に
 `QThread` クラス自体は含まれる。
 

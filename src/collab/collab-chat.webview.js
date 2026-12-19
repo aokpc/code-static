@@ -1,6 +1,6 @@
 // @ts-check
 // Webview内スクリプト。ホスト側TSから ?raw import で読み込み、
-// HTMLへ埋め込む。設定値はホストが window.__browserIdeConfig へ渡す。
+// HTMLへ埋め込む。設定値はホストが window.__codeStaticConfig へ渡す。
 const vscode = acquireVsCodeApi()
 const input = document.getElementById('msg')
 const fileInput = document.getElementById('file')
@@ -9,7 +9,7 @@ document.getElementById('send').addEventListener('click', send)
 input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() } })
 const sendFile = (file) => {
   if (!file) return
-  if (file.size > window.__browserIdeConfig.maxChatFileBytes) {
+  if (file.size > window.__codeStaticConfig.maxChatFileBytes) {
     vscode.postMessage({ type: 'fileTooLarge', name: file.name, size: file.size })
     return
   }
@@ -48,7 +48,7 @@ window.addEventListener('message', (event) => {
     window.innerHeight + window.scrollY >= document.body.scrollHeight - 80
   document.getElementById('people').innerHTML = msg.people
   document.getElementById('messages').innerHTML =
-    msg.messages || '<p>' + window.__browserIdeConfig.noMessagesHtml + '</p>'
+    msg.messages || '<p>' + window.__codeStaticConfig.noMessagesHtml + '</p>'
   if (firstRender || nearBottom) window.scrollTo(0, document.body.scrollHeight)
   firstRender = false
 })

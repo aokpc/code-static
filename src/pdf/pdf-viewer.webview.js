@@ -1,6 +1,6 @@
 // @ts-check
 // Webview内スクリプト。ホスト側TSから ?raw import で読み込み、
-// HTMLへ埋め込む。設定値はホストが window.__browserIdeConfig へ渡す。
+// HTMLへ埋め込む。設定値はホストが window.__codeStaticConfig へ渡す。
 const vscode = acquireVsCodeApi();
 const pagesEl = document.getElementById('pages');
 const statusEl = document.getElementById('status');

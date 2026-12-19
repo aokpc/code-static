@@ -16,7 +16,7 @@
 
 function notImplemented(name) {
   const err = new Error(
-    `vscode.${name} is not implemented in the browser-ide Node extension host`
+    `vscode.${name} is not implemented in the code-static Node extension host`
   )
   err.code = 'ERR_NOT_IMPLEMENTED'
   return err
@@ -2157,16 +2157,16 @@ export function createVscodeModule({ host, info, trackActive }) {
       return state.env.appRoot
     },
     get uriScheme() {
-      return state.env.uriScheme ?? 'browser-ide'
+      return state.env.uriScheme ?? 'code-static'
     },
     get language() {
       return state.language
     },
     get machineId() {
-      return state.env.machineId ?? 'browser-ide'
+      return state.env.machineId ?? 'code-static'
     },
     get sessionId() {
-      return state.env.sessionId ?? 'browser-ide'
+      return state.env.sessionId ?? 'code-static'
     },
     get remoteName() {
       return undefined

@@ -17,7 +17,7 @@ export const ARDUINO_LIBRARIES_DIR = '/home/user/.local/arduino/libraries'
 const REGISTRY_PATH = '/home/user/.local/arduino/libraries.json'
 const INDEX_URL =
   'https://downloads.arduino.cc/libraries/library_index.json.gz'
-const INDEX_CACHE = 'browser-ide-arduino-index'
+const INDEX_CACHE = 'code-static-arduino-index'
 const INDEX_TTL_MS = 24 * 60 * 60 * 1000
 const MAX_LIB_FILES = 5000
 const MAX_LIB_BYTES = 64 * 1024 * 1024

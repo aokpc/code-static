@@ -8,7 +8,7 @@
 //   ため、cwd ツリーを MEMFS へスナップショット配置し、終了時に
 //   変更分を書き戻す（呼び出し側 tools.ts が担当）。
 //
-// 表示方式（設定 browser-ide.runtime.java.guiMode）:
+// 表示方式（設定 code-static.runtime.java.guiMode）:
 // - xwayland（既定）: x11-wasm バックエンドを差し替え、X プロトコルで
 //   XWayland シム経由コンポジタへ接続する（java-xwayland-backend.js）。
 //   ウィンドウ生成はシムの MapWindow 検知で表示タブが開く。

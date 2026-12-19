@@ -316,7 +316,7 @@ function notebookCellServerPath(uri: vscode.Uri): string {
     hash = ((hash << 5) + hash + fragment.charCodeAt(i)) >>> 0
   }
   const readable = fragment.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 24)
-  return `${notebookPath}.__browser_ide_cell_${readable}_${hash.toString(36)}.py`
+  return `${notebookPath}.__code_static_cell_${readable}_${hash.toString(36)}.py`
 }
 
 export function toServerUri(
@@ -350,7 +350,7 @@ function toServerDocumentPath(
   return toServerPath(uri.path)
 }
 
-const NOTEBOOK_CELL_SERVER_SUFFIX = /\.__browser_ide_cell_[^/]+\.py$/
+const NOTEBOOK_CELL_SERVER_SUFFIX = /\.__code_static_cell_[^/]+\.py$/
 
 function toServerPath(path: string): string {
   if (path === REAL_WORKSPACE_DIR || path.startsWith(`${REAL_WORKSPACE_DIR}/`)) {
@@ -402,7 +402,7 @@ export class LspSession {
 
   constructor(private definition: LspServerDefinition) {
     this.diagnostics = vscode.languages.createDiagnosticCollection(definition.id)
-    this.output = vscode.window.createOutputChannel(`Browser IDE ${definition.displayName}`)
+    this.output = vscode.window.createOutputChannel(`code-static ${definition.displayName}`)
   }
 
   private setState(state: LspServerState, detail?: string): void {

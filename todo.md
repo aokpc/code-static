@@ -45,7 +45,7 @@
 │ ブラウザIDE                  │  ──────────────────────────────▶ │ Nodeエージェント             │
 │ (aokpc.github.io/code-static)│   RPC / ストリーム多重化          │ (利用者のマシンで常駐)        │
 │                             │                                  │                             │
-│ 内蔵拡張 browser-ide.agent   │                                  │ - 許可フォルダのFS操作        │
+│ 内蔵拡張 code-static.agent   │                                  │ - 許可フォルダのFS操作        │
 │  - FileSystemProvider       │                                  │ - PTY実シェル                │
 │    (agentfs: スキーム想定)   │                                  │ - TCP接続/待ち受け            │
 │  - Pseudoterminal           │                                  │ - 子プロセス起動 (LSP/DAP)    │
@@ -60,7 +60,7 @@
 ### ブラウザIDE側
 
 - 内蔵拡張として実装する想定（既存の内蔵拡張分割方式に従う。`src/builtin-extensions.ts` に登録し、無効化可能にする）
-- 接続UI: アクティビティバーのビュー（共同編集ビュー `browser-ide.collabView` と同型）＋コマンドパレット
+- 接続UI: アクティビティバーのビュー（共同編集ビュー `code-static.collabView` と同型）＋コマンドパレット
   - 接続開始/切断、接続状態、許可フォルダ一覧、ポートフォワーディング一覧を表示
 - FS: `vscode.workspace.registerFileSystemProvider` で専用スキーム（例: `agentfs:`）を登録し、ワークスペースフォルダとして追加する
   - 既存のZenFSワークスペース（/workspace、/home）と共存させる（リモートウィンドウ切替にはしない）
@@ -79,7 +79,7 @@
 
 ### シグナリング
 
-- 既存の共同編集（`src/collab.ts`）は y-webrtc を使い、公開シグナリングサーバ（設定 `browser-ide.collab.signalingUrls` で差し替え可能）＋ルーム名＋パスワード方式
+- 既存の共同編集（`src/collab.ts`）は y-webrtc を使い、公開シグナリングサーバ（設定 `code-static.collab.signalingUrls` で差し替え可能）＋ルーム名＋パスワード方式
 - 流用候補:
   - シグナリングサーバ設定とルーム/パスワードのUX（招待リンク形式 `#collab=<room>&pwd=<password>` と同型の `#agent=<room>&pwd=<password>`）
   - ただし y-webrtc はYjsドキュメント同期用であり、任意のDataChannelを直接張る用途には向かない可能性がある。シグナリングだけを借りるか、素のWebRTCシグナリングを別に用意するかは未決事項
@@ -101,9 +101,9 @@
 | フォルダマウント | `src/folder.ts`（/mnt/<name>） | 「実フォルダをワークスペースに追加する」UXとマウント解除の導線 |
 | ターミナル | `src/terminal.ts`（`ShellPseudoterminal`、dimensions保持） | Pseudoterminalの入出力・リサイズ通知のパターン。PTY側はエージェントが持つ |
 | LSPクライアント | `src/lsp/client.ts`、`src/lsp/bridge.ts` | JSON-RPCクライアントとVSCodeプロバイダ橋渡し。トランスポート差し替えのみ |
-| 内蔵拡張の分割・無効化 | `src/builtin-extensions.ts` | `browser-ide.agent` として独立登録、無効化で接続も切る |
+| 内蔵拡張の分割・無効化 | `src/builtin-extensions.ts` | `code-static.agent` として独立登録、無効化で接続も切る |
 | デバッグログ | `src/debug.ts` | 接続状態・RPCエラーの記録先 |
-| 設定・コマンドID規約 | 既存全般 | 新規キーは `browser-ide.agent.*`、既存IDは変更しない |
+| 設定・コマンドID規約 | 既存全般 | 新規キーは `code-static.agent.*`、既存IDは変更しない |
 
 ## プロトコル設計
 
@@ -202,7 +202,7 @@ FileSystemProviderの要求に対応するRPCを用意する。
 ### 段階1: PoC（FS共有＋ターミナル）
 
 - Nodeエージェント最小版: 認証、許可フォルダ、FS RPC、PTYターミナル
-- ブラウザ側: 内蔵拡張 `browser-ide.agent`、接続UI、`agentfs:` FileSystemProvider、Pseudoterminal
+- ブラウザ側: 内蔵拡張 `code-static.agent`、接続UI、`agentfs:` FileSystemProvider、Pseudoterminal
 - 完了条件:
   - エージェント側フォルダをワークスペースに追加し、ファイルの閲覧・編集・保存・作成・削除・リネームができる
   - エージェント側の外部変更がブラウザ側へ通知され、エディタに反映される
@@ -235,7 +235,7 @@ FileSystemProviderの要求に対応するRPCを用意する。
 
 ## 未決事項
 
-- **シグナリングサーバ**: y-webrtc公開サーバの流用可否（任意DataChannelを張れるか）、自前シグナリングの要否、設定 `browser-ide.collab.signalingUrls` と共通化するか分けるか
+- **シグナリングサーバ**: y-webrtc公開サーバの流用可否（任意DataChannelを張れるか）、自前シグナリングの要否、設定 `code-static.collab.signalingUrls` と共通化するか分けるか
 - **NAT越え**: STUNのみで足りるか、TURNが必要か。TURNを使う場合の運用主体とコスト
 - **Node向けWebRTCライブラリ選定**: ネイティブ依存の有無、メンテナンス状況、DataChannelの信頼性なしモード対応
 - **PTYライブラリ選定**: ネイティブ依存（node-pty等）を許すか。配布方法に直結する

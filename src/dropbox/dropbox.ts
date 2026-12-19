@@ -26,7 +26,7 @@
 // （public/dropbox-auth.html、COOP/COEPなし）で行い、結果を
 // BroadcastChannel（nonce付き）で受け取る（Driveと同じ理由）。
 // token_access_type=offlineのリフレッシュトークンとアクセストークンは
-// IndexedDB（browser-ide-secrets、キーdropbox-tokens）へ保存し、
+// IndexedDB（code-static-secrets、キーdropbox-tokens）へ保存し、
 // ワークスペースのファイル・settings.json・ログへ出さない。
 // アクセストークン失効時はリフレッシュトークンで自動更新する。
 //
@@ -60,7 +60,7 @@ import {
   type DbignoreRule
 } from './sync-core'
 
-export const DROPBOX_AUTH_PROVIDER_ID = 'browser-ide-dropbox'
+export const DROPBOX_AUTH_PROVIDER_ID = 'code-static-dropbox'
 // account_info.readは付けない（2026-12-19、最小権限のため）。
 // アカウント表示はトークン応答のaccount_idで代替する
 const DROPBOX_SCOPES = [
@@ -71,7 +71,7 @@ const DROPBOX_SCOPES = [
 ]
 const API = 'https://api.dropboxapi.com/2'
 const CONTENT_API = 'https://content.dropboxapi.com/2'
-const BASELINE_KEY = 'browser-ide.dropbox.baseline.v1'
+const BASELINE_KEY = 'code-static.dropbox.baseline.v1'
 const LOCAL_DIR = `${REAL_WORKSPACE_DIR}/dropbox`
 const LOCAL_DIR_DISPLAY = `${WORKSPACE_DIR}/dropbox`
 /** 単発アップロード上限は150MB。8MiB超はupload sessionで送る */
@@ -145,7 +145,7 @@ function log(line: string): void {
 }
 
 function config(): vscode.WorkspaceConfiguration {
-  return vscode.workspace.getConfiguration('browser-ide.dropbox')
+  return vscode.workspace.getConfiguration('code-static.dropbox')
 }
 
 // Dropboxアプリ「code-static」（Scoped access／Full Dropbox）の
@@ -171,13 +171,13 @@ function updateStatus(): void {
     statusBar.command = undefined
   } else if (conflictCount > 0) {
     statusBar.text = t('dropbox.statusConflict', { count: conflictCount })
-    statusBar.command = 'browser-ide.dropbox.sync'
+    statusBar.command = 'code-static.dropbox.sync'
   } else if (hasSession()) {
     statusBar.text = t('dropbox.statusConnected')
-    statusBar.command = 'browser-ide.dropbox.sync'
+    statusBar.command = 'code-static.dropbox.sync'
   } else {
     statusBar.text = t('dropbox.statusDisconnected')
-    statusBar.command = 'browser-ide.dropbox.connect'
+    statusBar.command = 'code-static.dropbox.connect'
   }
   statusBar.tooltip =
     hasSession() && sessionAccount
@@ -219,9 +219,9 @@ function requestQuietSignIn(): void {
   ).catch(() => {})
 }
 
-// --- トークン保存（IndexedDB browser-ide-secrets） ---
+// --- トークン保存（IndexedDB code-static-secrets） ---
 
-const TOKEN_DB = 'browser-ide-secrets'
+const TOKEN_DB = 'code-static-secrets'
 const TOKEN_STORE = 'kv'
 const TOKEN_KEY = 'dropbox-tokens'
 
@@ -313,14 +313,14 @@ function openAuthPage(): Promise<AuthPageResult> {
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
     b.toString(16).padStart(2, '0')
   ).join('')
-  const channel = new BroadcastChannel(`browser-ide-dropbox-${nonce}`)
+  const channel = new BroadcastChannel(`code-static-dropbox-${nonce}`)
   const url = new URL('dropbox-auth.html', window.location.href)
   url.searchParams.set('appKey', key)
   url.searchParams.set('nonce', nonce)
   url.searchParams.set('lang', currentLocale())
   const popup = window.open(
     url.toString(),
-    'browser-ide-dropbox-auth',
+    'code-static-dropbox-auth',
     'popup,width=560,height=680'
   )
   if (!popup) {
@@ -690,7 +690,7 @@ function rootItemPattern(name: string, isFolder: boolean): string {
 // 既知のルート直下項目（初回生成分＋検出済み分）。利用者が
 // .dbignoreから行を消して同期対象にした項目を、次回検出で
 // 再追記しないための管理。アカウント単位で保持する。
-const KNOWN_ROOT_KEY = 'browser-ide.dropbox.knownRootItems.v1'
+const KNOWN_ROOT_KEY = 'code-static.dropbox.knownRootItems.v1'
 
 function loadKnownRootItems(accountId: string): Set<string> | null {
   try {
@@ -1434,7 +1434,7 @@ async function restoreRevisionTarget(
 
 // --- SCM・ガター・競合 ---
 
-const CONTENT_SCHEME = 'browser-ide-dropbox'
+const CONTENT_SCHEME = 'code-static-dropbox'
 
 type ScmKind =
   | 'conflict'
@@ -1508,12 +1508,12 @@ function makeResource(rel: string, kind: ScmKind): DropboxResourceState {
     command:
       kind === 'conflict'
         ? {
-            command: 'browser-ide.dropbox.openMerge',
+            command: 'code-static.dropbox.openMerge',
             title: t('cmd.dropboxOpenMerge'),
             arguments: [rel]
           }
         : {
-            command: 'browser-ide.dropbox.openDiff',
+            command: 'code-static.dropbox.openDiff',
             title: t('dropbox.scmDiffTitle', { file: rel }),
             arguments: [rel]
           }
@@ -1523,15 +1523,15 @@ function makeResource(rel: string, kind: ScmKind): DropboxResourceState {
 function updateActionButton(): void {
   if (!dropboxScm) return
   const saveCommand: vscode.Command = {
-    command: 'browser-ide.dropbox.save',
+    command: 'code-static.dropbox.save',
     title: t('dropbox.actionUpload')
   }
   const syncCommand: vscode.Command = {
-    command: 'browser-ide.dropbox.sync',
+    command: 'code-static.dropbox.sync',
     title: t('dropbox.actionSync')
   }
   const refreshCommand: vscode.Command = {
-    command: 'browser-ide.dropbox.refreshScm',
+    command: 'code-static.dropbox.refreshScm',
     title: t('cmd.dropboxRefreshScm')
   }
   if (syncing) {
@@ -1547,7 +1547,7 @@ function updateActionButton(): void {
   if (!hasSession()) {
     dropboxScm.actionButton = {
       command: {
-        command: 'browser-ide.dropbox.connect',
+        command: 'code-static.dropbox.connect',
         title: `$(cloud) ${t('dropbox.actionConnect')}`
       },
       enabled: true
@@ -1603,7 +1603,7 @@ async function refreshScmInner(fetchRemote: boolean): Promise<void> {
     dropboxScm.count = 0
     dropboxScm.statusBarCommands = [
       {
-        command: 'browser-ide.dropbox.connect',
+        command: 'code-static.dropbox.connect',
         title: t('dropbox.statusDisconnected')
       }
     ]
@@ -1728,7 +1728,7 @@ async function refreshScmInner(fetchRemote: boolean): Promise<void> {
     updateActionButton()
     dropboxScm.statusBarCommands = [
       {
-        command: 'browser-ide.dropbox.sync',
+        command: 'code-static.dropbox.sync',
         title: t('dropbox.statusConnected'),
         tooltip: sessionAccount?.label ?? 'Dropbox'
       }
@@ -1943,7 +1943,7 @@ const timelineTreeProvider: vscode.TreeDataProvider<DropboxTimelineItem> = {
         item.iconPath = new vscode.ThemeIcon('cloud')
         item.contextValue = 'dropboxRevision'
         item.command = {
-          command: 'browser-ide.dropbox.openRevisionDiff',
+          command: 'code-static.dropbox.openRevisionDiff',
           title: t('dropbox.scmRevisionDiffTitle', {
             file: rel,
             time: time.toLocaleString()
@@ -1962,7 +1962,7 @@ const timelineTreeProvider: vscode.TreeDataProvider<DropboxTimelineItem> = {
 
 export function registerDropbox(api: typeof vscode): vscode.Disposable[] {
   vscodeApi = api
-  output = api.window.createOutputChannel('Browser IDE Dropbox')
+  output = api.window.createOutputChannel('code-static Dropbox')
   statusBar = api.window.createStatusBarItem(api.StatusBarAlignment.Left, 89)
   statusBar.tooltip = 'Dropbox'
   updateStatus()
@@ -2032,7 +2032,7 @@ export function registerDropbox(api: typeof vscode): vscode.Disposable[] {
       }
     }),
     api.workspace.registerTimelineProvider(
-      'browser-ide.dropbox',
+      'code-static.dropbox',
       'Dropbox',
       'file',
       {
@@ -2061,7 +2061,7 @@ export function registerDropbox(api: typeof vscode): vscode.Disposable[] {
             item.iconPath = new api.ThemeIcon('cloud')
             item.contextValue = 'dropboxRevision'
             item.command = {
-              command: 'browser-ide.dropbox.openRevisionDiff',
+              command: 'code-static.dropbox.openRevisionDiff',
               title: t('dropbox.scmRevisionDiffTitle', {
                 file: rel,
                 time: time.toLocaleString()
@@ -2084,52 +2084,52 @@ export function registerDropbox(api: typeof vscode): vscode.Disposable[] {
         scheduleAutoSave()
       }
     }),
-    api.commands.registerCommand('browser-ide.dropbox.connect', () =>
+    api.commands.registerCommand('code-static.dropbox.connect', () =>
       connectCommand()
     ),
-    api.commands.registerCommand('browser-ide.dropbox.disconnect', () =>
+    api.commands.registerCommand('code-static.dropbox.disconnect', () =>
       disconnectCommand()
     ),
-    api.commands.registerCommand('browser-ide.dropbox.signIn', () =>
+    api.commands.registerCommand('code-static.dropbox.signIn', () =>
       connectCommand()
     ),
-    api.commands.registerCommand('browser-ide.dropbox.sync', () =>
+    api.commands.registerCommand('code-static.dropbox.sync', () =>
       runSync(true)
     ),
-    api.commands.registerCommand('browser-ide.dropbox.save', () =>
+    api.commands.registerCommand('code-static.dropbox.save', () =>
       runSync(true, 'save')
     ),
-    api.commands.registerCommand('browser-ide.dropbox.openFolder', () =>
+    api.commands.registerCommand('code-static.dropbox.openFolder', () =>
       openFolderCommand()
     ),
-    api.commands.registerCommand('browser-ide.dropbox.history', () =>
+    api.commands.registerCommand('code-static.dropbox.history', () =>
       historyCommand()
     ),
-    api.commands.registerCommand('browser-ide.dropbox.refreshScm', () =>
+    api.commands.registerCommand('code-static.dropbox.refreshScm', () =>
       withNotificationProgress(t('dropbox.progressRefresh'), () =>
         refreshScm(true)
       )
     ),
     api.window.registerTreeDataProvider(
-      'browser-ide.dropboxTimeline',
+      'code-static.dropboxTimeline',
       timelineTreeProvider
     ),
     api.window.onDidChangeActiveTextEditor(() => refreshTimeline()),
-    api.commands.registerCommand('browser-ide.dropbox.refreshTimeline', () => {
+    api.commands.registerCommand('code-static.dropbox.refreshTimeline', () => {
       cachedRemote = null
       refreshTimeline()
     }),
     api.commands.registerCommand(
-      'browser-ide.dropbox.openDiff',
+      'code-static.dropbox.openDiff',
       (rel: string) => openDiffCommand(rel)
     ),
     api.commands.registerCommand(
-      'browser-ide.dropbox.openMerge',
+      'code-static.dropbox.openMerge',
       (arg?: DropboxResourceState | string) =>
         openMergeCommand(typeof arg === 'string' ? arg : (arg?.rel ?? ''))
     ),
     api.commands.registerCommand(
-      'browser-ide.dropbox.resolveConflictLocal',
+      'code-static.dropbox.resolveConflictLocal',
       (arg?: DropboxResourceState | string) =>
         resolveConflict(
           typeof arg === 'string' ? arg : (arg?.rel ?? ''),
@@ -2137,7 +2137,7 @@ export function registerDropbox(api: typeof vscode): vscode.Disposable[] {
         )
     ),
     api.commands.registerCommand(
-      'browser-ide.dropbox.resolveConflictRemote',
+      'code-static.dropbox.resolveConflictRemote',
       (arg?: DropboxResourceState | string) =>
         resolveConflict(
           typeof arg === 'string' ? arg : (arg?.rel ?? ''),
@@ -2145,7 +2145,7 @@ export function registerDropbox(api: typeof vscode): vscode.Disposable[] {
         )
     ),
     api.commands.registerCommand(
-      'browser-ide.dropbox.historyForFile',
+      'code-static.dropbox.historyForFile',
       (arg?: DropboxResourceState | vscode.Uri) => {
         const rel =
           arg instanceof api.Uri
@@ -2158,7 +2158,7 @@ export function registerDropbox(api: typeof vscode): vscode.Disposable[] {
       }
     ),
     api.commands.registerCommand(
-      'browser-ide.dropbox.openRevisionDiff',
+      'code-static.dropbox.openRevisionDiff',
       async (itemId: string) => {
         const target = revisionTargets.get(itemId)
         if (!target) return
@@ -2177,7 +2177,7 @@ export function registerDropbox(api: typeof vscode): vscode.Disposable[] {
       }
     ),
     api.commands.registerCommand(
-      'browser-ide.dropbox.restoreRevision',
+      'code-static.dropbox.restoreRevision',
       async (item: unknown) => {
         const id = (item as { id?: string } | undefined)?.id
         const target = id ? revisionTargets.get(id) : undefined
@@ -2185,7 +2185,7 @@ export function registerDropbox(api: typeof vscode): vscode.Disposable[] {
       }
     ),
     api.commands.registerCommand(
-      'browser-ide.dropbox.copyRevision',
+      'code-static.dropbox.copyRevision',
       async (item: unknown) => {
         const id = (item as { id?: string } | undefined)?.id
         const target = id ? revisionTargets.get(id) : undefined
@@ -2193,7 +2193,7 @@ export function registerDropbox(api: typeof vscode): vscode.Disposable[] {
       }
     ),
     api.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('browser-ide.dropbox')) {
+      if (event.affectsConfiguration('code-static.dropbox')) {
         restartAutoTimer()
         scheduleScmRefresh(true)
       }

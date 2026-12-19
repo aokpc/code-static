@@ -31,7 +31,7 @@
   gitトークン等は従来どおり IndexedDB 側に残る。
 - **Javaは第6段階（実装済み）**: 既存 staticode に Java 実行経路は
   無かったため engine 切替ではなく新規追加とし、設定
-  `browser-ide.runtime.java.enabled`（既定 true、2026-12-17決定。
+  `code-static.runtime.java.enabled`（既定 true、2026-12-17決定。
   資産取得は初回実行時のみ）で有効化する。
   GUI は XWayland 経由既定、copy/overlay はフォールバック。
 - **x86-64出力なし**: clang は wasm32 出力のみ、ELF は既存バイナリ実行のみ。
@@ -189,26 +189,26 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 
 ### 2.2 設定キー案
 
-既存の命名（`browser-ide.fs.*`、`browser-ide.memory.*` 等）に合わせ、
-`browser-ide.runtime.*` 名前空間に置く。`node.engine` / `wasi.engine`
+既存の命名（`code-static.fs.*`、`code-static.memory.*` 等）に合わせ、
+`code-static.runtime.*` 名前空間に置く。`node.engine` / `wasi.engine`
 （第1段階）と `fs.backend`（第1.5段階）は
 `src/core/builtin-extensions.ts` へ登録済み。残りは設計案。
 
 | キー案 | 型 | 既定案 | 意味 |
 |---|---|---|---|
-| `browser-ide.runtime.fs.backend` | `"opfs" \| "indexeddb"` | `"opfs"`（第1.5段階で登録済み） | `/home` の永続化実体。OPFS不可時は IndexedDB へ自動フォールバック（設定値は変えない）。変更はリロード後、実体間のファイルは自動では戻らない |
-| `browser-ide.runtime.node.engine` | `"legacy" \| "avfs"` | 接続直後 `"legacy"`、検証後 `"avfs"` | Node実行経路（現行 memfs スナップショット / 共有FS直接） |
-| `browser-ide.runtime.wasi.engine` | `"legacy" \| "avfs"` | 同上 | WASI実行経路 |
-| `browser-ide.runtime.elf.engine` | `"legacy" \| "avfs"` | `"legacy"`（第2段階で登録済み） | blink 実行経路。avfs は blink fork＋共有FS直接（rootfs overlay・同時実行・実行中保護） |
-| `browser-ide.runtime.python.engine` | `"legacy" \| "avfs"` | `"legacy"`（第3段階で登録済み） | Python/Jupyter実行経路。avfs は共有FS直接・同時実行・warm pool |
-| `browser-ide.runtime.clang.engine` | `"legacy" \| "avfs"` | `"legacy"`（第4段階で登録済み） | clang/clang++/wasm-ld実行経路。avfs は llvm.core.wasm 直接 WASI 実行＋sysroot overlay・共有FS直接・同時実行 |
-| `browser-ide.runtime.display.enabled` | boolean | `false`（第5段階で登録済み。検証後に `true` 化を判断） | 表示タブ（第5段階）。無効時は表示チャネルを発行せず、プロセスは表示なしで継続する。有効化は次回実行から効き、実行中プロセス・既存タブには遡及しない |
-| `browser-ide.runtime.pool.<runtime>` | number | elf 4 / node 8 / wasi 8（第2段階で登録済み）、python 0=自動（第3段階で登録済み。動的上限 2〜6）、clang 2（第4段階で登録済み） | ProcessManager pool 上限（同時実行数）。変更はリロード後。IDE実測での再決定は未実施で、async-vfs-runtime の既定を踏襲 |
-| `browser-ide.runtime.python.warmPool` | number | `2`（`0` で無効、第3段階で登録済み） | Python warm pool 個数。常駐RSS約+130〜150MB。変更はリロード後 |
-| `browser-ide.runtime.memoryBudgetMB` | number | `512`（Python分、第3段階で登録済み） | メモリ予算 admission control。変更はリロード後 |
-| `browser-ide.runtime.java.enabled` | boolean | `false`（第6段階で登録済み） | Java実行の有効化。既存経路が無いため engine 切替ではなく有効化フラグ。初回のみ約66.5MB取得 |
-| `browser-ide.runtime.java.guiMode` | `"xwayland" \| "copy" \| "overlay"` | `"xwayland"`（第6段階で登録済み） | Java GUI 表示方式。xwayland/copy は表示タブ有効時のみ、overlay は表示タブ不要 |
-| `browser-ide.runtime.pool.java` | number | `1`（第6段階で登録済み） | 同時実行できる Java Worker 数（1プロセス約464MB級）。変更はリロード後 |
+| `code-static.runtime.fs.backend` | `"opfs" \| "indexeddb"` | `"opfs"`（第1.5段階で登録済み） | `/home` の永続化実体。OPFS不可時は IndexedDB へ自動フォールバック（設定値は変えない）。変更はリロード後、実体間のファイルは自動では戻らない |
+| `code-static.runtime.node.engine` | `"legacy" \| "avfs"` | 接続直後 `"legacy"`、検証後 `"avfs"` | Node実行経路（現行 memfs スナップショット / 共有FS直接） |
+| `code-static.runtime.wasi.engine` | `"legacy" \| "avfs"` | 同上 | WASI実行経路 |
+| `code-static.runtime.elf.engine` | `"legacy" \| "avfs"` | `"legacy"`（第2段階で登録済み） | blink 実行経路。avfs は blink fork＋共有FS直接（rootfs overlay・同時実行・実行中保護） |
+| `code-static.runtime.python.engine` | `"legacy" \| "avfs"` | `"legacy"`（第3段階で登録済み） | Python/Jupyter実行経路。avfs は共有FS直接・同時実行・warm pool |
+| `code-static.runtime.clang.engine` | `"legacy" \| "avfs"` | `"legacy"`（第4段階で登録済み） | clang/clang++/wasm-ld実行経路。avfs は llvm.core.wasm 直接 WASI 実行＋sysroot overlay・共有FS直接・同時実行 |
+| `code-static.runtime.display.enabled` | boolean | `false`（第5段階で登録済み。検証後に `true` 化を判断） | 表示タブ（第5段階）。無効時は表示チャネルを発行せず、プロセスは表示なしで継続する。有効化は次回実行から効き、実行中プロセス・既存タブには遡及しない |
+| `code-static.runtime.pool.<runtime>` | number | elf 4 / node 8 / wasi 8（第2段階で登録済み）、python 0=自動（第3段階で登録済み。動的上限 2〜6）、clang 2（第4段階で登録済み） | ProcessManager pool 上限（同時実行数）。変更はリロード後。IDE実測での再決定は未実施で、async-vfs-runtime の既定を踏襲 |
+| `code-static.runtime.python.warmPool` | number | `2`（`0` で無効、第3段階で登録済み） | Python warm pool 個数。常駐RSS約+130〜150MB。変更はリロード後 |
+| `code-static.runtime.memoryBudgetMB` | number | `512`（Python分、第3段階で登録済み） | メモリ予算 admission control。変更はリロード後 |
+| `code-static.runtime.java.enabled` | boolean | `false`（第6段階で登録済み） | Java実行の有効化。既存経路が無いため engine 切替ではなく有効化フラグ。初回のみ約66.5MB取得 |
+| `code-static.runtime.java.guiMode` | `"xwayland" \| "copy" \| "overlay"` | `"xwayland"`（第6段階で登録済み） | Java GUI 表示方式。xwayland/copy は表示タブ有効時のみ、overlay は表示タブ不要 |
+| `code-static.runtime.pool.java` | number | `1`（第6段階で登録済み） | 同時実行できる Java Worker 数（1プロセス約464MB級）。変更はリロード後 |
 
 補足:
 
@@ -288,7 +288,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     SAB未対応時は従来の `browser-ide-home` で継続（旧版案内）。
     実行プロセスの変更は watch 経由でエディタ・LSPへ通知する。
   - `src/core/setup.ts`: settings.json（IndexedDBユーザーデータ）から
-    `browser-ide.runtime.fs.backend` をワークスペース初期化前に読む。
+    `code-static.runtime.fs.backend` をワークスペース初期化前に読む。
   - `src/shell/avfs-engine.ts`: ProcessManager をデーモンWorkerへ接続。
   - 起動時案内（`src/core/legacy-origin.ts`）: 新規実体開始
     （旧データ未移行・持ち込み方法）、OPFSフォールバック／メモリ実体
@@ -300,7 +300,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     ZenFS 経由で同じ `/home` 実体を見る（所有権の最終移行は第7段階）。
     `/mnt` 実フォルダは現行マウントのまま（第7段階でデーモン内化）。
     旧 Node/WASI スナップショット経路も ZenFS 経由で OPFS 実体を見る。
-- 第2段階（ELF）: 設定 `browser-ide.runtime.elf.engine=avfs` で
+- 第2段階（ELF）: 設定 `code-static.runtime.elf.engine=avfs` で
   ELF 実行を ProcessManager 経由へ切り替える（既定 legacy）。
   - `src/avfs/runtimes/elf.js`（無改変移管）＋
     `src/avfs/workers/elf.worker.js`: ゲスト FS を `mountPath '/'` で
@@ -353,7 +353,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     キューに残さない）。
 
 - 第3段階（Python / Jupyter）: 設定
-  `browser-ide.runtime.python.engine=avfs` で Python 実行と
+  `code-static.runtime.python.engine=avfs` で Python 実行と
   Jupyter セル実行を新基盤へ切り替える（既定 legacy）。
   - `src/avfs/runtimes/python.js`（無改変移管）＋
     `src/avfs/workers/python.worker.js`: async-vfs 側 Worker を土台に、
@@ -370,11 +370,11 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     グローバル・追加 import モジュール・environ・sys.path・
     import キャッシュをリセットして再利用する（session 分離）。
     ヒープ 256MB 超・再利用 20 回で破棄。アイドル 10 分で停止。
-    設定 `browser-ide.runtime.python.warmPool`（0 で無効）で調整可能。
+    設定 `code-static.runtime.python.warmPool`（0 で無効）で調整可能。
     同時実行上限は動的（コア数・deviceMemory から 2〜6、
-    `computePythonLimit`）。設定 `browser-ide.runtime.pool.python`
+    `computePythonLimit`）。設定 `code-static.runtime.pool.python`
     （0=自動、1 以上で固定）とメモリ予算
-    `browser-ide.runtime.memoryBudgetMB`（既定 512MB、
+    `code-static.runtime.memoryBudgetMB`（既定 512MB、
     admission control）で調整可能。いずれも変更はリロード後。
     並行 prewarm で目標数を超えて作る競合と、パイプライン下流段の
     `stdinData` 残存による即 EOF を本段階で修正した。
@@ -427,7 +427,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     2 回目（2 秒以内）で Worker kill になる。ctypes `.so` 読み込みは
     第4段階（clang `-shared`）と対で検証する。
 
-- 第4段階（clang）: 設定 `browser-ide.runtime.clang.engine=avfs` で
+- 第4段階（clang）: 設定 `code-static.runtime.clang.engine=avfs` で
   clang / clang++ / wasm-ld 実行を新基盤へ切り替える（既定 legacy）。
   cwd が `/mnt`（実フォルダ）の場合は legacy へ回す。
   - `src/avfs/runtimes/clang.js`（移管＋適応）＋
@@ -442,7 +442,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     `wasm-ld` と `-cc1` 直接指定は素の WASI 実行へ回す。
     共有 FS 直接のため収集・書き戻しは無く、コンパイル中の
     ソース編集もそのまま見える。同時実行は ProcessManager の
-    pool（設定 `browser-ide.runtime.pool.clang`、既定2）で制御し、
+    pool（設定 `code-static.runtime.pool.clang`、既定2）で制御し、
     パイプライン段にも clang/clang++/wasm-ld を追加した。
     リンク出力には実行ビットを付ける（legacy と同じ）。
     compile() には legacy 互換として `-E` / `-S`、
@@ -488,7 +488,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     stdin 入力（`clang -`）は未対応。avr-gcc（Arduino）は
     現行経路のまま共存する。
 
-- 第5段階（表示タブ）: 設定 `browser-ide.runtime.display.enabled`
+- 第5段階（表示タブ）: 設定 `code-static.runtime.display.enabled`
   （既定 `false`）を有効にすると、avfs 実行（Python / WASI / ELF、
   Jupyter、パイプライン各段、委譲子）へ表示チャネルを発行する。
   legacy 実行には付けない。表示基盤（`src/avfs/display/`）は
@@ -508,11 +508,11 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     だけでは開き直さず、新規 window で再立ち上げして既存
     ウィンドウも再描画する。ウィンドウが無くなってもタブは
     自動で閉じない。コマンド「表示タブを開く」
-    （`browser-ide.display.open`）で手動でも開ける。
+    （`code-static.display.open`）で手動でも開ける。
   - 描画経路: Webview へは `postMessage` で `ImageBitmap` /
     `Uint8Array` / `SharedArrayBuffer` を渡せない（JSON 直列化
     される。実測済み）ため、主経路は Webview 内 canvas を
-    `window.top.__browserIdeDisplayHost.attach(canvas)` で
+    `window.top.__codeStaticDisplayHost.attach(canvas)` で
     メインスレッドのコンポジタへ直接渡し、コンポジタが直接
     描く（monaco-vscode の同一オリジン Webview iframe 前提）。
     直接渡せない環境では入力を postMessage で送り、フレームを
@@ -552,10 +552,10 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     有効化しないと表示チャネルは付かない（Python 16MB /
     WASI arena 32MB の SAB 確保を無効時は避けるため）。
 
-- 第6段階（Java）: 設定 `browser-ide.runtime.java.enabled=true`
+- 第6段階（Java）: 設定 `code-static.runtime.java.enabled=true`
   （既定 false）でシェルの `java` / `javac` を有効化する。
   既存 staticode に Java 経路は無かったため新規追加
-  （内蔵拡張 `browser-ide.java`）。
+  （内蔵拡張 `code-static.java`）。
   - 振り分け規則: `javac` / `-version` / `-help` /
     `-Djava.awt.headless=true` / `DISPLAY=''` 指定は常に Worker
     （headless、ProcessManager pool 既定1、kill 可能、共有 FS
@@ -645,9 +645,9 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
     シェルの `chmod /mnt/...` は ZenFS touch のメタデータ
     同期で EPERM を握りつぶすため無効な成功になる
     （ゲストプロセスの chmod は EPERM のまま）。
-  - 掃除: `window.__browserIde` フックは常時設置をやめ、
+  - 掃除: `window.__codeStatic` フックは常時設置をやめ、
     `?testhook=1` または localStorage
-    `browser-ide.testHook`=`1` のときだけ設置する。
+    `code-static.testHook`=`1` のときだけ設置する。
     SAB attach の detach 対応付けバグ（SAB は clone で
     同一性が失われ Map キーが一致しなかった）を attachId
     方式で修正した。スナップショット方式・collect 設定・
@@ -888,7 +888,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   をリーダー/フォロワー両タブで実行し書き込みが相互可視、
   Node cwd=`/mnt/qa-ext` で読み書き、tab1 を閉じて tab2
   昇格（FS 継続・`/mnt` 再生・Node 実行継続）、
-  `?testhook=1` 無しでは `__browserIde` が存在しないこと、
+  `?testhook=1` 無しでは `__codeStatic` が存在しないこと、
   3タブ目を開いてもリーダーが変わらないこと。
 - 追加 QA（relay proxy 経由で実CDN）: フォロワータブから
   clang 資産取得＋sysroot overlay マウント転送
@@ -897,7 +897,7 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
   touch の chmod EPERM で壊れていた、(2) SAB を含む
   メッセージが SharedWorker で黙って落ち、フォロワーの
   ゲスト実行が固まっていた（自タブ中継方式へ変更）、
-  (3) `__browserIde` gating の置換漏れ。
+  (3) `__codeStatic` gating の置換漏れ。
 - 未検証: Safari実機（SharedWorker / Web Locks / SAB）、
   実フォルダ（showDirectoryPicker）での `/mnt` マウントと
   権限再付与、リーダー交代中の実行プロセス継続（in-flight
@@ -923,27 +923,27 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 - 第1段階の移管部分: 既存経路に接続していないため、移管コミットを
   revert すれば元に戻る。ワークスペースデータには影響しない。
 - 第1段階の接続後: フラグ（§2.2）で旧 Node/WASI 経路へ戻せる。
-- 第2段階: 設定 `browser-ide.runtime.elf.engine=legacy`（既定）で
+- 第2段階: 設定 `code-static.runtime.elf.engine=legacy`（既定）で
   旧 ELF 経路へ戻せる。rootfs ツリー・ワークスペースは同一実体のため
   データ移行は不要。ゲストが `/usr` 等へ書いた変更と whiteout は
   導入先ツリーに残る（旧経路の収集では whiteout を除外済み）。
-- 第3段階: 設定 `browser-ide.runtime.python.engine=legacy`（既定）で
+- 第3段階: 設定 `code-static.runtime.python.engine=legacy`（既定）で
   旧 Python Worker 経路へ戻せる。site-packages・ワークスペースは
   同一実体のためデータ移行は不要（avfs で install したパッケージも
   legacy からそのまま使える）。
-- 第4段階: 設定 `browser-ide.runtime.clang.engine=legacy`（既定）で
+- 第4段階: 設定 `code-static.runtime.clang.engine=legacy`（既定）で
   旧 YoWASP bundle 経路へ戻せる。生成物・ワークスペースは同一実体
   のためデータ移行は不要。sysroot overlay 下層は永続化しておらず、
   legacy 経路は bundle 内蔵 sysroot を使うため影響しない
   （`/usr` から sysroot ヘッダが見える状態は次回リロードまで残る）。
-- 第6段階: 設定 `browser-ide.runtime.java.enabled=false`
+- 第6段階: 設定 `code-static.runtime.java.enabled=false`
   （既定）で java/javac を無効化する。内蔵拡張の無効化でも撤去可能。
   ワークスペースデータには影響しない（GUI 書き戻し済みファイルは残る）。
-- 第5段階: 設定 `browser-ide.runtime.display.enabled=false`
+- 第5段階: 設定 `code-static.runtime.display.enabled=false`
   （既定）で表示チャネル発行とタブ自動オープンを止める。
   実行中プロセス・既存タブには遡及せず、次回実行から効く。
   ワークスペースデータには影響しない。
-- 第1.5段階: 設定 `browser-ide.runtime.fs.backend=indexeddb`＋
+- 第1.5段階: 設定 `code-static.runtime.fs.backend=indexeddb`＋
   リロードで IndexedDB 実体（`code-static-home-avfs`）へ戻せる。
   ただし **OPFS側で作った新規ワークスペースは自動では戻らない**
   （逆も同様）。旧ストア `browser-ide-home` 自体は無変更のため、
@@ -969,15 +969,15 @@ wasi / process に対応するものを `tests/avfs/` へ移管する（§6）�
 | # | 事項 | 決定・実施内容 |
 |---|---|---|
 | 1 | legacy engine 撤去 | **実施済み**。node/wasi/elf/python/clang の旧経路（`src/workers/*.worker.ts` 等・lazy-fs・fs-sync・ToolWorker/runTool・書き戻し/書き込み時同期・site-packages/rootfs 同期）と collect 設定を撤去。Node http/REPL/child_process・Python subprocess は事前に avfs へ移行済み（77d284d）。ESM エントリ（.mjs/.mts/`"type":"module"`/`--input-type=module`）・crypto・zlib・TypeScript 実行も legacy から avfs へ移行した（下記）。Java GUI の cwd スナップショット入出力だけは main thread 実行のため残置し、上限は内部固定値（2000ファイル/64MB） |
-| 2 | engine 既定 | **avfs 既定化の上で設定自体を撤去**。`browser-ide.runtime.<runtime>.engine` は削除し、既存 settings.json に残っていても無視される（avfs 固定）。理由: 旧経路が無い以上、選択肢として残す意味が無く、残すと「legacy に戻せる」誤解を招くため |
-| 3 | 表示タブ既定 | **既定 true**（`browser-ide.runtime.display.enabled`） |
-| 4 | Java 有効化既定 | **既定 true**（`browser-ide.runtime.java.enabled`、資産取得は初回実行時のみ） |
+| 2 | engine 既定 | **avfs 既定化の上で設定自体を撤去**。`code-static.runtime.<runtime>.engine` は削除し、既存 settings.json に残っていても無視される（avfs 固定）。理由: 旧経路が無い以上、選択肢として残す意味が無く、残すと「legacy に戻せる」誤解を招くため |
+| 3 | 表示タブ既定 | **既定 true**（`code-static.runtime.display.enabled`） |
+| 4 | Java 有効化既定 | **既定 true**（`code-static.runtime.java.enabled`、資産取得は初回実行時のみ） |
 | 5 | SAB未対応環境 | **完全撤去**。新版は SAB 必須で、未対応時は旧版案内画面で止め IDE を起動しない（§5）。旧 IndexedDB 実体での継続経路・ZenFS WebAccess マウント・外部変更ポーリングも撤去（/mnt はデーモン内 WebAccess のみ） |
-| 6 | `__browserIde` フック | **gating 残置**（`?testhook=1` 等の明示有効化時のみ設置）。削除は QA 手順が別入口へ移った時点で再判断 |
+| 6 | `__codeStatic` フック | **gating 残置**（`?testhook=1` 等の明示有効化時のみ設置）。削除は QA 手順が別入口へ移った時点で再判断 |
 
 ### collect 設定の定義（撤去済み。ユーザー質問対応の記録）
 
-旧設定 `browser-ide.fs.collectRoot` / `collectMaxFiles` /
+旧設定 `code-static.fs.collectRoot` / `collectMaxFiles` /
 `collectMaxTotalMB` / `nodeCollectMaxFiles` / `nodeCollectMaxTotalMB`
 は、legacy スナップショット方式における**実行前ファイル収集の
 範囲と上限**の設定だった。

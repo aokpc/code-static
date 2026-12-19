@@ -2,11 +2,11 @@
 // Worker生成Blobの先頭へ注入する捕捉コード（自己完結JS）。
 // ホスト側TSから ?raw import で読み込む。
 (() => {
-  if (globalThis.__browserIdeConsoleInstalled) return;
-  globalThis.__browserIdeConsoleInstalled = true;
+  if (globalThis.__codeStaticConsoleInstalled) return;
+  globalThis.__codeStaticConsoleInstalled = true;
   const post = (level, text) => {
     try {
-      globalThis.postMessage({ __browserIdeConsole: { level, text: String(text).slice(0, 20000) } });
+      globalThis.postMessage({ __codeStaticConsole: { level, text: String(text).slice(0, 20000) } });
     } catch {}
   };
   const fmtError = (error, depth) => {

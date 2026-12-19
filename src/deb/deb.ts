@@ -3,7 +3,7 @@
 // 公式ミラー（deb.debian.org等）はAccess-Control-Allow-Originを返さないため、
 // ブラウザから直接取得できない。apt install <名前> はまず自動取得を試み、
 // CORS等で失敗したらpackages.debian.orgへのリンクと手動導入案内を出す
-// （取得先ミラーは設定 browser-ide.apt.mirrorUrl で差し替え可能。
+// （取得先ミラーは設定 code-static.apt.mirrorUrl で差し替え可能。
 // apt-proxy-worker/ のCORSプロキシ経由URL
 // 既定値はデプロイ済みの https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian）。
 // 手動持ち込みの.debはarアーカイブを展開し、ZenFSの永続rootfs
@@ -24,7 +24,7 @@ import { ROOTFS_DIR } from '../shell/tool-protocol'
 import { deletePath, refreshRootfsLinks, writeBytes, zenfsPromises } from '../core/vfs'
 import { FZSTD_URL, XZ_DECOMPRESS_URL } from '../core/toolchain'
 
-const REGISTRY_PATH = `${ROOTFS_DIR}/.browser-ide/packages.json`
+const REGISTRY_PATH = `${ROOTFS_DIR}/.code-static/packages.json`
 const MAX_DEB_BYTES = 256 * 1024 * 1024
 const MAX_FILES = 20000
 const MAX_TOTAL_BYTES = 1024 * 1024 * 1024
@@ -395,7 +395,7 @@ function normalizeEntryPath(path: string): string | null {
 
 
 /**
- * rootfs相対パスとして安全か。.browser-ide（レジストリ置き場）への
+ * rootfs相対パスとして安全か。.code-static（レジストリ置き場）への
  * 書き込みも拒否する（パッケージがレジストリを偽造できないように）。
  */
 function isSafeRootfsRel(rel: string): boolean {
@@ -405,8 +405,8 @@ function isSafeRootfsRel(rel: string): boolean {
     !rel.includes('\\') &&
     !rel.includes('\0') &&
     rel.split('/').every((part) => part !== '' && part !== '.' && part !== '..') &&
-    rel !== '.browser-ide' &&
-    !rel.startsWith('.browser-ide/')
+    rel !== '.code-static' &&
+    !rel.startsWith('.code-static/')
   )
 }
 
@@ -415,7 +415,7 @@ function isSafeRootfsRel(rel: string): boolean {
  * （=rootfs）基準として解釈し、相対パスはリンクのあるディレクトリ基準。
  * .. でrootfsの外へ出ようとする分はゲストカーネル同様ルートで
  * クランプする（IDE側FSへは決して抜けない）。レジストリ置き場
- * （.browser-ide）を指す場合のみnull。
+ * （.code-static）を指す場合のみnull。
  */
 function resolveLinkTarget(linkRel: string, target: string): string | null {
   if (target === '' || target.includes('\0')) return null
@@ -746,7 +746,7 @@ async function listPackages(ctx: ExternalContext): Promise<number> {
 
 // --- apt自動取得（試行→失敗時リンク案内） ---
 
-/** 取得先ミラー（設定 browser-ide.apt.mirrorUrl から反映される） */
+/** 取得先ミラー（設定 code-static.apt.mirrorUrl から反映される） */
 let aptMirrorUrl = 'https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian'
 export function setAptMirrorUrl(url: string): void {
   const normalized = url.trim().replace(/\/+$/, '')

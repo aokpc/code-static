@@ -599,7 +599,7 @@ test('ELF AF_INET: エラー・nonblocking・poll/select/epoll・peek/trunc/time
     assert.match(out, /checks-done/)
   })
 
-const PYODIDE_DIR = new URL('../../browser-ide-qa-assets/pyodide/', import.meta.url)
+const PYODIDE_DIR = new URL('../../code-static-qa-assets/pyodide/', import.meta.url)
 const hasPyodide = existsSync(new URL('pyodide.mjs', PYODIDE_DIR))
 
 test('ELF AF_INET: Python client とのプロセス間 TCP echo',

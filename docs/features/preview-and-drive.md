@@ -4,13 +4,13 @@
 
 ### プレビュー
 
-コマンドパレット「Browser IDE: フォルダをプレビュー配信」
+コマンドパレット「code-static: フォルダをプレビュー配信」
 （Ctrl+Alt+V）でフォルダを選ぶと、エディタ横にプレビューが
 表示され、保存でライブリロードされます。
 
 - 既定は別オリジンのプレビューホスト経由で、JavaScriptも
   動きます
-- 設定 `browser-ide.preview.hostUrl` を空にすると同一オリジン
+- 設定 `code-static.preview.hostUrl` を空にすると同一オリジン
   フォールバックになります。この場合、既定ではJavaScript
   実行が拒否され、警告通知とプレビュータブのバナーで
   設定へ案内されます
@@ -18,7 +18,7 @@
   新規タブ・直接のURL指定・外部サイトからの埋め込みでは
   開けません（403）
 - 同一オリジンでJSを許可するには設定
-  `browser-ide.preview.sameOrigin.allowScripts` を明示的に
+  `code-static.preview.sameOrigin.allowScripts` を明示的に
   有効化してください（信頼できる自分のコード専用。変更は
   即時反映されます）
 
@@ -28,15 +28,15 @@
   ファイルは同期されません。対象は固定で、設定では変更
   できません（削除伝播事故の防止のため）
 - 接続: アカウントメニュー「Google Driveにサインイン」または
-  コマンドパレット「Browser IDE: Google Driveに接続」。
+  コマンドパレット「code-static: Google Driveに接続」。
   接続だけではアップロードされません（明示保存が既定）。
-  自動保存は設定 `browser-ide.drive.autoSave`
+  自動保存は設定 `code-static.drive.autoSave`
 - 同期: ソース管理ビューの大きな「同期」ボタン（アップロード
   単独はドロップダウン）。Drive側更新の取り込みも含む
   双方向です
 - 除外: `workspace/gdrive/.gdignore`（.gitignore互換書式）。
   `.git` / `node_modules` / `__pycache__` は常時除外
-- 取り込み: 「Browser IDE: Google Driveからファイルを取り込み」
+- 取り込み: 「code-static: Google Driveからファイルを取り込み」
   でPickerから個別ファイルを `workspace/gdrive` へコピー
   できます
 
@@ -50,9 +50,9 @@
   設定は不要です。code-staticはDropbox, Inc.と提携・推奨関係に
   ありません
 - 接続: アカウントメニュー「Dropboxにサインイン」または
-  コマンドパレット「Browser IDE: Dropboxに接続」。接続だけでは
+  コマンドパレット「code-static: Dropboxに接続」。接続だけでは
   アップロードされません（明示保存が既定）。自動保存は設定
-  `browser-ide.dropbox.autoSave`
+  `code-static.dropbox.autoSave`
 - 初回連携時、Dropboxルート直下のフォルダ全て＋ファイル全てを
   `workspace/dropbox/.dbignore` へ除外として書き込みます。
   初期状態では `.dbignore` 以外何も同期されず、行を消した項目
@@ -119,7 +119,7 @@ Node http疑似サーバは対象外です。
 - 認証はOAuth 2.0 authorization code + PKCE（公開クライアント、
   app secret不使用）。認証専用ページ `dropbox-auth.html` を
   SW素通しで開き、結果はBroadcastChannelで受け取ります。
-  リフレッシュトークンはIndexedDB `browser-ide-secrets` へ
+  リフレッシュトークンはIndexedDB `code-static-secrets` へ
   保存し、失効時は自動更新します
 - `.dbignore` は `workspace/dropbox/.dbignore` で常に同期対象。
   除外対象はアップロードもダウンロードも削除伝播もせず、

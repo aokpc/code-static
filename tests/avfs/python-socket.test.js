@@ -18,7 +18,7 @@ import {
 } from '../../src/avfs/net/sockets.js'
 
 const PYODIDE_DIR = new URL(
-  '../../browser-ide-qa-assets/pyodide/', import.meta.url)
+  '../../code-static-qa-assets/pyodide/', import.meta.url)
 const hasPyodide = existsSync(new URL('pyodide.mjs', PYODIDE_DIR))
 // code-static の python.worker.js は Vite 前提（.ts / ?raw import）の
 // ため Node ハーネスでは起動できない。Python socket はブラウザ QA で

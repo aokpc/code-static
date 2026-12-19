@@ -38,7 +38,7 @@ export type HomeBackendPreference = 'opfs' | 'indexeddb'
 export type HomeBackendActual = 'opfs' | 'indexeddb' | 'memory'
 
 export interface HomeBackendInfo {
-  /** 設定 browser-ide.runtime.fs.backend の値（既定 opfs） */
+  /** 設定 code-static.runtime.fs.backend の値（既定 opfs） */
   requested: HomeBackendPreference
   /** 実際に使われている実体。opfs 要求で indexeddb ならフォールバック */
   actual: HomeBackendActual
@@ -110,7 +110,7 @@ export function onHomeLeaderChange(
 }
 
 /**
- * 設定 browser-ide.runtime.fs.backend の反映先。
+ * 設定 code-static.runtime.fs.backend の反映先。
  * 実体の切替はデーモン起動時に決まるため、変更はリロード後に効く。
  * 起動済みの場合は次回起動分として保持するだけ（呼び出し側が案内する）。
  */

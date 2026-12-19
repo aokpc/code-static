@@ -7,7 +7,7 @@
   （Python シムとその型スタブ。bridge.js は JS 実装のため対象外）
 - src/sample-workspace/      -> sample-workspace/ （初期 FS シード）
 
-public/avfs-files/browser-ide-avfs-files-<version>.zip へ決定的に
+public/avfs-files/code-static-avfs-files-<version>.zip へ決定的に
 まとめ、manifest.json（version とファイルごとの bytes / sha256）を
 同梱する。生成後は src/core/avfs-files-core.js の bytes / sha256 を
 表示値へ更新すること。内容を変えたら VERSION も上げること
@@ -19,8 +19,8 @@ import pathlib
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-VERSION = "1.2.8"
-OUT = ROOT / "public" / "avfs-files" / f"browser-ide-avfs-files-{VERSION}.zip"
+VERSION = "1.2.9"
+OUT = ROOT / "public" / "avfs-files" / f"code-static-avfs-files-{VERSION}.zip"
 
 SOURCES = [
     ("guest", ROOT / "src" / "avfs" / "guest", None),

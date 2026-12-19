@@ -6,11 +6,11 @@
 
 ## 使い方
 
-設定 `browser-ide.runtime.python.pyside6` を `native` にする
+設定 `code-static.runtime.python.pyside6` を `native` にする
 （既定は `disabled`。旧 `shim` 値は保存されていても `disabled` へ寄る）。
 
 ```json
-{ "browser-ide.runtime.python.pyside6": "native" }
+{ "code-static.runtime.python.pyside6": "native" }
 ```
 
 あとは普通の PySide6 コードをそのまま実行する。

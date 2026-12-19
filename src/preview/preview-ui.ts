@@ -1,9 +1,9 @@
-// プレビュー配信のUI（内蔵拡張 browser-ide.preview-ui）。
+// プレビュー配信のUI（内蔵拡張 code-static.preview-ui）。
 //
 // プレビュータブ（WebviewPanel）の表示、reload / 新規タブボタン、
 // 配信中通知（停止ボタン付き）とステータスバー、フォルダ選択を担当する。
 // 停止はタブ内には置かず、配信中通知とステータスバーから行う。
-// 配信実体は preview-server.ts（browser-ide.preview-server）で、
+// 配信実体は preview-server.ts（code-static.preview-server）で、
 // PreviewServerApi 経由でのみ連携する。この拡張を無効化しても
 // 配信セッションは止まらない（パネルと通知が消えるだけ）。
 import { currentLocale, t } from '../i18n'
@@ -94,7 +94,7 @@ function escapeHtml(text: string): string {
 }
 
 const ALLOW_SCRIPTS_SETTING =
-  'browser-ide.preview.sameOrigin.allowScripts'
+  'code-static.preview.sameOrigin.allowScripts'
 
 function openAllowScriptsSettings(api: typeof vscode): void {
   void api.commands.executeCommand(
@@ -111,9 +111,9 @@ function previewTabHtml(
     session.mode === 'same' ? t('preview.sameOrigin') : t('preview.crossOrigin')
   const scriptsBlocked = session.mode === 'same' && !session.scriptsAllowed
   const banner = scriptsBlocked
-    ? `<div id="browser-ide-preview-scripts-blocked" role="alert">
+    ? `<div id="code-static-preview-scripts-blocked" role="alert">
   <span>${escapeHtml(t('preview.scriptsBlockedBanner'))}</span>
-  <button type="button" id="browser-ide-preview-open-settings">${escapeHtml(t('preview.openSettings'))}</button>
+  <button type="button" id="code-static-preview-open-settings">${escapeHtml(t('preview.openSettings'))}</button>
 </div>`
     : ''
   // 別オリジンホストはcredentialless属性で埋め込む（IDEのCOEP下で
@@ -130,23 +130,23 @@ function previewTabHtml(
   header { display: flex; gap: .5rem; align-items: center; padding: .35rem .6rem; }
   code { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #status { color: #89d185; white-space: nowrap; }
-  #browser-ide-preview-scripts-blocked { display: flex; gap: .5rem;
+  #code-static-preview-scripts-blocked { display: flex; gap: .5rem;
     align-items: center; padding: .35rem .6rem; background: #5a3d00;
     color: #ffd479; }
-  #browser-ide-preview-scripts-blocked span { flex: 1; }
+  #code-static-preview-scripts-blocked span { flex: 1; }
   button { cursor: pointer; }
   iframe { flex: 1; border: 0; background: #fff; width: 100%; }
 </style>
 </head>
 <body>
 <header>
-  <code id="browser-ide-preview-label" title="${escapeHtml(session.root)} → ${escapeHtml(displayUrl)}（${modeLabel}）">${escapeHtml(session.root)} → ${escapeHtml(displayUrl)}</code>
+  <code id="code-static-preview-label" title="${escapeHtml(session.root)} → ${escapeHtml(displayUrl)}（${modeLabel}）">${escapeHtml(session.root)} → ${escapeHtml(displayUrl)}</code>
   <span id="status">${escapeHtml(t('preview.serving'))}</span>
-  <button type="button" id="browser-ide-preview-reload">${escapeHtml(t('boot.reload'))}</button>
-  <button type="button" id="browser-ide-preview-external">${escapeHtml(t('common.openInNewTab'))}</button>
+  <button type="button" id="code-static-preview-reload">${escapeHtml(t('boot.reload'))}</button>
+  <button type="button" id="code-static-preview-external">${escapeHtml(t('common.openInNewTab'))}</button>
 </header>
 ${banner}
-<iframe id="browser-ide-preview-iframe"${credentialless} src="${escapeHtml(displayUrl)}"></iframe>
+<iframe id="code-static-preview-iframe"${credentialless} src="${escapeHtml(displayUrl)}"></iframe>
 <script type="module">${previewTabScript}</script>
 </body>
 </html>`
@@ -214,7 +214,7 @@ function showPanel(
     return
   }
   const panel = api.window.createWebviewPanel(
-    'browser-ide.preview',
+    'code-static.preview',
     t('preview.tabTitle', {
       name: session.root.split('/').pop() || session.root
     }),
@@ -245,14 +245,14 @@ function showPanel(
 // エディタ・ターミナル・Markdownプレビュー等のリンクや拡張機能の
 // env.openExternal でpreview系URLが開かれたら、新規タブではなく
 // プレビュータブのiframeで表示する（設定
-// browser-ide.preview.openLinksInIframe、既定true）。
+// code-static.preview.openLinksInIframe、既定true）。
 // タブ内「新規タブで開く」ボタンと serveExternal コマンドは
 // window.open直行のため対象外で、従来どおり新規タブで開く。
 
 const DEFAULT_PREVIEW_HOST_URL = 'https://code-static-prev-host.pages.dev/'
 
 function openPreviewLinkInIframe(api: typeof vscode, href: string): boolean {
-  const config = api.workspace.getConfiguration('browser-ide.preview')
+  const config = api.workspace.getConfiguration('code-static.preview')
   if (!config.get<boolean>('openLinksInIframe', true)) return false
   const link = parsePreviewLink(href, {
     hostUrls: [
@@ -405,17 +405,17 @@ async function serveCommand(
 }
 
 /**
- * プレビューUIを有効化する（browser-ide.preview-ui拡張のactivate）。
+ * プレビューUIを有効化する（code-static.preview-ui拡張のactivate）。
  * 配信中はセッションごとに停止ボタン付き通知（進捗通知のキャンセル）と
  * ステータスバー表示を出し、停止・パネル後始末まで面倒を見る。
  */
 export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposable {
   const statusBar = api.window.createStatusBarItem(
-    'browser-ide.preview.status',
+    'code-static.preview.status',
     api.StatusBarAlignment.Right,
     90
   )
-  statusBar.command = 'browser-ide.preview.stop'
+  statusBar.command = 'code-static.preview.stop'
   statusBar.name = t('preview.statusName')
 
   // 配信中通知: セッションごとに進捗通知を出し、キャンセルボタンで停止する。
@@ -481,13 +481,13 @@ export function registerPreviewUi(api: typeof vscode = vscode): vscode.Disposabl
   const server = getPreviewServerApi()
   const disposables: vscode.Disposable[] = [
     statusBar,
-    api.commands.registerCommand('browser-ide.preview.serve', (arg?: unknown) =>
+    api.commands.registerCommand('code-static.preview.serve', (arg?: unknown) =>
       serveCommand(api, arg)
     ),
-    api.commands.registerCommand('browser-ide.preview.serveExternal', (arg?: unknown) =>
+    api.commands.registerCommand('code-static.preview.serveExternal', (arg?: unknown) =>
       serveCommand(api, arg, true)
     ),
-    api.commands.registerCommand('browser-ide.preview.refresh', () => reloadPanel()),
+    api.commands.registerCommand('code-static.preview.refresh', () => reloadPanel()),
     registerPreviewLinkOpener(api)
   ]
   if (server) {

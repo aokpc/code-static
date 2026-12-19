@@ -12,9 +12,9 @@ test('initial files: 追加ファイルはdebとdemos zipとfeature-docs zip', (
   assert.deepEqual(
     INITIAL_FILES.map((file) => file.fileName),
     [
-      'browser-ide-cli-tools_1.1+debian13_amd64.deb',
-      'browser-ide-demos-1.0.0.zip',
-      'browser-ide-feature-docs-1.0.0.zip'
+      'code-static-cli-tools_1.1+debian13_amd64.deb',
+      'code-static-demos-1.0.0.zip',
+      'code-static-feature-docs-1.0.0.zip'
     ]
   )
   assert.deepEqual(
@@ -55,13 +55,13 @@ test('initial files: 世代1完了済みには新しい世代だけ届く', () =
       completedVersion: 1,
       existingFileNames: []
     }).map((file) => file.fileName),
-    ['browser-ide-feature-docs-1.0.0.zip']
+    ['code-static-feature-docs-1.0.0.zip']
   )
   // docs zip が既にあれば何もしない（完了マーカー更新のみ）
   assert.deepEqual(
     initialFilesToDownload({
       completedVersion: 1,
-      existingFileNames: ['browser-ide-feature-docs-1.0.0.zip']
+      existingFileNames: ['code-static-feature-docs-1.0.0.zip']
     }),
     []
   )
@@ -129,7 +129,7 @@ test('feature-docs zip matches docs/features sources', async () => {
   const docsDir = new URL('../../docs/features/', import.meta.url)
   const names = readdirSync(docsDir).filter((name) => name.endsWith('.md'))
   const zip = await readFile(
-    new URL('../../public/feature-docs/browser-ide-feature-docs-1.0.0.zip',
+    new URL('../../public/feature-docs/code-static-feature-docs-1.0.0.zip',
       import.meta.url))
   const entries = readZipEntries(zip)
   assert.deepEqual(

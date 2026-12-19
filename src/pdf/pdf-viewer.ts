@@ -229,7 +229,7 @@ export function registerPdfViewer(api: typeof vscode): vscode.Disposable[] {
   }
   return [
     api.window.registerCustomEditorProvider(
-      'browser-ide.pdfPreview',
+      'code-static.pdfPreview',
       provider,
       {
         webviewOptions: { retainContextWhenHidden: true },

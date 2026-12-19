@@ -579,7 +579,7 @@ export function parseDiagram(diagram: unknown): ParsedDiagram {
 /** diagram.jsonが無い場合の既定図（pin13→抵抗→LED）。 */
 export const DEFAULT_DIAGRAM = {
   version: 1,
-  author: 'browser-ide',
+  author: 'code-static',
   editor: 'wokwi',
   parts: [
     { type: 'wokwi-arduino-uno', id: 'uno', top: 20, left: 20, attrs: {} },

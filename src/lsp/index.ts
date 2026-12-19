@@ -34,7 +34,7 @@ export function getLspStates(): Record<string, string> {
 
 function isEnabled(definition: LspServerDefinition): boolean {
   return vscode.workspace
-    .getConfiguration('browser-ide.lsp')
+    .getConfiguration('code-static.lsp')
     .get<boolean>(`${definition.id}.enabled`, true)
 }
 
@@ -53,7 +53,7 @@ export function registerLspServer(
     api.StatusBarAlignment.Right,
     definition.id === 'clangd' ? 101 : 100
   )
-  statusBar.command = `browser-ide.lsp.restart.${definition.id}`
+  statusBar.command = `code-static.lsp.restart.${definition.id}`
   const disposables: vscode.Disposable[] = [statusBar]
   let disposed = false
 
@@ -115,7 +115,7 @@ export function registerLspServer(
     if (idleTimer != null) clearTimeout(idleTimer)
     idleTimer = null
     const minutes = api.workspace
-      .getConfiguration('browser-ide.memory')
+      .getConfiguration('code-static.memory')
       .get<number>('idleShutdownMinutes', 10)
     if (minutes <= 0 || !session.running || hasOpenTab()) return
     idleTimer = setTimeout(() => {
@@ -229,7 +229,7 @@ export function registerLspServer(
 
   disposables.push(
     api.commands.registerCommand(
-      `browser-ide.lsp.restart.${definition.id}`,
+      `code-static.lsp.restart.${definition.id}`,
       async () => {
         if (!isEnabled(definition)) {
           await api.window.showInformationMessage(
@@ -314,19 +314,19 @@ export function registerLspServer(
   // 設定変更: 無効化されたら止める。有効化されたら開いている対象ファイルで起動
   disposables.push(
     api.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('browser-ide.memory')) armIdleStop()
+      if (event.affectsConfiguration('code-static.memory')) armIdleStop()
       // PySide6有効化切替はPyright初期投入（型スタブ有無）に効くため、
       // 起動中なら再起動して反映する。未起動なら次回起動時に反映される
       if (
         definition.id === 'pyright' &&
-        event.affectsConfiguration('browser-ide.runtime.python.pyside6') &&
+        event.affectsConfiguration('code-static.runtime.python.pyside6') &&
         session.running &&
         isEnabled(definition)
       ) {
         void session.restart()
         return
       }
-      if (!event.affectsConfiguration('browser-ide.lsp')) return
+      if (!event.affectsConfiguration('code-static.lsp')) return
       if (!isEnabled(definition)) {
         session.stop()
       } else if (

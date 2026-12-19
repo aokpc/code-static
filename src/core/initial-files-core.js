@@ -13,27 +13,27 @@
 
 export const INITIAL_FILES = [
   {
-    assetPath: 'cli-tools/browser-ide-cli-tools_1.1+debian13_amd64.deb',
-    fileName: 'browser-ide-cli-tools_1.1+debian13_amd64.deb',
-    bytes: 3_090_406,
+    assetPath: 'cli-tools/code-static-cli-tools_1.1+debian13_amd64.deb',
+    fileName: 'code-static-cli-tools_1.1+debian13_amd64.deb',
+    bytes: 3_090_398,
     sha256:
-      'ba5d72f8c76f3805f887bbc6bed98b15fe3e6eff40fc5e2d27c7f930ff62502e',
+      '152c99c31eb752ac8ada70a04480af7c10e519efc517c27b24fa97b02d11a156',
     since: 1
   },
   {
-    assetPath: 'demos/browser-ide-demos-1.0.0.zip',
-    fileName: 'browser-ide-demos-1.0.0.zip',
-    bytes: 1_048_229,
+    assetPath: 'demos/code-static-demos-1.0.0.zip',
+    fileName: 'code-static-demos-1.0.0.zip',
+    bytes: 1_048_218,
     sha256:
-      'dbf295424ce820a15ccd07aae90c7d7f39c2b648c9671dc5aa4a486e54fac447',
+      '55eec2588e283998a42ad2c6bf319c1260da617ffc6b0430b1a95f6225b8b5c7',
     since: 1
   },
   {
-    assetPath: 'feature-docs/browser-ide-feature-docs-1.0.0.zip',
-    fileName: 'browser-ide-feature-docs-1.0.0.zip',
-    bytes: 39_821,
+    assetPath: 'feature-docs/code-static-feature-docs-1.0.0.zip',
+    fileName: 'code-static-feature-docs-1.0.0.zip',
+    bytes: 39_759,
     sha256:
-      'd76973831b2eb2a6d12b58da5cfce5fbaeb3afd25997faccedace336a3ad339e',
+      'c7e4f0ce3ed86f86b7269eac5c9cfbb036b228c66e5d1dd62a6e06180d667a05',
     since: 2
   }
 ]

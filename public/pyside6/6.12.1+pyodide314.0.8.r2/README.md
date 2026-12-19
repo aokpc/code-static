@@ -7,7 +7,7 @@ PySide6 (QtCore / QtGui / QtWidgets、Qt 6.12.1) を Pyodide 314.0.8
 wheel へ同梱済みで、ホスト側のフォント配置は不要。
 
 code-static 本体とは分離配置であり、本体は設定
-`browser-ide.runtime.python.pyside6=native` をユーザーが明示した場合に
+`code-static.runtime.python.pyside6=native` をユーザーが明示した場合に
 だけ、ここの `manifest.json` (SHA-256 pin 照合) と wheel を取得して
 有効化する。既定は自前シムで、取得は行わない。
 

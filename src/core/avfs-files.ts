@@ -32,7 +32,7 @@ import {
 
 const MANAGED_DIR = AVFS_FILES.managedDir
 const MARKER_PATH = `${MANAGED_DIR}/manifest.json`
-const LOCK_NAME = 'browser-ide.avfsFiles.v1'
+const LOCK_NAME = 'code-static.avfsFiles.v1'
 const MAX_ZIP_BYTES = 4 * 1024 * 1024
 const MAX_EXTRACTED_BYTES = 8 * 1024 * 1024
 

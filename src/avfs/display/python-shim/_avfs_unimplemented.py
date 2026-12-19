@@ -24,7 +24,7 @@ def _warn(owner, name):
     _warned.add(key)
     print(
         f"warning: {owner}.{name} is not implemented in the "
-        "browser-ide shim; ignoring",
+        "code-static shim; ignoring",
         file=sys.stderr,
     )
 

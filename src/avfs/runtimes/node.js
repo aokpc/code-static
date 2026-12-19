@@ -4394,7 +4394,7 @@ export function createNodeRuntime({
     if (shim == null || warnedShimBuiltins.has(shim)) return
     warnedShimBuiltins.add(shim)
     consoleShim.warn(
-      `warning: '${shim}' is a browser-ide shim implementation, ` +
+      `warning: '${shim}' is a code-static shim implementation, ` +
       'not the real Node.js module')
   }
 
@@ -4736,7 +4736,7 @@ export function createNodeRuntime({
   async function runRepl(options = {}) {
     if (replState != null) return replState.done
     const welcome = options.welcome ??
-      'Welcome to Node.js v22.0.0 (browser-ide custom implementation).\n' +
+      'Welcome to Node.js v22.0.0 (code-static custom implementation).\n' +
       'Type ".help" for more information.\n'
     const help = options.help ??
       '.exit  Exit the REPL\n.help  This help\n'

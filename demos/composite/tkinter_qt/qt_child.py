@@ -2,7 +2,7 @@
 # (通常は tk_main.py のボタンから subprocess で起動される)
 # PySide6 の子ウィンドウ。ボタンでカウンタ、15秒で自動終了。
 # PySide6 無効時は import 時に有効化案内が出て止まる
-# (設定 browser-ide.runtime.python.pyside6=native で有効化)。
+# (設定 code-static.runtime.python.pyside6=native で有効化)。
 import sys
 
 from PySide6.QtCore import QTimer

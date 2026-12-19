@@ -1,7 +1,7 @@
 # デモプログラム群
 
 追加実装機能を個別にテストできるデモです。初回起動時に
-`~/workspace/browser-ide-demos-1.0.0.zip` が追加されます。CLIツールdebを
+`~/workspace/code-static-demos-1.0.0.zip` が追加されます。CLIツールdebを
 `dpkg -i` で導入した後、`unzip` で `~/workspace/demos` へ展開してください。
 
 ## 個別デモ
@@ -10,7 +10,7 @@
 |---|---|---|
 | Python cv2.imshow | `python/cv2_imshow_demo.py` | `python python/cv2_imshow_demo.py` |
 | Python tkinter | `python/tkinter_demo.py` | `python python/tkinter_demo.py` |
-| Python Qt (PySide6) | `python/qt_demo.py` | 設定 `browser-ide.runtime.python.pyside6=native` 後 `python python/qt_demo.py` |
+| Python Qt (PySide6) | `python/qt_demo.py` | 設定 `code-static.runtime.python.pyside6=native` 後 `python python/qt_demo.py` |
 | Python socket | `python/socket_demo.py` | `python python/socket_demo.py` |
 | Python serial | `python/serial_demo.py` | `python python/serial_demo.py`（loop://確認。実機はコメント参照） |
 | Python pygame | `python/pygame_demo.py` | `python python/pygame_demo.py` |
@@ -44,7 +44,7 @@ python composite/tkinter_qt/tk_main.py
 ```
 
 tkinterのボタンでQt（`qt_child.py`）をsubprocess起動します。
-Qtは設定 `browser-ide.runtime.python.pyside6=native` が必要です。
+Qtは設定 `code-static.runtime.python.pyside6=native` が必要です。
 
 ### UDP GUI（4シェル同時起動）
 

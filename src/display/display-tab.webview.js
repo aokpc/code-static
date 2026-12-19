@@ -1,6 +1,6 @@
 // @ts-check
 // Webview内スクリプト。ホスト側TSから ?raw import で読み込み、
-// HTMLへ埋め込む。設定値はホストが window.__browserIdeConfig へ渡す。
+// HTMLへ埋め込む。設定値はホストが window.__codeStaticConfig へ渡す。
 const vscode = acquireVsCodeApi()
 const canvas = document.getElementById('display')
 // canvas はタブ内接矩形へ CSS で拡縮表示するだけ。左下の
@@ -58,7 +58,7 @@ new MutationObserver(() => applyFitDisplay())
 applyFitDisplay()
 let direct = false
 try {
-  const host = window.top.__browserIdeDisplayHost
+  const host = window.top.__codeStaticDisplayHost
   if (host && host.attach(canvas)) direct = true
 } catch (err) { /* フォールバックへ */ }
 if (!direct) {

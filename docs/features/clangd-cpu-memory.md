@@ -7,7 +7,7 @@
 
 - 再起動: Ctrl+Alt+C（clangd）/ Ctrl+Alt+P（Pyright）
 - メモリ節約: 大型Workerはアイドル10分で自動停止します。
-  設定 `browser-ide.memory.idleShutdownMinutes`（0で無効）。
+  設定 `code-static.memory.idleShutdownMinutes`（0で無効）。
   次回利用時に再初期化されます（Pythonのimport済みモジュールは
   失われます）
 

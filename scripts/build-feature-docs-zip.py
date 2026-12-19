@@ -2,7 +2,7 @@
 """追加実装機能ドキュメント zip を生成する。
 
 docs/features/ 配下の md を決定的な zip にまとめ、
-public/feature-docs/browser-ide-feature-docs-<version>.zip へ置く。
+public/feature-docs/code-static-feature-docs-<version>.zip へ置く。
 生成後、src/core/initial-files-core.js の bytes / sha256 を
 更新すること（このスクリプトが値を表示する）。
 内容を変えたら VERSION も上げること（初期ファイル機構の
@@ -15,7 +15,7 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VERSION = "1.0.0"
 SRC = ROOT / "docs" / "features"
-OUT = ROOT / "public" / "feature-docs" / f"browser-ide-feature-docs-{VERSION}.zip"
+OUT = ROOT / "public" / "feature-docs" / f"code-static-feature-docs-{VERSION}.zip"
 
 
 def main() -> None:

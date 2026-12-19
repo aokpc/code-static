@@ -242,14 +242,14 @@ class ShellSession {
     if (this.line !== '') this.redrawLine()
   }
 
-  /** 設定 browser-ide.shell.color をシェルへ反映する。 */
+  /** 設定 code-static.shell.color をシェルへ反映する。 */
   private applyColorSetting(): void {
     let mode = 'auto'
     try {
       // 既定ターミナルはworkbench初期化中に作られることがあり、
       // その時点ではvscode APIがまだ使えない（既定値で進める）
       mode = vscode.workspace
-        .getConfiguration('browser-ide.shell')
+        .getConfiguration('code-static.shell')
         .get<string>('color', 'auto')
     } catch {
       mode = 'auto'
@@ -781,7 +781,7 @@ export class ShellPseudoterminal implements vscode.Pseudoterminal {
 
 /** 既定ターミナル用のバックエンド（プロファイル未選択時にもシェルが開く）。 */
 export class ShellTerminalBackend extends SimpleTerminalBackend {
-  override getDefaultSystemShell = async (): Promise<string> => 'browser-ide-shell'
+  override getDefaultSystemShell = async (): Promise<string> => 'code-static-shell'
 
   override createProcess = async (): Promise<ITerminalChildProcess> => {
     const dataEmitter = new vscode.EventEmitter<string>()

@@ -8,9 +8,9 @@
 
 | ファイル | 内容 | 使い方 |
 |---|---|---|
-| `browser-ide-cli-tools_1.1+debian13_amd64.deb`（3,090,406 B） | nano / find / tar / zip / unzip / vi / vim / make 入り単一deb | `dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb` |
-| `browser-ide-demos-1.0.0.zip`（1,048,229 B） | 追加実装機能のデモプログラム群 | deb導入後に `unzip ~/workspace/browser-ide-demos-1.0.0.zip -d ~/workspace/demos` |
-| `browser-ide-feature-docs-1.0.0.zip`（38,626 B） | 本ドキュメント集 | deb導入後に `unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs` |
+| `code-static-cli-tools_1.1+debian13_amd64.deb`（3,090,406 B） | nano / find / tar / zip / unzip / vi / vim / make 入り単一deb | `dpkg -i ~/workspace/code-static-cli-tools_1.1+debian13_amd64.deb` |
+| `code-static-demos-1.0.0.zip`（1,048,229 B） | 追加実装機能のデモプログラム群 | deb導入後に `unzip ~/workspace/code-static-demos-1.0.0.zip -d ~/workspace/demos` |
+| `code-static-feature-docs-1.0.0.zip`（38,626 B） | 本ドキュメント集 | deb導入後に `unzip ~/workspace/code-static-feature-docs-1.0.0.zip -d ~/workspace/feature-docs` |
 
 - 既存ファイルは上書きされません。不足分だけ取得されます
 - 完了後は通知も再取得もありません。追加後にファイルを削除
@@ -32,7 +32,7 @@ demos zip が再追加されることはありません。
   SHA-256をピンと照合してから `~/workspace/<file>` へ
   「無い場合のみ」書き込みます
 - 完了判定は世代番号で管理します。旧方式の完了マーカー
-  （`browser-ide.initialFiles.v1.completed`）があるプロファイルは
+  （`code-static.initialFiles.v1.completed`）があるプロファイルは
   世代1完了として扱い、それより新しい世代のファイルだけが
   対象になります。複数タブ同時起動は Web Locks で1本に
   まとめます
@@ -45,7 +45,7 @@ demos zip が再追加されることはありません。
 
 C guestスタブ・Pythonシム・初期FSシードなど、従来JSへ
 `?raw` で取り込んでFSへ供給していたファイル群は、
-`public/avfs-files/browser-ide-avfs-files-1.2.5.zip`
+`public/avfs-files/code-static-avfs-files-1.2.5.zip`
 （101,943 B、manifest同梱）にまとめられています。
 
 - 起動時にサイズ・zipのSHA-256・ファイルごとのSHA-256を

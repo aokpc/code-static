@@ -188,7 +188,7 @@ export function createHostClient({ post, runId }) {
             type: 'node-host-ipc',
             id: runId,
             seq,
-            message: { __browserIdeDisconnect: true }
+            message: { __codeStaticDisconnect: true }
           })
         }
       }

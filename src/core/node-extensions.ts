@@ -633,7 +633,7 @@ function configSnapshot(
 
 function mementoData(id: string, kind: 'global' | 'workspace'): Record<string, unknown> {
   try {
-    const raw = localStorage.getItem(`browser-ide.nodeExt.${kind}.${id}`)
+    const raw = localStorage.getItem(`code-static.nodeExt.${kind}.${id}`)
     return raw != null ? (JSON.parse(raw) as Record<string, unknown>) : {}
   } catch {
     return {}
@@ -1191,24 +1191,24 @@ async function dispatch(
       if (args[2] === undefined) delete data[String(args[1])]
       else data[String(args[1])] = args[2]
       localStorage.setItem(
-        `browser-ide.nodeExt.${kind}.${state.id}`,
+        `code-static.nodeExt.${kind}.${state.id}`,
         JSON.stringify(data)
       )
       return null
     }
     case 'secretsGet':
       return localStorage.getItem(
-        `browser-ide.nodeExt.secret.${state.id}.${String(args[0])}`
+        `code-static.nodeExt.secret.${state.id}.${String(args[0])}`
       ) ?? undefined
     case 'secretsStore':
       localStorage.setItem(
-        `browser-ide.nodeExt.secret.${state.id}.${String(args[0])}`,
+        `code-static.nodeExt.secret.${state.id}.${String(args[0])}`,
         String(args[1])
       )
       return null
     case 'secretsDelete':
       localStorage.removeItem(
-        `browser-ide.nodeExt.secret.${state.id}.${String(args[0])}`
+        `code-static.nodeExt.secret.${state.id}.${String(args[0])}`
       )
       return null
     case 'documentSave': {
@@ -1340,7 +1340,7 @@ async function dispatch(
     }
     default:
       throw new Error(
-        `vscode API method not implemented in browser-ide Node extension host: ${method}`
+        `vscode API method not implemented in code-static Node extension host: ${method}`
       )
   }
 }
@@ -1911,7 +1911,7 @@ function registerLanguageProvider(
       break
     default:
       throw new Error(
-        `vscode.languages provider not implemented in browser-ide Node extension host: ${kind}`
+        `vscode.languages provider not implemented in code-static Node extension host: ${kind}`
       )
   }
   if (disposable != null) state.disposables.push(disposable)
@@ -1921,7 +1921,7 @@ function registerLanguageProvider(
 
 async function ensureExtensionFiles(state: NodeExtensionState): Promise<void> {
   const base = extensionPath(state.id)
-  const marker = `${base}/.browser-ide-version`
+  const marker = `${base}/.code-static-version`
   const version = `${state.manifest.version}:${state.stored.installedAt}`
   const existing = await zenfsPromises
     .readFile(marker, 'utf8')

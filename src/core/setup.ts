@@ -152,7 +152,7 @@ const existingSettings = await userDataProvider
   .catch(() => '')
 // settings.jsonはJSONC（コメント可）のため、正規表現で明示値を拾う
 const homeBackendPreference: HomeBackendPreference =
-  /"browser-ide\.runtime\.fs\.backend"\s*:\s*"(opfs|indexeddb)"/.exec(
+  /"code-static\.runtime\.fs\.backend"\s*:\s*"(opfs|indexeddb)"/.exec(
     existingSettings
   )?.[1] === 'indexeddb'
     ? 'indexeddb'
@@ -219,14 +219,14 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
   'extensions.autoUpdate': false
 }
 // ?lang= の初回適用と既存設定の整合: settings.jsonに明示された
-// browser-ide.locale がある既存ユーザーはそちらを優先し、仮適用した
+// code-static.locale がある既存ユーザーはそちらを優先し、仮適用した
 // 言語を戻してリロードする（上書きしない）。明示設定が無ければ
 // 初回シードに含め、既存ファイルがある場合はcore拡張が設定へ書く。
 const urlLocale = urlAppliedLocale()
 let seedSettings: Record<string, unknown> = DEFAULT_SETTINGS
 if (urlLocale != null) {
   const explicitLocale =
-    /"browser-ide\.locale"\s*:\s*"(ja|en)"/.exec(existingSettings)?.[1]
+    /"code-static\.locale"\s*:\s*"(ja|en)"/.exec(existingSettings)?.[1]
   if (
     (explicitLocale === 'ja' || explicitLocale === 'en') &&
     explicitLocale !== urlLocale
@@ -238,7 +238,7 @@ if (urlLocale != null) {
     await new Promise<never>(() => {})
   }
   if (explicitLocale === urlLocale) clearUrlAppliedLocale()
-  seedSettings = { ...DEFAULT_SETTINGS, 'browser-ide.locale': urlLocale }
+  seedSettings = { ...DEFAULT_SETTINGS, 'code-static.locale': urlLocale }
 }
 await Promise.all([
   initUserConfiguration(JSON.stringify(seedSettings, null, 2)),
@@ -289,7 +289,7 @@ export const services: IEditorOverrideServices = {
   ...getModelServiceOverride(),
   ...getNotificationServiceOverride(),
   // Jupyterノートブック（Notebook API）。serializer/controllerは
-  // 内蔵拡張browser-ide.jupyterが登録する
+  // 内蔵拡張code-static.jupyterが登録する
   ...getNotebookServiceOverride(),
   ...getTextmateServiceOverride(),
   ...getThemeServiceOverride(),

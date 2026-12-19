@@ -72,7 +72,7 @@ const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 
 /**
  * Java GUI スナップショット収集の内部上限（固定値）。
- * 旧 collect 設定（browser-ide.fs.collect*）は legacy 実行系の
+ * 旧 collect 設定（code-static.fs.collect*）は legacy 実行系の
  * 実行前収集用であり、共有FS直接実行では不要なため撤去した。
  * Java GUI だけは main thread 実行のため cwd 配下の
  * スナップショットが残り、その暴走防止として旧既定値
@@ -696,7 +696,7 @@ async function attachDisplayToSpec(spec: SpawnSpec): Promise<void> {
     spec.env = { ...(spec.env ?? {}), ...attached.env }
     spec._displayDispose = attached.dispose
   } catch (e) {
-    console.warn('[browser-ide] display attach failed:', e)
+    console.warn('[code-static] display attach failed:', e)
   }
 }
 
@@ -708,7 +708,7 @@ function attachSerialToSpec(spec: SpawnSpec): void {
     spec.serial = attached.serial
     spec._serialDispose = attached.dispose
   } catch (e) {
-    console.warn('[browser-ide] serial attach failed:', e)
+    console.warn('[code-static] serial attach failed:', e)
   }
 }
 
@@ -1008,7 +1008,7 @@ async function runAvfsClang(ctx: ExternalContext): Promise<number> {
 // 振り分け規則（docs/async-vfs-migration.md 第6段階）:
 // - javac / -version / -help / -Djava.awt.headless=true /
 //   DISPLAY='' 指定は常に Worker（headless、kill 可能、共有 FS 直接）。
-// - 表示タブ有効（browser-ide.runtime.display.enabled）時の
+// - 表示タブ有効（code-static.runtime.display.enabled）時の
 //   それ以外の java は GUI 経路。xwayland（既定）は Worker 実行
 //   （共有 FS 直接、Ctrl+C で kill 可能）。copy/overlay はページ
 //   main thread、協調 close のみで強制終了不可、cwd ツリーの
@@ -1148,7 +1148,7 @@ async function runJavaGui(ctx: ExternalContext): Promise<number> {
       ])
     )
     const rootEl = document.createElement('div')
-    rootEl.dataset.browserIdeJavaRoot = mode
+    rootEl.dataset.codeStaticJavaRoot = mode
     if (mode === 'overlay') {
       rootEl.style.cssText =
         'position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);' +
@@ -1183,7 +1183,7 @@ async function runJavaGui(ctx: ExternalContext): Promise<number> {
         compositor: compositor ?? undefined,
         onStdout: (line) => ctx.write(line + '\n'),
         onStderr: (line) => ctx.writeErr(line + '\n'),
-        log: (message) => console.info(`[browser-ide] ${message}`)
+        log: (message) => console.info(`[code-static] ${message}`)
       })
       if (handle == null) {
         ctx.writeErr(t('tools.javaGuiAlreadyRunning') + '\n')

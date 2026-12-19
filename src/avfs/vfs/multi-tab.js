@@ -206,7 +206,7 @@ export class MultiTabFsHost {
             try {
               await this.#becomeLeader()
             } catch (err) {
-              console.error('[browser-ide] leader promotion failed:', err)
+              console.error('[code-static] leader promotion failed:', err)
               // ロックを保持したまま再試行はしない。次回リロードで回復する
             }
             await hold()

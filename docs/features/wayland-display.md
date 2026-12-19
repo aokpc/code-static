@@ -21,9 +21,9 @@ javac Main.java && java Main   # AWT / Swing
 
 ```jsonc
 {
-  "browser-ide.runtime.display.enabled": true,  // 既定true
-  "browser-ide.runtime.display.width": 640,     // 既定640
-  "browser-ide.runtime.display.height": 400     // 既定400
+  "code-static.runtime.display.enabled": true,  // 既定true
+  "code-static.runtime.display.width": 640,     // 既定640
+  "code-static.runtime.display.height": 400     // 既定400
 }
 ```
 

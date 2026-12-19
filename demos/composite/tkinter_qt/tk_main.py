@@ -1,7 +1,7 @@
 # 実行方法: python demos/composite/tkinter_qt/tk_main.py
 # tkinter のボタンから subprocess で qt_child.py (PySide6) を起動する。
 # PySide6 が無効な環境では子プロセス側に有効化案内が出る
-# (設定 browser-ide.runtime.python.pyside6=native で有効化)。
+# (設定 code-static.runtime.python.pyside6=native で有効化)。
 import os
 import subprocess
 import sys

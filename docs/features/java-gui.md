@@ -27,7 +27,7 @@ DISPLAY= java Main
 
   `javac` / `-version` / `-help` /
   `-Djava.awt.headless=true` 指定も常にheadless実行です。
-- 表示タブを無効（`browser-ide.runtime.display.enabled`
+- 表示タブを無効（`code-static.runtime.display.enabled`
   がfalse）にするとheadless実行になり、AWT / Swing
   ウィンドウは表示されません（headless例外になる場合が
   あります）。
@@ -36,8 +36,8 @@ DISPLAY= java Main
 
 ```jsonc
 {
-  "browser-ide.runtime.java.enabled": true,       // 既定true
-  "browser-ide.runtime.java.guiMode": "xwayland"  // 既定
+  "code-static.runtime.java.enabled": true,       // 既定true
+  "code-static.runtime.java.guiMode": "xwayland"  // 既定
 }
 ```
 
@@ -65,7 +65,7 @@ DISPLAY= java Main
   fetchを横取りして結合します。分割ファイルもSHA-256
   照合します。
 - 1プロセス約464MB級のメモリを見込み、同時実行は
-  既定1です（`browser-ide.runtime.pool.java`）。
+  既定1です（`code-static.runtime.pool.java`）。
   EXIT_RUNTIMEのため1インスタンス＝1回の `callMain` で、
   終了後はWorkerごと破棄します。
 - Swingの文字描画（グリフマスクpixmapのstipple塗り等）に

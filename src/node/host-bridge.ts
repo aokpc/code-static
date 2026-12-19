@@ -160,9 +160,9 @@ export class NodeHostBridge {
         const state = this.execs.get(`${runId}:${message.seq}`)
         if (state != null) {
           const payload = message.message as
-            | { __browserIdeDisconnect?: boolean }
+            | { __codeStaticDisconnect?: boolean }
             | undefined
-          if (payload?.__browserIdeDisconnect === true) {
+          if (payload?.__codeStaticDisconnect === true) {
             state.ipcDisconnector?.()
           } else {
             state.ipcSender?.(message.message)

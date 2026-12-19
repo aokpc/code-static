@@ -8,7 +8,7 @@
 // 直行し、pages.devではSPAフォールバックHTML（MIME不一致）、
 // github.ioでは404になって一覧等が表示されない（Zip Tools実測）。
 // ファイル実体は本体SW経由と同じIndexedDB
-// （browser-ide-extensions/vsix、src/core/vsix.ts）から直接読む。
+// （code-static-extensions/vsix、src/core/vsix.ts）から直接読む。
 // 対象は自スコープ直下の vsix-files/ のみで、保存済みファイルへの
 // 完全一致だけを返す（本体SW側の配信範囲を広げない）。
 //
@@ -31,7 +31,7 @@
  */
 export function buildVsixFilesWebviewPatch(mimeTable) {
   return [
-    '// browser-ide: Webviewからのvsix-files配信（IndexedDB直読み）とギャラリー資源中継',
+    '// code-static: Webviewからのvsix-files配信（IndexedDB直読み）とギャラリー資源中継',
     '(() => {',
     `  const MIME = ${JSON.stringify(mimeTable)}`,
     '  let dbPromise = null',
@@ -42,10 +42,10 @@ export function buildVsixFilesWebviewPatch(mimeTable) {
     '        // vsix.tsがストアを作れなくなるため、存在確認を先に行う',
     '        if (indexedDB.databases) {',
     '          const dbs = await indexedDB.databases().catch(() => null)',
-    "          if (dbs && !dbs.some((d) => d.name === 'browser-ide-extensions')) return null",
+    "          if (dbs && !dbs.some((d) => d.name === 'code-static-extensions')) return null",
     '        }',
     '        return await new Promise((resolve) => {',
-    "          const req = indexedDB.open('browser-ide-extensions', 1)",
+    "          const req = indexedDB.open('code-static-extensions', 1)",
     '          req.onupgradeneeded = (e) => { e.target.transaction.abort() }',
     '          req.onsuccess = () => {',
     '            const db = req.result',
@@ -89,7 +89,7 @@ export function buildVsixFilesWebviewPatch(mimeTable) {
     '    })',
     '  }',
     '  async function serveGalleryResource(request, url) {',
-    "    const cacheName = 'browser-ide-gallery-webview-v1'",
+    "    const cacheName = 'code-static-gallery-webview-v1'",
     '    let cache = null',
     '    try { cache = await caches.open(cacheName) } catch { cache = null }',
     '    if (cache && request.method === \'GET\') {',

@@ -130,7 +130,7 @@ export const TKINTER_ASSETS: ReadonlyArray<{
 /**
  * 本家 PySide6（Qt 6.12.1 QtCore/QtGui/QtWidgets）分離配布
  * パッケージ（GPL-3.0-only）。public/pyside6/<版>/ へ分離配置し、
- * 設定 browser-ide.runtime.python.pyside6=native の実行時のみ
+ * 設定 code-static.runtime.python.pyside6=native の実行時のみ
  * manifest（SHA-256 pin 照合）と wheel（13,392,266 B、日本語フォント同梱、Pages の
  * 25MiB/ファイル制限内）を遅延取得する。対応ソース tarball
  * （73,811,272 B）は制限超のため同所 corresponding-source/ へ

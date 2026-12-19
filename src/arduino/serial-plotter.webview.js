@@ -1,6 +1,6 @@
 // @ts-check
 // Webview内スクリプト。ホスト側TSから ?raw import で読み込み、
-// HTMLへ埋め込む。設定値はホストが window.__browserIdeConfig へ渡す。
+// HTMLへ埋め込む。設定値はホストが window.__codeStaticConfig へ渡す。
 const vscode = acquireVsCodeApi()
 const status = document.getElementById('status')
 const connectBtn = document.getElementById('connect')
@@ -83,7 +83,7 @@ function draw() {
   ctx.fillStyle = 'rgba(160,160,160,0.9)'
   ctx.font = '11px sans-serif'
   if (!Number.isFinite(min)) {
-    ctx.fillText(window.__browserIdeConfig.plotWaiting, padL, padT + 16)
+    ctx.fillText(window.__codeStaticConfig.plotWaiting, padL, padT + 16)
     return
   }
   if (min === max) { min -= 1; max += 1 }
@@ -128,7 +128,7 @@ window.addEventListener('message', (event) => {
   else if (msg.type === 'status') {
     connected = msg.connected
     status.textContent = msg.text
-    connectBtn.textContent = connected ? window.__browserIdeConfig.disconnect : window.__browserIdeConfig.connect
+    connectBtn.textContent = connected ? window.__codeStaticConfig.disconnect : window.__codeStaticConfig.connect
     baudSelect.disabled = connected
     if (msg.baud) baudSelect.value = String(msg.baud)
   }

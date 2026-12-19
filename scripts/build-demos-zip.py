@@ -2,7 +2,7 @@
 """デモプログラム群 zip を生成する。
 
 demos/ 配下（事前コンパイル済み ELF バイナリ含む）を決定的な zip に
-まとめ、public/demos/browser-ide-demos-<version>.zip へ置く。
+まとめ、public/demos/code-static-demos-<version>.zip へ置く。
 生成後、src/core/initial-files-core.js の bytes / sha256 を
 更新すること（このスクリプトが値を表示する）。
 
@@ -16,7 +16,7 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 VERSION = "1.0.0"
 SRC = ROOT / "demos"
-OUT = ROOT / "public" / "demos" / f"browser-ide-demos-{VERSION}.zip"
+OUT = ROOT / "public" / "demos" / f"code-static-demos-{VERSION}.zip"
 
 
 def main() -> None:

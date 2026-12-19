@@ -467,7 +467,7 @@ interface ExtractedPackage {
   skippedLinks: number
 }
 
-const TARBALL_CACHE = 'browser-ide-npm-tarballs'
+const TARBALL_CACHE = 'code-static-npm-tarballs'
 
 async function downloadAndExtract(placed: Placed): Promise<ExtractedPackage> {
   const label = `${placed.name}@${placed.version}`
@@ -624,7 +624,7 @@ async function writeTree(
       const shim = [
         '#!/usr/bin/env node',
         "'use strict'",
-        '// browser-ide npm binシム（nodeローダ経由で実体を実行）',
+        '// code-static npm binシム（nodeローダ経由で実体を実行）',
         'try {',
         `  require(${JSON.stringify(rel)})`,
         '} catch (e) {',
@@ -979,7 +979,7 @@ function scriptEnv(
       typeof pkgJson.name === 'string' ? pkgJson.name : '',
     npm_package_version:
       typeof pkgJson.version === 'string' ? pkgJson.version : '',
-    npm_config_user_agent: 'npm/10.0.0 browser-ide',
+    npm_config_user_agent: 'npm/10.0.0 code-static',
     npm_execpath: 'npm',
     npm_node_execpath: 'node'
   }

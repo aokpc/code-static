@@ -287,7 +287,7 @@ test('probePyodideFs: _module のヒープ経路で canMmap を判定する', ()
 // ---- 実 Pyodide での mmap 実測 ----
 
 const PYODIDE_DIR = new URL(
-  '../../browser-ide-qa-assets/pyodide/', import.meta.url)
+  '../../code-static-qa-assets/pyodide/', import.meta.url)
 const hasPyodide = existsSync(new URL('pyodide.mjs', PYODIDE_DIR))
 
 // Map ベースの最小 fsSync（アダプタの前提インターフェース実装）

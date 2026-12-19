@@ -26,13 +26,20 @@ pointing to the legacy version.
 The old domain staticode.f5.si 301-redirects only its root to the current
 version (subdomains are not redirected).
 
+On 2026-12-19 the app name and IDs were renamed to code-static
+(setting keys `code-static.*`, command IDs, built-in extension IDs,
+browser storage names, etc.). Settings, connection tokens, and
+installed extensions under the old IDs are not carried over and reset
+to their initial state (no migration). Browser data under the old IDs
+is deleted on startup. Files in the workspace are not deleted.
+
 ## Features
 
 ### Editor and UI
 
 - The VSCode workbench itself (Explorer, tabbed editor, terminal, SCM,
   Extensions view, etc.). Japanese/English UI switching
-  (setting `browser-ide.locale`, default `ja`. On first launch only,
+  (setting `code-static.locale`, default `ja`. On first launch only,
   `?lang=en` / `?lang=ja` also works; existing users' settings are not
   overwritten)
 - Highlighting and language features for C / C++ / Python / Markdown /
@@ -54,7 +61,7 @@ version (subdomains are not redirected).
     completed. Type stubs for pyserial / cv2_imshow / PySide6 (when native
     is enabled) are supplied at real paths on the real FS
   - Startup state is shown in the status bar. Can be disabled with
-    `browser-ide.lsp.clangd.enabled` / `browser-ide.lsp.pyright.enabled`.
+    `code-static.lsp.clangd.enabled` / `code-static.lsp.pyright.enabled`.
     A server crash does not break the editor itself
 - Extensions: search, install, enable/disable, and uninstall from Open VSX
   (open-vsx.org) (the Microsoft Marketplace is not used, for licensing
@@ -102,7 +109,7 @@ immediately.
   workspace (IndexedDB) is not migrated and stays on the legacy version,
   so the new version starts with a fresh workspace. Bring needed files in
   by opening them in the legacy version, zip export/import, or re-cloning
-  with git. The setting `browser-ide.runtime.fs.backend`
+  with git. The setting `code-static.runtime.fs.backend`
   (opfs / indexeddb) switches the backing store, but files in the other
   store do not come back automatically (takes effect after reload)
 - The initial workspace is `~/workspace` (`/home/user/workspace`).
@@ -133,18 +140,18 @@ On first launch, while showing a "downloading additional files"
 notification, the following three files are added directly under
 `~/workspace` (not extracted; existing files are not overwritten).
 
-- `browser-ide-cli-tools_1.1+debian13_amd64.deb`
+- `code-static-cli-tools_1.1+debian13_amd64.deb`
   (nano / find / tar / zip / unzip / vi / vim / make, about 3.1MB)
-- `browser-ide-demos-1.0.0.zip` (demos of the added features, about 1.0MB)
-- `browser-ide-feature-docs-1.0.0.zip`
+- `code-static-demos-1.0.0.zip` (demos of the added features, about 1.0MB)
+- `code-static-feature-docs-1.0.0.zip`
   (the markdown set from [docs/features/](docs/features/README.md))
 
 Install steps (order matters, since `unzip` itself comes from the deb):
 
 ```sh
-dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb
-unzip ~/workspace/browser-ide-demos-1.0.0.zip -d ~/workspace/demos
-unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
+dpkg -i ~/workspace/code-static-cli-tools_1.1+debian13_amd64.deb
+unzip ~/workspace/code-static-demos-1.0.0.zip -d ~/workspace/demos
+unzip ~/workspace/code-static-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
 ```
 
 This is generation-managed: a completed profile receives only newer
@@ -153,7 +160,7 @@ is not marked complete; only the missing files are retried next time.
 
 ### Shell
 
-A pseudo-terminal, "Browser IDE Shell". help / echo / printf / ls / cat /
+A pseudo-terminal, "code-static Shell". help / echo / printf / ls / cat /
 pwd / cd / mkdir / touch / rm / cp / mv / ln / tree / grep / wc / head /
 tail / env / export / alias / source / bash / sh / which / chmod / test /
 clear / whoami / date, etc. Pipes, redirection (`>` `>>` `<` `2>`
@@ -165,7 +172,7 @@ Function definitions, heredocs, background `&`, arrays, and process
 substitution are not supported.
 Line editing (Ctrl+A/E/K/U/W, history, full-width characters; editing a
 wrapped line, recalling history, or resizing does not duplicate lines)
-and coloring (disable with NO_COLOR or `browser-ide.shell.color`).
+and coloring (disable with NO_COLOR or `code-static.shell.color`).
 Reads `~/.bashrc` at startup; history persists in `~/.bash_history`.
 Scripts with a shebang run directly via `./script.sh`
 (execute permission required; `#!/usr/bin/env python3` etc. delegate to
@@ -179,7 +186,7 @@ scanf / input() etc. work as-is. Ctrl+C stops execution.
 Node / Python / C (clang) / ELF / Java can run concurrently on the same
 async FS; pipelines run all stages at once, and job control is supported.
 Concurrency is capped per runtime by pool limits
-(`browser-ide.runtime.pool.*`). All runtimes lazy-load in dedicated
+(`code-static.runtime.pool.*`). All runtimes lazy-load in dedicated
 Workers.
 
 - **C/C++**: `clang main.c -o a.out && ./a.out`.
@@ -206,7 +213,7 @@ Workers.
   also works) persist in `~/.local/lib/python3.14/site-packages`
   (pure-Python wheels and official Pyodide packages only).
   Warm pool (default 2, prepared serially; adjust or disable with
-  `browser-ide.runtime.python.warmPool`).
+  `code-static.runtime.python.warmPool`).
   threading runs on a cooperative-execution shim assuming JSPI.
   `subprocess.run` / `Popen` spawn child processes by delegation;
   anything the shell can run (ELF, wasm, clang, node, git, python, etc.)
@@ -252,7 +259,7 @@ Workers.
   AF_INET / AF_INET6 map to localhost and work unmodified (see below).
   The in-IDE clang is wasm-only and cannot produce ELF, so this is for
   running ELF binaries brought in from outside
-- **Java**: with `browser-ide.runtime.java.enabled` (default true),
+- **Java**: with `code-static.runtime.java.enabled` (default true),
   `java Main.java` / `java -jar app.jar` / `java -cp classes Main` /
   `javac Main.java` are available (OpenJDK 21 Zero/Emscripten.
   About 66.5MB fetched from the same origin on first use only, with
@@ -267,8 +274,8 @@ Workers.
 A virtual display built on a Wayland compositor core plus an XWayland
 shim lives in an editor tab (the display tab) and can show GUI programs
 from Python / Java / C / ELF. Setting
-`browser-ide.runtime.display.enabled` (default true); resolution is
-`browser-ide.runtime.display.width` / `height` (default 640×400,
+`code-static.runtime.display.enabled` (default true); resolution is
+`code-static.runtime.display.width` / `height` (default 640×400,
 blue background). Resolution changes apply immediately. The zoom in/out
 buttons at the bottom-left of the display tab scale the resolution itself
 by 10/9 or 9/10 while keeping the aspect ratio, and the fit button
@@ -291,7 +298,7 @@ GL rendering and GLX/DRI3 are not supported.
   render as tofu. If the fetch fails, `import tkinter` fails
   (there is no fallback)
 - **PySide6**: disabled by default (setting
-  `browser-ide.runtime.python.pyside6`, default `disabled`).
+  `code-static.runtime.python.pyside6`, default `disabled`).
   Importing PySide6 while disabled shows a message prompting you to enable
   it and stops with ImportError. Setting it to `native` enables upstream
   PySide6 6.12.1 (QtCore / QtGui / QtWidgets only, no Qml/Quick; a
@@ -374,7 +381,7 @@ Java sockets are not supported.
   `man [section] <name>` shows man pages from the rootfs
 - `apt install <name>` fetches automatically via the apt proxy
   (default `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`,
-  setting `browser-ide.apt.mirrorUrl`)
+  setting `code-static.apt.mirrorUrl`)
   (with a Release→Packages index→.deb SHA256 chain verification; PGP
   signatures are not verified). Maintainer scripts are not run, so
   packages that need generated files (e.g. TeX .fmt) do not work as-is.
@@ -475,20 +482,20 @@ The shell `git` command (isomorphic-git) plus SCM view integration.
 Sync is fixed to `workspace/gdrive` and below (not changeable in settings;
 files outside `gdrive` are never synced). Connect from "Sign in to Google
 Drive" in the bottom-left account menu, or the command
-"Browser IDE: Connect to Google Drive". Authentication happens in a popup
+"code-static: Connect to Google Drive". Authentication happens in a popup
 on a dedicated page (drive-auth), with the `drive.file` scope only
 (accessing only the dedicated folder and Picker-selected files, never the
 whole Drive). The token is stored in the browser, expires in about
 1 hour, and is deleted on disconnect.
-The dedicated folder name is `browser-ide.drive.folderName`
-(default `browser-ide`).
+The dedicated folder name is `code-static.drive.folderName`
+(default `code-static`).
 
 - Saving is explicit by default; connecting alone uploads nothing.
   Run it from the large "Sync" button in the Source Control view
   (upload-only is on the dropdown side) or via command. Sync is
   bidirectional, including pulling Drive-side updates.
-  Auto-save is available with `browser-ide.drive.autoSave`
-  (off by default; interval `browser-ide.drive.autoSaveDebounceSeconds`)
+  Auto-save is available with `code-static.drive.autoSave`
+  (off by default; interval `code-static.drive.autoSaveDebounceSeconds`)
 - The SCM view groups conflicts, local changes, Drive-side updates, and
   unsynced files, with diff display and editor changed-line gutters.
   Changes on both sides get a line-level 3-way auto-merge attempt; only
@@ -517,7 +524,7 @@ explicitly with `.dbignore`. The Dropbox app name is `code-static`
 and its app key is embedded; no setup is needed. code-static is not
 affiliated with or endorsed by Dropbox, Inc. Connect
 from the account menu ("Sign in to Dropbox") or the command
-"Browser IDE: Connect to Dropbox". Auth is OAuth 2.0 authorization
+"code-static: Connect to Dropbox". Auth is OAuth 2.0 authorization
 code + PKCE; the refresh token stays in the browser and is deleted
 on disconnect.
 
@@ -528,7 +535,7 @@ on disconnect.
   appended to `.dbignore` as exclusions with a notification (they
   never start syncing silently)
 - Explicit save is the default. Sync both ways from the Source
-  Control "Sync" button or the command. `browser-ide.dropbox.autoSave`
+  Control "Sync" button or the command. `code-static.dropbox.autoSave`
   enables auto-save, `syncIntervalMinutes` periodic sync
 - SCM view, gutter markers, history view, line-level 3-way
   auto-merge, and the merge editor match the Google Drive
@@ -538,13 +545,13 @@ on disconnect.
 
 ### Preview hosting
 
-The command "Browser IDE: Serve Folder as Preview" (Ctrl+Alt+V) serves a
+The command "code-static: Serve Folder as Preview" (Ctrl+Alt+V) serves a
 folder over HTTP, openable in an editor tab and at a new-tab URL.
 index.html by default, relative-path resolution, 404 display, and
 live reload on file change are supported.
 
 - Default is the cross-origin variant: the file set is synced to the
-  preview host in `browser-ide.preview.hostUrl`
+  preview host in `code-static.preview.hostUrl`
   (default `https://code-static-prev-host.pages.dev/`), whose Service
   Worker serves it. Served content's JS runs as-is but cannot access the
   IDE origin (the workspace)
@@ -555,14 +562,14 @@ live reload on file change are supported.
   reload passes, via nonce). While denied, display is also limited to
   the preview tab (iframe); it cannot be opened in a new tab, by direct
   URL, or embedded by an external site (403). To run JS, explicitly enable
-  `browser-ide.preview.sameOrigin.allowScripts`. In that case the served
+  `code-static.preview.sameOrigin.allowScripts`. In that case the served
   content's JS runs on the same origin as the IDE and can access the
   workspace. For your own trusted code only. Serving is unavailable while
   the IDE tab is closed
 - Links to preview URLs (`{hostUrl}preview/<id>/...` and same-origin
   `preview/<id>/...`, including Node http pseudo-server URLs) open in
   the preview tab iframe instead of a new browser tab (setting
-  `browser-ide.preview.openLinksInIframe`, enabled by default).
+  `code-static.preview.openLinksInIframe`, enabled by default).
   Ordinary web links and the tab's open-in-new-tab button are unchanged
 - If the host cannot be reached, it asks whether to fall back to the
   same-origin variant. New-tab display of the cross-origin variant is
@@ -583,7 +590,7 @@ Shared terminal: the host's shell I/O can be broadcast to all
 participants (input permission is chosen at start: "view only (default,
 recommended)" or "allow participant input").
 Signaling uses y-webrtc's default public servers (replaceable via
-`browser-ide.collab.signalingUrls`); data flows directly over WebRTC P2P.
+`code-static.collab.signalingUrls`); data flows directly over WebRTC P2P.
 **Security note: anyone who knows the room name (and password) can read
 and write. Do not share folders containing secrets.
 When joining, same-named files are overwritten with the other side's
@@ -603,7 +610,7 @@ CDN fetches retry automatically, and fetched JS is verified against a
 known SHA-256 before execution.
 If a hashed asset 404 etc. is detected, a self-heal cleans the cache and
 auto-reloads once; for manual recovery there is also
-"Browser IDE: Delete All Caches and Reload"
+"code-static: Delete All Caches and Reload"
 (OPFS/IndexedDB data such as the workspace is not deleted).
 If the IDE itself will not start, the recovery page `recovery.html`,
 which bypasses the Service Worker, can delete the workspace, settings,
@@ -621,7 +628,7 @@ Large Workers (clangd / Pyright / TS and HTML language servers / clang /
 Pyodide) stay resident and their wasm memory does not shrink, so using
 everything exceeds 1GB for Chrome as a whole (about 1.2GB is a guide if
 everything is kept open). Idle large Workers are stopped to free memory
-(setting `browser-ide.memory.idleShutdownMinutes`, default 10 minutes,
+(setting `code-static.memory.idleShutdownMinutes`, default 10 minutes,
 0 disables. They are not stopped while running, in a REPL, or while the
 target tab is shown. Imported Python modules and REPL variables are lost).
 
@@ -803,9 +810,9 @@ git / preview / deb / node / lsp / workers / i18n; only the entry point
 - `preview-host/` / `apt-proxy-worker/` … Git submodules
 - `scripts/` … zip generation, catalog checks, QA helpers, icon generation
 
-The verification hook `window.__browserIde` is not installed normally; it
+The verification hook `window.__codeStatic` is not installed normally; it
 is exposed only with `?testhook=1` in the URL or localStorage
-`browser-ide.testHook`=`1`.
+`code-static.testHook`=`1`.
 
 ## Limitations and unverified areas
 

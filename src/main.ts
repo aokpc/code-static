@@ -1,11 +1,16 @@
 // エントリポイント。表示言語を決めてから本体（app.ts）を読み込む。
 // 日本語パックはVSCodeの初期化前に読み込む必要があるため、
 // workbench関連モジュールのimportより先にここで動的importする。
-// 設定 browser-ide.locale の値はlocalStorageへ写してあり（既定ja）、
+// 設定 code-static.locale の値はlocalStorageへ写してあり（既定ja）、
 // 切替時はリロードで反映される。
 import { currentLocale, t } from './i18n'
 import { installConsoleCapture } from './core/console-channel'
+import { cleanLegacyBrowserIdeData } from './core/legacy-cleanup'
 import { sabSupported } from './shell/stdin-channel'
+
+// 旧名（browser-ide）時代のブラウザ内データを削除する（移行なし・
+// リセット決定。失敗しても起動を妨げない）
+cleanLegacyBrowserIdeData()
 
 // ページ上のconsole・全エラーを出力チャンネル「console」へ転送する。
 // 起動中のエラーも拾うため、workbench読み込みより先に仕掛ける
@@ -57,7 +62,7 @@ async function waitForSabOrShowLegacyGuidance(): Promise<boolean> {
     if (!window.isSecureContext || !('serviceWorker' in navigator)) return false
     try {
       const parsed = JSON.parse(
-        sessionStorage.getItem('browser-ide-coi-reloaded') ?? 'null'
+        sessionStorage.getItem('code-static-coi-reloaded') ?? 'null'
       ) as { count?: unknown } | null
       if (parsed != null && typeof parsed.count === 'number' && parsed.count >= 3) {
         return false

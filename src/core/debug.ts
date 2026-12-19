@@ -1,9 +1,9 @@
 // デバッグ用ログと状態表示。
 //
 // 実機（特にモバイル）ではコンソールが見られないため、拡張機能の
-// インストール記録まわり等の状態をIDE内の出力パネル（「Browser IDE
+// インストール記録まわり等の状態をIDE内の出力パネル（「code-static
 // Debug」チャンネル）に出し、コマンド一発で一括表示＋クリップボード
-// コピーできるようにする。設定 browser-ide.debug.enabled（既定true）
+// コピーできるようにする。設定 code-static.debug.enabled（既定true）
 // で自動ログを止められる（コマンド自体は常に使える）。
 //
 // あわせて、gallery（Open VSX）経由で入れた拡張の記録を自前の
@@ -18,7 +18,7 @@ import { getPreviewServerApi } from '../preview/preview-server'
 import { getToolWorkerStates } from '../shell/tools'
 import { refreshHomeBackendInfo } from './avfs-home'
 
-const CHANNEL_NAME = 'Browser IDE Debug'
+const CHANNEL_NAME = 'code-static Debug'
 const MAX_LOG_LINES = 500
 
 let channel: vscode.OutputChannel | null = null
@@ -58,7 +58,7 @@ function redactUrl(raw: string): string {
 
 function isDebugEnabled(): boolean {
   return vscode.workspace
-    .getConfiguration('browser-ide.debug')
+    .getConfiguration('code-static.debug')
     .get<boolean>('enabled', true)
 }
 
@@ -67,7 +67,7 @@ export function debugLog(message: string): void {
   const line = `[${new Date().toISOString()}] ${message}`
   logLines.push(line)
   if (logLines.length > MAX_LOG_LINES) logLines.splice(0, logLines.length - MAX_LOG_LINES)
-  console.info(`[browser-ide] ${message}`)
+  console.info(`[code-static] ${message}`)
   if (!isDebugEnabled()) return
   channel ??= vscode.window.createOutputChannel(CHANNEL_NAME)
   channel.appendLine(line)
@@ -160,7 +160,7 @@ export async function readExtensionRecords(): Promise<ExtensionRecord[]> {
 
 // --- gallery拡張記録のバックアップと復旧 ---
 
-const BACKUP_DB = 'browser-ide-gallery-backup'
+const BACKUP_DB = 'code-static-gallery-backup'
 const BACKUP_STORE = 'extensions'
 
 interface BackupEntry {
@@ -466,7 +466,7 @@ export async function watchExtensionManagement(): Promise<vscode.Disposable[]> {
         service.onDidChangeExtensionsStatus((ids) => {
           const statuses = service.getExtensionsStatus()
           for (const id of ids) {
-            if (id.value.startsWith('browser-ide.')) continue
+            if (id.value.startsWith('code-static.')) continue
             const status = statuses[id.value]
             if (status == null) continue
             if (status.runtimeErrors.length > 0) {
@@ -488,11 +488,11 @@ export async function watchExtensionManagement(): Promise<vscode.Disposable[]> {
       disposables.push(
         service.onDidChangeExtensions((e) => {
           for (const added of e.added) {
-            if (added.identifier.value.startsWith('browser-ide.')) continue
+            if (added.identifier.value.startsWith('code-static.')) continue
             debugLog(`拡張機能: ${added.identifier.value} がworkbenchへ登録されました`)
           }
           for (const removed of e.removed) {
-            if (removed.identifier.value.startsWith('browser-ide.')) continue
+            if (removed.identifier.value.startsWith('code-static.')) continue
             debugLog(`拡張機能: ${removed.identifier.value} がworkbenchから外れました`)
           }
         })
@@ -566,7 +566,7 @@ async function collectDebugInfo(
           resolve(event.data as Record<string, unknown>)
         }
         try {
-          worker.postMessage({ type: 'browser-ide-sw-info' }, [channel.port2])
+          worker.postMessage({ type: 'code-static-sw-info' }, [channel.port2])
         } catch {
           clearTimeout(timer)
           resolve(null)
@@ -689,7 +689,7 @@ async function collectDebugInfo(
   return lines.join('\n')
 }
 
-/** 「Browser IDE: デバッグ情報を表示」コマンド本体。 */
+/** 「code-static: デバッグ情報を表示」コマンド本体。 */
 export async function showDebugInfoCommand(
   api: typeof vscode,
   builtinStates: Array<{ id: string; active: boolean }>

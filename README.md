@@ -24,13 +24,19 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
 旧ドメイン staticode.f5.si はルートのみ現行版へ301リダイレクトする
 （サブドメインは対象外）。
 
+2026-12-19にアプリ名・IDをcode-staticへ全変更した（設定キー
+`code-static.*`、コマンドID、内蔵拡張ID、ブラウザ内ストレージ名等）。
+旧IDの設定・接続トークン・インストール済み拡張は引き継がれず
+初期状態に戻る（移行なし）。旧IDのブラウザ内データは起動時に
+削除される。workspace内のファイルは消えない。
+
 ## できること
 
 ### エディタ・UI
 
 - VSCode workbenchそのもの（エクスプローラ・タブエディタ・ターミナル・
   SCM・拡張機能ビュー等）。日本語/英語UI切替
-  （設定 `browser-ide.locale`、既定ja。初回起動時のみ `?lang=en` /
+  （設定 `code-static.locale`、既定ja。初回起動時のみ `?lang=en` /
   `?lang=ja` でも指定可。既存ユーザーの設定は上書きしない）
 - C / C++ / Python / Markdown / JSON / HTML / CSS / JavaScript /
   TypeScript のハイライトと言語機能。LaTeX（.tex / .bib）は
@@ -49,7 +55,7 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
     pyserial / cv2_imshow / PySide6（native有効時）の型スタブは
     実FS上の実pathで供給される
   - ステータスバーに起動状態を表示。設定
-    `browser-ide.lsp.clangd.enabled` / `browser-ide.lsp.pyright.enabled`
+    `code-static.lsp.clangd.enabled` / `code-static.lsp.pyright.enabled`
     で無効化できる。サーバが落ちてもエディタ本体は壊れない
 - 拡張機能: Open VSX（open-vsx.org）から検索・インストール・
   有効化/無効化・アンインストール（Microsoft Marketplaceは規約上使わない）。
@@ -91,7 +97,7 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
   （IndexedDB）は移行されず旧版側に残るため、新版は新規
   ワークスペースで開始する。必要なファイルは旧版で開くか
   zipエクスポート/インポート・git cloneし直しで持ち込む。
-  設定 `browser-ide.runtime.fs.backend`（opfs / indexeddb）で
+  設定 `code-static.runtime.fs.backend`（opfs / indexeddb）で
   実体を切り替えられるが、もう一方の実体のファイルは自動では
   戻らない（変更はリロード後）
 - 初回ワークスペースは `~/workspace`（`/home/user/workspace`）。
@@ -121,18 +127,18 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
 次の3ファイルを `~/workspace` 直下へ追加する（展開はしない。
 既存ファイルは上書きしない）。
 
-- `browser-ide-cli-tools_1.1+debian13_amd64.deb`
+- `code-static-cli-tools_1.1+debian13_amd64.deb`
   （nano / find / tar / zip / unzip / vi / vim / make入り、約3.1MB）
-- `browser-ide-demos-1.0.0.zip`（追加実装機能のデモ集、約1.0MB）
-- `browser-ide-feature-docs-1.0.0.zip`
+- `code-static-demos-1.0.0.zip`（追加実装機能のデモ集、約1.0MB）
+- `code-static-feature-docs-1.0.0.zip`
   （[docs/features/](docs/features/README.md) のmd集）
 
 導入手順（`unzip`自体がdeb入りのため順序が必要）:
 
 ```sh
-dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb
-unzip ~/workspace/browser-ide-demos-1.0.0.zip -d ~/workspace/demos
-unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
+dpkg -i ~/workspace/code-static-cli-tools_1.1+debian13_amd64.deb
+unzip ~/workspace/code-static-demos-1.0.0.zip -d ~/workspace/demos
+unzip ~/workspace/code-static-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
 ```
 
 世代管理があり、完了済みプロファイルには新しい世代のファイルだけが
@@ -141,7 +147,7 @@ unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
 
 ### シェル
 
-疑似ターミナル「Browser IDE Shell」。help / echo / printf / ls / cat /
+疑似ターミナル「code-static Shell」。help / echo / printf / ls / cat /
 pwd / cd / mkdir / touch / rm / cp / mv / ln / tree / grep / wc / head /
 tail / env / export / alias / source / bash / sh / which / chmod / test /
 clear / whoami / date 等。パイプ・リダイレクト（`>` `>>` `<` `2>`
@@ -152,7 +158,7 @@ break/continue/shift）、コマンド置換、パラメータ展開、算術展
 プロセス置換は未対応。
 行編集（Ctrl+A/E/K/U/W、履歴、全角文字対応。折り返し行の編集・
 履歴呼び戻し・リサイズでも行は複製されない）、色付け
-（NO_COLOR / 設定 `browser-ide.shell.color` で無効化可）。
+（NO_COLOR / 設定 `code-static.shell.color` で無効化可）。
 起動時に `~/.bashrc` を読み込み、履歴は `~/.bash_history` に永続化。
 shebang付きスクリプトは `./script.sh` で直接実行できる
 （実行権限が必要。`#!/usr/bin/env python3` 等は対応実行系へ委譲）。
@@ -164,7 +170,7 @@ scanf / input() 等がそのまま使える。Ctrl+Cで実行を止められる�
 
 Node / Python / C（clang）/ ELF / Java が同一非同期FS上で同時実行でき、
 パイプラインは全段同時実行、ジョブ制御にも対応する。
-同時実行数は実行系ごとのpool上限（`browser-ide.runtime.pool.*`）で
+同時実行数は実行系ごとのpool上限（`code-static.runtime.pool.*`）で
 制御される。いずれも専用Workerで遅延ロードする。
 
 - **C/C++**: `clang main.c -o a.out && ./a.out`。
@@ -189,7 +195,7 @@ Node / Python / C（clang）/ ELF / Java が同一非同期FS上で同時実行�
   `~/.local/lib/python3.14/site-packages` に永続化される
   （pure Python wheelとPyodide公式パッケージのみ）。
   warm pool（既定2個、直列に準備する。
-  `browser-ide.runtime.python.warmPool` で調整・無効化可）。
+  `code-static.runtime.python.warmPool` で調整・無効化可）。
   threadingはJSPI前提の協調実行シムで動く。
   `subprocess.run` / `Popen` はspawn委譲で子プロセスを起動し、
   シェルで実行できるもの（ELF・wasm・clang・node・git・python等）が
@@ -231,7 +237,7 @@ Node / Python / C（clang）/ ELF / Java が同一非同期FS上で同時実行�
   ターミナル寸法）に対応。AF_INET / AF_INET6はlocalhostへ写像され
   無改造で使える（下記）。IDE内clangはwasm専用のためELFは
   生成できず、持ち込みELFの実行が前提
-- **Java**: 設定 `browser-ide.runtime.java.enabled`（既定true）で
+- **Java**: 設定 `code-static.runtime.java.enabled`（既定true）で
   `java Main.java` / `java -jar app.jar` / `java -cp classes Main` /
   `javac Main.java` が使える（OpenJDK 21 Zero/Emscripten。
   初回のみ同一オリジンから約66.5MB取得＋SHA-256照合、以後キャッシュ。
@@ -244,8 +250,8 @@ Node / Python / C（clang）/ ELF / Java が同一非同期FS上で同時実行�
 Waylandコンポジタ核＋XWaylandシムによる仮想ディスプレイを
 エディタタブ（表示タブ）として持ち、Python / Java / C / ELF の
 GUIプログラムを表示できる。設定
-`browser-ide.runtime.display.enabled`（既定true）、解像度は
-`browser-ide.runtime.display.width` / `height`（既定640×400、
+`code-static.runtime.display.enabled`（既定true）、解像度は
+`code-static.runtime.display.width` / `height`（既定640×400、
 背景は青）。解像度変更は即時反映される。表示タブ左下の
 拡大/縮小ボタンは比率維持で解像度そのものを10/9倍/9/10倍に変え、
 フィットボタンは高さを基準に解像度幅をタブ表示領域の比率へ
@@ -266,7 +272,7 @@ GL描画・GLX/DRI3は未対応。
   サブセット外の文字は豆腐になる。取得失敗時は `import tkinter` が
   失敗する（フォールバックは無い）
 - **PySide6**: 既定で無効（設定
-  `browser-ide.runtime.python.pyside6`、既定 `disabled`）。
+  `code-static.runtime.python.pyside6`、既定 `disabled`）。
   無効時に `import PySide6` すると有効化を促すメッセージを出して
   ImportErrorで止まる。`native` にすると本家PySide6 6.12.1
   （QtCore / QtGui / QtWidgetsのみ、Qml/Quick対象外、
@@ -347,7 +353,7 @@ child_process / worker_threads子にはソケットチャネルが
   `man [節] <名前>` でrootfs内のmanページを表示できる
 - `apt install <名前>` はaptプロキシ
   （既定 `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`、
-  設定 `browser-ide.apt.mirrorUrl`）経由で自動取得する
+  設定 `code-static.apt.mirrorUrl`）経由で自動取得する
   （Release→Packages索引→.debのSHA256連鎖照合付き。PGP署名検証は
   しない）。maintainer scriptは実行しないため、生成物が要る
   パッケージ（TeXの.fmt等）はそのままでは動かない。
@@ -439,18 +445,18 @@ child_process / worker_threads子にはソケットチャネルが
 同期対象は `workspace/gdrive` 配下のみに固定される（設定で変更不可。
 `gdrive` 外のファイルは同期対象外）。接続は左下アカウントメニュー
 「Google Driveにサインイン」またはコマンド
-「Browser IDE: Google Driveに接続」。認証は専用ページ（drive-auth）の
+「code-static: Google Driveに接続」。認証は専用ページ（drive-auth）の
 ポップアップで行い、スコープは `drive.file` のみ（専用フォルダと
 Picker選択ファイルだけにアクセスし、Drive全体は読まない）。
 トークンはブラウザ内に保存され約1時間で失効、切断で削除される。
-専用フォルダ名は設定 `browser-ide.drive.folderName`（既定 `browser-ide`）。
+専用フォルダ名は設定 `code-static.drive.folderName`（既定 `code-static`）。
 
 - 保存は明示保存が既定で、接続だけではアップロードされない。
   ソース管理ビューの大きなボタン「同期」（アップロード単独操作は
   ドロップダウン側）またはコマンドで実行する。同期はDrive側更新の
   取り込み（pull相当）を含む双方向。
-  設定 `browser-ide.drive.autoSave`（既定無効）で自動保存も可
-  （間隔 `browser-ide.drive.autoSaveDebounceSeconds`）
+  設定 `code-static.drive.autoSave`（既定無効）で自動保存も可
+  （間隔 `code-static.drive.autoSaveDebounceSeconds`）
 - SCMビューに競合・ローカル変更・Drive側更新・未同期を
   グループ表示し、差分表示とエディタの変更行ガターに対応。
   両側変更は行単位3-way自動マージを試み、重なる変更だけが競合として
@@ -477,7 +483,7 @@ Dropboxなのは、他アカウントから共有されたフォルダも編集�
 code-staticはDropbox, Inc.と提携・推奨関係にない。接続は左下
 アカウントメニュー
 「Dropboxにサインイン」
-またはコマンド「Browser IDE: Dropboxに接続」。認証はOAuth 2.0
+またはコマンド「code-static: Dropboxに接続」。認証はOAuth 2.0
 authorization code + PKCEで、リフレッシュトークンはブラウザ内に
 保存され、切断で削除される。
 
@@ -487,7 +493,7 @@ authorization code + PKCEで、リフレッシュトークンはブラウザ内�
   なる。後からDropbox側に増えたルート直下項目も、検出時に
   `.dbignore` へ追記して除外し通知する（黙って同期し始めない）
 - 保存は明示保存が既定。ソース管理ビューの「同期」ボタンまたは
-  コマンドで双方向同期する。設定 `browser-ide.dropbox.autoSave`
+  コマンドで双方向同期する。設定 `code-static.dropbox.autoSave`
   で自動保存、`syncIntervalMinutes` で定期同期も可
 - SCMビュー・変更行ガター・変更履歴ビュー・行単位3-way自動マージ・
   競合時のマージエディタはGoogle Drive連携と同じ。
@@ -496,12 +502,12 @@ authorization code + PKCEで、リフレッシュトークンはブラウザ内�
 
 ### プレビュー配信
 
-コマンド「Browser IDE: フォルダをプレビュー配信」（Ctrl+Alt+V）で、
+コマンド「code-static: フォルダをプレビュー配信」（Ctrl+Alt+V）で、
 フォルダをHTTP配信しエディタタブと新規タブURLで開ける。
 index.html既定、相対パス解決、404表示、ファイル変更の
 ライブリロードに対応。
 
-- 既定は別オリジン版: 設定 `browser-ide.preview.hostUrl`
+- 既定は別オリジン版: 設定 `code-static.preview.hostUrl`
   （既定 `https://code-static-prev-host.pages.dev/`）の
   プレビューホストへファイル群を同期し、そちらのService Workerが
   配信する。配信コンテンツのJSはそのまま動くが、IDEオリジン
@@ -511,14 +517,14 @@ index.html既定、相対パス解決、404表示、ファイル変更の
   警告と設定への導線を表示。ライブリロードのみnonceで通す）。
   拒否中は表示もプレビュータブ（iframe）内に限られ、新規タブや
   直接のURL指定・外部サイトからの埋め込みでは開けない（403）。
-  JSを動かすには設定 `browser-ide.preview.sameOrigin.allowScripts` を
+  JSを動かすには設定 `code-static.preview.sameOrigin.allowScripts` を
   明示的に有効化する。その場合、配信コンテンツのJSはIDEと
   同一オリジンで動くためワークスペースへアクセスし得る。
   信頼できる自分のコード専用。IDEタブを閉じている間は配信できない
 - preview系URL（`{hostUrl}preview/<id>/...` と同一オリジンの
   `preview/<id>/...`、Node http疑似サーバーのURL含む）のリンクは、
   新規タブではなくプレビュータブのiframeで開く（設定
-  `browser-ide.preview.openLinksInIframe`、既定有効）。通常の
+  `code-static.preview.openLinksInIframe`、既定有効）。通常の
   webリンクとタブ内「新規タブで開く」ボタンは従来どおり
 - ホストに接続できない場合は同一オリジン版へのフォールバックを
   確認する。別オリジン版の新規タブ表示は合計700KBまで。
@@ -537,7 +543,7 @@ Yjs + y-webrtc。アクティビティバーの共同編集ビューから
 （入力権限は開始時に「閲覧のみ（既定・推奨）」か
 「参加者の入力も許可」を選ぶ）。
 シグナリングはy-webrtc既定の公開サーバ
-（設定 `browser-ide.collab.signalingUrls` で差し替え可能）、
+（設定 `code-static.collab.signalingUrls` で差し替え可能）、
 データはWebRTC P2Pで直接やり取りする。
 **セキュリティ注意: ルーム名（とパスワード）を知る者は誰でも
 読み書きできる。秘密情報を含むフォルダを共有しないこと。
@@ -558,7 +564,7 @@ CDN取得には自動再試行があり、取得するJSは既知のSHA-256と
 照合してから実行する。
 ハッシュ資産の404等を検知するとキャッシュを掃除して一度だけ
 自動再読み込みする自己修復があり、手動復旧用に
-「Browser IDE: キャッシュを全て削除して再読み込み」もある
+「code-static: キャッシュを全て削除して再読み込み」もある
 （ワークスペース等のOPFS/IndexedDBデータは消えない）。
 IDE自体が起動しない場合は、Service Workerを通らない復旧ページ
 `recovery.html` から、ワークスペース・設定・拡張機能・
@@ -575,7 +581,7 @@ importした場合のみ）、Java約66.5MB（初回実行した場合のみ）�
 常駐しwasmメモリは縮まないため、全部使うとChrome全体で1GB超になる
 （全部開いたまま使う場合は1.2GB前後が目安）。
 アイドル時に大型Workerを停止して解放する
-（設定 `browser-ide.memory.idleShutdownMinutes`、既定10分、0で無効。
+（設定 `code-static.memory.idleShutdownMinutes`、既定10分、0で無効。
 実行中・REPL中・対象タブ表示中は停止しない。
 Pythonのimport済みモジュール・REPL変数は失われる）。
 
@@ -749,8 +755,8 @@ collab / git / preview / deb / node / lsp / workers / i18n。
 - `preview-host/` / `apt-proxy-worker/` … Gitサブモジュール
 - `scripts/` … zip生成、カタログ検査、QA補助、アイコン生成
 
-検証用フック `window.__browserIde` は通常設置されず、URLに
-`?testhook=1` を付けるか localStorage `browser-ide.testHook`=`1`
+検証用フック `window.__codeStatic` は通常設置されず、URLに
+`?testhook=1` を付けるか localStorage `code-static.testHook`=`1`
 のときだけ公開される。
 
 ## 制約・未検証

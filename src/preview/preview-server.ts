@@ -1,18 +1,18 @@
-// プレビュー配信の実体（内蔵拡張 browser-ide.preview-server）。
+// プレビュー配信の実体（内蔵拡張 code-static.preview-server）。
 //
 // 配信セッション管理とファイル供給だけを担当し、UI（iframeパネル・
-// 通知・フォルダ選択）は preview-ui.ts（browser-ide.preview-ui）が担当する。
+// 通知・フォルダ選択）は preview-ui.ts（code-static.preview-ui）が担当する。
 // 両者は PreviewServerApi（拡張間API）で連携する。UI拡張を無効化しても
 // 配信は止まらず、この拡張を無効化すると全セッションが停止する。
 //
-// ファイル供給層は2方式あり、設定 browser-ide.preview.hostUrl で切り替える:
+// ファイル供給層は2方式あり、設定 code-static.preview.hostUrl で切り替える:
 // - 同一オリジン版（hostUrlが空）: IDEのSW（coi-serviceworker.js）が
 //   ./preview/<id>/... へのリクエストを横取りし、IDEページへpostMessageで
 //   ファイル内容を問い合わせてZenFSから読む。/workspace も /mnt 実フォルダも
 //   そのまま配信でき、保存が即反映される。配信コンテンツのJSは
 //   既定で拒否する（SWがCSPを付け、ライブリロードスクリプトだけ
 //   nonceで通す）。設定
-//   browser-ide.preview.sameOrigin.allowScripts を明示的に有効化した
+//   code-static.preview.sameOrigin.allowScripts を明示的に有効化した
 //   場合のみJS実行を許可する（IDEと同一オリジンで動くため、
 //   信頼できる自分のコード用）。
 // - 別オリジン版（既定 https://code-static-prev-host.pages.dev/）: preview-host/ を
@@ -141,7 +141,7 @@ function toInfo(session: PreviewSession): PreviewSessionInfo {
 
 function allowSameOriginScriptsSetting(api: typeof vscode): boolean {
   return api.workspace
-    .getConfiguration('browser-ide.preview')
+    .getConfiguration('code-static.preview')
     .get<boolean>('sameOrigin.allowScripts', false)
 }
 
@@ -157,7 +157,7 @@ function fireSessionUpdated(session: PreviewSession): void {
 
 function hostUrlSetting(api: typeof vscode): string {
   const value = api.workspace
-    .getConfiguration('browser-ide.preview')
+    .getConfiguration('code-static.preview')
     .get<string>('hostUrl', 'https://code-static-prev-host.pages.dev/')
     .trim()
   if (!value) return ''
@@ -203,7 +203,7 @@ function sessionIdFor(root: string): string {
   try {
     const stored =
       parseJsonRecord(
-        localStorage.getItem('browser-ide-preview-sessions') ?? '{}'
+        localStorage.getItem('code-static-preview-sessions') ?? '{}'
       ) ?? {}
     const existing = stored[root]
     // 保存値が細工されている場合に任意のIDを使わない
@@ -212,7 +212,7 @@ function sessionIdFor(root: string): string {
     }
     const id = randomSessionId()
     stored[root] = id
-    localStorage.setItem('browser-ide-preview-sessions', JSON.stringify(stored))
+    localStorage.setItem('code-static-preview-sessions', JSON.stringify(stored))
     return id
   } catch {
     return randomSessionId()
@@ -779,7 +779,7 @@ async function prepareExternal(
 }
 
 /**
- * 配信実体を有効化する（browser-ide.preview-server拡張のactivate）。
+ * 配信実体を有効化する（code-static.preview-server拡張のactivate）。
  * 停止コマンドは実体側が持つため、UI拡張が無効でも配信を止められる。
  */
 export function registerPreviewServer(api: typeof vscode = vscode): vscode.Disposable {
@@ -811,7 +811,7 @@ export function registerPreviewServer(api: typeof vscode = vscode): vscode.Dispo
     api.workspace.onDidChangeConfiguration((event) => {
       if (
         !event.affectsConfiguration(
-          'browser-ide.preview.sameOrigin.allowScripts'
+          'code-static.preview.sameOrigin.allowScripts'
         )
       ) {
         return
@@ -827,7 +827,7 @@ export function registerPreviewServer(api: typeof vscode = vscode): vscode.Dispo
         fireSessionUpdated(session)
       }
     }),
-    api.commands.registerCommand('browser-ide.preview.stop', async () => {
+    api.commands.registerCommand('code-static.preview.stop', async () => {
       const list = serverApi.list()
       if (list.length === 0) {
         void api.window.showInformationMessage(t('preview.noneServing'))

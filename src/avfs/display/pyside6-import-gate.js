@@ -1,6 +1,6 @@
 // PySide6 の import トリガー読み込み用 meta_path finder（Python コード）。
 //
-// 設定 browser-ide.runtime.python.pyside6=native でも、Python 起動時には
+// 設定 code-static.runtime.python.pyside6=native でも、Python 起動時には
 // Qt ライブラリ（wheel 約13.4MB）を取得・読み込みしない。代わりに
 // sys.meta_path 先頭へ finder を置き、`import PySide6` /
 // `from PySide6 import ...` / importlib.import_module('PySide6...') /

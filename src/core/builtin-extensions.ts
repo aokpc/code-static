@@ -1,7 +1,7 @@
 // 内蔵機能の拡張化（Phase 8）。
 //
 // これまで1つのカスタム拡張に集まっていた機能を、機能ごとの内蔵拡張
-// （browser-ide.terminal / .clang / .python / .clangd / .pyright / .git /
+// （code-static.terminal / .clang / .python / .clangd / .pyright / .git /
 // .preview-server / .preview-ui / .workspace / .core）に分割する。各拡張は独立したmanifestを
 // 持ち、拡張機能タブに一覧表示され、個別に有効化/無効化できる
 // （無効化の反映はVSCode標準どおりリロード時。実行中の後始末は
@@ -159,7 +159,7 @@ interface BuiltinExtension {
 }
 
 const base = {
-  publisher: 'browser-ide',
+  publisher: 'code-static',
   categories: ['Other'],
   version: '0.1.0',
   engines: { vscode: '*' },
@@ -173,49 +173,49 @@ function manifest(partial: Record<string, unknown>): Manifest {
 const coreExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'core',
-    displayName: 'Browser IDE Core',
+    displayName: 'code-static Core',
     description: t('ext.core.description'),
     contributes: {
       commands: [
         {
-          command: 'browser-ide.installVsix',
+          command: 'code-static.installVsix',
           title: t('cmd.installVsix')
         },
         {
-          command: 'browser-ide.installVsixFromUrl',
+          command: 'code-static.installVsixFromUrl',
           title: t('cmd.installVsixFromUrl')
         },
         {
-          command: 'browser-ide.uninstallVsix',
+          command: 'code-static.uninstallVsix',
           title: t('cmd.uninstallVsix')
         },
         {
-          command: 'browser-ide.debug.showInfo',
+          command: 'code-static.debug.showInfo',
           title: t('cmd.debugShowInfo')
         },
         {
-          command: 'browser-ide.display.open',
+          command: 'code-static.display.open',
           title: t('cmd.displayOpen')
         },
         {
-          command: 'browser-ide.clearCacheAndReload',
+          command: 'code-static.clearCacheAndReload',
           title: t('cmd.clearCache')
         },
         {
-          command: 'browser-ide.openRecoveryPage',
+          command: 'code-static.openRecoveryPage',
           title: t('cmd.openRecovery')
         },
         {
-          command: 'browser-ide.installedExtensions.refresh',
+          command: 'code-static.installedExtensions.refresh',
           title: t('cmd.installedRefresh'),
           icon: '$(refresh)'
         },
         {
-          command: 'browser-ide.lightweight.apply',
+          command: 'code-static.lightweight.apply',
           title: t('cmd.lightweightApply')
         },
         {
-          command: 'browser-ide.lightweight.restore',
+          command: 'code-static.lightweight.restore',
           title: t('cmd.lightweightRestore')
         }
       ],
@@ -225,16 +225,16 @@ const coreExtension: BuiltinExtension = {
       viewsContainers: {
         activitybar: [
           {
-            id: 'browser-ide-extensions',
+            id: 'code-static-extensions',
             title: t('view.extensionsContainer'),
             icon: '$(extensions)'
           }
         ]
       },
       views: {
-        'browser-ide-extensions': [
+        'code-static-extensions': [
           {
-            id: 'browser-ide.installedExtensionsView',
+            id: 'code-static.installedExtensionsView',
             name: t('view.installedExtensions')
           }
         ]
@@ -242,137 +242,137 @@ const coreExtension: BuiltinExtension = {
       menus: {
         'view/title': [
           {
-            command: 'browser-ide.installedExtensions.refresh',
-            when: 'view == browser-ide.installedExtensionsView',
+            command: 'code-static.installedExtensions.refresh',
+            when: 'view == code-static.installedExtensionsView',
             group: 'navigation'
           }
         ]
       },
       configuration: {
-        title: 'Browser IDE',
+        title: 'code-static',
         properties: {
-          'browser-ide.locale': {
+          'code-static.locale': {
             type: 'string',
             enum: ['ja', 'en'],
             default: 'ja',
             description:
               t('config.locale')
           },
-          'browser-ide.debug.enabled': {
+          'code-static.debug.enabled': {
             type: 'boolean',
             default: true,
             description:
               t('config.debugEnabled')
           },
-          'browser-ide.console.enabled': {
+          'code-static.console.enabled': {
             type: 'boolean',
             default: true,
             description: t('config.consoleEnabled')
           },
-          'browser-ide.memory.idleShutdownMinutes': {
+          'code-static.memory.idleShutdownMinutes': {
             type: 'number',
             default: 10,
             minimum: 0,
             description:
               t('config.idleShutdown')
           },
-          'browser-ide.runtime.pool.clang': {
+          'code-static.runtime.pool.clang': {
             type: 'number',
             default: 2,
             minimum: 1,
             description:
               t('config.runtimePoolClang')
           },
-          'browser-ide.runtime.python.warmPool': {
+          'code-static.runtime.python.warmPool': {
             type: 'number',
             default: 2,
             minimum: 0,
             description:
               t('config.runtimePythonWarmPool')
           },
-          'browser-ide.runtime.python.pyside6': {
+          'code-static.runtime.python.pyside6': {
             type: 'string',
             enum: ['disabled', 'native'],
             default: 'disabled',
             description:
               t('config.runtimePythonPySide6')
           },
-          'browser-ide.runtime.pool.python': {
+          'code-static.runtime.pool.python': {
             type: 'number',
             default: 0,
             minimum: 0,
             description:
               t('config.runtimePoolPython')
           },
-          'browser-ide.runtime.memoryBudgetMB': {
+          'code-static.runtime.memoryBudgetMB': {
             type: 'number',
             default: 512,
             minimum: 64,
             description:
               t('config.runtimeMemoryBudget')
           },
-          'browser-ide.runtime.pool.elf': {
+          'code-static.runtime.pool.elf': {
             type: 'number',
             default: 4,
             minimum: 1,
             description:
               t('config.runtimePoolElf')
           },
-          'browser-ide.runtime.pool.node': {
+          'code-static.runtime.pool.node': {
             type: 'number',
             default: 8,
             minimum: 1,
             description:
               t('config.runtimePoolNode')
           },
-          'browser-ide.runtime.pool.wasi': {
+          'code-static.runtime.pool.wasi': {
             type: 'number',
             default: 8,
             minimum: 1,
             description:
               t('config.runtimePoolWasi')
           },
-          'browser-ide.runtime.fs.backend': {
+          'code-static.runtime.fs.backend': {
             type: 'string',
             enum: ['opfs', 'indexeddb'],
             default: 'opfs',
             description:
               t('config.runtimeFsBackend')
           },
-          'browser-ide.runtime.display.enabled': {
+          'code-static.runtime.display.enabled': {
             type: 'boolean',
             default: true,
             description:
               t('config.runtimeDisplayEnabled')
           },
-          'browser-ide.runtime.display.width': {
+          'code-static.runtime.display.width': {
             type: 'number',
             default: 640,
             minimum: 320,
             maximum: 3840,
             description: t('config.runtimeDisplayWidth')
           },
-          'browser-ide.runtime.display.height': {
+          'code-static.runtime.display.height': {
             type: 'number',
             default: 400,
             minimum: 240,
             maximum: 2160,
             description: t('config.runtimeDisplayHeight')
           },
-          'browser-ide.runtime.java.enabled': {
+          'code-static.runtime.java.enabled': {
             type: 'boolean',
             default: true,
             description:
               t('config.runtimeJavaEnabled')
           },
-          'browser-ide.runtime.java.guiMode': {
+          'code-static.runtime.java.guiMode': {
             type: 'string',
             enum: ['xwayland', 'copy', 'overlay'],
             default: 'xwayland',
             description:
               t('config.runtimeJavaGuiMode')
           },
-          'browser-ide.runtime.pool.java': {
+          'code-static.runtime.pool.java': {
             type: 'number',
             default: 1,
             minimum: 1,
@@ -384,21 +384,21 @@ const coreExtension: BuiltinExtension = {
     }
   }),
   activate: (api) => {
-    // ?lang= 初回適用分をbrowser-ide.locale設定へ永続化する
+    // ?lang= 初回適用分をcode-static.locale設定へ永続化する
     // （settings.jsonが既にあった場合はシードで書けていないため。
     // 明示設定との競合はsetup側で解消済み）
     const urlLocale = urlAppliedLocale()
     if (urlLocale != null) {
       clearUrlAppliedLocale()
       void api.workspace
-        .getConfiguration('browser-ide')
+        .getConfiguration('code-static')
         .update('locale', urlLocale, api.ConfigurationTarget.Global)
         .then(undefined, () => {})
     } else {
       // 起動前にsettings.jsonを手編集していた等、設定と起動時言語が
       // 食い違う場合は設定側へ寄せてリロードを案内する
       const configured = api.workspace
-        .getConfiguration('browser-ide')
+        .getConfiguration('code-static')
         .get<string>('locale', 'ja')
       if (configured !== currentLocale()) {
         localStorage.setItem(LOCALE_STORAGE_KEY, configured)
@@ -417,28 +417,28 @@ const coreExtension: BuiltinExtension = {
       // main.tsで起動直後から仕掛けてあり、ここで流し込む）
       ...attachConsoleChannel(api),
       ...registerDisplay(api),
-      api.commands.registerCommand('browser-ide.installVsix', () =>
+      api.commands.registerCommand('code-static.installVsix', () =>
         installVsixCommand(api)
       ),
-      api.commands.registerCommand('browser-ide.installVsixFromUrl', () =>
+      api.commands.registerCommand('code-static.installVsixFromUrl', () =>
         installVsixFromUrlCommand(api)
       ),
-      api.commands.registerCommand('browser-ide.uninstallVsix', () =>
+      api.commands.registerCommand('code-static.uninstallVsix', () =>
         uninstallVsixCommand(api)
       ),
-      api.commands.registerCommand('browser-ide.clearCacheAndReload', () =>
+      api.commands.registerCommand('code-static.clearCacheAndReload', () =>
         clearCacheAndReloadCommand()
       ),
-      api.commands.registerCommand('browser-ide.openRecoveryPage', () =>
+      api.commands.registerCommand('code-static.openRecoveryPage', () =>
         openRecoveryPageCommand()
       ),
-      api.commands.registerCommand('browser-ide.lightweight.apply', () =>
+      api.commands.registerCommand('code-static.lightweight.apply', () =>
         applyLightweightPresetCommand()
       ),
-      api.commands.registerCommand('browser-ide.lightweight.restore', () =>
+      api.commands.registerCommand('code-static.lightweight.restore', () =>
         restoreLightweightPresetCommand()
       ),
-      api.commands.registerCommand('browser-ide.debug.showInfo', () =>
+      api.commands.registerCommand('code-static.debug.showInfo', () =>
         showDebugInfoCommand(
           api,
           [...states.entries()].map(([id, state]) => ({
@@ -450,9 +450,9 @@ const coreExtension: BuiltinExtension = {
       // 表示言語の切替: 設定値をlocalStorageへ写し、リロードを案内する
       // （言語パックはworkbench初期化前に読み込む必要があるため）
       api.workspace.onDidChangeConfiguration(async (event) => {
-        if (!event.affectsConfiguration('browser-ide.locale')) return
+        if (!event.affectsConfiguration('code-static.locale')) return
         const locale = api.workspace
-          .getConfiguration('browser-ide')
+          .getConfiguration('code-static')
           .get<string>('locale', 'ja')
         if (localStorage.getItem(LOCALE_STORAGE_KEY) === locale) return
         localStorage.setItem(LOCALE_STORAGE_KEY, locale)
@@ -466,7 +466,7 @@ const coreExtension: BuiltinExtension = {
     // 新実行基盤（async-vfs）の pool / warmPool 等を設定から反映する
     const applyRuntimeEngines = (): void => {
       // 同時実行上限はProcessManager生成時に固定される（変更はリロード後）
-      const pool = api.workspace.getConfiguration('browser-ide.runtime.pool')
+      const pool = api.workspace.getConfiguration('code-static.runtime.pool')
       setRuntimePool('elf', pool.get<number>('elf', 4))
       setRuntimePool('node', pool.get<number>('node', 8))
       setRuntimePool('wasi', pool.get<number>('wasi', 8))
@@ -475,20 +475,20 @@ const coreExtension: BuiltinExtension = {
       setRuntimePool('python', pool.get<number>('python', 0))
       setPythonWarmPool(
         api.workspace
-          .getConfiguration('browser-ide.runtime.python')
+          .getConfiguration('code-static.runtime.python')
           .get<number>('warmPool', 2)
       )
       setMemoryBudgetMB(
         api.workspace
-          .getConfiguration('browser-ide.runtime')
+          .getConfiguration('code-static.runtime')
           .get<number>('memoryBudgetMB', 512)
       )
       const displayConfig = api.workspace.getConfiguration(
-        'browser-ide.runtime.display'
+        'code-static.runtime.display'
       )
       setPySide6Mode(
         api.workspace
-          .getConfiguration('browser-ide.runtime.python')
+          .getConfiguration('code-static.runtime.python')
           .get<string>('pyside6', 'disabled')
       )
       setDisplayEnabled(displayConfig.get<boolean>('enabled', true))
@@ -498,7 +498,7 @@ const coreExtension: BuiltinExtension = {
       )
       setRuntimePool('java', pool.get<number>('java', 1))
       const javaConfig = api.workspace.getConfiguration(
-        'browser-ide.runtime.java'
+        'code-static.runtime.java'
       )
       setJavaEnabled(javaConfig.get<boolean>('enabled', true))
       setJavaGuiMode(javaConfig.get<string>('guiMode', 'xwayland'))
@@ -510,7 +510,7 @@ const coreExtension: BuiltinExtension = {
     const startupBackend = homeBackendInfo()?.requested
     const applyHomeBackend = async (): Promise<void> => {
       const backend = api.workspace
-        .getConfiguration('browser-ide.runtime.fs')
+        .getConfiguration('code-static.runtime.fs')
         .get<string>('backend', 'opfs')
       const preference: HomeBackendPreference =
         backend === 'indexeddb' ? 'indexeddb' : 'opfs'
@@ -525,10 +525,10 @@ const coreExtension: BuiltinExtension = {
     }
     disposables.push(
       api.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration('browser-ide.runtime')) {
+        if (event.affectsConfiguration('code-static.runtime')) {
           applyRuntimeEngines()
         }
-        if (event.affectsConfiguration('browser-ide.runtime.fs.backend')) {
+        if (event.affectsConfiguration('code-static.runtime.fs.backend')) {
           void applyHomeBackend()
         }
       })
@@ -588,11 +588,11 @@ export { LOCALE_STORAGE_KEY }
 const shellExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'terminal',
-    displayName: 'Browser IDE Shell',
+    displayName: 'code-static Shell',
     description: t('ext.shell.description'),
     contributes: {
       commands: [
-        { command: 'browser-ide.openShell', title: t('cmd.openShell') },
+        { command: 'code-static.openShell', title: t('cmd.openShell') },
         {
           command: 'workbench.action.terminal.copySelection',
           title: t('cmd.terminalCopy')
@@ -603,7 +603,7 @@ const shellExtension: BuiltinExtension = {
         }
       ],
       keybindings: [
-        { command: 'browser-ide.openShell', key: 'ctrl+alt+t' },
+        { command: 'code-static.openShell', key: 'ctrl+alt+t' },
         // monaco-vscode-apiのterminal contribにはコピー/ペーストの
         // コマンド・キーバインドが含まれていないため自前で宣言する
         {
@@ -620,9 +620,9 @@ const shellExtension: BuiltinExtension = {
         }
       ],
       configuration: {
-        title: 'Browser IDE Shell',
+        title: 'code-static Shell',
         properties: {
-          'browser-ide.shell.color': {
+          'code-static.shell.color': {
             type: 'string',
             enum: ['auto', 'always', 'never'],
             default: 'auto',
@@ -638,13 +638,13 @@ const shellExtension: BuiltinExtension = {
   activate: (api) => {
     setShellEnabled(true)
     const disposables: vscode.Disposable[] = [
-      api.window.registerTerminalProfileProvider('browser-ide.shell', {
+      api.window.registerTerminalProfileProvider('code-static.shell', {
         provideTerminalProfile: () => ({
           options: { name: 'shell', pty: new ShellPseudoterminal() }
         })
       }),
       ...registerTerminalClipboardCommands(api),
-      api.commands.registerCommand('browser-ide.openShell', () => {
+      api.commands.registerCommand('code-static.openShell', () => {
         const terminal = api.window.createTerminal({
           name: 'shell',
           pty: new ShellPseudoterminal()
@@ -691,7 +691,7 @@ async function ensureInitialTerminal(api: typeof vscode): Promise<void> {
 const clangExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'clang',
-    displayName: 'Browser IDE C/C++ (clang)',
+    displayName: 'code-static C/C++ (clang)',
     description:
       t('ext.clang.description')
   }),
@@ -713,14 +713,14 @@ const clangExtension: BuiltinExtension = {
 const elfExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'elf',
-    displayName: 'Browser IDE Linux ELF (blink)',
+    displayName: 'code-static Linux ELF (blink)',
     description:
       t('ext.elf.description'),
     contributes: {
       configuration: {
-        title: 'Browser IDE apt',
+        title: 'code-static apt',
         properties: {
-          'browser-ide.apt.mirrorUrl': {
+          'code-static.apt.mirrorUrl': {
             type: 'string',
             default: 'https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian',
             description:
@@ -732,7 +732,7 @@ const elfExtension: BuiltinExtension = {
   }),
   activate: (api) => {
     const applyMirror = (): void => {
-      const config = api.workspace.getConfiguration('browser-ide.apt')
+      const config = api.workspace.getConfiguration('code-static.apt')
       setAptMirrorUrl(
         config.get<string>('mirrorUrl', 'https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian')
       )
@@ -756,7 +756,7 @@ const elfExtension: BuiltinExtension = {
         }
       },
       api.workspace.onDidChangeConfiguration((event) => {
-        if (event.affectsConfiguration('browser-ide.apt')) applyMirror()
+        if (event.affectsConfiguration('code-static.apt')) applyMirror()
       }),
       registerExternalCommand({
         names: ['elf'],
@@ -803,7 +803,7 @@ const elfExtension: BuiltinExtension = {
 const pythonExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'python',
-    displayName: 'Browser IDE Python (Pyodide)',
+    displayName: 'code-static Python (Pyodide)',
     description: t('ext.python.description')
   }),
   activate: () => [
@@ -828,7 +828,7 @@ const pythonExtension: BuiltinExtension = {
 const nodeExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'node',
-    displayName: 'Browser IDE Node.js',
+    displayName: 'code-static Node.js',
     description:
       t('ext.node.description')
   }),
@@ -869,7 +869,7 @@ const nodeExtension: BuiltinExtension = {
 const javaExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'java',
-    displayName: 'Browser IDE Java (OpenJDK 21)',
+    displayName: 'code-static Java (OpenJDK 21)',
     description: t('ext.java.description')
   }),
   activate: () => [
@@ -884,7 +884,7 @@ const javaExtension: BuiltinExtension = {
 const clangdExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'clangd',
-    displayName: 'Browser IDE clangd',
+    displayName: 'code-static clangd',
     description: t('ext.clangd.description'),
     activationEvents: [
       'onStartupFinished',
@@ -896,17 +896,17 @@ const clangdExtension: BuiltinExtension = {
       languages: [{ id: 'cpp', extensions: ['.ino'] }],
       commands: [
         {
-          command: 'browser-ide.lsp.restart.clangd',
+          command: 'code-static.lsp.restart.clangd',
           title: t('cmd.restartClangd')
         }
       ],
       keybindings: [
-        { command: 'browser-ide.lsp.restart.clangd', key: 'ctrl+alt+c' }
+        { command: 'code-static.lsp.restart.clangd', key: 'ctrl+alt+c' }
       ],
       configuration: {
-        title: 'Browser IDE clangd',
+        title: 'code-static clangd',
         properties: {
-          'browser-ide.lsp.clangd.enabled': {
+          'code-static.lsp.clangd.enabled': {
             type: 'boolean',
             default: true,
             description:
@@ -922,29 +922,29 @@ const clangdExtension: BuiltinExtension = {
 const pyrightExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'pyright',
-    displayName: 'Browser IDE Pyright',
+    displayName: 'code-static Pyright',
     description: t('ext.pyright.description'),
     activationEvents: ['onStartupFinished', 'onLanguage:python'],
     contributes: {
       commands: [
         {
-          command: 'browser-ide.lsp.restart.pyright',
+          command: 'code-static.lsp.restart.pyright',
           title: t('cmd.restartPyright')
         }
       ],
       keybindings: [
-        { command: 'browser-ide.lsp.restart.pyright', key: 'ctrl+alt+p' }
+        { command: 'code-static.lsp.restart.pyright', key: 'ctrl+alt+p' }
       ],
       configuration: {
-        title: 'Browser IDE Pyright',
+        title: 'code-static Pyright',
         properties: {
-          'browser-ide.lsp.pyright.enabled': {
+          'code-static.lsp.pyright.enabled': {
             type: 'boolean',
             default: true,
             description:
               t('config.pyrightEnabled')
           },
-          'browser-ide.lsp.pyright.typeCheckingMode': {
+          'code-static.lsp.pyright.typeCheckingMode': {
             type: 'string',
             enum: ['off', 'basic', 'standard', 'strict'],
             default: 'standard',
@@ -960,63 +960,63 @@ const pyrightExtension: BuiltinExtension = {
 const gitExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'git',
-    displayName: 'Browser IDE Git',
+    displayName: 'code-static Git',
     description: t('ext.git.description'),
     // ソース管理viewの大きなアクションボタン（コミット／同期）
     enabledApiProposals: ['scmActionButton'],
     contributes: {
       commands: [
-        { command: 'browser-ide.git.commit', title: t('cmd.gitCommit') },
-        { command: 'browser-ide.git.sync', title: t('cmd.gitSync') },
-        { command: 'browser-ide.git.pull', title: t('cmd.gitPull') },
-        { command: 'browser-ide.git.push', title: t('cmd.gitPush') },
+        { command: 'code-static.git.commit', title: t('cmd.gitCommit') },
+        { command: 'code-static.git.sync', title: t('cmd.gitSync') },
+        { command: 'code-static.git.pull', title: t('cmd.gitPull') },
+        { command: 'code-static.git.push', title: t('cmd.gitPush') },
         {
-          command: 'browser-ide.git.stage',
+          command: 'code-static.git.stage',
           title: t('cmd.gitStage'),
           icon: '$(add)'
         },
         {
-          command: 'browser-ide.git.unstage',
+          command: 'code-static.git.unstage',
           title: t('cmd.gitUnstage'),
           icon: '$(remove)'
         },
-        { command: 'browser-ide.git.stageAll', title: t('cmd.gitStageAll') },
-        { command: 'browser-ide.git.refresh', title: t('cmd.gitRefresh') },
+        { command: 'code-static.git.stageAll', title: t('cmd.gitStageAll') },
+        { command: 'code-static.git.refresh', title: t('cmd.gitRefresh') },
         {
-          command: 'browser-ide.git.checkoutBranch',
+          command: 'code-static.git.checkoutBranch',
           title: t('cmd.gitCheckout')
         },
-        { command: 'browser-ide.git.openDiff', title: t('cmd.gitOpenDiff') },
+        { command: 'code-static.git.openDiff', title: t('cmd.gitOpenDiff') },
         {
-          command: 'browser-ide.git.setToken',
+          command: 'code-static.git.setToken',
           title: t('cmd.gitSetToken')
         },
         {
-          command: 'browser-ide.git.deleteToken',
+          command: 'code-static.git.deleteToken',
           title: t('cmd.gitDeleteToken')
         }
       ],
       menus: {
         'scm/resourceState/context': [
           {
-            command: 'browser-ide.git.stage',
+            command: 'code-static.git.stage',
             when: 'scmProvider == git && scmResourceGroup != index',
             group: 'inline'
           },
           {
-            command: 'browser-ide.git.unstage',
+            command: 'code-static.git.unstage',
             when: 'scmProvider == git && scmResourceGroup == index',
             group: 'inline'
           }
         ],
         'scm/title': [
           {
-            command: 'browser-ide.git.stageAll',
+            command: 'code-static.git.stageAll',
             when: 'scmProvider == git',
             group: 'navigation'
           },
           {
-            command: 'browser-ide.git.refresh',
+            command: 'code-static.git.refresh',
             when: 'scmProvider == git',
             group: 'navigation'
           }
@@ -1031,10 +1031,10 @@ const gitExtension: BuiltinExtension = {
       helpLines: [t('help.git')],
       handler: (ctx) => runGitCommand(ctx)
     }),
-    api.commands.registerCommand('browser-ide.git.setToken', () =>
+    api.commands.registerCommand('code-static.git.setToken', () =>
       setGitTokenCommand()
     ),
-    api.commands.registerCommand('browser-ide.git.deleteToken', () =>
+    api.commands.registerCommand('code-static.git.deleteToken', () =>
       deleteGitTokenCommand()
     ),
     { dispose: clearSessionTokens }
@@ -1044,32 +1044,32 @@ const gitExtension: BuiltinExtension = {
 const previewServerExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'preview-server',
-    displayName: 'Browser IDE Preview Server',
+    displayName: 'code-static Preview Server',
     description:
       t('ext.previewServer.description'),
     contributes: {
       commands: [
         {
-          command: 'browser-ide.preview.stop',
+          command: 'code-static.preview.stop',
           title: t('cmd.previewStop')
         }
       ],
       configuration: {
-        title: 'Browser IDE Preview',
+        title: 'code-static Preview',
         properties: {
-          'browser-ide.preview.hostUrl': {
+          'code-static.preview.hostUrl': {
             type: 'string',
             default: 'https://code-static-prev-host.pages.dev/',
             description:
               t('config.previewHost')
           },
-          'browser-ide.preview.sameOrigin.allowScripts': {
+          'code-static.preview.sameOrigin.allowScripts': {
             type: 'boolean',
             default: false,
             description:
               t('config.previewSameOriginAllowScripts')
           },
-          'browser-ide.preview.openLinksInIframe': {
+          'code-static.preview.openLinksInIframe': {
             type: 'boolean',
             default: true,
             description:
@@ -1085,39 +1085,39 @@ const previewServerExtension: BuiltinExtension = {
 const previewUiExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'preview-ui',
-    displayName: 'Browser IDE Preview UI',
+    displayName: 'code-static Preview UI',
     description:
       t('ext.previewUi.description'),
     contributes: {
       commands: [
         {
-          command: 'browser-ide.preview.serve',
+          command: 'code-static.preview.serve',
           title: t('cmd.previewServe')
         },
         {
-          command: 'browser-ide.preview.serveExternal',
+          command: 'code-static.preview.serveExternal',
           title: t('cmd.previewServeExternal')
         },
         {
-          command: 'browser-ide.preview.refresh',
+          command: 'code-static.preview.refresh',
           title: t('cmd.previewRefresh')
         }
       ],
       menus: {
         'explorer/context': [
           {
-            command: 'browser-ide.preview.serve',
+            command: 'code-static.preview.serve',
             when: 'explorerResourceIsFolder',
             group: 'navigation'
           },
           {
-            command: 'browser-ide.preview.serveExternal',
+            command: 'code-static.preview.serveExternal',
             when: 'explorerResourceIsFolder',
             group: 'navigation'
           }
         ]
       },
-      keybindings: [{ command: 'browser-ide.preview.serve', key: 'ctrl+alt+v' }]
+      keybindings: [{ command: 'code-static.preview.serve', key: 'ctrl+alt+v' }]
     }
   }),
   // preview-server拡張より後にactivateされる（builtinExtensionsの順序）。
@@ -1128,67 +1128,67 @@ const previewUiExtension: BuiltinExtension = {
 const workspaceExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'workspace',
-    displayName: 'Browser IDE Workspace',
+    displayName: 'code-static Workspace',
     description:
       t('ext.workspace.description'),
     contributes: {
       commands: [
-        { command: 'browser-ide.openFolder', title: t('cmd.openFolder') },
+        { command: 'code-static.openFolder', title: t('cmd.openFolder') },
         {
-          command: 'browser-ide.reopenFolder',
+          command: 'code-static.reopenFolder',
           title: t('cmd.reopenFolder')
         },
         {
-          command: 'browser-ide.uploadFolder',
+          command: 'code-static.uploadFolder',
           title: t('cmd.uploadFolder')
         },
         {
-          command: 'browser-ide.unmountFolder',
+          command: 'code-static.unmountFolder',
           title: t('cmd.unmountFolder')
         }
       ],
       menus: {
         'explorer/context': [
           {
-            command: 'browser-ide.openFolder',
+            command: 'code-static.openFolder',
             group: 'navigation'
           },
           {
-            command: 'browser-ide.reopenFolder',
+            command: 'code-static.reopenFolder',
             group: 'navigation'
           },
           {
-            command: 'browser-ide.unmountFolder',
+            command: 'code-static.unmountFolder',
             when: 'resourcePath =~ /^\\/mnt\\//',
             group: 'navigation'
           },
           {
-            command: 'browser-ide.uploadFolder',
+            command: 'code-static.uploadFolder',
             when: 'explorerResourceIsFolder',
             group: 'navigation'
           }
         ]
       },
       keybindings: [
-        { command: 'browser-ide.openFolder', key: 'ctrl+k ctrl+o' },
-        { command: 'browser-ide.reopenFolder', key: 'ctrl+k ctrl+shift+o' }
+        { command: 'code-static.openFolder', key: 'ctrl+k ctrl+o' },
+        { command: 'code-static.reopenFolder', key: 'ctrl+k ctrl+shift+o' }
       ]
     }
   }),
   activate: (api) => {
     const disposables: vscode.Disposable[] = [
-      api.commands.registerCommand('browser-ide.openFolder', () =>
+      api.commands.registerCommand('code-static.openFolder', () =>
         openFolderCommand()
       ),
-      api.commands.registerCommand('browser-ide.reopenFolder', () =>
+      api.commands.registerCommand('code-static.reopenFolder', () =>
         reopenFolderCommand()
       ),
       api.commands.registerCommand(
-        'browser-ide.uploadFolder',
+        'code-static.uploadFolder',
         (uri?: vscode.Uri) => uploadFolderCommand(uri)
       ),
       api.commands.registerCommand(
-        'browser-ide.unmountFolder',
+        'code-static.unmountFolder',
         (uri?: vscode.Uri) => unmountFolderCommand(uri)
       )
     ]
@@ -1206,65 +1206,65 @@ const collabExtension: BuiltinExtension = {
     contributes: {
       commands: [
         {
-          command: 'browser-ide.collab.start',
+          command: 'code-static.collab.start',
           title: t('cmd.collabStart')
         },
         {
-          command: 'browser-ide.collab.stop',
+          command: 'code-static.collab.stop',
           title: t('cmd.collabStop')
         },
         {
-          command: 'browser-ide.collab.chat',
+          command: 'code-static.collab.chat',
           title: t('cmd.collabChat')
         },
         {
-          command: 'browser-ide.collab.copyInvite',
+          command: 'code-static.collab.copyInvite',
           title: t('cmd.collabCopyInvite')
         },
-        { command: 'browser-ide.collab.menu', title: t('cmd.collabMenu') },
+        { command: 'code-static.collab.menu', title: t('cmd.collabMenu') },
         {
-          command: 'browser-ide.collab.refreshView',
+          command: 'code-static.collab.refreshView',
           title: t('cmd.collabRefresh'),
           icon: '$(refresh)'
         },
         {
-          command: 'browser-ide.collab.setName',
+          command: 'code-static.collab.setName',
           title: t('cmd.collabSetName')
         },
         {
-          command: 'browser-ide.collab.sendFile',
+          command: 'code-static.collab.sendFile',
           title: t('cmd.collabSendFile')
         },
         {
-          command: 'browser-ide.collab.sendRange',
+          command: 'code-static.collab.sendRange',
           title: t('cmd.collabSendRange')
         },
         {
-          command: 'browser-ide.collab.shareTerminal',
+          command: 'code-static.collab.shareTerminal',
           title: t('cmd.collabShareTerminal')
         },
         {
-          command: 'browser-ide.collab.stopShareTerminal',
+          command: 'code-static.collab.stopShareTerminal',
           title: t('cmd.collabStopShareTerminal')
         },
         {
-          command: 'browser-ide.collab.openSharedTerminal',
+          command: 'code-static.collab.openSharedTerminal',
           title: t('cmd.collabOpenSharedTerminal')
         }
       ],
       viewsContainers: {
         activitybar: [
           {
-            id: 'browser-ide-collab',
+            id: 'code-static-collab',
             title: t('view.collabContainer'),
             icon: '$(broadcast)'
           }
         ]
       },
       views: {
-        'browser-ide-collab': [
+        'code-static-collab': [
           {
-            id: 'browser-ide.collabView',
+            id: 'code-static.collabView',
             name: t('view.collab')
           }
         ]
@@ -1272,14 +1272,14 @@ const collabExtension: BuiltinExtension = {
       menus: {
         'view/title': [
           {
-            command: 'browser-ide.collab.refreshView',
-            when: 'view == browser-ide.collabView',
+            command: 'code-static.collab.refreshView',
+            when: 'view == code-static.collabView',
             group: 'navigation'
           }
         ],
         'editor/context': [
           {
-            command: 'browser-ide.collab.sendRange',
+            command: 'code-static.collab.sendRange',
             when: 'editorHasSelection',
             group: '9_cutcopypaste'
           }
@@ -1288,12 +1288,12 @@ const collabExtension: BuiltinExtension = {
       configuration: {
         title: t('config.collabTitle'),
         properties: {
-          'browser-ide.collab.name': {
+          'code-static.collab.name': {
             type: 'string',
             default: '',
             description: t('config.collabName')
           },
-          'browser-ide.collab.signalingUrls': {
+          'code-static.collab.signalingUrls': {
             type: 'array',
             items: { type: 'string' },
             default: [],
@@ -1315,43 +1315,43 @@ const collabExtension: BuiltinExtension = {
     )
     return [
       api.commands.registerCommand(
-        'browser-ide.collab.start',
+        'code-static.collab.start',
         async (options?: { room?: string; password?: string; name?: string }) =>
           (await load()).startCollab(options ?? {})
       ),
-      api.commands.registerCommand('browser-ide.collab.stop', async () =>
+      api.commands.registerCommand('code-static.collab.stop', async () =>
         (await load()).stopCollab()
       ),
-      api.commands.registerCommand('browser-ide.collab.chat', async () =>
+      api.commands.registerCommand('code-static.collab.chat', async () =>
         (await load()).openChatPanel()
       ),
-      api.commands.registerCommand('browser-ide.collab.copyInvite', async () =>
+      api.commands.registerCommand('code-static.collab.copyInvite', async () =>
         (await load()).copyInviteLink()
       ),
-      api.commands.registerCommand('browser-ide.collab.menu', async () =>
+      api.commands.registerCommand('code-static.collab.menu', async () =>
         (await load()).collabMenu()
       ),
       api.commands.registerCommand(
-        'browser-ide.collab.sendChat',
+        'code-static.collab.sendChat',
         async (text: string) => (await load()).sendChatMessage(text)
       ),
-      api.commands.registerCommand('browser-ide.collab.sendFile', async () =>
+      api.commands.registerCommand('code-static.collab.sendFile', async () =>
         (await load()).sendFileToChatCommand()
       ),
-      api.commands.registerCommand('browser-ide.collab.sendRange', async () =>
+      api.commands.registerCommand('code-static.collab.sendRange', async () =>
         (await load()).sendRangeToChatCommand()
       ),
       api.commands.registerCommand(
-        'browser-ide.collab.shareTerminal',
+        'code-static.collab.shareTerminal',
         async (options?: { allowInput?: boolean }) =>
           (await load()).shareTerminalCommand(options)
       ),
       api.commands.registerCommand(
-        'browser-ide.collab.stopShareTerminal',
+        'code-static.collab.stopShareTerminal',
         async () => (await load()).stopShareTerminalCommand()
       ),
       api.commands.registerCommand(
-        'browser-ide.collab.openSharedTerminal',
+        'code-static.collab.openSharedTerminal',
         async () => (await load()).openSharedTerminalCommand()
       ),
       {
@@ -1367,49 +1367,49 @@ const collabExtension: BuiltinExtension = {
 const arduinoExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'arduino',
-    displayName: 'Browser IDE Arduino (ATmega328P)',
+    displayName: 'code-static Arduino (ATmega328P)',
     description:
       t('ext.arduino.description'),
     contributes: {
       commands: [
         {
-          command: 'browser-ide.arduino.compile',
+          command: 'code-static.arduino.compile',
           title: t('cmd.arduinoCompile')
         },
         {
-          command: 'browser-ide.arduino.upload',
+          command: 'code-static.arduino.upload',
           title: t('cmd.arduinoUpload')
         },
         {
-          command: 'browser-ide.arduino.emulate',
+          command: 'code-static.arduino.emulate',
           title: t('cmd.arduinoEmulate')
         },
         {
-          command: 'browser-ide.arduino.monitor',
+          command: 'code-static.arduino.monitor',
           title: t('cmd.arduinoMonitor')
         },
         {
-          command: 'browser-ide.arduino.plotter',
+          command: 'code-static.arduino.plotter',
           title: t('cmd.arduinoPlotter')
         },
         {
-          command: 'browser-ide.arduino.newSketch',
+          command: 'code-static.arduino.newSketch',
           title: t('cmd.arduinoNewSketch')
         },
         {
-          command: 'browser-ide.arduino.newExample',
+          command: 'code-static.arduino.newExample',
           title: t('cmd.arduinoNewExample')
         },
         {
-          command: 'browser-ide.arduino.libraryManager',
+          command: 'code-static.arduino.libraryManager',
           title: t('cmd.arduinoLibraryManager')
         },
         {
-          command: 'browser-ide.arduino.selectBoard',
+          command: 'code-static.arduino.selectBoard',
           title: t('cmd.arduinoSelectBoard')
         },
         {
-          command: 'browser-ide.arduino.refreshView',
+          command: 'code-static.arduino.refreshView',
           title: t('cmd.arduinoRefresh'),
           icon: '$(refresh)'
         }
@@ -1417,16 +1417,16 @@ const arduinoExtension: BuiltinExtension = {
       viewsContainers: {
         activitybar: [
           {
-            id: 'browser-ide-arduino',
+            id: 'code-static-arduino',
             title: 'Arduino',
             icon: '$(circuit-board)'
           }
         ]
       },
       views: {
-        'browser-ide-arduino': [
+        'code-static-arduino': [
           {
-            id: 'browser-ide.arduinoView',
+            id: 'code-static.arduinoView',
             name: t('view.arduino')
           }
         ]
@@ -1434,8 +1434,8 @@ const arduinoExtension: BuiltinExtension = {
       menus: {
         'view/title': [
           {
-            command: 'browser-ide.arduino.refreshView',
-            when: 'view == browser-ide.arduinoView',
+            command: 'code-static.arduino.refreshView',
+            when: 'view == code-static.arduinoView',
             group: 'navigation'
           }
         ]
@@ -1448,48 +1448,48 @@ const arduinoExtension: BuiltinExtension = {
       ],
       customEditors: [
         {
-          viewType: 'browser-ide.diagramEditor',
+          viewType: 'code-static.diagramEditor',
           displayName: 'Diagram Editor',
           selector: [{ filenamePattern: 'diagram.json' }],
           priority: 'default'
         }
       ],
       configuration: {
-        title: 'Browser IDE Arduino',
+        title: 'code-static Arduino',
         properties: {
-          'browser-ide.arduino.board': {
+          'code-static.arduino.board': {
             type: 'string',
             enum: ['uno', 'nano', 'nano-old'],
             default: 'uno',
             description:
               t('config.arduinoBoard')
           }
-          // browser-ide.arduino.emulatorUrl はエミュレーターの
+          // code-static.arduino.emulatorUrl はエミュレーターの
           // IDE内蔵化（2026-12-16）で廃止した。既存設定は無視される
         }
       }
     }
   }),
   activate: (api) => [
-    api.commands.registerCommand('browser-ide.arduino.compile', () =>
+    api.commands.registerCommand('code-static.arduino.compile', () =>
       arduinoCompileCommand()
     ),
-    api.commands.registerCommand('browser-ide.arduino.upload', () =>
+    api.commands.registerCommand('code-static.arduino.upload', () =>
       arduinoUploadCommand()
     ),
-    api.commands.registerCommand('browser-ide.arduino.emulate', () =>
+    api.commands.registerCommand('code-static.arduino.emulate', () =>
       arduinoEmulateCommand()
     ),
-    api.commands.registerCommand('browser-ide.arduino.monitor', () =>
+    api.commands.registerCommand('code-static.arduino.monitor', () =>
       arduinoMonitorCommand()
     ),
-    api.commands.registerCommand('browser-ide.arduino.plotter', () =>
+    api.commands.registerCommand('code-static.arduino.plotter', () =>
       arduinoPlotterCommand()
     ),
-    api.commands.registerCommand('browser-ide.arduino.newSketch', () =>
+    api.commands.registerCommand('code-static.arduino.newSketch', () =>
       arduinoNewSketchCommand()
     ),
-    api.commands.registerCommand('browser-ide.arduino.newExample', () =>
+    api.commands.registerCommand('code-static.arduino.newExample', () =>
       arduinoNewExampleCommand()
     ),
     ...registerArduinoView(api),
@@ -1515,13 +1515,13 @@ const arduinoExtension: BuiltinExtension = {
 const pdfExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'pdf',
-    displayName: 'Browser IDE PDF Viewer',
+    displayName: 'code-static PDF Viewer',
     description: t('ext.pdf.description'),
-    activationEvents: ['onStartupFinished', 'onCustomEditor:browser-ide.pdfPreview'],
+    activationEvents: ['onStartupFinished', 'onCustomEditor:code-static.pdfPreview'],
     contributes: {
       customEditors: [
         {
-          viewType: 'browser-ide.pdfPreview',
+          viewType: 'code-static.pdfPreview',
           displayName: 'PDF Preview',
           selector: [{ filenamePattern: '*.pdf' }],
           priority: 'default'
@@ -1535,16 +1535,16 @@ const pdfExtension: BuiltinExtension = {
 const archiveExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'archive',
-    displayName: 'Browser IDE Archive Installer',
+    displayName: 'code-static Archive Installer',
     description: t('ext.archive.description'),
     activationEvents: [
       'onStartupFinished',
-      'onCustomEditor:browser-ide.archiveEditor'
+      'onCustomEditor:code-static.archiveEditor'
     ],
     contributes: {
       customEditors: [
         {
-          viewType: 'browser-ide.archiveEditor',
+          viewType: 'code-static.archiveEditor',
           displayName: 'Archive Installer',
           selector: [
             { filenamePattern: '*.vsix' },
@@ -1562,7 +1562,7 @@ const archiveExtension: BuiltinExtension = {
 const jupyterExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'jupyter',
-    displayName: 'Browser IDE Jupyter Notebook',
+    displayName: 'code-static Jupyter Notebook',
     description: t('ext.jupyter.description'),
     activationEvents: ['onStartupFinished', 'onNotebook:jupyter-notebook'],
     contributes: {
@@ -1575,26 +1575,26 @@ const jupyterExtension: BuiltinExtension = {
       ],
       commands: [
         {
-          command: 'browser-ide.jupyter.newNotebook',
+          command: 'code-static.jupyter.newNotebook',
           title: t('cmd.jupyterNewNotebook')
         },
         {
-          command: 'browser-ide.jupyter.restartKernel',
+          command: 'code-static.jupyter.restartKernel',
           title: t('cmd.jupyterRestartKernel')
         },
         {
-          command: 'browser-ide.jupyter.clearOutputs',
+          command: 'code-static.jupyter.clearOutputs',
           title: t('cmd.jupyterClearOutputs')
         }
       ],
       menus: {
         'notebook/toolbar': [
           {
-            command: 'browser-ide.jupyter.restartKernel',
+            command: 'code-static.jupyter.restartKernel',
             group: 'navigation'
           },
           {
-            command: 'browser-ide.jupyter.clearOutputs',
+            command: 'code-static.jupyter.clearOutputs',
             group: 'navigation'
           }
         ]
@@ -1607,7 +1607,7 @@ const jupyterExtension: BuiltinExtension = {
 const driveExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'drive',
-    displayName: 'Browser IDE Google Drive',
+    displayName: 'code-static Google Drive',
     description: t('ext.drive.description'),
     // ソース管理viewの大きなアクションボタン（アップロード／同期）
     enabledApiProposals: ['scmActionButton'],
@@ -1615,75 +1615,75 @@ const driveExtension: BuiltinExtension = {
     // 認証プロバイダとして宣言する（登録本体はdrive.ts）
     activationEvents: [
       'onStartupFinished',
-      'onAuthenticationRequest:browser-ide-google-drive'
+      'onAuthenticationRequest:code-static-google-drive'
     ],
     contributes: {
       authentication: [
-        { id: 'browser-ide-google-drive', label: 'Google Drive' }
+        { id: 'code-static-google-drive', label: 'Google Drive' }
       ],
       commands: [
         {
-          command: 'browser-ide.drive.connect',
+          command: 'code-static.drive.connect',
           title: t('cmd.driveConnect')
         },
         {
-          command: 'browser-ide.drive.disconnect',
+          command: 'code-static.drive.disconnect',
           title: t('cmd.driveDisconnect')
         },
         {
-          command: 'browser-ide.drive.signIn',
+          command: 'code-static.drive.signIn',
           title: t('cmd.driveSignIn')
         },
-        { command: 'browser-ide.drive.sync', title: t('cmd.driveSync') },
+        { command: 'code-static.drive.sync', title: t('cmd.driveSync') },
         {
-          command: 'browser-ide.drive.import',
+          command: 'code-static.drive.import',
           title: t('cmd.driveImport')
         },
         {
-          command: 'browser-ide.drive.openFolder',
+          command: 'code-static.drive.openFolder',
           title: t('cmd.driveOpenFolder')
         },
         {
-          command: 'browser-ide.drive.history',
+          command: 'code-static.drive.history',
           title: t('cmd.driveHistory')
         },
-        { command: 'browser-ide.drive.save', title: t('cmd.driveSave') },
+        { command: 'code-static.drive.save', title: t('cmd.driveSave') },
         {
-          command: 'browser-ide.drive.openMerge',
+          command: 'code-static.drive.openMerge',
           title: t('cmd.driveOpenMerge')
         },
         {
-          command: 'browser-ide.drive.resolveConflictLocal',
+          command: 'code-static.drive.resolveConflictLocal',
           title: t('cmd.driveResolveLocal')
         },
         {
-          command: 'browser-ide.drive.resolveConflictRemote',
+          command: 'code-static.drive.resolveConflictRemote',
           title: t('cmd.driveResolveRemote')
         },
         {
-          command: 'browser-ide.drive.refreshScm',
+          command: 'code-static.drive.refreshScm',
           title: t('cmd.driveRefreshScm'),
           icon: '$(refresh)'
         },
         {
-          command: 'browser-ide.drive.refreshTimeline',
+          command: 'code-static.drive.refreshTimeline',
           title: t('cmd.driveRefreshTimeline'),
           icon: '$(refresh)'
         },
         {
-          command: 'browser-ide.drive.historyForFile',
+          command: 'code-static.drive.historyForFile',
           title: t('cmd.driveHistoryForFile')
         },
         {
-          command: 'browser-ide.drive.restoreRevision',
+          command: 'code-static.drive.restoreRevision',
           title: t('cmd.driveRestoreRevision')
         },
         {
-          command: 'browser-ide.drive.copyRevision',
+          command: 'code-static.drive.copyRevision',
           title: t('cmd.driveCopyRevision')
         },
         {
-          command: 'browser-ide.drive.pinRevision',
+          command: 'code-static.drive.pinRevision',
           title: t('cmd.drivePinRevision')
         }
       ],
@@ -1692,7 +1692,7 @@ const driveExtension: BuiltinExtension = {
       views: {
         explorer: [
           {
-            id: 'browser-ide.driveTimeline',
+            id: 'code-static.driveTimeline',
             name: t('view.driveTimeline')
           }
         ]
@@ -1700,39 +1700,39 @@ const driveExtension: BuiltinExtension = {
       menus: {
         'view/title': [
           {
-            command: 'browser-ide.drive.refreshTimeline',
-            when: 'view == browser-ide.driveTimeline',
+            command: 'code-static.drive.refreshTimeline',
+            when: 'view == code-static.driveTimeline',
             group: 'navigation'
           }
         ],
         'view/item/context': [
           {
-            command: 'browser-ide.drive.restoreRevision',
-            when: 'view == browser-ide.driveTimeline && viewItem == driveRevision',
+            command: 'code-static.drive.restoreRevision',
+            when: 'view == code-static.driveTimeline && viewItem == driveRevision',
             group: 'inline'
           },
           {
-            command: 'browser-ide.drive.copyRevision',
-            when: 'view == browser-ide.driveTimeline && viewItem == driveRevision'
+            command: 'code-static.drive.copyRevision',
+            when: 'view == code-static.driveTimeline && viewItem == driveRevision'
           },
           {
-            command: 'browser-ide.drive.pinRevision',
-            when: 'view == browser-ide.driveTimeline && viewItem == driveRevision'
+            command: 'code-static.drive.pinRevision',
+            when: 'view == code-static.driveTimeline && viewItem == driveRevision'
           }
         ],
         'scm/title': [
           {
-            command: 'browser-ide.drive.save',
+            command: 'code-static.drive.save',
             when: 'scmProvider == google-drive',
             group: 'navigation'
           },
           {
-            command: 'browser-ide.drive.sync',
+            command: 'code-static.drive.sync',
             when: 'scmProvider == google-drive',
             group: 'navigation'
           },
           {
-            command: 'browser-ide.drive.refreshScm',
+            command: 'code-static.drive.refreshScm',
             when: 'scmProvider == google-drive',
             group: 'navigation'
           }
@@ -1741,81 +1741,81 @@ const driveExtension: BuiltinExtension = {
           // インラインボタンは既定で非表示。設定で有効化した場合のみ出す。
           // 同じ操作は下の非inline項目からコンテキストメニューでもできる
           {
-            command: 'browser-ide.drive.historyForFile',
-            when: 'scmProvider == google-drive && config.browser-ide.drive.showInlineButtons',
+            command: 'code-static.drive.historyForFile',
+            when: 'scmProvider == google-drive && config.code-static.drive.showInlineButtons',
             group: 'inline'
           },
           {
-            command: 'browser-ide.drive.openMerge',
-            when: 'scmProvider == google-drive && scmResourceGroup == drive-conflicts && config.browser-ide.drive.showInlineButtons',
+            command: 'code-static.drive.openMerge',
+            when: 'scmProvider == google-drive && scmResourceGroup == drive-conflicts && config.code-static.drive.showInlineButtons',
             group: 'inline'
           },
           {
-            command: 'browser-ide.drive.historyForFile',
+            command: 'code-static.drive.historyForFile',
             when: 'scmProvider == google-drive'
           },
           {
-            command: 'browser-ide.drive.openMerge',
+            command: 'code-static.drive.openMerge',
             when: 'scmProvider == google-drive && scmResourceGroup == drive-conflicts'
           },
           {
-            command: 'browser-ide.drive.resolveConflictLocal',
+            command: 'code-static.drive.resolveConflictLocal',
             when: 'scmProvider == google-drive && scmResourceGroup == drive-conflicts'
           },
           {
-            command: 'browser-ide.drive.resolveConflictRemote',
+            command: 'code-static.drive.resolveConflictRemote',
             when: 'scmProvider == google-drive && scmResourceGroup == drive-conflicts'
           }
         ],
         'timeline/item/context': [
           {
-            command: 'browser-ide.drive.restoreRevision',
+            command: 'code-static.drive.restoreRevision',
             when: 'timelineItem == driveRevision',
             group: 'inline'
           },
           {
-            command: 'browser-ide.drive.copyRevision',
+            command: 'code-static.drive.copyRevision',
             when: 'timelineItem == driveRevision'
           },
           {
-            command: 'browser-ide.drive.pinRevision',
+            command: 'code-static.drive.pinRevision',
             when: 'timelineItem == driveRevision'
           }
         ],
         'explorer/context': [
           {
-            command: 'browser-ide.drive.historyForFile',
+            command: 'code-static.drive.historyForFile',
             when: 'resourceScheme == file',
             group: 'navigation'
           }
         ]
       },
       configuration: {
-        title: 'Browser IDE Google Drive',
+        title: 'code-static Google Drive',
         properties: {
-          'browser-ide.drive.folderName': {
+          'code-static.drive.folderName': {
             type: 'string',
-            default: 'browser-ide',
+            default: 'code-static',
             description: t('config.driveFolderName')
           },
-          'browser-ide.drive.syncIntervalMinutes': {
+          'code-static.drive.syncIntervalMinutes': {
             type: 'number',
             default: 0,
             minimum: 0,
             description: t('config.driveSyncInterval')
           },
-          'browser-ide.drive.autoSave': {
+          'code-static.drive.autoSave': {
             type: 'boolean',
             default: false,
             description: t('config.driveAutoSave')
           },
-          'browser-ide.drive.autoSaveDebounceSeconds': {
+          'code-static.drive.autoSaveDebounceSeconds': {
             type: 'number',
             default: 30,
             minimum: 5,
             description: t('config.driveAutoSaveDebounce')
           },
-          'browser-ide.drive.showInlineButtons': {
+          'code-static.drive.showInlineButtons': {
             type: 'boolean',
             default: false,
             description: t('config.driveShowInlineButtons')
@@ -1831,77 +1831,77 @@ const driveExtension: BuiltinExtension = {
 const dropboxExtension: BuiltinExtension = {
   manifest: manifest({
     name: 'dropbox',
-    displayName: 'Browser IDE Dropbox',
+    displayName: 'code-static Dropbox',
     description: t('ext.dropbox.description'),
     enabledApiProposals: ['scmActionButton'],
     activationEvents: [
       'onStartupFinished',
-      'onAuthenticationRequest:browser-ide-dropbox'
+      'onAuthenticationRequest:code-static-dropbox'
     ],
     contributes: {
-      authentication: [{ id: 'browser-ide-dropbox', label: 'Dropbox' }],
+      authentication: [{ id: 'code-static-dropbox', label: 'Dropbox' }],
       commands: [
         {
-          command: 'browser-ide.dropbox.connect',
+          command: 'code-static.dropbox.connect',
           title: t('cmd.dropboxConnect')
         },
         {
-          command: 'browser-ide.dropbox.disconnect',
+          command: 'code-static.dropbox.disconnect',
           title: t('cmd.dropboxDisconnect')
         },
         {
-          command: 'browser-ide.dropbox.signIn',
+          command: 'code-static.dropbox.signIn',
           title: t('cmd.dropboxSignIn')
         },
-        { command: 'browser-ide.dropbox.sync', title: t('cmd.dropboxSync') },
+        { command: 'code-static.dropbox.sync', title: t('cmd.dropboxSync') },
         {
-          command: 'browser-ide.dropbox.openFolder',
+          command: 'code-static.dropbox.openFolder',
           title: t('cmd.dropboxOpenFolder')
         },
         {
-          command: 'browser-ide.dropbox.history',
+          command: 'code-static.dropbox.history',
           title: t('cmd.dropboxHistory')
         },
-        { command: 'browser-ide.dropbox.save', title: t('cmd.dropboxSave') },
+        { command: 'code-static.dropbox.save', title: t('cmd.dropboxSave') },
         {
-          command: 'browser-ide.dropbox.openMerge',
+          command: 'code-static.dropbox.openMerge',
           title: t('cmd.dropboxOpenMerge')
         },
         {
-          command: 'browser-ide.dropbox.resolveConflictLocal',
+          command: 'code-static.dropbox.resolveConflictLocal',
           title: t('cmd.dropboxResolveLocal')
         },
         {
-          command: 'browser-ide.dropbox.resolveConflictRemote',
+          command: 'code-static.dropbox.resolveConflictRemote',
           title: t('cmd.dropboxResolveRemote')
         },
         {
-          command: 'browser-ide.dropbox.refreshScm',
+          command: 'code-static.dropbox.refreshScm',
           title: t('cmd.dropboxRefreshScm'),
           icon: '$(refresh)'
         },
         {
-          command: 'browser-ide.dropbox.refreshTimeline',
+          command: 'code-static.dropbox.refreshTimeline',
           title: t('cmd.dropboxRefreshTimeline'),
           icon: '$(refresh)'
         },
         {
-          command: 'browser-ide.dropbox.historyForFile',
+          command: 'code-static.dropbox.historyForFile',
           title: t('cmd.dropboxHistoryForFile')
         },
         {
-          command: 'browser-ide.dropbox.restoreRevision',
+          command: 'code-static.dropbox.restoreRevision',
           title: t('cmd.dropboxRestoreRevision')
         },
         {
-          command: 'browser-ide.dropbox.copyRevision',
+          command: 'code-static.dropbox.copyRevision',
           title: t('cmd.dropboxCopyRevision')
         }
       ],
       views: {
         explorer: [
           {
-            id: 'browser-ide.dropboxTimeline',
+            id: 'code-static.dropboxTimeline',
             name: t('view.dropboxTimeline')
           }
         ]
@@ -1909,107 +1909,107 @@ const dropboxExtension: BuiltinExtension = {
       menus: {
         'view/title': [
           {
-            command: 'browser-ide.dropbox.refreshTimeline',
-            when: 'view == browser-ide.dropboxTimeline',
+            command: 'code-static.dropbox.refreshTimeline',
+            when: 'view == code-static.dropboxTimeline',
             group: 'navigation'
           }
         ],
         'view/item/context': [
           {
-            command: 'browser-ide.dropbox.restoreRevision',
-            when: 'view == browser-ide.dropboxTimeline && viewItem == dropboxRevision',
+            command: 'code-static.dropbox.restoreRevision',
+            when: 'view == code-static.dropboxTimeline && viewItem == dropboxRevision',
             group: 'inline'
           },
           {
-            command: 'browser-ide.dropbox.copyRevision',
-            when: 'view == browser-ide.dropboxTimeline && viewItem == dropboxRevision'
+            command: 'code-static.dropbox.copyRevision',
+            when: 'view == code-static.dropboxTimeline && viewItem == dropboxRevision'
           }
         ],
         'scm/title': [
           {
-            command: 'browser-ide.dropbox.save',
+            command: 'code-static.dropbox.save',
             when: 'scmProvider == dropbox',
             group: 'navigation'
           },
           {
-            command: 'browser-ide.dropbox.sync',
+            command: 'code-static.dropbox.sync',
             when: 'scmProvider == dropbox',
             group: 'navigation'
           },
           {
-            command: 'browser-ide.dropbox.refreshScm',
+            command: 'code-static.dropbox.refreshScm',
             when: 'scmProvider == dropbox',
             group: 'navigation'
           }
         ],
         'scm/resourceState/context': [
           {
-            command: 'browser-ide.dropbox.historyForFile',
-            when: 'scmProvider == dropbox && config.browser-ide.dropbox.showInlineButtons',
+            command: 'code-static.dropbox.historyForFile',
+            when: 'scmProvider == dropbox && config.code-static.dropbox.showInlineButtons',
             group: 'inline'
           },
           {
-            command: 'browser-ide.dropbox.openMerge',
-            when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts && config.browser-ide.dropbox.showInlineButtons',
+            command: 'code-static.dropbox.openMerge',
+            when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts && config.code-static.dropbox.showInlineButtons',
             group: 'inline'
           },
           {
-            command: 'browser-ide.dropbox.historyForFile',
+            command: 'code-static.dropbox.historyForFile',
             when: 'scmProvider == dropbox'
           },
           {
-            command: 'browser-ide.dropbox.openMerge',
+            command: 'code-static.dropbox.openMerge',
             when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts'
           },
           {
-            command: 'browser-ide.dropbox.resolveConflictLocal',
+            command: 'code-static.dropbox.resolveConflictLocal',
             when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts'
           },
           {
-            command: 'browser-ide.dropbox.resolveConflictRemote',
+            command: 'code-static.dropbox.resolveConflictRemote',
             when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts'
           }
         ],
         'timeline/item/context': [
           {
-            command: 'browser-ide.dropbox.restoreRevision',
+            command: 'code-static.dropbox.restoreRevision',
             when: 'timelineItem == dropboxRevision',
             group: 'inline'
           },
           {
-            command: 'browser-ide.dropbox.copyRevision',
+            command: 'code-static.dropbox.copyRevision',
             when: 'timelineItem == dropboxRevision'
           }
         ],
         'explorer/context': [
           {
-            command: 'browser-ide.dropbox.historyForFile',
+            command: 'code-static.dropbox.historyForFile',
             when: 'resourceScheme == file',
             group: 'navigation'
           }
         ]
       },
       configuration: {
-        title: 'Browser IDE Dropbox',
+        title: 'code-static Dropbox',
         properties: {
-          'browser-ide.dropbox.syncIntervalMinutes': {
+          'code-static.dropbox.syncIntervalMinutes': {
             type: 'number',
             default: 0,
             minimum: 0,
             description: t('config.dropboxSyncInterval')
           },
-          'browser-ide.dropbox.autoSave': {
+          'code-static.dropbox.autoSave': {
             type: 'boolean',
             default: false,
             description: t('config.dropboxAutoSave')
           },
-          'browser-ide.dropbox.autoSaveDebounceSeconds': {
+          'code-static.dropbox.autoSaveDebounceSeconds': {
             type: 'number',
             default: 30,
             minimum: 5,
             description: t('config.dropboxAutoSaveDebounce')
           },
-          'browser-ide.dropbox.showInlineButtons': {
+          'code-static.dropbox.showInlineButtons': {
             type: 'boolean',
             default: false,
             description: t('config.dropboxShowInlineButtons')
@@ -2065,7 +2065,7 @@ function extensionId(definition: BuiltinExtension): string {
 // 初期化後）ため、前回起動時に無効だった拡張IDをlocalStorageへ写し、
 // 次回登録時にviewsContainers/viewsを除いたmanifestで登録する。
 // 拡張自体は@builtinに残るので再有効化できる。
-const DISABLED_STORAGE_KEY = 'browser-ide.disabledExtensions'
+const DISABLED_STORAGE_KEY = 'code-static.disabledExtensions'
 
 function disabledExtensionIds(): Set<string> {
   try {
@@ -2142,7 +2142,7 @@ export function registerBuiltinExtensions(): void {
 async function activateExtension(state: ExtensionState): Promise<void> {
   registerState(state)
   const result = state.result as RegisterLocalProcessExtensionResult
-  if (extensionId(state.definition) === 'browser-ide.core') {
+  if (extensionId(state.definition) === 'code-static.core') {
     // モジュールがimportする既定APIはcore拡張のものにする
     await result.setAsDefaultApi()
   }
@@ -2151,7 +2151,7 @@ async function activateExtension(state: ExtensionState): Promise<void> {
     console.warn(`内蔵拡張が無効化されています: ${extensionId(state.definition)}`)
     // 拡張機能タブで無効化されている: 登録だけしてactivateしない。
     // シェルは既定ターミナルバックエンド側にも反映する
-    if (extensionId(state.definition) === 'browser-ide.terminal') {
+    if (extensionId(state.definition) === 'code-static.terminal') {
       setShellEnabled(false)
     }
     setExtensionDisabledFlag(extensionId(state.definition), true)
@@ -2219,8 +2219,8 @@ export async function activateBuiltinExtensions(): Promise<void> {
   // 検証・デバッグ用: 実行中の有効化/無効化（後始末の確認に使う）。
   // フックは ?testhook=1 等の明示有効化時のみ存在する（第7段階）
   const hook = (
-    window as unknown as { __browserIde?: Record<string, unknown> }
-  ).__browserIde
+    window as unknown as { __codeStatic?: Record<string, unknown> }
+  ).__codeStatic
   if (hook == null) return
   hook.extensions = {
     list: () =>

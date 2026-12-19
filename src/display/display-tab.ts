@@ -18,7 +18,7 @@
 // 描画経路: コンポジタはメインスレッドで動き、Webview 内 canvas へ
 // 直接描く。monaco-vscode の Webview は同一オリジン iframe
 // （sandbox allow-same-origin）のため、Webview スクリプトが
-// top のホスト口（window.__browserIdeDisplayHost）へ canvas を
+// top のホスト口（window.__codeStaticDisplayHost）へ canvas を
 // 渡せる。渡せない環境（上流変更等）では postMessage 経由の
 // フレーム転送（dataURL・10fps）＋入力転送へフォールバックする。
 // vscode Webview の postMessage は JSON 直列化のためバイナリは
@@ -85,7 +85,7 @@ export interface DisplayAttachment {
 let enabled = true
 // tkinter は本家 Tcl/Tk 固定（自前シムは撤去済み。資産遅延取得・
 // worker 破棄）。設定は無い
-// PySide6 実装切替（設定 browser-ide.runtime.python.pyside6）。
+// PySide6 実装切替（設定 code-static.runtime.python.pyside6）。
 // native は本家 Qt（分離配布パッケージを遅延取得・worker 破棄）。
 // 既定は disabled（import 時に有効化を促して止める）
 let pyside6Mode: PySide6Mode = 'disabled'
@@ -97,7 +97,7 @@ export function setPySide6Mode(value: string): void {
 export function getPySide6Mode(): PySide6Mode {
   return pyside6Mode
 }
-// 仮想ディスプレイ解像度（設定 browser-ide.runtime.display.width/height。
+// 仮想ディスプレイ解像度（設定 code-static.runtime.display.width/height。
 // 表示はタブへ内接表示するだけだが、表示タブ左下の拡大/縮小/フィット
 // ボタンは解像度そのものを変えて設定へ書き戻す）
 let displayWidth = DISPLAY_WIDTH
@@ -264,7 +264,7 @@ export async function attachJavaDisplay(): Promise<DisplayAttachment | null> {
 
 /**
  * プロセスへ表示チャネルを発行する。設定
- * browser-ide.runtime.display.enabled が有効で、実行系が
+ * code-static.runtime.display.enabled が有効で、実行系が
  * python / wasi / elf の場合のみ。無効・対象外は null
  * （表示なしでプロセス継続。wl_display_connect は NULL 等の
  * 既存挙動になる）。
@@ -557,7 +557,7 @@ function applyResolutionAction(msg: DisplayPanelMessage): void {
   setDisplayResolution(next.width, next.height)
   if (api != null) {
     const config = api.workspace.getConfiguration(
-      'browser-ide.runtime.display')
+      'code-static.runtime.display')
     const target = api.ConfigurationTarget.Global
     if (next.width !== current.width) {
       void config.update('width', next.width, target)
@@ -612,7 +612,7 @@ export function openDisplayPanel(): void {
   void ensureCompositor().then(() => {
     if (api == null || panel != null) return
     const created = api.window.createWebviewPanel(
-      'browser-ide.display',
+      'code-static.display',
       t('display.tabTitle'),
       api.ViewColumn.Beside,
       { enableScripts: true, retainContextWhenHidden: true }
@@ -651,10 +651,10 @@ export function registerDisplay(
       return true
     }
   }
-  ;(window as unknown as Record<string, unknown>).__browserIdeDisplayHost =
+  ;(window as unknown as Record<string, unknown>).__codeStaticDisplayHost =
     host
   return [
-    vscodeApi.commands.registerCommand('browser-ide.display.open', () => {
+    vscodeApi.commands.registerCommand('code-static.display.open', () => {
       openDisplayPanel()
     })
   ]

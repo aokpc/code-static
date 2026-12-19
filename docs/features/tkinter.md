@@ -24,7 +24,7 @@ root.mainloop()
 python gui.py
 ```
 
-- 設定キー: なし。旧設定 `browser-ide.runtime.python.tkinter`
+- 設定キー: なし。旧設定 `code-static.runtime.python.tkinter`
   （shim/native 切替）は自前シム撤去に伴い廃止された。保存済みの値が
   残っていても無視されるだけで、壊れることはない。
 - 初回実行時のみ、後述の資産（合計約 9.58MB）の取得が入るため、

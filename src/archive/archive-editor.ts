@@ -218,7 +218,7 @@ export function registerArchiveEditor(
   }
   return [
     api.window.registerCustomEditorProvider(
-      'browser-ide.archiveEditor',
+      'code-static.archiveEditor',
       provider,
       {
         webviewOptions: { retainContextWhenHidden: true },

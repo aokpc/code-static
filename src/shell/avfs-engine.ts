@@ -69,7 +69,7 @@ import javaWorkerUrl from '../avfs/workers/java.worker.js?worker&url'
 
 // --- Java（第6段階） ---
 // 既存 staticode に Java 実行経路は無いため engine 切替ではなく
-// 有効化フラグ（browser-ide.runtime.java.enabled、既定 true。資産取得は初回実行時のみ）。
+// 有効化フラグ（code-static.runtime.java.enabled、既定 true。資産取得は初回実行時のみ）。
 // guiMode は GUI 表示方式（xwayland 既定 / copy / overlay）。
 export type JavaGuiMode = 'xwayland' | 'copy' | 'overlay'
 let javaEnabled = true
@@ -92,7 +92,7 @@ export function getJavaGuiMode(): JavaGuiMode {
   return javaGuiMode
 }
 
-// --- pool 上限（設定 browser-ide.runtime.pool.*） ---
+// --- pool 上限（設定 code-static.runtime.pool.*） ---
 // ProcessManager 生成時に固定されるため、生成後の変更は次回
 // リロードから効く。既定は async-vfs-runtime の実測既定
 // （elf 4 / node 8 / wasi 8）。python は未設定時に動的上限
@@ -156,7 +156,7 @@ export function pythonWorkerOptions(
       zipSha256: TKINTER_ASSETS[1].sha256,
       zipBytes: TKINTER_ASSETS[1].bytes
     },
-    // PySide6 実装切替（設定 browser-ide.runtime.python.pyside6）。
+    // PySide6 実装切替（設定 code-static.runtime.python.pyside6）。
     // 分離配布パッケージの manifest/ローダー URL と pin は渡すだけ
     // （取得は native 実行時のみ Worker 側）
     pyside6: getPySide6Mode(),
@@ -334,7 +334,7 @@ export function ensureClangAssets(
     }
     clangAssetsInfo = assets
     console.info(
-      `[browser-ide] clang(avfs) assets ready sysrootMount=` +
+      `[code-static] clang(avfs) assets ready sysrootMount=` +
         `${mounted.mountMs}ms entries=${mounted.entries}`)
     return assets
   })().catch((e) => {
@@ -400,7 +400,7 @@ export function ensureJavaAssets(
       })
     )
     javaAssetsReady = true
-    console.info('[browser-ide] java assets ready (sha256 verified)')
+    console.info('[code-static] java assets ready (sha256 verified)')
   })().catch((e) => {
     javaAssetsPromise = null
     throw e

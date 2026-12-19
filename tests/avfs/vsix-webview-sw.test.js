@@ -18,7 +18,7 @@ function loadPatch({ scope, records, upstream }) {
   let openCalls = 0
   const indexedDB = {
     databases: async () =>
-      records == null ? [] : [{ name: 'browser-ide-extensions', version: 1 }],
+      records == null ? [] : [{ name: 'code-static-extensions', version: 1 }],
     open: () => {
       openCalls++
       const req = {}

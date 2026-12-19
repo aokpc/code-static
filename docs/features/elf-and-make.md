@@ -29,7 +29,7 @@ hello                    # 導入物は名前で実行できる
 ### make
 
 ```sh
-dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb
+dpkg -i ~/workspace/code-static-cli-tools_1.1+debian13_amd64.deb
 make            # 既定 CC=cc は clang へ写像されてビルドできる
 make clean
 ```
@@ -37,7 +37,7 @@ make clean
 - `make` は Debian 13 の make 4.4.1-2（依存は libc6 のみで
   同梱 glibc で満たされる）。初回起動時に `~/workspace/` へ
   追加される初期ファイル deb 1.1
-  （`browser-ide-cli-tools_1.1+debian13_amd64.deb`、
+  （`code-static-cli-tools_1.1+debian13_amd64.deb`、
   nano / find / tar / zip / unzip / vi / vim / make 同梱）を
   `dpkg -i` で導入する。`apt install make` でも入る。
 - 変数・パターンルール・`$(shell)`・既定 `CC=cc` での

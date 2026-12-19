@@ -8,11 +8,11 @@
 // 捕捉はmain.tsの最初に仕掛け、出力チャンネルが作れる（内蔵拡張の
 // activate）まではバッファへ溜めて後から流し込む。Worker側は
 // worker-blob.tsが生成Blobの先頭へ捕捉コード（workerConsolePrelude）
-// を注入し、{ __browserIdeConsole } メッセージでホストへ転送する。
+// を注入し、{ __codeStaticConsole } メッセージでホストへ転送する。
 // 既存プロトコルのハンドラは未知type/id不一致を無視するため競合しない
 // （pyrightだけは全メッセージをLSPへ流すため明示ガードを入れている）。
 //
-// 設定 browser-ide.console.enabled（既定true）で無効化できる。
+// 設定 code-static.console.enabled（既定true）で無効化できる。
 import type * as vscode from 'vscode'
 import workerConsolePreludeScript from './worker-console-prelude.js?raw'
 
@@ -267,7 +267,7 @@ export function attachWorkerErrorForwarding(
 }
 
 export interface WorkerConsoleMessage {
-  __browserIdeConsole: { level: string; text: string }
+  __codeStaticConsole: { level: string; text: string }
 }
 
 export function isWorkerConsoleMessage(
@@ -276,8 +276,8 @@ export function isWorkerConsoleMessage(
   return (
     data != null &&
     typeof data === 'object' &&
-    '__browserIdeConsole' in data &&
-    typeof (data as WorkerConsoleMessage).__browserIdeConsole?.text === 'string'
+    '__codeStaticConsole' in data &&
+    typeof (data as WorkerConsoleMessage).__codeStaticConsole?.text === 'string'
   )
 }
 
@@ -295,7 +295,7 @@ export function attachWorkerConsoleForwarding(
       // 渡さない（VSCode内部Workerのプロトコルが壊れるため）。
       // 本リスナーはWorker生成直後に登録されるので先に呼ばれる
       event.stopImmediatePropagation()
-      const { level, text } = event.data.__browserIdeConsole
+      const { level, text } = event.data.__codeStaticConsole
       appendWorkerConsole(source, level, text)
     }
   })
@@ -440,7 +440,7 @@ export function attachConsoleChannel(
 ): vscode.Disposable[] {
   const applyConfig = (): void => {
     enabled = api.workspace
-      .getConfiguration('browser-ide.console')
+      .getConfiguration('code-static.console')
       .get<boolean>('enabled', true)
     if (!enabled) buffer.length = 0
   }
@@ -455,7 +455,7 @@ export function attachConsoleChannel(
   }
   return [
     api.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('browser-ide.console')) applyConfig()
+      if (event.affectsConfiguration('code-static.console')) applyConfig()
     })
   ]
 }
@@ -463,7 +463,7 @@ export function attachConsoleChannel(
 /**
  * Worker生成Blobの先頭へ注入する捕捉コード（自己完結JS）。
  * console各メソッドと未捕捉エラー・unhandledrejectionを
- * { __browserIdeConsole: { level, text } } でホストへ転送する。
+ * { __codeStaticConsole: { level, text } } でホストへ転送する。
  * 元のconsoleは先に呼ぶ。整形はホスト側formatValueと同等（簡易版）。
  */
 export function workerConsolePrelude(): string {

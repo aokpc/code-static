@@ -32,7 +32,7 @@ import {
 import { onVfsChange, zenfsFs, zenfsPromises } from '../core/vfs'
 import { withNotificationProgress } from '../core/progress'
 
-const CONTENT_SCHEME = 'browser-ide-git'
+const CONTENT_SCHEME = 'code-static-git'
 
 interface RepoState {
   root: string
@@ -95,7 +95,7 @@ function makeResource(
       strikeThrough: kind === 'deleted'
     },
     command: {
-      command: 'browser-ide.git.openDiff',
+      command: 'code-static.git.openDiff',
       title: t('scm.openDiff'),
       arguments: [root, status.filepath, group, kind]
     }
@@ -146,7 +146,7 @@ function createRepoState(root: string): RepoState {
   const sc = scmApi.scm.createSourceControl('git', 'Git', vscode.Uri.file(root))
   sc.inputBox.placeholder = t('scm.commitPlaceholder')
   sc.acceptInputCommand = {
-    command: 'browser-ide.git.commit',
+    command: 'code-static.git.commit',
     title: t('scm.commit'),
     arguments: [root]
   }
@@ -193,26 +193,26 @@ function updateActionButton(
     counts.merge + counts.staged + counts.changes + counts.untracked > 0 ||
     counts.mergeInProgress
   const syncCommand: vscode.Command = {
-    command: 'browser-ide.git.sync',
+    command: 'code-static.git.sync',
     title: t('scm.sync'),
     arguments: [root]
   }
   const pullCommand: vscode.Command = {
-    command: 'browser-ide.git.pull',
+    command: 'code-static.git.pull',
     title: t('scm.pull'),
     arguments: [root]
   }
   const pushCommand: vscode.Command = {
-    command: 'browser-ide.git.push',
+    command: 'code-static.git.push',
     title: t('scm.push'),
     arguments: [root]
   }
   const stageAllCommand: vscode.Command = {
-    command: 'browser-ide.git.stageAll',
+    command: 'code-static.git.stageAll',
     title: t('cmd.gitStageAll')
   }
   const refreshCommand: vscode.Command = {
-    command: 'browser-ide.git.refresh',
+    command: 'code-static.git.refresh',
     title: t('cmd.gitRefresh')
   }
   if (busy) {
@@ -225,7 +225,7 @@ function updateActionButton(
   if (hasChanges) {
     state.sc.actionButton = {
       command: {
-        command: 'browser-ide.git.commit',
+        command: 'code-static.git.commit',
         title: `$(check) ${t('scm.commit')}`,
         arguments: [root]
       },
@@ -335,7 +335,7 @@ async function refreshRepo(state: RepoState): Promise<void> {
   if (!scmActive || generation !== scmGeneration) return
   state.sc.statusBarCommands = [
     {
-      command: 'browser-ide.git.checkoutBranch',
+      command: 'code-static.git.checkoutBranch',
       title: `$(git-branch) ${branch ?? 'HEAD detached'}`,
       tooltip: t('scm.switchBranch'),
       arguments: [state.root]
@@ -472,7 +472,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
   }))
 
   disposables.push(api.commands.registerCommand(
-    'browser-ide.git.openDiff',
+    'code-static.git.openDiff',
     async (root: string, filepath: string, group: string, kind: string) => {
       const fileUri = vscode.Uri.file(`${root}/${filepath}`)
       if (kind === 'untracked') {
@@ -501,7 +501,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
   ))
 
   disposables.push(api.commands.registerCommand(
-    'browser-ide.git.stage',
+    'code-static.git.stage',
     async (state: ResourceState) => {
       if (state?.root && state.filepath) {
         await stageFile(state.root, state.filepath)
@@ -510,7 +510,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
     }
   ))
   disposables.push(api.commands.registerCommand(
-    'browser-ide.git.unstage',
+    'code-static.git.unstage',
     async (state: ResourceState) => {
       if (state?.root && state.filepath) {
         await unstageFile(state.root, state.filepath)
@@ -518,7 +518,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
       }
     }
   ))
-  disposables.push(api.commands.registerCommand('browser-ide.git.stageAll', async () => {
+  disposables.push(api.commands.registerCommand('code-static.git.stageAll', async () => {
     for (const state of repos.values()) {
       for (const status of await getStatuses(state.root)) {
         // 競合ファイルもステージで解消扱いになる（編集済み前提）
@@ -530,7 +530,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
     scheduleRefresh({ all: true })
   }))
 
-  disposables.push(api.commands.registerCommand('browser-ide.git.commit', async (rootArg?: string) => {
+  disposables.push(api.commands.registerCommand('code-static.git.commit', async (rootArg?: string) => {
     const root = rootArg ?? [...repos.keys()][0]
     const state = root != null ? repos.get(root) : undefined
     if (root == null || state == null) return
@@ -572,7 +572,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
 
   for (const mode of ['sync', 'pull', 'push'] as const) {
     disposables.push(api.commands.registerCommand(
-      `browser-ide.git.${mode}`,
+      `code-static.git.${mode}`,
       async (rootArg?: string) => {
         const root = rootArg ?? [...repos.keys()][0]
         const state = root != null ? repos.get(root) : undefined
@@ -620,7 +620,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
   }
 
   disposables.push(api.commands.registerCommand(
-    'browser-ide.git.checkoutBranch',
+    'code-static.git.checkoutBranch',
     async (rootArg?: string) => {
       const root = rootArg ?? [...repos.keys()][0]
       if (root == null) return
@@ -676,7 +676,7 @@ export function registerGitScm(api: typeof vscode = vscode): vscode.Disposable {
   ))
 
   disposables.push(
-    api.commands.registerCommand('browser-ide.git.refresh', () =>
+    api.commands.registerCommand('code-static.git.refresh', () =>
       scheduleRefresh({ all: true })
     )
   )

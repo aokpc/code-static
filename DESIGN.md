@@ -3,6 +3,15 @@
 目標: 静的配信のみ（サーバなし）で、仮想シェル / 仮想FS / Chromeフォルダ編集・同期 /
 C(clang) / Python / clangd相当 / Python拡張相当 / git を実現する。
 
+アプリ名はcode-static。2026-12-19に旧名browser-ideから表示名・
+設定キー接頭辞（`code-static.*`）・コマンドID・内蔵拡張ID・
+IndexedDB/localStorage/Cache Storage名・配布ファイル名まで全変更した
+（ユーザー指示）。移行処理は入れず、旧IDの設定・接続トークン・
+インストール済み拡張は引き継がれず初期状態に戻る。旧IDの
+ブラウザ内データは起動時に削除する（`src/core/legacy-cleanup.ts`。
+旧版の/home実体`browser-ide-home`とworkspace内の利用者ファイルは
+消さない）。旧版（legacy/github-io）は対象外で旧名のまま。
+
 ## 索引
 
 - 前提となる事実
@@ -158,7 +167,7 @@ xterm.js + 自作シェル。プロセスは存在しないので
   data.tar.xzはxz-decompress 0.2.3、.zstはfzstd 0.1.1をCDN遅延ロード、
   .gzはDecompressionStreamで展開。展開先はZenFS永続rootfs
   `/home/user/.local/rootfs`、導入記録は同配下
-  `.browser-ide/packages.json`（ファイル/リンク一覧で削除可能）。
+  `.code-static/packages.json`（ファイル/リンク一覧で削除可能）。
   ELF実行時はrootfs全体をWorkerへ渡し、loadExecutable後に
   emulator内部のsystemFilesへ配置する（公開APIでなくバージョン固定前提。
   FSへ直接書いても開始時リセットで消えるため）。シンボリックリンクは
@@ -168,7 +177,7 @@ xterm.js + 自作シェル。プロセスは存在しないので
   同梱版を優先（組み合わせ破壊防止）。rootfs側ライブラリが依存する
   libm等は明示取得して補う。`apt install <名前>` はPackages索引→.deb取得を
   試み、失敗時はpackages.debian.orgリンク＋手動案内（公式ミラーは
-  ACAOなしで直接取得不可。設定browser-ide.apt.mirrorUrlで差し替え可能。
+  ACAOなしで直接取得不可。設定code-static.apt.mirrorUrlで差し替え可能。
   apt-proxy-worker/（Gitサブモジュール aokpc/code-static-apt-cors）に
   Cloudflare Worker用CORSプロキシを用意した:
   URL形式 https://apt-proxy.staticode.f5.si/<上流ホスト>/<パス>、上流は公式ミラーの
@@ -198,7 +207,7 @@ xterm.js + 自作シェル。プロセスは存在しないので
   usr/local/share/man・usr/share/man（MANPATHで上書き可）から
   man<節>/<名前>.<節>[.gz] を探し、roff（manマクロ）を最小整形して
   表示する（.so参照追跡、-wパス表示、節指定対応。表・数式は素テキスト）
-- 共同編集（Yjs + y-webrtc）: 内蔵拡張browser-ide.collab、yjs/y-webrtcは
+- 共同編集（Yjs + y-webrtc）: 内蔵拡張code-static.collab、yjs/y-webrtcは
   開始時に遅延ロード（チャンク約110KB）。同期モデルはY.Doc内の
   files: Y.Map<path, Y.Text>（テキスト512KBまで、文字単位）、
   binary: Y.Map<path, base64>（256KBまでスナップショット）、
@@ -210,7 +219,7 @@ xterm.js + 自作シェル。プロセスは存在しないので
   空Y.Textを先に公開すると相手が空ファイルで上書きするため内容入りで
   一度に登録する。awarenessで参加者・カーソル（装飾表示）。
   シグナリングはy-webrtc既定の公開サーバ、設定
-  browser-ide.collab.signalingUrlsで差し替え可能。招待リンクは
+  code-static.collab.signalingUrlsで差し替え可能。招待リンクは
   #collab=<ルーム>&pwd=<パスワード>。ルーム名を知る者は誰でも
   読み書きできるため秘密情報の共有は禁止（README明記）。
   VM内はUDP遮断でICEが成立せず、実WebRTC接続は未検証
@@ -220,8 +229,8 @@ xterm.js + 自作シェル。プロセスは存在しないので
   viewsContainers＋TreeDataProvider、無効化時は次回登録でアイコン除去）。
   状態（未接続/接続中ルーム名・人数）、開始/参加、停止、招待リンクコピー、
   チャット（パネルを閉じている間の未読件数を表示、開くとクリア）、
-  参加者一覧、表示名設定（browser-ide.collab.setName→設定
-  browser-ide.collab.name）への導線。既存コマンドID・設定キーは不変
+  参加者一覧、表示名設定（code-static.collab.setName→設定
+  code-static.collab.name）への導線。既存コマンドID・設定キーは不変
   （新規はrefreshView/setNameのみ）。検証は2タブ代替で6/6 PASS
 - python / python3 … Pyodide Worker。スクリプト実行とREPL。
   Ctrl+Cは割り込みバッファ + 猶予後Worker再生成（Phase 3）
@@ -271,7 +280,7 @@ workbench内蔵APIとの二重登録やバージョン整合のリスクを避�
   公共プロキシ経由になる点は入力ボックスにも明記。
 - ?initgitrepo= 初回clone（src/core/init-git-repo.ts）: パラメーターは
   setup.tsで取り出して即URLから除去する。初回判定はワークスペース空＋
-  .bashrc無し＋起動済みマーカー（localStorage browser-ide.initialized）
+  .bashrc無し＋起動済みマーカー（localStorage code-static.initialized）
   無し。clone先は初回・起動済みを問わず常に
   /workspace/<repo>（repo名はURL末尾から導出、.git除去。同名の非空
   フォルダ・ファイルがあれば連番で回避し上書きしない。2026-12-15に
@@ -392,7 +401,7 @@ tsserverはweb版が拡張ホストWorker内で動く）。
 
 ## プレビュー配信（SW疑似HTTPサーバー）【Phase 7で実装】
 
-コマンド「Browser IDE: フォルダをプレビュー配信」で /workspace・/home/user・
+コマンド「code-static: フォルダをプレビュー配信」で /workspace・/home/user・
 /mnt 配下のフォルダを指定し、エディタエリアのタブ（WebviewPanel）と
 新規タブの両方で開ける。当初はWebview内側iframeがCOOPでブロックされた
 ためiframeオーバーレイだった。真因はVSCode Webview用SW
@@ -405,7 +414,7 @@ iframe宛てはCOEP require-corp（COOPなし）にすることでWebviewタブ�
 新規タブで開くボタンだけを置き、停止は配信中通知とステータスバーから
 行う。タブを閉じても配信セッションは継続する。
 ファイル保存でライブリロード。ファイル供給層は2方式で、
-設定 browser-ide.preview.hostUrl で切り替える。
+設定 code-static.preview.hostUrl で切り替える。
 
 - 同一オリジン版（hostUrlが空のとき）: IDEのSWが
   ./preview/<セッションID>/... を横取りし、IDEページへpostMessageで
@@ -446,18 +455,18 @@ Cache-Control: no-store、COEP（同一オリジン版はrequire-corp、
 ### プレビューの拡張分割と変更検知【2026-12-14】
 
 配信実体とUIを2つの内蔵拡張に分割した:
-- browser-ide.preview-server（src/preview/preview-server.ts）: セッション管理、
+- code-static.preview-server（src/preview/preview-server.ts）: セッション管理、
   ファイル供給（同一オリジンSW問い合わせ応答・別オリジンホスト同期）、
   停止コマンド、hostUrl設定、ファイル変更検知
-- browser-ide.preview-ui（src/preview/preview-ui.ts）: Webviewタブ（再読み込み /
+- code-static.preview-ui（src/preview/preview-ui.ts）: Webviewタブ（再読み込み /
   新規タブボタン、フォルダとURL表示。停止ボタンは置かない）、
   フォルダ選択、配信中通知、ステータスバー
 両者はPreviewServerApi（start/stop/list/prepareExternal/
 onDidChangeSessions/onDidUpdateSession）で連携する。
 UI拡張の無効化ではパネル・通知・ステータスバーが消えるだけで配信は
 継続し、実体拡張の無効化で全セッションが停止してUI側も後始末される。
-既存コマンドID（browser-ide.preview.serve 等）と設定キー
-（browser-ide.preview.hostUrl）は維持。旧browser-ide.preview拡張の
+既存コマンドID（code-static.preview.serve 等）と設定キー
+（code-static.preview.hostUrl）は維持。旧code-static.preview拡張の
 無効化状態は引き継がれない（両拡張とも既定で有効）。
 
 ファイル変更検知はonVfsChange購読（エディタ保存・シェル書き込み・
@@ -479,9 +488,9 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 
 - 日本語化: @codingame/monaco-vscode-language-pack-ja 41.0.0。
   言語パックはVSCode初期化前に読み込む必要があるため、main.tsが
-  localStorage（browser-ide.locale、既定ja）を見て動的importし、
+  localStorage（code-static.locale、既定ja）を見て動的importし、
   その後app.ts（workbench初期化）を読み込む。設定
-  browser-ide.locale の変更はlocalStorageへ写してリロードを案内する。
+  code-static.locale の変更はlocalStorageへ写してリロードを案内する。
   distは49MB→52MB（日本語パック約1.6MB + ギャラリー約0.7MB等）。
 - メッセージカタログ: 自前UI/コマンド文字列は `src/i18n/messages.ja.ts`
   （型の基準）と `messages.en.ts`（Record型でキー一致を強制）へ集約し、
@@ -494,7 +503,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   へは実行リクエストのlocaleで言語を渡し、Worker側でsetLocaleOverrideする。
   `?lang=ja|en` は保存済み言語が無い初回起動時のみ適用し、settings.jsonへ
   永続化する。localStorageだけ消えた既存ユーザーでも、settings.jsonの明示
-  browser-ide.locale があればそちらを優先して戻す（setup.tsがIndexedDB
+  code-static.locale があればそちらを優先して戻す（setup.tsがIndexedDB
   プロバイダからsettings.jsonを直接読んで判定。getUserConfigurationは
   サービス初期化待ちでデッドロックするため使わない）。未移行はデバッグ情報
   ダンプ本文（debug.tsの診断ログ）とseedファイル（.bashrc/サンプル
@@ -512,11 +521,11 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   「発行元を信頼してインストールする」ボタンが右端で切れていた
   （412px幅で実測）。src/core/style.cssのメディアクエリで狭幅時は画面内に
   収めるよう修正。あわせてsrc/core/debug.tsを追加: 拡張管理イベントと起動時の
-  記録状態を出力パネル「Browser IDE Debug」へログし（設定
-  browser-ide.debug.enabled、既定true）、「Browser IDE: デバッグ情報を表示」
+  記録状態を出力パネル「code-static Debug」へログし（設定
+  code-static.debug.enabled、既定true）、「code-static: デバッグ情報を表示」
   コマンドでSW/crossOriginIsolated/ストレージ/拡張記録/Worker・LSP・
   プレビュー・共同編集の状態を一括表示＋クリップボードコピーできる。
-  gallery記録は自前IndexedDB（browser-ide-gallery-backup）へバックアップし、
+  gallery記録は自前IndexedDB（code-static-gallery-backup）へバックアップし、
   標準記録から消えていたら起動時にinstallFromLocationで再登録する
   （VSIX分はvsix.tsの既存移行が担うため対象外）。検証は実Open VSX応答を
   Node fetchで中継するヘッドレスChrome（モバイル幅）で、信頼ダイアログの
@@ -543,7 +552,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   出ない（ローカル/リモートサーバ前提）ため自前実装（src/core/vsix.ts）。
   zipをDecompressionStreamで展開し、browserエントリあり（または宣言のみ）
   のWeb拡張だけ許可、Node用mainのみは理由を表示して拒否。
-  ファイル群はIndexedDB（browser-ide-extensions）に保存する。ファイル配信は
+  ファイル群はIndexedDB（code-static-extensions）に保存する。ファイル配信は
   blob URLだと拡張ホストiframeからfetchできないため、SWが
   vsix-files/<id>/<path> を横取りしてIDEページ（IndexedDB保持）へ
   問い合わせる方式。
@@ -555,7 +564,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   アンインストールも標準UIでできる。旧方式で保存済みの分は起動後に
   移行する（syncedフラグ）。内蔵拡張自体は@builtin表示が正しい姿。
 - 内蔵機能の拡張化: 1つのカスタム拡張を機能ごとに分割
-  （browser-ide.core / .terminal / .clang / .python / .clangd / .pyright /
+  （code-static.core / .terminal / .clang / .python / .clangd / .pyright /
   .git / .preview-server / .preview-ui / .workspace）。各拡張は独立manifest
   （contributes: コマンド・設定・キーバインド・メニュー、activationEvents）
   を持ち、初期化前に登録して@builtinに一覧表示、初期化後に
@@ -576,7 +585,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   注意: contributes.terminal.profiles を書くと拡張自体が無効判定される
   （検証済み）ため、ターミナルプロファイルはAPI登録のみ。
 - シェル色付けと行編集: 色はtty直結時のみ（パイプ/リダイレクト先には
-  出さない。NO_COLOR / TERM=dumb / 設定browser-ide.shell.colorで制御）。
+  出さない。NO_COLOR / TERM=dumb / 設定code-static.shell.colorで制御）。
   プロンプト・ls種別・grepマッチ・組み込みエラー・help見出し・入力行
   ハイライト（highlightShellLine、既知コマンド判定は外部コマンド
   レジストリ参照）。外部コマンドへはExternalContext.colorで可否を渡し、
@@ -604,7 +613,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   リンク先へ届くことを確認済み）。ワークスペースファイルの実体は
   /home/user/workspace.code-workspace で、foldersは/workspaceを指す
   （エクスプローラのルートと既存の/workspace前提経路を維持するため）。
-  旧/workspace（browser-ide-workspaceストア）からの移動処理は行わない
+  旧/workspace（code-static-workspaceストア）からの移動処理は行わない
   （ユーザー明示）。変更イベントはaliasPathsで両経路に発火し、
   どちらのパスで開いていてもエクスプローラ/LSP/プレビューが追従する。
   SCMのリポジトリルートはcanonicalRepoRootで/workspace側へ正規化し
@@ -753,7 +762,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
     （ファイルは2000行超で切り詰め）。scrollback既定1000行を明示
   - プレビュー: 別オリジンホストの隠しiframeが配信停止後も残った
     → そのホストのセッションが無くなったらiframeごと片付ける
-- アイドル時Worker停止（設定 browser-ide.memory.idleShutdownMinutes、
+- アイドル時Worker停止（設定 code-static.memory.idleShutdownMinutes、
   既定10分、0で無効）: clang/wasm/python実行Workerは最終実行から、
   clangd/Pyrightは対象タブが無い状態から、それぞれ設定時間で停止。
   引き換えは再初期化コスト（SWキャッシュ命中でも数秒、LSPは診断
@@ -803,16 +812,16 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 
 ## Arduinoビュー / 右クリックフォルダマウント【2026-12-14】
 
-- アクティビティバー: 内蔵拡張 `browser-ide.arduino` のmanifestに
+- アクティビティバー: 内蔵拡張 `code-static.arduino` のmanifestに
   viewsContainers（iconはcodicon `$(circuit-board)`）とviewsを宣言し、
   TreeDataProvider（src/arduino/arduino.ts registerArduinoView）でボード選択・
   ポート状態（WebSerial対応可否、許可済みポート数、モニタ接続中）・
   新規スケッチ/コンパイル/書き込み/シリアルモニタへの導線を表示する。
-  ボード選択は設定 `browser-ide.arduino.board` へ保存し、設定変更・
+  ボード選択は設定 `code-static.arduino.board` へ保存し、設定変更・
   シリアルのconnect/disconnectでビューを更新する。
 - 無効化時のアイコン: workbench初期化前の登録時点では有効/無効を
   判定できないため、前回起動時に無効だった拡張IDをlocalStorage
-  （browser-ide.disabledExtensions）へ写し、次回登録時に
+  （code-static.disabledExtensions）へ写し、次回登録時に
   viewsContainers/viewsを除いたmanifestで登録する（拡張自体は
   @builtinに残り再有効化可能）。反映にはリロードが要るため、
   状態が変わった起動時にリロードを案内する。
@@ -878,7 +887,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   - SW登録はupdateViaCache:'none'、30分ごと+表示復帰時にupdate確認
   - 登録解除後の再登録でcross-origin isolation復帰のリロードが
     取りこぼされる競合に対処（回数上限付き再試行）
-- 手動復旧コマンド「Browser IDE: キャッシュを全て削除して再読み込み」
+- 手動復旧コマンド「code-static: キャッシュを全て削除して再読み込み」
   （core拡張、確認ダイアログで消えるもの/消えないものを明示。
   IndexedDBのワークスペース等は消さない）。
 - whichコマンド: alias→組み込み→内蔵外部コマンド→rootfs
@@ -898,10 +907,10 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 
 - 公式索引 https://downloads.arduino.cc/libraries/library_index.json.gz
   （ACAO: *、約5.5MB、57,331エントリ=全バージョン）を遅延取得し、
-  Cache Storage（browser-ide-arduino-index）に24時間キャッシュ。
+  Cache Storage（code-static-arduino-index）に24時間キャッシュ。
   名前ごとに最新版へ畳んで検索する（src/arduino/arduino-libs.ts）。
 - UI: Arduinoビュー「ライブラリマネージャ」＋コマンド
-  browser-ide.arduino.libraryManager（検索→インストール、一覧→削除、
+  code-static.arduino.libraryManager（検索→インストール、一覧→削除、
   .zipインポート）、シェル arduino lib search/install/list/remove。
 - インストール先 /home/user/.local/arduino/libraries/<名前>
   （レジストリ libraries.json）。zip展開はvsix.tsのextractZipを流用、
@@ -1039,9 +1048,9 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 ## Arduino example / シリアルモニタ・プロッタ【2026-12-14】
 
 - 新規スケッチ: setup()/loop()のみの空スケッチに変更（コマンドID
-  browser-ide.arduino.newSketchは維持、シェル `arduino new` も同じ。
+  code-static.arduino.newSketchは維持、シェル `arduino new` も同じ。
   既定名はsketch）。Blinkはexample側へ移した。
-- 新規example（browser-ide.arduino.newExample、src/arduino/arduino-examples.ts）:
+- 新規example（code-static.arduino.newExample、src/arduino/arduino-examples.ts）:
   公式exampleはarduino/arduino-examples@1.10.2（LGPL-2.1+）から、
   同梱ライブラリexampleはArduinoCore-avr@1.8.6のWire/SPI
   （LGPL-2.1+）とarduino-librariesのServo@1.2.2 /
@@ -1085,7 +1094,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 ## Node.js実行: BrowserPod削除と独自実装の検討【2026-12-15】
 
 - BrowserPod PoCは削除した（src/node-pod.ts、内蔵拡張
-  `browser-ide.node`、シェルのnode / npm、帰属表示）。独自実装が
+  `code-static.node`、シェルのnode / npm、帰属表示）。独自実装が
   入るまでnode / npmコマンドは未提供（未知コマンド扱い）。
 - 独自実装の方向: Worker上のNode API互換層サブセット＋自前npm
   インストーラ。cwdスナップショット＋Worker内MEMFS＋書き込み時
@@ -1098,7 +1107,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 ## Node.js実行: 独自実装PoC【2026-12-15】
 
 - 専用Worker（src/workers/node.worker.ts）＋内蔵拡張
-  `browser-ide.node`＋シェル外部コマンド `node`。遅延ロード
+  `code-static.node`＋シェル外部コマンド `node`。遅延ロード
   （Workerチャンク約263KB）で、使わない利用者はダウンロードしない。
 - fs: memfs 4.80.1（Apache-2.0）へcwdスナップショットを投入。
   collectTreeにnode_modules込み・上限緩和（20000ファイル・256MB）の
@@ -1423,7 +1432,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 > `/home` 全体をOPFS実体とし、IndexedDBからの移行はしない
 > （旧 `browser-ide-home` は旧版側に残す）。OPFS不可時は
 > IndexedDB（`code-static-home-avfs`）へフォールバックし、
-> 設定 `browser-ide.runtime.fs.backend` で切り戻せるが、
+> 設定 `code-static.runtime.fs.backend` で切り戻せるが、
 > OPFS側ワークスペースは自動では戻らない。詳細は
 > docs/async-vfs-migration.md。以下は凍結時点の検討記録。
 
@@ -1433,7 +1442,7 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   書き込み時同期＋終了時書き戻し）で通常用途は十分使える。
   小〜中規模ワークスペース（数百ファイル・数MB級）では開始遅延は
   体感できず、上限（通常2000ファイル/64MB、Nodeは
-  20000ファイル/256MB。設定 browser-ide.fs.collectMaxFiles /
+  20000ファイル/256MB。設定 code-static.fs.collectMaxFiles /
   collectMaxTotalMB / nodeCollectMaxFiles / nodeCollectMaxTotalMB
   で変更可能）内なら問題にならない。
 - 苦しくなるのは、node_modules数百MB級・数万ファイル級での
@@ -1775,11 +1784,11 @@ Packages.gz 200・ACAO/CORP・allowlist外403を実測確認）
 
 既定値切り替え先URLは確定値として以下に固定する。
 
-- `browser-ide.preview.hostUrl`:
+- `code-static.preview.hostUrl`:
 `https://code-static-prev-host.pages.dev/`
-- `browser-ide.arduino.emulatorUrl`:
+- `code-static.arduino.emulatorUrl`:
 `https://avr-circuit-emu.pages.dev/`
-- `browser-ide.apt.mirrorUrl`:
+- `code-static.apt.mirrorUrl`:
 `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`
 
 切り替え自体は、Pagesプロジェクト作成とフィルタ通過確認が
@@ -1883,7 +1892,7 @@ sw.js自体の応答にCORP/COEPが付くことが必須条件で、
 残置物であり実害はない。前段Worker
 （preview-host-headers）は削除済み。swprevの
 リダイレクトは設定しない（下記決定）。
-5. IDE既定値 `browser-ide.preview.hostUrl` の既定を
+5. IDE既定値 `code-static.preview.hostUrl` の既定を
 `https://<preview-project>.pages.dev/` に変更する
 （変更箇所: src/preview/preview-server.ts の
 hostUrlSetting既定値と、src/core/builtin-extensions.ts の
@@ -1902,7 +1911,7 @@ workers.devを有効化する。
 2. `curl https://<worker>.<account-subdomain>.workers.dev/deb.debian.org/debian/dists/stable/main/binary-amd64/Packages.gz`
 等で200と `Access-Control-Allow-Origin: *`、
 `Cross-Origin-Resource-Policy: cross-origin` を確認する。
-3. IDE既定値 `browser-ide.apt.mirrorUrl` の既定を
+3. IDE既定値 `code-static.apt.mirrorUrl` の既定を
 `https://<worker>.<account-subdomain>.workers.dev/deb.debian.org/debian`
 に変更する（変更箇所: src/core/builtin-extensions.ts の
 設定定義defaultと取得時フォールバック）。
@@ -1937,7 +1946,7 @@ Connect to Gitする。Build commandは
 
 - オリジンが変わるため、IndexedDBの内容は一切引き継がれない:
 ワークスペース（/home）、VSCode設定・キーバインド、
-インストール済み拡張、gitトークン（browser-ide-secrets）、
+インストール済み拡張、gitトークン（code-static-secrets）、
 フォルダハンドル、Arduinoライブラリ、site-packages、
 node_modules、rootfs。旧オリジンのデータは消えずに残るが、
 新オリジンからは見えない。
@@ -2078,11 +2087,11 @@ config.js allowedParentsに旧版用
 `https://aokpc.github.io` 追加。IDE pages.devオリジンは
 確定後に追加する。
 - 既定値の切り替え箇所（2026-12-16一括変更済み）:
-`browser-ide.preview.hostUrl`（src/preview/preview-server.ts
+`code-static.preview.hostUrl`（src/preview/preview-server.ts
 取得時既定とsrc/core/builtin-extensions.ts設定default）、
-`browser-ide.apt.mirrorUrl`（builtin-extensions.ts設定
+`code-static.apt.mirrorUrl`（builtin-extensions.ts設定
 default・取得時フォールバック、src/deb/deb.ts初期値、
-i18n案内文ja/en）、`browser-ide.arduino.emulatorUrl`
+i18n案内文ja/en）、`code-static.arduino.emulatorUrl`
 （builtin-extensions.ts設定default、
 src/arduino/arduino.ts DEFAULT_EMULATOR_URL、i18n説明ja/en）。
 - aptプロキシのworkers.dev URLは確定済み（2026-12-16）:
@@ -2092,7 +2101,7 @@ src/arduino/arduino.ts DEFAULT_EMULATOR_URL、i18n説明ja/en）。
 実測確認済み: Packages.gz 200、`Access-Control-Allow-Origin: *`、
 `Cross-Origin-Resource-Policy: cross-origin`、
 `Cache-Control: max-age=300`、allowlist外（example.com）は403。
-`browser-ide.apt.mirrorUrl` 既定値の切り替え先は
+`code-static.apt.mirrorUrl` 既定値の切り替え先は
 `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`。
 切り替えタイミング: apt単体はURL確定・実測済みのため技術的には
 先行切り替え可能。ただし既定値変更は現行staticode.f5.si利用者にも
@@ -2117,7 +2126,7 @@ clang/Python/Node実行・対話stdin劣化表示・clangd不可表示・
 （aokpc/avr-circuit-emu、CircuitJS1 GPL-2.0 + avr8js MIT）に閉じ、
 IDE側はiframe + postMessageプロトコルv1で指示するだけにする
 （GPLコードをIDEへリンクしない）。コマンド
-`browser-ide.arduino.emulate`「エミュレーターで実行」
+`code-static.arduino.emulate`「エミュレーターで実行」
 （Arduinoビュー項目、シェル `arduino emulate [sketch.ino]` も同じ）。
 - 投入物: コンパイル済み.hex（loadHex、run付き）と、スケッチ
 同フォルダの回路データ。`diagram.json`（Wokwi形式の部品図、
@@ -2146,13 +2155,13 @@ Webview文書のオリジンはIDEと同一
 エミュレーター側allowedParents（https://staticode.f5.si、
 https://aokpc.github.io）判定を
 通る。中継スクリプトはオリジンと送信元windowの両方を検証する。
-- URL設定 `browser-ide.arduino.emulatorUrl`
+- URL設定 `code-static.arduino.emulatorUrl`
 （既定 `https://avr-circuit-emu.pages.dev/`）。https必須
 （localhostのみhttp可）、認証情報付きURLは拒否。
 ローカル検証はエミュレーター側 `npm run serve`（localhost許可
 config＋本番相当ヘッダを返す）へ向ける。
 - diagram.jsonエディター（src/arduino/diagram-editor.ts、Arduino
-拡張配下のカスタムエディタ `browser-ide.diagramEditor`、
+拡張配下のカスタムエディタ `code-static.diagramEditor`、
 filenamePattern `diagram.json` 既定）: 部品追加・削除・ドラッグ
 移動、ピン2クリックで接続追加、配線クリック選択・削除・色編集、
 属性編集。CustomTextEditorとしてTextDocumentへWorkspaceEditで
@@ -2265,7 +2274,7 @@ IDE内蔵化後に表示確認済み（2026-12-16、ユーザー報告）。
 - 投入物: diagram.json優先、無ければ既定図
   （pin13→抵抗→LED）。circuit.txtは廃止し、あればログへ
   その旨を出して既定図で続行する。設定
-  `browser-ide.arduino.emulatorUrl` は廃止（既存設定は無視）。
+  `code-static.arduino.emulatorUrl` は廃止（既存設定は無視）。
   コマンドIDは維持。シリアル中継は従来通り共有リスナ経由
 - 旧パネル実装 `src/arduino/arduino-emulator-ui.ts` は未参照
   （外部iframe埋め込み方式。未commit変更はready待ち回避の
@@ -2288,11 +2297,11 @@ IDE内蔵化後に表示確認済み（2026-12-16、ユーザー報告）。
 - `public/recovery.html` 単体（インラインCSS/JS、IDEバンドル非依存）で、
   同一オリジンのストレージを項目ごとに消去できる。項目:
   ホーム/ワークスペース（browser-ide-home）、旧ワークスペース
-  （browser-ide-workspace）、設定・ユーザーデータ
+  （code-static-workspace）、設定・ユーザーデータ
   （vscode-userdata-store）、ログ（vscode-logs-store）、拡張機能
-  （browser-ide-extensions / browser-ide-gallery-backup）、gitトークン
-  （browser-ide-secrets）、フォルダハンドル（browser-ide）、Arduino
-  キャッシュ（browser-ide-arduino-cache / Cache browser-ide-arduino-index）、
+  （code-static-extensions / code-static-gallery-backup）、gitトークン
+  （code-static-secrets）、フォルダハンドル（code-static）、Arduino
+  キャッシュ（code-static-arduino-cache / Cache code-static-arduino-index）、
   Cache Storage全て、Service Worker登録解除、localStorage/sessionStorage。
   既知リスト外のIndexedDBも `indexedDB.databases()` で検出して項目化する。
   全消去ボタンあり。各消去は確認ダイアログ付きで結果を表示する。
@@ -2302,13 +2311,13 @@ IDE内蔵化後に表示確認済み（2026-12-16、ユーザー報告）。
 - 存在・サイズ目安は databases() が使えるブラウザでのみ表示
   （開いて確認すると空DBが作られるため）。サイズはレコード走査の概算で
   上限付き。削除が他タブ使用中でブロックされた場合はその旨を表示する。
-- 導線: コマンド「Browser IDE: 復旧ページを開く（ストレージ消去）」
-  （browser-ide.openRecoveryPage）と、起動失敗画面のリンク。
+- 導線: コマンド「code-static: 復旧ページを開く（ストレージ消去）」
+  （code-static.openRecoveryPage）と、起動失敗画面のリンク。
 - 別オリジン（プレビューホスト等）のデータは消せない。
 
 ## 実行系ファイル収集範囲の設定化（collectRoot）【2026-12-15】
 
-- 設定 `browser-ide.fs.collectRoot`: `cwd`（既定、従来どおり）/
+- 設定 `code-static.fs.collectRoot`: `cwd`（既定、従来どおり）/
   `home`（/home/user配下）/ `workspace`（/home/user/workspace配下）。
   作業ディレクトリはcwdのまま、収集範囲だけを広げる。cwdが範囲外
   （/mnt配下等）の場合はcwd配下のみにフォールバックする。
@@ -2404,7 +2413,7 @@ Web対応実装が要るため、こちら側では直せない。
 
 ### 内蔵PDFビューア（代替案として採用）
 
-内蔵拡張 browser-ide.pdf がカスタムエディタ（*.pdf、既定）を提供する。
+内蔵拡張 code-static.pdf がカスタムエディタ（*.pdf、既定）を提供する。
 pdf.js（pdfjs-dist 6.5.438、Apache-2.0）をjsDelivrから遅延取得し、
 本体・WorkerともSHA-256照合済みバイト列をblob URLで読み込む
 （Workerはクロスオリジン直接指定ができないため）。
@@ -2608,7 +2617,7 @@ Jupyter関連の既存部品を実物で確認した（2026-12-15、Open VSX / n
 
 ### 実装
 
-- 内蔵拡張 `browser-ide.jupyter`（無効化可能）。notebook typeは
+- 内蔵拡張 `code-static.jupyter`（無効化可能）。notebook typeは
   標準の `jupyter-notebook`（*.ipynbに関連付け。jupyter-renderers等の
   既存レンダラ拡張とも互換になる）
 - serializer（src/jupyter/notebook.ts）: nbformat 4の読み書き。
@@ -2772,10 +2781,10 @@ code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
 
 実装（2026-12-16、ユーザーがGCP設定と認証情報を用意した上で実施）:
 
-- 内蔵拡張 `browser-ide.drive`（`src/drive/drive.ts`）。コマンドは
+- 内蔵拡張 `code-static.drive`（`src/drive/drive.ts`）。コマンドは
   接続／切断／今すぐ同期／Picker取り込み／専用フォルダを開く。
-  設定は `browser-ide.drive.folderName`（既定 `browser-ide`）と
-  `browser-ide.drive.syncIntervalMinutes`（既定0=手動のみ）。
+  設定は `code-static.drive.folderName`（既定 `code-static`）と
+  `code-static.drive.syncIntervalMinutes`（既定0=手動のみ）。
   ステータスバーに接続状態・競合件数を表示
 - 認証・Pickerは認証専用ページ方式を採用。SWを素通しする
   `public/drive-auth.html`（COOP/COEPなし、recovery.htmlと同じ除外）を
@@ -2828,7 +2837,7 @@ code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
   ラベル「Google Drive」）として、競合／ローカル変更（アップロード
   待ち）／Drive側更新（ダウンロード待ち）／未同期のグループで変更状態を
   表示する。クリックでDrive版⇔ローカルの差分（内容プロバイダ
-  `browser-ide-drive` スキーム）、quickDiffにもDrive版を出す。
+  `code-static-drive` スキーム）、quickDiffにもDrive版を出す。
   monaco-vscode-api 41の型定義に `scm.createSourceControl` と
   `workspace.registerTimelineProvider` の両方があることを確認し、
   ファイルのTimelineにもrevisionsを新しい順に表示する。Timeline項目
@@ -2839,9 +2848,9 @@ code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
   ソース管理viewの保存ボタン／コマンド「Google Driveへ保存」で
   ローカル変更・新規・削除だけをアップロードし、Drive側更新は
   取り込まない（双方向は従来の同期コマンド）。接続直後も自動では
-  同期・保存しない。設定 `browser-ide.drive.autoSave`（既定false）で
+  同期・保存しない。設定 `code-static.drive.autoSave`（既定false）で
   自動保存を選べ、その場合は変更が
-  `browser-ide.drive.autoSaveDebounceSeconds`（既定30秒、最小5秒）
+  `code-static.drive.autoSaveDebounceSeconds`（既定30秒、最小5秒）
   止まってからまとめてアップロードし、版の細切れを防ぐ。
   競合ファイルは自動保存でも上書きせず通知して残す
 - 検証: typecheck / check-i18n / build通過。ヘッドレスChrome
@@ -2879,7 +2888,7 @@ code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
     上書きしていたため、世代番号で古い更新結果を捨て、同期完了時は
     リモート一覧キャッシュを破棄して取り直す
   - 再読み込みで「Drive未接続」に戻る。トークンをgit PATと同じ
-    IndexedDB（browser-ide-secrets、キー `drive-access-token`）へ
+    IndexedDB（code-static-secrets、キー `drive-access-token`）へ
     期限付きで保存し、起動時に失効前なら接続状態を復元する。
     切断・401で保存分も消す。refresh tokenは発行されないため、
     失効後（約1時間）は再接続が必要
@@ -2914,10 +2923,10 @@ code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
   monaco-vscode-api 41で実測した結果、認証サービスoverrideは
   既に組み込み済みで、内蔵拡張から
   `authentication.registerAuthenticationProvider` が使える。
-  Drive内蔵拡張が認証プロバイダ（id `browser-ide-google-drive`、
+  Drive内蔵拡張が認証プロバイダ（id `code-static-google-drive`、
   ラベル「Google Drive」、単一アカウント）を登録し、manifestにも
   `contributes.authentication` と
-  `onAuthenticationRequest:browser-ide-google-drive` を宣言する。
+  `onAuthenticationRequest:code-static-google-drive` を宣言する。
   セッション（アクセストークン＋アカウント表示名＋失効時刻）の
   保持・復元・失効通知はプロバイダ経由に一元化し、同期・SCM・
   変更履歴はそのセッションのトークンを使う。アカウント表示名は
@@ -2931,7 +2940,7 @@ code-static.pages.devとaokpc.github.ioの両方で使える形を検討した
   項目は、menus拡張ポイントにaccounts系メニューIDが無い
   （`accounts/signIn` 等は効かないことを実測）ため、標準の静かな
   セッション要求 `getSession(createIfNone: false)` で出す
-  （バッジ＋「Browser IDE Google Drive (1) を使用するには
+  （バッジ＋「code-static Google Drive (1) を使用するには
   Google Drive でサインインします」項目）。起動時・サインアウト後・
   失効後に要求し直すため、未接続時はアカウントアイコンに
   バッジが付く。サインアウトはローカルセッション消去を先に行い、
@@ -3150,7 +3159,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   無効。明示ステージの既存仕様を維持）、クリーンなら「同期」
   （ahead/behind件数付き、リモート未設定時は無効）。
   ドロップダウンに同期／Pull／Push／すべてステージ／更新。
-  同期・Pull・Pushコマンド（`browser-ide.git.sync` 等）を新設し、
+  同期・Pull・Pushコマンド（`code-static.git.sync` 等）を新設し、
   シェルと同じ認証・CORSプロキシ経路で実行する。実行中は
   ボタンを無効化して「同期中…」表示
 - Google Drive: 未接続は「Google Driveに接続」、アップロード待ち
@@ -3281,7 +3290,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 - 修正: LspServerDefinitionへ `supportNotebookCells` を追加し
   Pyrightのみ有効化。selectorへ `vscode-notebook-cell` を追加し、
   セルはノートブックと同一フォルダ内の合成 `.py`
-  （`main.ipynb.__browser_ide_cell_<fragment>_<hash>.py`）として
+  （`main.ipynb.__code_static_cell_<fragment>_<hash>.py`）として
   既存Pyrightセッションへ渡す（隣接モジュールのimport解決も
   通常の.pyと同じ）。補完・hover・定義ジャンプも同じ経路で効く
 - セル間参照: 合成文書には前段のコードセルを前置し、現セルの
@@ -3304,7 +3313,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 
 - ページ上・Worker内のconsoleと全エラーを出力チャンネル「console」へ
   出す（src/core/console-channel.ts、設定
-  browser-ide.console.enabled、既定true）。実機でブラウザの開発者
+  code-static.console.enabled、既定true）。実機でブラウザの開発者
   コンソールが見られない問題への対応。元のconsole動作は壊さず、
   ブラウザコンソールにも従来通り出る
 - メインスレッド: main.tsの最初に捕捉を仕掛け、
@@ -3320,7 +3329,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   pyrightは取得テキスト先頭へ注入、Node worker_threads入れ子は
   親経由で中継）、console各メソッドと未捕捉エラー・
   unhandledrejection（stack・cause付き）を
-  `{ __browserIdeConsole }` メッセージで転送する。ホスト側リスナーは
+  `{ __codeStaticConsole }` メッセージで転送する。ホスト側リスナーは
   生成直後に登録してstopImmediatePropagationで既存プロトコルへ
   未知メッセージを渡さない（VSCode内部Workerのプロトコルが
   壊れるため。editorWorkerServiceで実測）。対象は
@@ -3363,9 +3372,9 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   非表示に」への対応。ソース管理viewのGoogle Drive
   ファイル行に出るインラインボタン（変更履歴、競合時の
   マージエディタ）は既定で非表示にする
-- 設定 `browser-ide.drive.showInlineButtons`（boolean、
+- 設定 `code-static.drive.showInlineButtons`（boolean、
   既定false）を有効にすると表示に戻る。メニューの
-  when条件 `config.browser-ide.drive.showInlineButtons`
+  when条件 `config.code-static.drive.showInlineButtons`
   で切り替える
 - 同じ操作は非inline項目としてコンテキストメニューに
   常時残す（変更履歴、マージエディタ、競合採用）。
@@ -3450,7 +3459,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   自動再試行（fetchBytesCapped最大5回＋SWツールチェーン最大3回）
   も、SW合成504を含む一時障害への対策として対応する
   実装詳細: 素通し判定はページがSWへclientIdを登録する方式
-  （`browser-ide-bypass-client`、source.urlで素通しページか検証、
+  （`code-static-bypass-client`、source.urlで素通しページか検証、
   読み込み試行ごとに再登録）。request.referrerは
   strict-origin-when-cross-originでクロスオリジン時にパスが
   落ちるため判定に使えず、nonce付きURLをunsafe-urlで漏らす
@@ -3521,7 +3530,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 - `token_access_type=offline` で長寿命refresh tokenが得られ、
   access tokenは短寿命。Drive連携と違い、約1時間ごとの
   再接続は不要になる。反面、refresh tokenをIndexedDB
-  （browser-ide-secrets想定）に保存することになり、
+  （code-static-secrets想定）に保存することになり、
   Full Dropbox権限の長寿命トークンをブラウザに置く
   リスクはDriveの短寿命トークンより大きい。切断時は
   token revokeを呼ぶ
@@ -3663,7 +3672,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   `src/lsp/shim-stubs/` に置く。シム API を変えたら再生成する
   （`--check` で鮮度確認可）。シム未対応 API はスタブにも含めない
 - 供給経路: Pyright 起動時に仮想 FS の
-  `/__browser_ide_shim_stubs__/` へ初期投入し、extraPaths の末尾へ
+  `/__code_static_shim_stubs__/` へ初期投入し、extraPaths の末尾へ
   追加する（ワークスペースや pip 実パッケージを優先）
 - Signal は descriptor の戻り型（_BoundSignal: connect /
   disconnect / emit）を補い、`button.clicked.connect` まで補完が
@@ -3682,7 +3691,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 
 - 現行は表示タブ側の定数 1280×800 固定で、タブサイズには
   追従せず CSS（object-fit: contain）で表示だけ拡縮していた。
-  設定 `browser-ide.runtime.display.width`（既定1280、
+  設定 `code-static.runtime.display.width`（既定1280、
   320〜3840）と `.height`（既定800、240〜2160）で固定値を
   変えられるようにした
 - 変更は即時反映（リロード不要）。コンポジタ生成前は生成時
@@ -3718,7 +3727,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 - 件数表示は同期対象件数（ローカル変更＋未同期＋Drive側
   更新）として「同期（N件）」に残す。競合がある場合は
   「同期（競合N件）」を優先表示する
-- アップロード単独操作（`browser-ide.drive.save`、既存
+- アップロード単独操作（`code-static.drive.save`、既存
   コマンドID維持）はドロップダウン側へ移した
 - 未接続時は同期できないため「Google Driveに接続」を
   主ボタンに維持する
@@ -4140,7 +4149,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
 - tkinter / PySide6 / cv2 / threading シムで、未実装メソッド呼び出しが
   AttributeError でプログラム全体を落とす代わりに、print で警告
   （標準エラー、`warning: <クラス>.<メソッド> is not implemented in
-  the browser-ide shim; ignoring`）して None を返し続行できるように
+  the code-static shim; ignoring`）して None を返し続行できるように
   した。共通基盤は `python-shim/_avfs_unimplemented.py`
 - 無差別に吸い込むと hasattr が常に True になり機能検出やシム内部の
   分岐（QtQml の `hasattr(widget, 'text')` 等）が誤動作するため、
@@ -4173,7 +4182,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   child_process / worker_threads / crypto / zlib / stream / events /
   buffer が console.warn（標準エラー）。いずれも標準出力を汚さず、
   モジュールごとにプロセス（実行）内初回のみ
-  （`warning: '<名前>' is a browser-ide shim implementation, ...`）
+  （`warning: '<名前>' is a code-static shim implementation, ...`）
 - 警告文は未実装API警告と同形式の英語固定で、i18n カタログ対象外
   （シム側 print と同じ扱い）
 - Python はシム本体ではなく Worker が builtins.__import__ を
@@ -4232,7 +4241,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
     完了（残りは同梱扱い）。VM経由のworkers.dev取得は1〜2分/
     パッケージと遅く、実応答をローカル中継したミラーでも
     展開込みで約15分（並行負荷あり）。取得先設定
-    `browser-ide.apt.mirrorUrl`は起動時のみ反映される
+    `code-static.apt.mirrorUrl`は起動時のみ反映される
   - `/usr/bin/python3.13 --version`: Python 3.13.5、5.7秒
     （2回目。初回9.8秒）。`import tkinter`: TkVersion 8.6、
     30.3秒（2回目。初回193.6秒、rootfs staging込み）
@@ -4280,7 +4289,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   合計約9.58MB、各ファイルともCloudflare Pages 25MiB/ファイル
   制限内。実行時envはDISPLAY/TCL_LIBRARY/TK_LIBRARYに加え
   `FONTCONFIG_FILE=/tkassets/fonts/fonts.conf`とLANG既定ja
-- 設定 `browser-ide.runtime.python.tkinter`（shim/native、ja/en
+- 設定 `code-static.runtime.python.tkinter`（shim/native、ja/en
   i18n）。当初は資産約9.6MBの初回取得とnative使用後worker破棄
   （次回Python起動が冷起動）のコストから既定shimとしたが、
   日本語表示確認後、ユーザー指示（2026-12-17「native既定で
@@ -4387,7 +4396,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   Noto Sans CJK JP / Mono JP サブセット 4 面、import 時に既定
   設定）。ホスト側フォント配置・env 設定は不要。サブセット外
   文字（第二水準の大半、絵文字）は豆腐、IME 未対応
-- 設定 `browser-ide.runtime.python.pyside6`
+- 設定 `code-static.runtime.python.pyside6`
   （disabled 既定 / shim / native）。disabled では
   `import PySide6` 時に有効化を促すメッセージを標準エラーへ
   出し ImportError で止める（meta_path finder。表示なし実行・
@@ -4456,7 +4465,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   比率には1px未満の誤差が出る（640×400→711×444→640×400）
 - ボタン操作は Webview からホストへ依頼し、即時反映
   （wl_output mode 再通知・X ルート追従・canvas 実寸変更）の
-  うえ設定 `browser-ide.runtime.display.width/height` へ
+  うえ設定 `code-static.runtime.display.width/height` へ
   Global で書き戻す。ボタン間の表示は倍率（%）から現在の
   解像度（例 640×400）へ変更。書き戻しは幅・高さ2回の
   update になるため、設定変更通知からの反映は250msデバウンス
@@ -4469,7 +4478,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 
 - ユーザー指示で Python シムの tkinter.py と PySide6/ 一式を撤去。
   tkinter は本家 Tcl/Tk 固定（設定
-  `browser-ide.runtime.python.tkinter` は廃止。保存済み値は無視され
+  `code-static.runtime.python.tkinter` は廃止。保存済み値は無視され
   壊れない）。PySide6 は本家のみで設定は disabled（既定。import
   時に有効化を促して止まる）/ native の2値（保存済み shim 値は
   disabled へ寄る）
@@ -4526,7 +4535,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   プレビュータブ、PDFビューア、Worker console捕捉prelude
 - 設定値（i18n文字列等）はスクリプト本体へ補間せず、
   `src/core/webview-script.ts` の `webviewConfigScript()` で
-  `window.__browserIdeConfig` へ渡す。スクリプトは
+  `window.__codeStaticConfig` へ渡す。スクリプトは
   `<script type="module">` で実行し、末尾の `export {}` で
   モジュールスコープにする（部品カタログは `window.CATALOG` /
   `window.rowPins` へ公開して共有）
@@ -4542,7 +4551,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 
 ## 同一オリジンプレビューのJS実行拒否（2026-12-17）
 
-- 同一オリジン版プレビュー（`browser-ide.preview.hostUrl` 空欄、
+- 同一オリジン版プレビュー（`code-static.preview.hostUrl` 空欄、
   および別オリジンホスト接続失敗・新規タブ転送上限からの
   フォールバック）は、既定で配信コンテンツのJavaScript実行を
   拒否する（ユーザー指示）。SW（coi-serviceworker.js）が応答へ
@@ -4552,7 +4561,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   スクリプトだけは応答ごとに生成するnonceで通すため、保存時の
   自動更新は拒否中も効く
 - 許可は明示的な設定変更のみ: 新設
-  `browser-ide.preview.sameOrigin.allowScripts`（boolean、既定false）。
+  `code-static.preview.sameOrigin.allowScripts`（boolean、既定false）。
   有効化すると従来どおりJSがIDEと同一オリジンで動く（信頼できる
   自分のコード専用）。設定変更は配信中セッションへ即時反映し
   （SW登録更新＋プレビュータブ再描画）、再配信は不要
@@ -4572,7 +4581,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   `workspace/gdrive`（実体 `/home/user/workspace/gdrive`）配下のみへ
   変更した。対象は固定で、設定では変更できない（対象切替時の
   削除伝播事故を防ぐため）。Drive側専用フォルダ名の設定
-  `browser-ide.drive.folderName` は従来どおり
+  `code-static.drive.folderName` は従来どおり
 - `gdrive` が無い場合は接続時・一覧取得時に作成する。
   `.gdignore` は `workspace/gdrive/.gdignore` へ移し、旧
   `workspace/.gdignore` があれば内容を引き継ぐ（旧ファイルは消さない）。
@@ -4608,7 +4617,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 
 ## PySide6有効化後の型スタブ供給（2026-12-17）
 
-- ユーザー指示により、設定 `browser-ide.runtime.python.pyside6=native`
+- ユーザー指示により、設定 `code-static.runtime.python.pyside6=native`
   の場合にPySide6の型情報をPyrightへ供給するようにした
 - 入手方法の検討: 本家wheelには.pyiが同梱されていない。旧シムスタブ
   （shim撤去で削除）はシム公開APIの部分集合で実APIとの差異が大きい
@@ -4718,7 +4727,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   取得失敗（実測 HTTP 504）で dpkg -i が止まった
 - 生成: `scripts/build-cli-tools-deb.py`（索引から閉包解決、
   SHA-256照合、マージ）。成果物はリポジトリへ入れず
-  `~/workspace/your_files/browser-ide-cli-tools_1.0+debian13_amd64.deb`
+  `~/workspace/your_files/code-static-cli-tools_1.0+debian13_amd64.deb`
 - 検証: pages.dev 本番で dpkg -i（99ファイル、19リンク）後、
   nano --version、find、tar作成/一覧、zip作成、unzip -l/-p、
   vi/vim --version が全て終了コード0
@@ -4783,11 +4792,11 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - 訂正指示: 遅延ロードはコマンド初回実行時の取得・展開ではなく、
   初回起動時に「追加ファイルをダウンロードしています」の通知を
   出しながら `~/workspace/<file>` へファイルを追加するだけの
-  初回起動FS遅延追加機能。`browser-ide.apt.lazyCliTools` 設定と
+  初回起動FS遅延追加機能。`code-static.apt.lazyCliTools` 設定と
   シェル `demos` コマンドの遅延ロード機能は撤去した
-- 対象: `browser-ide-cli-tools_1.1+debian13_amd64.deb`
+- 対象: `code-static-cli-tools_1.1+debian13_amd64.deb`
   （3,090,406 B、nano / find / tar / zip / unzip / vi / vim / make）と
-  `browser-ide-demos-1.0.0.zip`（1,048,229 B）。同一オリジン
+  `code-static-demos-1.0.0.zip`（1,048,229 B）。同一オリジン
   `public/cli-tools/` / `public/demos/` から取得し、サイズと
   SHA-256 pin（`src/core/initial-files-core.js`）を照合して
   `~/workspace/` 直下へファイルとして追加する。展開はしない。
@@ -4795,7 +4804,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - 実装: `src/core/initial-files.ts` がworkbench起動後に進捗通知
   （`window.withProgress`）を出して不足分だけ取得する。
   既存ファイルは `writeBytesIfAbsent`（`wx`）で上書きしない。
-  完了マーカー（localStorage `browser-ide.initialFiles.v1.completed`）
+  完了マーカー（localStorage `code-static.initialFiles.v1.completed`）
   を付けたら以後は通知も取得もしない（削除されても再追加しない）。
   既存プロファイルでもマーカーが無ければ一度だけ不足分を追加し、
   両ファイル既存なら通知・取得なしで完了扱いにする。
@@ -4854,9 +4863,9 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 ## デモプログラム群（2026-12-18）
 
 - 追加実装機能を個別にテストできるデモ群を `demos/` に置き、
-  zip（`public/demos/browser-ide-demos-1.0.0.zip`、1,048,229 B、
+  zip（`public/demos/code-static-demos-1.0.0.zip`、1,048,229 B、
   SHA-256 pinは `src/core/initial-files-core.js`）として配布する。
-  初回起動FS遅延追加で `~/workspace/browser-ide-demos-1.0.0.zip`
+  初回起動FS遅延追加で `~/workspace/code-static-demos-1.0.0.zip`
   へ追加され、展開は利用者が `unzip` で行う
   （シェル `demos` コマンドは撤去）
 - 内容: Python（cv2.imshow/tkinter/Qt/socket/serial/pygame/
@@ -4935,7 +4944,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
     コマンド、パイプライン段、委譲子。make の既定 CC=cc /
     CXX=g++ 対応）
   - シェル `sh -c -- 'cmd'`（glibc system() 形）に対応
-  - browser-ide-cli-tools deb へ make を追加し 1.1+debian13
+  - code-static-cli-tools deb へ make を追加し 1.1+debian13
     （3,090,406 B、+137,110 B）とした
 - 実測（ローカル dist、ヘッドレス Chrome）: 初回起動追加された
   deb を `dpkg -i` 後、変数・パターンルール・`$(shell)`・
@@ -4989,7 +4998,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   （C guest スタブ `src/avfs/guest/` 13件、Python シム
   `src/avfs/display/python-shim/` の .py 14件、初期 FS シード
   `src/sample-workspace/` 15件。計42件・297,383 B）を zip 化し、
-  `public/avfs-files/browser-ide-avfs-files-1.0.1.zip`
+  `public/avfs-files/code-static-avfs-files-1.0.1.zip`
   （98,023 B、manifest.json 同梱。1.0.1 で arduinosim シムと
   PySide6 import トリガー化のシード README 変更を取り込んだ）として同一オリジンに置く方式へ
   移した。生成は `scripts/build-avfs-files-zip.py`（決定的 zip）。
@@ -5033,7 +5042,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 
 ## PySide6 importトリガー読み込み（2026-12-18）
 
-- 従来は設定 `browser-ide.runtime.python.pyside6=native` の
+- 従来は設定 `code-static.runtime.python.pyside6=native` の
   Python 実行では、import の有無によらず起動時に wheel
   （約13.4MB）を取得・展開・import 確認し、
   「PySide6 native (GPL-3.0-only) enabled: Qt ...」を表示して
@@ -5079,7 +5088,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 ## スタブの実 FS path 提供（2026-12-18）
 
 - Python の全スタブと C の全スタブを、仮想 path
-  （`/__browser_ide_shim_stubs__/`、`/__browser_ide_pyside6_stubs__/`、
+  （`/__code_static_shim_stubs__/`、`/__code_static_pyside6_stubs__/`、
   sysroot overlay 下層）ではなく実 FS 上の実 path で提供する形へ
   移した。定義ジャンプで実ファイルが開く。
 - Python シム型スタブ（cv2_imshow / serial の .pyi 5件）は
@@ -5179,13 +5188,13 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   C guestスタブ / 初期ファイル・avfs-files / clangd CPU・メモリ /
   プレビューJS拒否・Drive同期対象）へ作成。
   `scripts/build-feature-docs-zip.py` で決定的 zip 化し
-  `public/feature-docs/browser-ide-feature-docs-1.0.0.zip`
+  `public/feature-docs/code-static-feature-docs-1.0.0.zip`
   （38,634 B、SHA-256ピン留め）へ配置。原本との一致は
   `tests/avfs/initial-files.test.js` が検証（再生成忘れ検出）
 - 初期ファイル機構へ世代管理（`since`）を導入。deb / demos zip は
   世代1、feature-docs zip は世代2。完了マーカーは
-  `browser-ide.initialFiles.completedVersion` へ世代番号を記録し、
-  旧マーカー `browser-ide.initialFiles.v1.completed` は世代1完了と
+  `code-static.initialFiles.completedVersion` へ世代番号を記録し、
+  旧マーカー `code-static.initialFiles.v1.completed` は世代1完了と
   して移行する。完了済みプロファイルには新しい世代のファイルだけ
   一度届き、削除済みの旧世代ファイルは再追加されない。失敗時は
   完了扱いにせず不足分だけ再試行する既存挙動は維持
@@ -5240,11 +5249,11 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   「初回セットアップ」節を追加し、番号付き手順で明示:
   1. 初回起動時の通知で3ファイル（cli-tools deb / demos zip /
      feature-docs zip）が `~/workspace` へ追加される
-  2. `dpkg -i ~/workspace/browser-ide-cli-tools_1.1+debian13_amd64.deb`
+  2. `dpkg -i ~/workspace/code-static-cli-tools_1.1+debian13_amd64.deb`
      でCLIツールを導入（unzip自体がこのdebに入っているため
      この順序が必要）
-  3. `unzip ~/workspace/browser-ide-demos-1.0.0.zip -d ~/workspace/demos`
-  4. `unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs`
+  3. `unzip ~/workspace/code-static-demos-1.0.0.zip -d ~/workspace/demos`
+  4. `unzip ~/workspace/code-static-feature-docs-1.0.0.zip -d ~/workspace/feature-docs`
 - ターミナル節に散っていた重複記述は整理し、.deb/apt一般の
   説明は残した。seedは初回/欠落時のみ投入のため、既存ユーザーの
   READMEは上書きされない
@@ -5257,7 +5266,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 ## 同一オリジンプレビューJS拒否中はiframe表示のみ（2026-12-18）
 
 - ユーザー指示により、同一オリジンプレビューのJS拒否設定
-  （`browser-ide.preview.sameOrigin.allowScripts=false`、既定）の
+  （`code-static.preview.sameOrigin.allowScripts=false`、既定）の
   セッションでは、プレビュータブのiframe表示とその配下の
   サブリソースだけを通し、iframe以外からの要求を403で拒否する
 - 判定はSW（coi-serviceworker.js）のservePreview:
@@ -5279,7 +5288,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   設定変更の即時反映（SW登録更新）も従来どおり。
   クロスオリジンプレビューホストとNode http疑似サーバは対象外
 - 外部オープン経路: 「新規タブで開く」ボタンと
-  `browser-ide.preview.serveExternal` は、JS拒否中の
+  `code-static.preview.serveExternal` は、JS拒否中の
   同一オリジンURL（別オリジン転送上限からのフォールバック含む）
   では開かず、警告＋設定導線を出してプレビュータブ表示へ寄せる
   （PreviewExternalTarget.iframeOnly）
@@ -5308,7 +5317,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   （生成は src/core/vsix-webview-sw-patch.js、MIME表は
   src/core/mime.ts の単一定義を注入）。対象は自スコープ直下の
   `vsix-files/<id>/<path>` のみで、ファイル実体は本体SW経由と
-  同じIndexedDB（browser-ide-extensions/vsix）から直接読み、
+  同じIndexedDB（code-static-extensions/vsix）から直接読み、
   保存済みファイルへの完全一致だけを正しいMIME・CORP付きで返す。
   配信範囲は本体SW側と同一で、同一オリジンプレビューのJS既定拒否
   等の既存防御には触れていない。DB未作成時にopenして空のv1 DBを
@@ -5318,7 +5327,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   スコープ直下のみ配信・MIME・対象外パス/他オリジン/POST素通し・
   404・DB未作成時openしない、を確認）追加。ヘッドレスChromeで
   Zip Toolsを手動VSIXインストールし、自作small.zipと実物
-  browser-ide-demos-1.0.0.zip の一覧表示・プレビュー・展開、
+  code-static-demos-1.0.0.zip の一覧表示・プレビュー・展開、
   プレビュー表示とオフライン再訪の回帰を確認（詳細は作業報告）。
   旧版（legacy/github-io）にも同じ修正を入れた
 - 制限: devサーバ（vite dev）ではWebview用SWへのビルド時パッチが
@@ -5345,7 +5354,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   URLを表示する。一致しないpreview URL（Node http疑似サーバー、
   停止済み等）はセッションに紐付かないリンク表示タブでそのまま
   iframe表示し、配信停止で閉じない
-- 設定 `browser-ide.preview.openLinksInIframe`（boolean、既定true）
+- 設定 `code-static.preview.openLinksInIframe`（boolean、既定true）
   で従来の新規タブ表示へ戻せる
 
 ## ギャラリー拡張のwebview資源を中継する（2026-12-18）
@@ -5368,7 +5377,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   付け直し、CORP cross-origin・COEP require-corp付きで返す。
   任意クロスオリジン資源の汎用プロキシにはしない。URLに拡張
   バージョンが含まれるため200応答はCache Storage
-  （browser-ide-gallery-webview-v1）へ保存し、オフライン再訪
+  （code-static-gallery-webview-v1）へ保存し、オフライン再訪
   でも使える。取得失敗は502、上流の404等はステータスを
   そのまま返す。既存のvsix-files配信・同一オリジンプレビュー
   JS拒否・iframe限定403等の防御には触れていない
@@ -5381,8 +5390,8 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 ## .vsix / .zip / .deb 簡易カスタムエディタ（2026-12-18）
 
 - ユーザー指示により、.vsix / .zip / .deb を開くとファイル名と
-  ボタン1つだけの簡易画面を表示する内蔵拡張 browser-ide.archive を
-  追加した（カスタムエディタ `browser-ide.archiveEditor`、既定）。
+  ボタン1つだけの簡易画面を表示する内蔵拡張 code-static.archive を
+  追加した（カスタムエディタ `code-static.archiveEditor`、既定）。
   実装は `src/archive/`（判定・展開先・エントリ検証の純粋ロジック
   `archive-core.js` は単体テスト付き）
 - .vsix: 「インストール」で手動VSIXインストール経路
@@ -5508,9 +5517,8 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 ## Dropbox連携（2026-12-19、mainのみ）
 
 アプリ名はcode-static（ユーザー決定2026-12-19）。Dropboxアプリ名・
-PWA manifest名・表示名はcode-staticに揃える。設定キー接頭辞
-`browser-ide.` や拡張ID等の既存の内部識別子は互換性のため変更
-しない。
+PWA manifest名・表示名・内部識別子はcode-staticに揃える
+（改名の記録は冒頭参照）。
 
 以前凍結されていたDropbox連携の再開。アカウントフルアクセス
 （Full Dropbox）で、Dropboxルート配下を `workspace/dropbox`
@@ -5526,16 +5534,16 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
 本番申請で権限の最小性が審査される際の説明もこの形になる。
 
 - 機能はGoogle Drive連携と同じ: 明示保存が既定（自動保存は設定
-  `browser-ide.dropbox.autoSave`、定期同期は `syncIntervalMinutes`）、
+  `code-static.dropbox.autoSave`、定期同期は `syncIntervalMinutes`）、
   SCM同期ボタン（アップロードはドロップダウン）、変更行ガター
   （quickDiff）、変更履歴ビュー（自前ツリー＋Timeline、復元・
   別名コピー。保持固定はDropboxに無いため無し）、行単位3-way
   自動マージ（基準revのrevisionを共通祖先に取得）、重なる変更のみ
   競合として3-wayマージエディタ、進捗通知、console出力チャンネル
-  「Browser IDE Dropbox」、VSCodeアカウント機能統合
-  （認証プロバイダ `browser-ide-dropbox`）、削除伝播（反対側が
+  「code-static Dropbox」、VSCodeアカウント機能統合
+  （認証プロバイダ `code-static-dropbox`）、削除伝播（反対側が
   基準から変わっていない場合のみ）、基準状態はlocalStorage
-  `browser-ide.dropbox.baseline.v1`（アカウントID＋localRootで検証）。
+  `code-static.dropbox.baseline.v1`（アカウントID＋localRootで検証）。
   Picker取り込みとGoogleネイティブ形式ブロックはDropboxに
   相当が無いため無し。「Webで開く」はdropbox.com/homeを開く
 - 同期判定・.dbignore・content_hashは `src/dropbox/sync-core.js`
@@ -5547,7 +5555,7 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   `.dbignore` 以外何も同期されず、行を消した項目だけが同期対象。
   後からDropbox側に増えたルート直下項目も黙って同期し始めず、
   検出時に `.dbignore` へ追記して除外し通知する。既知項目は
-  localStorage `browser-ide.dropbox.knownRootItems.v1` で管理し、
+  localStorage `code-static.dropbox.knownRootItems.v1` で管理し、
   利用者が行を消した項目を再追記しない。ローカルで作った新規
   ファイルはDropbox側に無いため検出されず通常どおりアップロード
   される。Dropbox側に既に `.dbignore` がある場合は生成せず
@@ -5558,7 +5566,7 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
 - 認証: OAuth 2.0 authorization code + PKCE（S256、公開クライアント、
   app secret不使用）。App keyは埋め込み済み（アプリ名
   `code-static`、クライアントIDで秘密情報ではない。設定での
-  上書きは無い。旧設定 `browser-ide.dropbox.appKey` は廃止し、
+  上書きは無い。旧設定 `code-static.dropbox.appKey` は廃止し、
   残っていても無視される）。認証専用ページ
   `public/dropbox-auth.html`
   をSW素通し（COOP/COEPなし）で開き、結果はBroadcastChannel
@@ -5576,7 +5584,7 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   アカウント表示はトークン応答のaccount_idで代替し、表示名は
   取得しない。コンソール側Permissionsのチェック外しは別途行う）。
   `token_access_type=offline` のリフレッシュトークンとアクセス
-  トークンはIndexedDB `browser-ide-secrets`（キー `dropbox-tokens`）
+  トークンはIndexedDB `code-static-secrets`（キー `dropbox-tokens`）
   へ保存し、失効時は自動更新、切断時は失効API＋保存分削除。
   コード・ログ・設定・チャットへトークンを出さない
 - Dropboxアプリ作成手順（埋め込み済みアプリの作成記録。

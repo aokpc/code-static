@@ -430,7 +430,7 @@ export function boardBaudRate(board: BoardKind): number {
 
 function configuredBoard(): BoardKind {
   const value = vscode.workspace
-    .getConfiguration('browser-ide.arduino')
+    .getConfiguration('code-static.arduino')
     .get<string>('board', 'uno')
   return value === 'nano' || value === 'nano-old' ? value : 'uno'
 }
@@ -464,7 +464,7 @@ let nextCompileId = 1
 // ローカルファイル変更に追従しなかった。
 // ボードはUno/NanoともATmega328Pでコンパイル条件が同一のため、
 // ボード設定変更では無効化しない。
-const OBJECT_CACHE_DB = 'browser-ide-arduino-cache'
+const OBJECT_CACHE_DB = 'code-static-arduino-cache'
 const OBJECT_CACHE_STORE = 'objects'
 /** キャッシュ総量の上限（base64文字列長ベース）。超過分は古い順に削除 */
 const OBJECT_CACHE_MAX_BYTES = 32 * 1024 * 1024
@@ -1144,7 +1144,7 @@ export function arduinoMonitorCommand(): void {
     return
   }
   const panel = vscode.window.createWebviewPanel(
-    'browser-ide.arduinoSerialMonitor',
+    'code-static.arduinoSerialMonitor',
     t('arduino.serialMonitor'),
     vscode.ViewColumn.Beside,
     { enableScripts: true, retainContextWhenHidden: true }
@@ -1160,7 +1160,7 @@ export function arduinoPlotterCommand(): void {
     return
   }
   const panel = vscode.window.createWebviewPanel(
-    'browser-ide.arduinoSerialPlotter',
+    'code-static.arduinoSerialPlotter',
     t('arduino.serialPlotter'),
     vscode.ViewColumn.Beside,
     { enableScripts: true, retainContextWhenHidden: true }
@@ -1187,7 +1187,7 @@ export function arduinoPlotterCommand(): void {
 //   物理ポート未接続時にモニタ等からエミュレーターへ送る。
 //   pyserial シムの arduinosim:// も同じ Serial 入出力へ接続する
 //   （端点登録は src/serial/arduino-sim.ts 経由）
-// - 設定 browser-ide.arduino.emulatorUrl は廃止した（既存設定は
+// - 設定 code-static.arduino.emulatorUrl は廃止した（既存設定は
 //   無視される）
 
 interface EmulatorSession {
@@ -1332,7 +1332,7 @@ function openEmulatorPanel(): EmulatorSession {
     return emulatorSession
   }
   const panel = vscode.window.createWebviewPanel(
-    'browser-ide.arduinoEmulator',
+    'code-static.arduinoEmulator',
     t('arduino.emulator.title'),
     vscode.ViewColumn.Beside,
     { enableScripts: true, retainContextWhenHidden: true }
@@ -2101,7 +2101,7 @@ class ArduinoViewProvider
         description: `${boardLabel(board)} / ${boardBaudRate(board)}bps`,
         tooltip: t('arduino.view.boardTooltip'),
         icon: 'circuit-board',
-        command: 'browser-ide.arduino.selectBoard'
+        command: 'code-static.arduino.selectBoard'
       },
       {
         label: t('arduino.view.port'),
@@ -2110,25 +2110,25 @@ class ArduinoViewProvider
           ? t('arduino.view.portTooltip')
           : t('arduino.view.portUnsupported'),
         icon: 'plug',
-        command: 'browser-ide.arduino.refreshView'
+        command: 'code-static.arduino.refreshView'
       },
       {
         label: t('arduino.view.newSketch'),
         description: t('arduino.view.newSketchDesc'),
         icon: 'new-file',
-        command: 'browser-ide.arduino.newSketch'
+        command: 'code-static.arduino.newSketch'
       },
       {
         label: t('arduino.view.newExample'),
         description: t('arduino.view.newExampleDesc'),
         icon: 'book',
-        command: 'browser-ide.arduino.newExample'
+        command: 'code-static.arduino.newExample'
       },
       {
         label: t('arduino.view.compile'),
         description: t('arduino.view.compileDesc'),
         icon: 'play',
-        command: 'browser-ide.arduino.compile'
+        command: 'code-static.arduino.compile'
       },
       {
         label: t('arduino.view.emulate'),
@@ -2136,31 +2136,31 @@ class ArduinoViewProvider
           ? t('arduino.view.emulateRunning')
           : t('arduino.view.emulateDesc'),
         icon: 'play-circle',
-        command: 'browser-ide.arduino.emulate'
+        command: 'code-static.arduino.emulate'
       },
       {
         label: t('arduino.view.upload'),
         description: supported ? undefined : t('arduino.view.webSerialRequired'),
         icon: 'cloud-upload',
-        command: 'browser-ide.arduino.upload'
+        command: 'code-static.arduino.upload'
       },
       {
         label: t('arduino.view.libraryManager'),
         description: t('arduino.view.libraryManagerDesc'),
         icon: 'library',
-        command: 'browser-ide.arduino.libraryManager'
+        command: 'code-static.arduino.libraryManager'
       },
       {
         label: t('arduino.serialMonitor'),
         description: supported ? undefined : t('arduino.view.webSerialRequired'),
         icon: 'terminal',
-        command: 'browser-ide.arduino.monitor'
+        command: 'code-static.arduino.monitor'
       },
       {
         label: t('arduino.serialPlotter'),
         description: supported ? undefined : t('arduino.view.webSerialRequired'),
         icon: 'graph-line',
-        command: 'browser-ide.arduino.plotter'
+        command: 'code-static.arduino.plotter'
       }
     ]
   }
@@ -2178,7 +2178,7 @@ export async function arduinoSelectBoardCommand(): Promise<void> {
   )
   if (!picked) return
   await vscode.workspace
-    .getConfiguration('browser-ide.arduino')
+    .getConfiguration('code-static.arduino')
     .update('board', picked.board, vscode.ConfigurationTarget.Global)
 }
 
@@ -2286,19 +2286,19 @@ export function registerArduinoView(
   const onEmulatorState = (): void => provider.refresh()
   emulatorStateListeners.add(onEmulatorState)
   const disposables: vscode.Disposable[] = [
-    api.window.registerTreeDataProvider('browser-ide.arduinoView', provider),
-    api.commands.registerCommand('browser-ide.arduino.selectBoard', () =>
+    api.window.registerTreeDataProvider('code-static.arduinoView', provider),
+    api.commands.registerCommand('code-static.arduino.selectBoard', () =>
       arduinoSelectBoardCommand()
     ),
-    api.commands.registerCommand('browser-ide.arduino.refreshView', () =>
+    api.commands.registerCommand('code-static.arduino.refreshView', () =>
       provider.refresh()
     ),
     api.commands.registerCommand(
-      'browser-ide.arduino.libraryManager',
+      'code-static.arduino.libraryManager',
       () => arduinoLibraryManagerCommand()
     ),
     api.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('browser-ide.arduino')) {
+      if (event.affectsConfiguration('code-static.arduino')) {
         provider.refresh()
       }
     }),

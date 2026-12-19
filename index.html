@@ -40,7 +40,7 @@
         if (el && loading && !loading.classList.contains('done')) {
           var lang = null
           try {
-            lang = localStorage.getItem('browser-ide.locale') ||
+            lang = localStorage.getItem('code-static.locale') ||
               new URLSearchParams(location.search).get('lang')
           } catch (ignored) {}
           el.textContent = lang === 'en'

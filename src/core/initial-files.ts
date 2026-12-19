@@ -22,10 +22,10 @@ import {
 import { withNotificationProgress } from './progress'
 import { REAL_WORKSPACE_DIR, writeBytesIfAbsent, zenfsPromises } from './vfs'
 
-const COMPLETED_VERSION_KEY = 'browser-ide.initialFiles.completedVersion'
+const COMPLETED_VERSION_KEY = 'code-static.initialFiles.completedVersion'
 // 世代管理導入前の完了マーカー。あれば世代1完了として扱う。
-const LEGACY_COMPLETED_KEY = 'browser-ide.initialFiles.v1.completed'
-const LOCK_NAME = 'browser-ide.initialFiles.v1'
+const LEGACY_COMPLETED_KEY = 'code-static.initialFiles.v1.completed'
+const LOCK_NAME = 'code-static.initialFiles.v1'
 
 function completedVersion(): number {
   try {

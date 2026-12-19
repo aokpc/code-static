@@ -194,7 +194,7 @@ async function ensurePyodide(options = {}) {
       })
       disableJsBridge(py)
       console.info(
-        `[browser-ide] pyodide(avfs) load=${Math.round(performance.now() - started)}ms`)
+        `[code-static] pyodide(avfs) load=${Math.round(performance.now() - started)}ms`)
       pyodide = py
       baselineModules = new Set(
         py.runPython('import sys; list(sys.modules)').toJs())
@@ -417,14 +417,14 @@ def _make_warn_import(_orig_import, _sys, _targets):
                 _cv2 = _sys.modules.get('cv2')
                 if getattr(_cv2, '__avfs_highgui_patched__', False):
                     print(
-                        f"warning: '{_top}' is a browser-ide shim "
+                        f"warning: '{_top}' is a code-static shim "
                         'implementation for display only '
                         '(imshow/waitKey); cv2 highgui functions '
                         'have been patched automatically',
                         file=_sys.stderr)
                 else:
                     print(
-                        f"warning: '{_top}' is a browser-ide shim "
+                        f"warning: '{_top}' is a code-static shim "
                         'implementation for display only '
                         '(imshow/waitKey); real OpenCV was not '
                         'patched, for image processing run '
@@ -432,7 +432,7 @@ def _make_warn_import(_orig_import, _sys, _targets):
                         file=_sys.stderr)
             else:
                 print(
-                    f"warning: '{_top}' is a browser-ide shim "
+                    f"warning: '{_top}' is a code-static shim "
                     'implementation, not the real module',
                     file=_sys.stderr)
         return _result
@@ -966,9 +966,9 @@ function pyside6EnableOnImport(useAsync) {
 
 const PYSIDE6_DISABLED_MESSAGE =
   'PySide6 is disabled by default. To use the real PySide6 ' +
-  '(Qt 6.12.1), set browser-ide.runtime.python.pyside6 to ' +
+  '(Qt 6.12.1), set code-static.runtime.python.pyside6 to ' +
   '"native" in settings and run again. / PySide6は既定で無効です。' +
-  '本家を使うには設定 browser-ide.runtime.python.pyside6 を ' +
+  '本家を使うには設定 code-static.runtime.python.pyside6 を ' +
   '"native" にして再実行してください。'
 
 const PYSIDE6_NO_QT_CHANNEL_MESSAGE =
@@ -1036,7 +1036,7 @@ async function activateDisplay(guest, display, options = {}, env = {}) {
   }
   applyNativeTkinterEnv()
   // PySide6 切替: 既定 disabled（import で有効化を促して止める）。
-  // native は設定 browser-ide.runtime.python.pyside6
+  // native は設定 code-static.runtime.python.pyside6
   // （options.pyside6）/ env.AVFS_PYSIDE6 / display.pyside6 で
   // 明示し、Qt 表示チャネル（display-tab が発行）が必須。
   // ここでは finder と資産情報を置くだけで、Qt ライブラリの取得・
@@ -1144,11 +1144,11 @@ function parseArgs(args) {
 const BOOTSTRAP = `
 import os, sys, traceback
 
-def __browser_ide_main():
-    mode = __browser_ide_mode
-    argv = list(__browser_ide_argv)
-    cwd = __browser_ide_cwd
-    env = dict(__browser_ide_env)
+def __code_static_main():
+    mode = __code_static_mode
+    argv = list(__code_static_argv)
+    cwd = __code_static_cwd
+    env = dict(__code_static_env)
     os.chdir(cwd)
     os.environ.update(env)
     sys.argv = argv
@@ -1169,7 +1169,7 @@ def __browser_ide_main():
             import runpy
             runpy.run_path(argv[0], run_name='__main__')
         elif mode == 'code':
-            code = compile(__browser_ide_code, '<string>', 'exec')
+            code = compile(__code_static_code, '<string>', 'exec')
             exec(code, {'__name__': '__main__', '__file__': '<string>'})
         elif mode == 'module':
             import runpy
@@ -1191,7 +1191,7 @@ def __browser_ide_main():
         traceback.print_exc()
         return 1
 
-__browser_ide_main()
+__code_static_main()
 `
 
 /** stdin SAB から1行読む（REPL用）。EOF は null。 */
@@ -1229,21 +1229,21 @@ function makeLineReader(guest) {
 }
 
 async function runRepl(guest, cwd, env) {
-  pyodide.globals.set('__browser_ide_cwd', cwd)
-  pyodide.globals.set('__browser_ide_env', pyodide.toPy(env))
+  pyodide.globals.set('__code_static_cwd', cwd)
+  pyodide.globals.set('__code_static_env', pyodide.toPy(env))
   pyodide.runPython(
     'import code as __code, os, sys\n' +
-    'os.chdir(__browser_ide_cwd)\n' +
-    'os.environ.update(__browser_ide_env)\n' +
+    'os.chdir(__code_static_cwd)\n' +
+    'os.environ.update(__code_static_env)\n' +
     'sys.argv = [""]\n' +
     `os.makedirs('${SITE_PACKAGES_DIR}', exist_ok=True)\n` +
     `if '${SITE_PACKAGES_DIR}' not in sys.path:\n` +
     `    sys.path.insert(1, '${SITE_PACKAGES_DIR}')\n` +
-    "if __browser_ide_cwd not in sys.path:\n" +
-    '    sys.path.insert(1, __browser_ide_cwd)\n' +
+    "if __code_static_cwd not in sys.path:\n" +
+    '    sys.path.insert(1, __code_static_cwd)\n' +
     'import importlib; importlib.invalidate_caches()\n' +
-    "__browser_ide_console = __code.InteractiveConsole({'__name__': '__main__'})")
-  const console_ = pyodide.globals.get('__browser_ide_console')
+    "__code_static_console = __code.InteractiveConsole({'__name__': '__main__'})")
+  const console_ = pyodide.globals.get('__code_static_console')
   const version = pyodide.runPython('import sys; sys.version.split()[0]')
   const enc = new TextEncoder()
   guest.emitStdout(enc.encode(`Python ${version} (Pyodide)\n`))
@@ -1793,7 +1793,7 @@ async function runNotebookCell(guest, msg) {
         guest.emitStderr(new TextEncoder().encode(message + '\n'))
     })
   } catch (e) {
-    console.warn('[browser-ide] loadPackagesFromImports failed', e)
+    console.warn('[code-static] loadPackagesFromImports failed', e)
   }
   const modulesBefore = new Set(
     pyodide.runPython('import sys; list(sys.modules)').toJs())
@@ -2129,11 +2129,11 @@ self.addEventListener('message', async (event) => {
         pygameProbe = job.argv?.[0] ?? ''
       }
       await preloadPygame(guest, pygameProbe)
-      pyodide.globals.set('__browser_ide_mode', job.mode)
-      pyodide.globals.set('__browser_ide_argv', pyodide.toPy(job.argv))
-      pyodide.globals.set('__browser_ide_cwd', cwd)
-      pyodide.globals.set('__browser_ide_env', pyodide.toPy(env))
-      pyodide.globals.set('__browser_ide_code', job.code ?? '')
+      pyodide.globals.set('__code_static_mode', job.mode)
+      pyodide.globals.set('__code_static_argv', pyodide.toPy(job.argv))
+      pyodide.globals.set('__code_static_cwd', cwd)
+      pyodide.globals.set('__code_static_env', pyodide.toPy(env))
+      pyodide.globals.set('__code_static_code', job.code ?? '')
       code = Number(await pyodide.runPythonAsync(BOOTSTRAP))
       if (guest.threadingShim) {
         await pyodide.runPythonAsync(

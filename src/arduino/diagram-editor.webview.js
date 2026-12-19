@@ -1,8 +1,8 @@
 // @ts-check
 // Webview内スクリプト。ホスト側TSから ?raw import で読み込み、
-// HTMLへ埋め込む。設定値はホストが window.__browserIdeConfig へ渡す。
+// HTMLへ埋め込む。設定値はホストが window.__codeStaticConfig へ渡す。
 const vscode = acquireVsCodeApi();
-const S = window.__browserIdeConfig;
+const S = window.__codeStaticConfig;
 let doc = null;
 let selectedPartId = null;
 let selectedConn = -1;

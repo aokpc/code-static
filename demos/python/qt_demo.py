@@ -1,7 +1,7 @@
 # 実行方法: python demos/python/qt_demo.py
 # PySide6 (QtWidgets) のデモ。ボタンでカウンタ、15秒で自動終了。
 # 注意: code-static では PySide6 は既定で無効。無効のまま実行すると
-# import 時に「設定 browser-ide.runtime.python.pyside6=native で
+# import 時に「設定 code-static.runtime.python.pyside6=native で
 # 有効化してください」という案内が出て止まる (それが正常な案内)。
 # 有効化後に再実行するとこのウィンドウが表示タブに出る。
 import sys

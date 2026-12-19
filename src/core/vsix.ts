@@ -21,7 +21,7 @@ import { mimeTypeFor } from './mime'
 import * as vscode from 'vscode'
 import { decompressCapped, fetchBytesCapped } from './integrity'
 
-const DB_NAME = 'browser-ide-extensions'
+const DB_NAME = 'code-static-extensions'
 const STORE_NAME = 'vsix'
 const MAX_VSIX_BYTES = 64 * 1024 * 1024
 /** 展開後合計の上限（zip bomb対策） */

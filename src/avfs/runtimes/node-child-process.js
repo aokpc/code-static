@@ -820,7 +820,7 @@ export function createChildProcess(deps) {
       kill: () => handle.kill(),
       sendIpc: (message) => handle.postMessage(message),
       disconnect: () => handle.postMessage(
-        { __browserIdeDisconnect: true })
+        { __codeStaticDisconnect: true })
     }
   }
 
