@@ -54,6 +54,7 @@ import {
 import { registerPdfViewer } from '../pdf/pdf-viewer'
 import { registerArchiveEditor } from '../archive/archive-editor'
 import { registerDrive } from '../drive/drive'
+import { registerDropbox } from '../dropbox/dropbox'
 import { registerJupyter } from '../jupyter/notebook'
 import { uploadFolderCommand } from './upload'
 import {
@@ -1677,6 +1678,199 @@ const driveExtension: BuiltinExtension = {
   activate: (api) => registerDrive(api)
 }
 
+const dropboxExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'dropbox',
+    displayName: 'code-static Dropbox',
+    description: t('ext.dropbox.description'),
+    enabledApiProposals: ['scmActionButton'],
+    activationEvents: [
+      'onStartupFinished',
+      'onAuthenticationRequest:code-static-dropbox'
+    ],
+    contributes: {
+      authentication: [{ id: 'code-static-dropbox', label: 'Dropbox' }],
+      commands: [
+        {
+          command: 'code-static.dropbox.connect',
+          title: t('cmd.dropboxConnect')
+        },
+        {
+          command: 'code-static.dropbox.disconnect',
+          title: t('cmd.dropboxDisconnect')
+        },
+        {
+          command: 'code-static.dropbox.signIn',
+          title: t('cmd.dropboxSignIn')
+        },
+        { command: 'code-static.dropbox.sync', title: t('cmd.dropboxSync') },
+        {
+          command: 'code-static.dropbox.openFolder',
+          title: t('cmd.dropboxOpenFolder')
+        },
+        {
+          command: 'code-static.dropbox.history',
+          title: t('cmd.dropboxHistory')
+        },
+        { command: 'code-static.dropbox.save', title: t('cmd.dropboxSave') },
+        {
+          command: 'code-static.dropbox.openMerge',
+          title: t('cmd.dropboxOpenMerge')
+        },
+        {
+          command: 'code-static.dropbox.resolveConflictLocal',
+          title: t('cmd.dropboxResolveLocal')
+        },
+        {
+          command: 'code-static.dropbox.resolveConflictRemote',
+          title: t('cmd.dropboxResolveRemote')
+        },
+        {
+          command: 'code-static.dropbox.refreshScm',
+          title: t('cmd.dropboxRefreshScm'),
+          icon: '$(refresh)'
+        },
+        {
+          command: 'code-static.dropbox.refreshTimeline',
+          title: t('cmd.dropboxRefreshTimeline'),
+          icon: '$(refresh)'
+        },
+        {
+          command: 'code-static.dropbox.historyForFile',
+          title: t('cmd.dropboxHistoryForFile')
+        },
+        {
+          command: 'code-static.dropbox.restoreRevision',
+          title: t('cmd.dropboxRestoreRevision')
+        },
+        {
+          command: 'code-static.dropbox.copyRevision',
+          title: t('cmd.dropboxCopyRevision')
+        }
+      ],
+      views: {
+        explorer: [
+          {
+            id: 'code-static.dropboxTimeline',
+            name: t('view.dropboxTimeline')
+          }
+        ]
+      },
+      menus: {
+        'view/title': [
+          {
+            command: 'code-static.dropbox.refreshTimeline',
+            when: 'view == code-static.dropboxTimeline',
+            group: 'navigation'
+          }
+        ],
+        'view/item/context': [
+          {
+            command: 'code-static.dropbox.restoreRevision',
+            when: 'view == code-static.dropboxTimeline && viewItem == dropboxRevision',
+            group: 'inline'
+          },
+          {
+            command: 'code-static.dropbox.copyRevision',
+            when: 'view == code-static.dropboxTimeline && viewItem == dropboxRevision'
+          }
+        ],
+        'scm/title': [
+          {
+            command: 'code-static.dropbox.save',
+            when: 'scmProvider == dropbox',
+            group: 'navigation'
+          },
+          {
+            command: 'code-static.dropbox.sync',
+            when: 'scmProvider == dropbox',
+            group: 'navigation'
+          },
+          {
+            command: 'code-static.dropbox.refreshScm',
+            when: 'scmProvider == dropbox',
+            group: 'navigation'
+          }
+        ],
+        'scm/resourceState/context': [
+          {
+            command: 'code-static.dropbox.historyForFile',
+            when: 'scmProvider == dropbox && config.code-static.dropbox.showInlineButtons',
+            group: 'inline'
+          },
+          {
+            command: 'code-static.dropbox.openMerge',
+            when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts && config.code-static.dropbox.showInlineButtons',
+            group: 'inline'
+          },
+          {
+            command: 'code-static.dropbox.historyForFile',
+            when: 'scmProvider == dropbox'
+          },
+          {
+            command: 'code-static.dropbox.openMerge',
+            when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts'
+          },
+          {
+            command: 'code-static.dropbox.resolveConflictLocal',
+            when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts'
+          },
+          {
+            command: 'code-static.dropbox.resolveConflictRemote',
+            when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts'
+          }
+        ],
+        'timeline/item/context': [
+          {
+            command: 'code-static.dropbox.restoreRevision',
+            when: 'timelineItem == dropboxRevision',
+            group: 'inline'
+          },
+          {
+            command: 'code-static.dropbox.copyRevision',
+            when: 'timelineItem == dropboxRevision'
+          }
+        ],
+        'explorer/context': [
+          {
+            command: 'code-static.dropbox.historyForFile',
+            when: 'resourceScheme == file',
+            group: 'navigation'
+          }
+        ]
+      },
+      configuration: {
+        title: 'code-static Dropbox',
+        properties: {
+          'code-static.dropbox.syncIntervalMinutes': {
+            type: 'number',
+            default: 0,
+            minimum: 0,
+            description: t('config.dropboxSyncInterval')
+          },
+          'code-static.dropbox.autoSave': {
+            type: 'boolean',
+            default: false,
+            description: t('config.dropboxAutoSave')
+          },
+          'code-static.dropbox.autoSaveDebounceSeconds': {
+            type: 'number',
+            default: 30,
+            minimum: 5,
+            description: t('config.dropboxAutoSaveDebounce')
+          },
+          'code-static.dropbox.showInlineButtons': {
+            type: 'boolean',
+            default: false,
+            description: t('config.dropboxShowInlineButtons')
+          }
+        }
+      }
+    }
+  }),
+  activate: (api) => registerDropbox(api)
+}
+
 const builtinExtensions: BuiltinExtension[] = [
   coreExtension,
   shellExtension,
@@ -1695,7 +1889,8 @@ const builtinExtensions: BuiltinExtension[] = [
   workspaceExtension,
   collabExtension,
   arduinoExtension,
-  driveExtension
+  driveExtension,
+  dropboxExtension
 ]
 
 interface ExtensionState {

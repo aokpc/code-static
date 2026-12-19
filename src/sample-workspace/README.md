@@ -149,6 +149,28 @@ C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
   スキップされます）。通常のファイル形式で保存し直した
   ものは対象です
 
+## Dropbox連携
+
+Dropboxアカウント全体を `workspace/dropbox` へ同期できます
+（対象は固定）。アカウント全体なのは、他アカウントから共有された
+フォルダも編集できるようにするためです。Dropboxアプリ名は
+`code-static`で、App keyは埋め込み済みのため設定は不要です。
+code-staticはDropbox, Inc.と提携・推奨関係にありません。
+
+- 接続: 左下のアカウントメニュー「Dropboxにサインイン」、または
+  コマンドパレット「code-static: Dropboxに接続」
+- 初回連携時、Dropboxルート直下のフォルダとファイルは全て
+  `workspace/dropbox/.dbignore` へ除外として書かれます。初期状態では
+  `.dbignore` 以外何も同期されません。同期したい項目は
+  `.dbignore` の行を消してください。後からDropbox側に増えた
+  ルート直下項目も、検出時に `.dbignore` へ追記して除外し
+  通知します
+- 保存・同期: 明示保存が既定です。ソース管理ビューの「同期」
+  ボタンで双方向同期します。自動保存は設定
+  `code-static.dropbox.autoSave`
+- 競合・変更履歴・除外はGoogle Drive連携と同じです。
+  `.git` / `node_modules` / `__pycache__` は常時除外です
+
 ## Arduino（ATmega328P / Uno・Nano）
 
 - 左端のArduinoアイコンから、ボード選択・新規スケッチ（setup/loopのみ）・

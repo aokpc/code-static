@@ -3691,3 +3691,34 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   出力は画面内ステータスへ表示する
 - 二重クリック防止は画面側ボタン無効化＋ホスト側実行中フラグ。
   結果は画面内表示と通知の両方に出す
+
+## Dropbox連携【2026-12-19、旧版へ移植】
+
+mainで実装済みのDropbox連携を旧版へ移植した（ユーザー指示
+2026-12-19）。main実装はasync-vfs／SAB／OPFSに触れておらず、
+旧版Drive連携と同じ基盤API（core/vfs、core/walk、drive/merge、
+core/progress）の上に乗るため、`src/dropbox/`一式と
+`public/dropbox-auth.html`はほぼそのまま移植できた。
+
+- 仕様はmainと同等: Full Dropbox（共有フォルダアクセスのため）、
+  同期対象は`workspace/dropbox`固定、`.dbignore`初期全除外
+  （ルート直下フォルダ＋ファイル全て、後から増えたルート項目は
+  追記して除外通知）、明示保存既定、SCM・ガター・変更履歴・
+  行単位3-way自動マージ・競合マージエディタ
+- スコープは`account_info.read`（アカウント名表示）／
+  `files.metadata.read`／`files.content.read`／
+  `files.content.write`の4件。`files.metadata.write`は
+  `delete_v2`の必須スコープが`files.content.write`のため不要
+- IDは改名後の`code-static.*`系（認証プロバイダ
+  `code-static-dropbox`、IndexedDB `code-static-secrets`等）に
+  合わせた
+- 認証ページ内のプライバシーポリシーリンクは、旧版に
+  privacy.htmlが無いため絶対URL
+  （https://code-static.pages.dev/privacy）にした
+- github.ioではCOOPヘッダを設定できないが、キャンセル判定は
+  認証ページのbeforeunload／pagehide通知＋5分タイムアウト方式
+  のため影響は無い（旧版Drive認証と同じ条件）
+- 実アカウントOAuth往復には、Dropboxコンソールへの
+  リダイレクトURI
+  `https://aokpc.github.io/code-static/dropbox-auth.html`
+  追加が必要。追加前は未検証

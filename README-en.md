@@ -360,6 +360,35 @@ setting (default `code-static`).
   are supported. Google native formats such as Google Docs are not
   read or written
 
+### Dropbox integration
+
+Syncs the whole Dropbox account (Full Dropbox) into
+`workspace/dropbox` (fixed target). Full Dropbox access is used so folders shared by other
+accounts can be edited; the sync scope itself is narrowed
+explicitly with `.dbignore`. The Dropbox app name is `code-static`
+and its app key is embedded; no setup is needed. code-static is not
+affiliated with or endorsed by Dropbox, Inc. Connect
+from the account menu ("Sign in to Dropbox") or the command
+"code-static: Connect to Dropbox". Auth is OAuth 2.0 authorization
+code + PKCE; the refresh token stays in the browser and is deleted
+on disconnect.
+
+- On first connect, every folder and file directly under the Dropbox
+  root is written to `workspace/dropbox/.dbignore` as an exclusion.
+  Initially nothing syncs except `.dbignore` itself; remove a line
+  to sync that item. Root items added later on Dropbox are also
+  appended to `.dbignore` as exclusions with a notification (they
+  never start syncing silently)
+- Explicit save is the default. Sync both ways from the Source
+  Control "Sync" button or the command. `code-static.dropbox.autoSave`
+  enables auto-save, `syncIntervalMinutes` periodic sync
+- SCM view, gutter markers, history view, line-level 3-way
+  auto-merge, and the merge editor match the Google Drive
+  integration. `.git` / `node_modules` / `__pycache__` are always
+  excluded. Empty folders are not synced. Uploads over 8 MiB use an
+  upload session
+
+
 ### Preview serving
 
 The command "code-static: Preview folder" (Ctrl+Alt+V, or right-click

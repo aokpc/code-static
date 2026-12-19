@@ -359,6 +359,34 @@ Drive全体は読まない）。トークンはブラウザ内に保存され約
   変更履歴ビュー（過去の版の差分・復元・別名コピー・保持固定）に
   対応。Googleドキュメント等のネイティブ形式は読み書き対象外
 
+### Dropbox連携
+
+Dropboxアカウント全体（Full Dropbox）を `workspace/dropbox` 配下へ
+展開・同期する（対象は固定）。Full
+Dropboxなのは、他アカウントから共有されたフォルダも編集できる
+ようにするためで、同期範囲は `.dbignore` で明示的に絞る。Dropbox
+アプリ名は `code-static`、App keyは埋め込み済みで設定は不要。
+code-staticはDropbox, Inc.と提携・推奨関係にない。接続は左下
+アカウントメニュー
+「Dropboxにサインイン」
+またはコマンド「code-static: Dropboxに接続」。認証はOAuth 2.0
+authorization code + PKCEで、リフレッシュトークンはブラウザ内に
+保存され、切断で削除される。
+
+- 初回連携時、Dropboxルート直下のフォルダ全て＋ファイル全てを
+  `workspace/dropbox/.dbignore` へ除外として書き込む。初期状態では
+  `.dbignore` 以外何も同期されず、行を消した項目だけが同期対象に
+  なる。後からDropbox側に増えたルート直下項目も、検出時に
+  `.dbignore` へ追記して除外し通知する（黙って同期し始めない）
+- 保存は明示保存が既定。ソース管理ビューの「同期」ボタンまたは
+  コマンドで双方向同期する。設定 `code-static.dropbox.autoSave`
+  で自動保存、`syncIntervalMinutes` で定期同期も可
+- SCMビュー・変更行ガター・変更履歴ビュー・行単位3-way自動マージ・
+  競合時のマージエディタはGoogle Drive連携と同じ。
+  `.git` / `node_modules` / `__pycache__` は常時除外。
+  空フォルダは同期しない。8MiB超のアップロードはupload sessionで送る
+
+
 ### プレビュー配信
 
 コマンド「code-static: フォルダをプレビュー配信」（Ctrl+Alt+V、

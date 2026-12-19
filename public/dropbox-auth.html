@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <meta name="referrer" content="strict-origin-when-cross-origin" />
+    <title>code-static — Dropbox認証</title>
+    <!--
+      Dropbox連携の認証専用ページ（drive-auth.htmlと同じ理由で
+      Service Workerを素通しし、COOP/COEPなしで開く）。
+      OAuth 2.0 authorization code + PKCE（S256、公開クライアント、
+      app secret不使用）。token_access_type=offlineでリフレッシュ
+      トークンを受け取り、結果は同一オリジンのBroadcastChannel
+      （nonce付きチャンネル名）でIDEへ渡す。
+      App keyはIDEに埋め込み済みの定数をクエリで受け取る
+      （公開識別子）。トークンはこのページに保存しない。
+      結果未送信のまま閉じられた場合はbeforeunloadで
+      {type:'closed'}を送り、IDE側でキャンセル扱いにする。
+      IDE側はpopup.closedで判定しない（COOP差で即trueになるため）。
+      リダイレクトURIはこのページ自身のURL（クエリなし）。
+      Dropboxアプリ側に完全一致で登録すること。
+    -->
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0; padding: 32px 16px; background: #1e1e1e; color: #d4d4d4;
+        font-family: -apple-system, "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif;
+        line-height: 1.6;
+      }
+      main { max-width: 560px; margin: 0 auto; }
+      h1 { font-size: 20px; margin: 0 0 8px; }
+      .lead { color: #9d9d9d; font-size: 14px; }
+      /* ボタン色はIDEのアクセント色。Dropboxブルーは模倣しない */
+      button {
+        background: #0e639c; color: #fff; border: 0; border-radius: 4px;
+        padding: 8px 18px; font-size: 15px; cursor: pointer; margin-top: 16px;
+      }
+      button:disabled { background: #3c3c3c; color: #808080; cursor: default; }
+      #status { font-size: 14px; margin-top: 16px; white-space: pre-wrap; }
+      #status.ng { color: #f48771; }
+      .note { color: #9d9d9d; font-size: 13px; margin-top: 24px; }
+      a { color: #4daafc; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1 id="title">code-static — Dropbox認証</h1>
+      <p class="lead" id="lead">
+        code-staticが、
+        Dropboxアカウント全体のファイルへアクセスします（Full Dropbox。
+        他アカウントから共有されたフォルダを編集できるようにするため）。
+        同期対象はIDE内の workspace/dropbox 配下だけです。初期状態では
+        何も同期されず、.dbignoreで明示した項目だけが対象になります。
+      </p>
+      <button id="start">Dropboxで認証する</button>
+      <p id="status"></p>
+      <p class="note">
+        code-staticはDropbox, Inc.と提携・推奨関係にありません。
+        データの取り扱いは
+        <a href="https://code-static.pages.dev/privacy" target="_blank" rel="noopener">プライバシーポリシー</a>
+        を参照してください。
+      </p>
+    </main>
+    <script>
+      'use strict'
+      // account_info.readはアカウント名表示に使う
+      const SCOPES = [
+        'account_info.read',
+        'files.metadata.read',
+        'files.content.read',
+        'files.content.write'
+      ].join(' ')
+      const params = new URLSearchParams(location.search)
+      const statusEl = document.getElementById('status')
+      const startButton = document.getElementById('start')
+      const redirectUri = location.origin + location.pathname
+
+      function setStatus(text, ng) {
+        statusEl.textContent = text
+        statusEl.className = ng ? 'ng' : ''
+      }
+
+      // チャンネルはページ滞在中開いたままにする（送信直後のcloseや
+      // window.closeで通知が落ちる経路を避ける。drive-auth.htmlと同じ）
+      let channel = null
+      let finished = false
+      let navigating = false
+      function openChannel(nonce) {
+        if (!nonce || channel) return
+        channel = new BroadcastChannel(`code-static-dropbox-${nonce}`)
+        channel.postMessage({ type: 'ready' })
+        let closedSent = false
+        const notifyClosed = () => {
+          // Dropboxへの遷移（navigating）と結果送信後（finished）は
+          // キャンセルではない。それ以外で閉じられたらIDEへ伝える
+          if (!finished && !navigating && !closedSent) {
+            closedSent = true
+            channel.postMessage({ type: 'closed' })
+          }
+        }
+        window.addEventListener('beforeunload', notifyClosed)
+        window.addEventListener('pagehide', notifyClosed)
+      }
+      function sendResult(nonce, result) {
+        openChannel(nonce)
+        finished = true
+        if (channel) channel.postMessage(result)
+      }
+
+      function base64Url(bytes) {
+        let binary = ''
+        for (const b of bytes) binary += String.fromCharCode(b)
+        return btoa(binary)
+          .replace(/\+/g, '-')
+          .replace(/\//g, '_')
+          .replace(/=+$/, '')
+      }
+
+      async function startAuth() {
+        const appKey = params.get('appKey') || ''
+        const nonce = params.get('nonce') || ''
+        if (!appKey || !nonce) {
+          setStatus('App keyが指定されていません。IDEからもう一度接続してください。', true)
+          if (nonce) {
+            sendResult(nonce, { cancelled: false, error: 'missing app key' })
+          }
+          return
+        }
+        startButton.disabled = true
+        const verifier = base64Url(crypto.getRandomValues(new Uint8Array(48)))
+        const digest = await crypto.subtle.digest(
+          'SHA-256',
+          new TextEncoder().encode(verifier)
+        )
+        const challenge = base64Url(new Uint8Array(digest))
+        sessionStorage.setItem(
+          'code-static-dropbox-auth',
+          JSON.stringify({ appKey, nonce, verifier })
+        )
+        const url = new URL('https://www.dropbox.com/oauth2/authorize')
+        url.searchParams.set('client_id', appKey)
+        url.searchParams.set('response_type', 'code')
+        url.searchParams.set('redirect_uri', redirectUri)
+        url.searchParams.set('code_challenge', challenge)
+        url.searchParams.set('code_challenge_method', 'S256')
+        url.searchParams.set('token_access_type', 'offline')
+        url.searchParams.set('scope', SCOPES)
+        url.searchParams.set('state', nonce)
+        navigating = true
+        location.href = url.toString()
+      }
+
+      async function finishAuth(code, state) {
+        startButton.hidden = true
+        let saved = null
+        try {
+          saved = JSON.parse(
+            sessionStorage.getItem('code-static-dropbox-auth') || 'null'
+          )
+        } catch {}
+        sessionStorage.removeItem('code-static-dropbox-auth')
+        if (!saved || saved.nonce !== state) {
+          setStatus('認証状態が一致しません。IDEからもう一度接続してください。', true)
+          // 理由をIDE側へ伝える（キャンセルに丸めない）
+          if (state) {
+            sendResult(state, {
+              cancelled: false,
+              error: 'state mismatch (sessionStorage lost?)'
+            })
+          }
+          return
+        }
+        setStatus('トークンを取得しています…')
+        try {
+          const body = new URLSearchParams({
+            grant_type: 'authorization_code',
+            code,
+            client_id: saved.appKey,
+            code_verifier: saved.verifier,
+            redirect_uri: redirectUri
+          })
+          const response = await fetch(
+            'https://api.dropboxapi.com/oauth2/token',
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/x-www-form-urlencoded'
+              },
+              body
+            }
+          )
+          const data = await response.json().catch(() => ({}))
+          if (!response.ok || !data.access_token) {
+            throw new Error(
+              data.error_description || data.error || `HTTP ${response.status}`
+            )
+          }
+          sendResult(saved.nonce, {
+            accessToken: data.access_token,
+            refreshToken: data.refresh_token || '',
+            expiresIn: data.expires_in || 14400,
+            scope: data.scope || SCOPES,
+            accountId: data.account_id || ''
+          })
+          setStatus('認証が完了しました。このタブは閉じてかまいません。')
+          setTimeout(() => window.close(), 800)
+        } catch (e) {
+          setStatus(`認証に失敗しました: ${e.message || e}`, true)
+          sendResult(saved.nonce, {
+            cancelled: false,
+            error: String(e.message || e)
+          })
+        }
+      }
+
+      const code = params.get('code')
+      const error = params.get('error')
+      // どの入口でも先にチャンネルを開く（beforeunloadのclosed通知と
+      // ready通知のため）。戻り時はstateがnonce
+      openChannel(params.get('nonce') || params.get('state') || '')
+      if (code) {
+        void finishAuth(code, params.get('state') || '')
+      } else if (error) {
+        startButton.hidden = true
+        const state = params.get('state') || ''
+        setStatus(
+          error === 'access_denied'
+            ? '認証がキャンセルされました。'
+            : `認証エラー: ${params.get('error_description') || error}`,
+          true
+        )
+        if (state) {
+          sendResult(state, {
+            cancelled: error === 'access_denied',
+            error: params.get('error_description') || error
+          })
+        }
+      } else {
+        startButton.addEventListener('click', () => void startAuth())
+      }
+    </script>
+  </body>
+</html>
