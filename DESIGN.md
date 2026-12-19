@@ -1018,6 +1018,10 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
 - 新規スケッチ: setup()/loop()のみの空スケッチに変更（コマンドID
   code-static.arduino.newSketchは維持、シェル `arduino new` も同じ。
   既定名はsketch）。Blinkはexample側へ移した。
+- 新規スケッチ／新規example作成時は、スケッチ同フォルダへUnoのみの
+  空のdiagram.json（Wokwi形式、配線なし、src/arduino/diagram-seed.ts）
+  も生成する（2026-12-19、旧版にも適用）。既存のdiagram.jsonは
+  上書きしないため、example側に図があればそれが優先される。
 - 新規example（code-static.arduino.newExample、src/arduino/arduino-examples.ts）:
   公式exampleはarduino/arduino-examples@1.10.2（LGPL-2.1+）から、
   同梱ライブラリexampleはArduinoCore-avr@1.8.6のWire/SPI

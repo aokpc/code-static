@@ -287,7 +287,9 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   （PWMは平均レベル）に応じて光る。回路データはスケッチ
   同フォルダの `diagram.json`（Wokwi形式の部品図。LED／ボタン／
   ポテンショメータ／LCD1602／サーボ等の部品が実行に連動）優先、
-  無ければ既定図pin13→抵抗→LED。`circuit.txt`
+  無ければ既定図pin13→抵抗→LED。新規スケッチ／example作成時は
+  Unoのみの空の `diagram.json` も生成する（既存があれば上書きしない）。
+  `circuit.txt`
   （CircuitJS1回路テキスト）は廃止。シリアル出力は
   モニタ/プロッタへ中継される
 - `diagram.json`エディター: diagram.jsonを開くとカスタムエディターで

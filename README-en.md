@@ -279,7 +279,9 @@ input becomes EOF while piped/redirected input still works).
   `diagram.json` in the sketch folder (Wokwi-format part diagram;
   LED / button / potentiometer / LCD1602 / servo parts react to the
   running sketch), otherwise a default pin13→resistor→LED diagram.
-  `circuit.txt` (CircuitJS1 circuit text) is no longer used. Serial
+  Creating a new sketch or example also generates an empty
+  `diagram.json` containing only an Uno (never overwriting an existing
+  one). `circuit.txt` (CircuitJS1 circuit text) is no longer used. Serial
   output is relayed to the monitor/plotter
 - `diagram.json` editor: opening diagram.json shows a custom editor
   for adding/deleting/dragging parts, adding/deleting pin connections,
