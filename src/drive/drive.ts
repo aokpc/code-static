@@ -61,6 +61,13 @@ import {
   withNotificationProgress,
   type ProgressReporter
 } from '../core/progress'
+import {
+  acquireSyncLock,
+  getSyncHost,
+  syncNotify,
+  syncStateChanged,
+  type SyncNotifyKind
+} from '../core/sync-host'
 
 // ブラウザ用公開識別子（リファラー制限前提）。public/drive-auth.htmlと
 // 同値に保つこと。ログ・デバッグ出力へ全文を出さない。
@@ -222,14 +229,34 @@ let folderId: string | null = null
 let folderNameCache = ''
 let syncing = false
 let conflictCount = 0
+/** 直近の同期で競合した相対パス（スマホ版の競合一覧用） */
+let lastConflicts: string[] = []
 let autoTimer: ReturnType<typeof setInterval> | null = null
 let expiryNotified = false
 
 function log(line: string): void {
   output?.appendLine(`[${new Date().toLocaleTimeString()}] ${line}`)
+  getSyncHost()?.log?.(line)
+}
+
+/** 通知。スマホ版ではsync-hostアダプタへ、IDE本体ではVSCode通知へ */
+function notify(kind: SyncNotifyKind, message: string): void {
+  syncNotify(kind, message, () => {
+    if (kind === 'error') notify('error', message)
+    else if (kind === 'warning') {
+      notify('warning', message)
+    } else notify('info', message)
+  })
 }
 
 function config(): vscode.WorkspaceConfiguration {
+  const host = getSyncHost()
+  if (host) {
+    return {
+      get: (key: string, defaultValue?: unknown) =>
+        host.configValue('code-static.drive', key) ?? defaultValue
+    } as vscode.WorkspaceConfiguration
+  }
   return vscode.workspace.getConfiguration('code-static.drive')
 }
 
@@ -243,6 +270,7 @@ function tokenValid(): boolean {
 }
 
 function updateStatus(): void {
+  syncStateChanged()
   if (!statusBar) return
   if (syncing) {
     statusBar.text = t('drive.statusSyncing')
@@ -865,7 +893,7 @@ async function ensureGdignore(): Promise<void> {
   )
   await loadGdignore()
   log(`.gdignoreを作成しました（Drive同期の除外設定）`)
-  void vscode.window.showInformationMessage(t('drive.gdignoreCreated'))
+  notify('info', t('drive.gdignoreCreated'))
 }
 
 async function listLocalTree(): Promise<Map<string, LocalFile>> {
@@ -1211,14 +1239,21 @@ async function runSync(
   if (syncing) return
   if (!tokenValid()) {
     if (showDone) {
-      void vscode.window.showWarningMessage(
+      notify('warning', 
         token ? t('drive.tokenExpired') : t('drive.notConnected')
       )
     } else if (!expiryNotified) {
       expiryNotified = true
-      void vscode.window.showWarningMessage(t('drive.tokenExpired'))
+      notify('warning', t('drive.tokenExpired'))
     }
     updateStatus()
+    return
+  }
+  // IDE本体とスマホ版でbaselineを共有するため、別ページが
+  // 同期中なら中止する（同時同期の競合対策）
+  const releaseLock = acquireSyncLock('drive')
+  if (!releaseLock) {
+    if (showDone) notify('warning', t('mobile.syncBusyOtherPage'))
     return
   }
   syncing = true
@@ -1236,8 +1271,9 @@ async function runSync(
       : await syncNow(mode)
     syncedTree = result.remoteTree
     conflictCount = result.conflicts.length
+    lastConflicts = [...result.conflicts]
     if (result.skippedNative.length > 0) {
-      void vscode.window.showWarningMessage(
+      notify('warning', 
         t('drive.nativeSkipped', {
           count: result.skippedNative.length,
           paths: result.skippedNative.slice(0, 5).join(', ')
@@ -1245,19 +1281,19 @@ async function runSync(
       )
     }
     if (result.merged > 0) {
-      void vscode.window.showInformationMessage(
+      notify('info', 
         t('drive.autoMerged', { count: result.merged })
       )
     }
     if (result.conflicts.length > 0) {
-      void vscode.window.showWarningMessage(
+      notify('warning', 
         t('drive.syncConflicts', {
           count: result.conflicts.length,
           paths: result.conflicts.slice(0, 5).join(', ')
         })
       )
     } else if (showDone) {
-      void vscode.window.showInformationMessage(
+      notify('info', 
         t(mode === 'save' ? 'drive.saveDone' : 'drive.syncDone', {
           uploaded: result.uploaded,
           downloaded: result.downloaded,
@@ -1268,8 +1304,9 @@ async function runSync(
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e)
     log(`同期失敗: ${detail}`)
-    void vscode.window.showErrorMessage(t('drive.syncFailed', { detail }))
+    notify('error', t('drive.syncFailed', { detail }))
   } finally {
+    releaseLock()
     syncing = false
     updateStatus()
     updateDriveActionButton()
@@ -1385,7 +1422,7 @@ async function connectCommand(): Promise<void> {
     } else {
       await signIn()
     }
-    void vscode.window.showInformationMessage(
+    notify('info', 
       t('drive.connected', { folder: configuredFolderName() })
     )
   } catch (e) {
@@ -1393,7 +1430,7 @@ async function connectCommand(): Promise<void> {
     const detail =
       raw === 'User did not consent to login.' ? t('drive.authCancelled') : raw
     log(`接続失敗: ${detail}`)
-    void vscode.window.showErrorMessage(detail)
+    notify('error', detail)
     updateStatus()
   }
 }
@@ -1436,7 +1473,7 @@ async function signOutInner(): Promise<void> {
 
 async function disconnectCommand(): Promise<void> {
   await signOut()
-  void vscode.window.showInformationMessage(t('drive.disconnected'))
+  notify('info', t('drive.disconnected'))
 }
 
 /**
@@ -1472,7 +1509,7 @@ async function importCommand(): Promise<void> {
     result = await openAuthPage('picker')
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e)
-    void vscode.window.showErrorMessage(detail)
+    notify('error', detail)
     return
   }
   await setToken(result.token)
@@ -1527,7 +1564,7 @@ async function importCommand(): Promise<void> {
       )
     }
     if (skippedNative.length > 0) {
-      void vscode.window.showWarningMessage(
+      notify('warning', 
         t('drive.nativeSkipped', {
           count: skippedNative.length,
           paths: skippedNative.slice(0, 5).join(', ')
@@ -1535,21 +1572,21 @@ async function importCommand(): Promise<void> {
       )
     }
     if (imported > 0) {
-      void vscode.window.showInformationMessage(
+      notify('info', 
         t('drive.importDone', { count: imported })
       )
     }
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e)
     log(`取り込み失敗: ${detail}`)
-    void vscode.window.showErrorMessage(t('drive.importFailed', { detail }))
+    notify('error', t('drive.importFailed', { detail }))
   }
   updateStatus()
 }
 
 async function openFolderCommand(): Promise<void> {
   if (!tokenValid()) {
-    void vscode.window.showWarningMessage(t('drive.notConnected'))
+    notify('warning', t('drive.notConnected'))
     return
   }
   try {
@@ -1564,7 +1601,7 @@ async function openFolderCommand(): Promise<void> {
     )
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e)
-    void vscode.window.showErrorMessage(t('drive.syncFailed', { detail }))
+    notify('error', t('drive.syncFailed', { detail }))
   }
 }
 
@@ -1698,7 +1735,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
     }
 
     if (isNativeMime(target.mimeType)) {
-      void vscode.window.showWarningMessage(
+      notify('warning', 
         t('drive.nativeBlocked', { name: target.name })
       )
       return
@@ -1708,7 +1745,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
       () => listRevisions(target.id)
     )
     if (revisions.length === 0) {
-      void vscode.window.showInformationMessage(t('drive.historyNone'))
+      notify('info', t('drive.historyNone'))
       return
     }
     const newestFirst = [...revisions].reverse()
@@ -1749,7 +1786,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
       await withNotificationProgress(t('drive.progressHistoryUpdate'), () =>
         setKeepForever(target.id, revision.id, keep)
       )
-      void vscode.window.showInformationMessage(
+      notify('info', 
         keep ? t('drive.historyPinned') : t('drive.historyUnpinned')
       )
       return
@@ -1770,7 +1807,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
       if (choice !== t('drive.overwrite')) return
       await writeBytes(`${DRIVE_LOCAL_DIR}/${baseName}`, bytes)
       log(`履歴から復元: ${baseName} @ ${time}`)
-      void vscode.window.showInformationMessage(
+      notify('info', 
         t('drive.historyRestored', { name: baseName, time })
       )
     } else {
@@ -1784,14 +1821,14 @@ async function historyCommand(presetRel?: string): Promise<void> {
           : `${baseName}.rev-${stamp}`
       await writeBytes(`${DRIVE_LOCAL_DIR}/${copyName}`, bytes)
       log(`履歴をコピー保存: ${copyName} @ ${time}`)
-      void vscode.window.showInformationMessage(
+      notify('info', 
         t('drive.historyCopied', { name: copyName })
       )
     }
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e)
     log(`変更履歴失敗: ${detail}`)
-    void vscode.window.showErrorMessage(t('drive.historyFailed', { detail }))
+    notify('error', t('drive.historyFailed', { detail }))
   }
   updateStatus()
 }
@@ -2230,7 +2267,7 @@ async function resolveConflictInner(
   const remoteFile = cachedRemote.files.get(rel)
   const baseline = loadBaseline(rootId)
   if (!remoteFile) {
-    void vscode.window.showWarningMessage(
+    notify('warning', 
       t('drive.mergeNotConflict', { name: rel })
     )
     return
@@ -2244,7 +2281,7 @@ async function resolveConflictInner(
       remoteMd5: remoteFile.md5Checksum ?? ''
     }
     saveBaseline(baseline)
-    void vscode.window.showInformationMessage(
+    notify('info', 
       t('drive.mergeResolvedRemote', { name: rel })
     )
   } else {
@@ -2256,11 +2293,14 @@ async function resolveConflictInner(
       remoteMd5: remoteFile.md5Checksum ?? ''
     }
     saveBaseline(baseline)
-    void vscode.window.showInformationMessage(
+    notify('info', 
       t('drive.mergeResolvedLocal', { name: rel })
     )
   }
   log(`競合解消（${choice}採用）: ${rel}`)
+  lastConflicts = lastConflicts.filter((c) => c !== rel)
+  conflictCount = lastConflicts.length
+  updateStatus()
   scheduleScmRefresh(false)
 }
 
@@ -2389,7 +2429,7 @@ async function restoreRevisionTarget(
     ? new Date(revision.modifiedTime).toLocaleString()
     : revision.id
   if (isNativeMime(target.mimeType)) {
-    void vscode.window.showWarningMessage(
+    notify('warning', 
       t('drive.nativeBlocked', { name: target.name })
     )
     return
@@ -2407,7 +2447,7 @@ async function restoreRevisionTarget(
     )
     if (choice !== t('drive.overwrite')) return
     await writeBytes(`${DRIVE_LOCAL_DIR}/${baseName}`, bytes)
-    void vscode.window.showInformationMessage(
+    notify('info', 
       t('drive.historyRestored', { name: baseName, time })
     )
   } else {
@@ -2418,7 +2458,7 @@ async function restoreRevisionTarget(
         ? `${baseName.slice(0, dot)}.rev-${stamp}${baseName.slice(dot)}`
         : `${baseName}.rev-${stamp}`
     await writeBytes(`${DRIVE_LOCAL_DIR}/${copyName}`, bytes)
-    void vscode.window.showInformationMessage(
+    notify('info', 
       t('drive.historyCopied', { name: copyName })
     )
   }
@@ -2844,4 +2884,51 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
   // onDidChangeSessionsで通知できるようにする
   void restoreToken().then(() => requestQuietSignIn())
   return disposables
+}
+
+// --- スマホ版（/mobile）向け公開API（段階1、2026-12-20） ---
+// 同期ロジックはIDE本体と共通。UIはsync-hostアダプタ経由。
+// 3-wayマージエディタ・変更履歴・復元はスマホ版に入れない。
+
+export interface MobileSyncState {
+  connected: boolean
+  syncing: boolean
+  conflicts: string[]
+  account: string | null
+}
+
+export function mobileDriveState(): MobileSyncState {
+  return {
+    connected: tokenValid(),
+    syncing,
+    conflicts: [...lastConflicts],
+    account: sessionAccount?.label ?? null
+  }
+}
+
+/** 保存済みトークンを復元して接続状態を返す（再認証なし） */
+export async function mobileDriveInit(): Promise<MobileSyncState> {
+  await restoreToken()
+  updateStatus()
+  return mobileDriveState()
+}
+
+/** 接続／再接続（認証専用ページポップアップ+BroadcastChannel） */
+export async function mobileDriveConnect(): Promise<MobileSyncState> {
+  await connectCommand()
+  updateStatus()
+  return mobileDriveState()
+}
+
+export async function mobileDriveSync(): Promise<MobileSyncState> {
+  await runSync(true)
+  return mobileDriveState()
+}
+
+export async function mobileDriveResolveConflict(
+  rel: string,
+  choice: 'local' | 'remote'
+): Promise<MobileSyncState> {
+  await resolveConflict(rel, choice)
+  return mobileDriveState()
 }

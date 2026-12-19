@@ -1221,8 +1221,8 @@ export const ja = {
   'mobile.bootFailed': '起動に失敗しました: {detail}',
   'mobile.noFile': 'ファイルが選択されていません',
   'mobile.binary': 'バイナリファイルは編集できません',
-  'mobile.driveConnected': 'Drive接続済み（同期はIDE本体）',
-  'mobile.dropboxConnected': 'Dropbox接続済み（同期はIDE本体）',
+  'mobile.driveConnected': 'Drive接続済み',
+  'mobile.dropboxConnected': 'Dropbox接続済み',
   'mobile.notConnected': '未接続',
   'mobile.displayHint': 'GUIプログラムを実行するとここに表示されます。タップ=クリック、ドラッグ、長押し=右クリック',
   'mobile.narrowNotice': '小さい画面ではスマホ版の方が使いやすい場合があります',
@@ -1231,6 +1231,15 @@ export const ja = {
   'mobile.runUnsupported': 'この拡張子は実行ボタン未対応です。ターミナルから実行してください',
   'mobile.degraded': 'SharedArrayBuffer未対応のため縮退動作中です。ファイル閲覧・編集保存は使えますが、プログラム実行・表示は使えません。iOS Safari 15.2以降で再読み込みするか、旧版を利用してください',
   'mobile.parent': '上へ',
+  'mobile.sync': '同期',
+  'mobile.connect': '接続',
+  'mobile.reconnect': '再接続',
+  'mobile.syncing': '同期中…',
+  'mobile.syncBusyOtherPage': '別のページで同期中です。完了してから再試行してください',
+  'mobile.conflicts': '競合 {count}件',
+  'mobile.keepLocal': 'ローカル採用',
+  'mobile.keepRemote': 'リモート採用',
+  'mobile.conflictHint': '競合は上書きされません。採用を選ぶか、IDE本体のマージエディタで解決してください',
 } as const
 
 export type MessageKey = keyof typeof ja

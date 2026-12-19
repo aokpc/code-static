@@ -52,6 +52,13 @@ import {
   type ProgressReporter
 } from '../core/progress'
 import {
+  acquireSyncLock,
+  getSyncHost,
+  syncNotify,
+  syncStateChanged,
+  type SyncNotifyKind
+} from '../core/sync-host'
+import {
   DBIGNORE_NAME,
   DROPBOX_EXCLUDE_DIRS,
   isDbignored,
@@ -137,6 +144,8 @@ let sessionAccount: { id: string; label: string } | null = null
 let vscodeApi: typeof vscode | null = null
 let syncing = false
 let conflictCount = 0
+/** 直近の同期で競合した相対パス（スマホ版の競合一覧用） */
+let lastConflicts: string[] = []
 let autoTimer: ReturnType<typeof setInterval> | null = null
 let autoSaveTimer: ReturnType<typeof setTimeout> | null = null
 let expiryNotified = false
@@ -146,9 +155,27 @@ const sessionsEmitter =
 
 function log(line: string): void {
   output?.appendLine(`[${new Date().toLocaleTimeString()}] ${line}`)
+  getSyncHost()?.log?.(line)
+}
+
+/** 通知。スマホ版ではsync-hostアダプタへ、IDE本体ではVSCode通知へ */
+function notify(kind: SyncNotifyKind, message: string): void {
+  syncNotify(kind, message, () => {
+    if (kind === 'error') void vscode.window.showErrorMessage(message)
+    else if (kind === 'warning') {
+      void vscode.window.showWarningMessage(message)
+    } else void vscode.window.showInformationMessage(message)
+  })
 }
 
 function config(): vscode.WorkspaceConfiguration {
+  const host = getSyncHost()
+  if (host) {
+    return {
+      get: (key: string, defaultValue?: unknown) =>
+        host.configValue('code-static.dropbox', key) ?? defaultValue
+    } as vscode.WorkspaceConfiguration
+  }
   return vscode.workspace.getConfiguration('code-static.dropbox')
 }
 
@@ -169,6 +196,7 @@ function hasSession(): boolean {
 }
 
 function updateStatus(): void {
+  syncStateChanged()
   if (!statusBar) return
   if (syncing) {
     statusBar.text = t('dropbox.statusSyncing')
@@ -796,7 +824,7 @@ async function ensureDbignore(remote: RemoteTree): Promise<void> {
   log(
     `.dbignoreを作成しました（ルート直下${items.size}件を除外。行を消すと同期対象になります）`
   )
-  void vscode.window.showInformationMessage(t('dropbox.dbignoreCreated'))
+  notify('info', t('dropbox.dbignoreCreated'))
 }
 
 /**
@@ -859,7 +887,7 @@ async function excludeNewRootItems(remote: RemoteTree): Promise<void> {
   await loadDbignore()
   const names = toAppend.map(([name]) => name)
   log(`新規ルート項目を.dbignoreへ追記して除外: ${names.join(', ')}`)
-  void vscode.window.showInformationMessage(
+  notify('info', 
     t('dropbox.newRootItemsExcluded', {
       paths: names.slice(0, 5).join(', ')
     })
@@ -1127,9 +1155,14 @@ async function runSync(
   if (syncing) return
   if (!hasSession()) {
     if (showDone) {
-      void vscode.window.showWarningMessage(t('dropbox.notConnected'))
+      notify('warning', t('dropbox.notConnected'))
     }
     updateStatus()
+    return
+  }
+  const releaseLock = acquireSyncLock('dropbox')
+  if (!releaseLock) {
+    if (showDone) notify('warning', t('mobile.syncBusyOtherPage'))
     return
   }
   syncing = true
@@ -1145,21 +1178,22 @@ async function runSync(
       : await syncNow(mode)
     syncedTree = result.remoteTree
     conflictCount = result.conflicts.length
+    lastConflicts = [...result.conflicts]
     expiryNotified = false
     if (result.merged > 0) {
-      void vscode.window.showInformationMessage(
+      notify('info', 
         t('dropbox.autoMerged', { count: result.merged })
       )
     }
     if (result.conflicts.length > 0) {
-      void vscode.window.showWarningMessage(
+      notify('warning', 
         t('dropbox.syncConflicts', {
           count: result.conflicts.length,
           paths: result.conflicts.slice(0, 5).join(', ')
         })
       )
     } else if (showDone) {
-      void vscode.window.showInformationMessage(
+      notify('info', 
         t(mode === 'save' ? 'dropbox.saveDone' : 'dropbox.syncDone', {
           uploaded: result.uploaded,
           downloaded: result.downloaded,
@@ -1173,14 +1207,15 @@ async function runSync(
     if (e instanceof DropboxError && e.status === 401) {
       if (!expiryNotified) {
         expiryNotified = true
-        void vscode.window.showWarningMessage(t('dropbox.tokenExpired'))
+        notify('warning', t('dropbox.tokenExpired'))
       }
     } else {
-      void vscode.window.showErrorMessage(
+      notify('error', 
         t('dropbox.syncFailed', { detail })
       )
     }
   } finally {
+    releaseLock()
     syncing = false
     updateStatus()
     updateActionButton()
@@ -1279,7 +1314,7 @@ async function connectCommand(): Promise<void> {
     } else {
       await signIn()
     }
-    void vscode.window.showInformationMessage(
+    notify('info', 
       t('dropbox.connected', {
         account: sessionAccount?.label ?? 'Dropbox'
       })
@@ -1287,7 +1322,7 @@ async function connectCommand(): Promise<void> {
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e)
     log(`接続失敗: ${detail}`)
-    void vscode.window.showErrorMessage(detail)
+    notify('error', detail)
     updateStatus()
   }
 }
@@ -1315,7 +1350,7 @@ async function signOut(): Promise<void> {
 
 async function disconnectCommand(): Promise<void> {
   await signOut()
-  void vscode.window.showInformationMessage(t('dropbox.disconnected'))
+  notify('info', t('dropbox.disconnected'))
 }
 
 const dropboxAuthProvider: vscode.AuthenticationProvider = {
@@ -1355,7 +1390,7 @@ const revisionTargets = new Map<string, HistoryTarget>()
 
 async function historyCommand(presetRel?: string): Promise<void> {
   if (!hasSession()) {
-    void vscode.window.showWarningMessage(t('dropbox.notConnected'))
+    notify('warning', t('dropbox.notConnected'))
     return
   }
   try {
@@ -1375,7 +1410,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
       () => listRevisions(rel as string)
     )
     if (revisions.length === 0) {
-      void vscode.window.showInformationMessage(t('dropbox.historyNone'))
+      notify('info', t('dropbox.historyNone'))
       return
     }
     const items = revisions.map((revision, index) => ({
@@ -1408,7 +1443,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
     )
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e)
-    void vscode.window.showErrorMessage(
+    notify('error', 
       t('dropbox.historyFailed', { detail })
     )
   }
@@ -1437,7 +1472,7 @@ async function restoreRevisionTarget(
   )
   if (!asCopy) {
     await writeBytes(`${LOCAL_DIR}/${rel}`, bytes)
-    void vscode.window.showInformationMessage(
+    notify('info', 
       t('dropbox.historyRestored', { name: baseName, time })
     )
   } else {
@@ -1451,7 +1486,7 @@ async function restoreRevisionTarget(
         ? `${baseName.slice(0, dot)}.rev-${stamp}${baseName.slice(dot)}`
         : `${baseName}.rev-${stamp}`
     await writeBytes(`${LOCAL_DIR}/${dir}${copyName}`, bytes)
-    void vscode.window.showInformationMessage(
+    notify('info', 
       t('dropbox.historyCopied', { name: copyName })
     )
   }
@@ -1793,7 +1828,7 @@ async function resolveConflict(
       const remoteFile = cachedRemote.files.get(rel)
       const baseline = loadBaseline()
       if (!remoteFile) {
-        void vscode.window.showWarningMessage(
+        notify('warning', 
           t('dropbox.mergeNotConflict', { name: rel })
         )
         return
@@ -1807,7 +1842,7 @@ async function resolveConflict(
           localHash: await sha256Hex(bytes)
         }
         saveBaseline(baseline)
-        void vscode.window.showInformationMessage(
+        notify('info', 
           t('dropbox.mergeResolvedRemote', { name: rel })
         )
       } else {
@@ -1817,11 +1852,14 @@ async function resolveConflict(
           localHash: ''
         }
         saveBaseline(baseline)
-        void vscode.window.showInformationMessage(
+        notify('info', 
           t('dropbox.mergeResolvedLocal', { name: rel })
         )
       }
       log(`競合解消（${choice}採用）: ${rel}`)
+  lastConflicts = lastConflicts.filter((c) => c !== rel)
+  conflictCount = lastConflicts.length
+  updateStatus()
       scheduleScmRefresh(false)
     }
   )
@@ -2244,4 +2282,51 @@ export function registerDropbox(api: typeof vscode): vscode.Disposable[] {
   ]
   void restoreToken().then(() => requestQuietSignIn())
   return disposables
+}
+
+// --- スマホ版（/mobile）向け公開API（段階1、2026-12-20） ---
+// 同期ロジックはIDE本体と共通。UIはsync-hostアダプタ経由。
+// 3-wayマージエディタ・変更履歴・復元はスマホ版に入れない。
+
+export interface MobileSyncState {
+  connected: boolean
+  syncing: boolean
+  conflicts: string[]
+  account: string | null
+}
+
+export function mobileDropboxState(): MobileSyncState {
+  return {
+    connected: hasSession(),
+    syncing,
+    conflicts: [...lastConflicts],
+    account: sessionAccount?.label ?? null
+  }
+}
+
+/** 保存済みトークンを復元して接続状態を返す（refresh自動更新） */
+export async function mobileDropboxInit(): Promise<MobileSyncState> {
+  await restoreToken()
+  updateStatus()
+  return mobileDropboxState()
+}
+
+/** 接続／再接続（認証専用ページポップアップ+BroadcastChannel） */
+export async function mobileDropboxConnect(): Promise<MobileSyncState> {
+  await connectCommand()
+  updateStatus()
+  return mobileDropboxState()
+}
+
+export async function mobileDropboxSync(): Promise<MobileSyncState> {
+  await runSync(true)
+  return mobileDropboxState()
+}
+
+export async function mobileDropboxResolveConflict(
+  rel: string,
+  choice: 'local' | 'remote'
+): Promise<MobileSyncState> {
+  await resolveConflict(rel, choice)
+  return mobileDropboxState()
 }

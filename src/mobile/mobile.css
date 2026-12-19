@@ -95,3 +95,15 @@ button:active { background: #094771; }
 }
 #boot[hidden] { display: none; }
 #boot a { color: #4daafc; }
+#sync-panel { border-bottom: 1px solid #3c3c3c; padding: 4px 8px; }
+.sync-row { display: flex; align-items: center; gap: 8px; padding: 2px 0; }
+.sync-state { flex: 1; min-width: 0; font-size: 13px; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+.sync-button { min-height: 44px; flex: none; }
+.sync-hint { margin: 4px 0; font-size: 12px; color: #d7ba7d; }
+.sync-conflict { display: flex; align-items: center; gap: 6px;
+  padding: 2px 0; }
+.sync-conflict-name { flex: 1; min-width: 0; font-size: 13px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-resolve { min-height: 44px; flex: none; font-size: 13px;
+  padding: 0 10px; }

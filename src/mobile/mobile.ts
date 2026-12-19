@@ -3,7 +3,10 @@
 // ターミナル→表示の縦積みUIだけを持つ。FS・シェル・実行系は
 // 本体と同じ部品を共有する（同一オリジンのため OPFS / IndexedDB /
 // Drive・Dropbox トークン / settings.json がそのまま共有される）。
-// 拡張機能・SCM・LSP・デバッグは持たない（制限として明記）。
+// 拡張機能・SCM・デバッグは持たない（制限として明記）。
+// 段階1〜3（2026-12-20）: Drive/Dropbox同期ボタン+競合一覧、
+// 簡易ハイライト、Pyright診断のみを追加。同期ロジックはIDE本体と
+// 共通で、UIはsync-hostアダプタ経由で差し替える。
 //
 // 切り出し方法: initWorkspace()（FS初期化＋seed＋avfs-files展開）、
 // Shell＋dispatchExternalCommand、tools.ts の実行ハンドラ登録、
@@ -61,6 +64,8 @@ import {
   setDisplayWindowMappedHandler,
   setMobileDisplayVisible
 } from '../display/display-tab'
+import { setSyncHost } from '../core/sync-host'
+import type { MobileSyncState } from '../drive/drive'
 import './mobile.css'
 
 cleanLegacyBrowserIdeData()
@@ -84,6 +89,7 @@ app.innerHTML = `
       <button id="files-new" type="button">＋</button>
     </div>
     <div id="files-sync"></div>
+    <div id="sync-panel"></div>
     <ul id="files-list"></ul>
   </section>
   <section id="view-editor" class="view" hidden>
@@ -368,36 +374,221 @@ $('files-new').addEventListener('click', () => {
   })()
 })
 
-// Drive / Dropbox 接続状態（トークン有無のみ。同期はIDE本体）
-async function refreshSyncStatus(): Promise<void> {
-  const has = (key: string): Promise<boolean> =>
-    new Promise((resolve) => {
-      const req = indexedDB.open('code-static-secrets')
-      req.onerror = () => resolve(false)
-      req.onsuccess = () => {
-        const db = req.result
-        try {
-          const store = db.transaction(db.objectStoreNames[0]).objectStore(
-            db.objectStoreNames[0]
-          )
-          const get = store.get(key)
-          get.onsuccess = () => resolve(get.result != null)
-          get.onerror = () => resolve(false)
-        } catch {
-          resolve(false)
+// --- Drive / Dropbox 同期（段階1） ---
+// 同期ロジックはIDE本体と共通（src/drive/drive.ts、
+// src/dropbox/dropbox.ts）。UIはsync-hostアダプタで差し替え、
+// 通知・進捗はステータス表示へ、設定はsettings.json
+// （IndexedDB vscode-web-db の vscode-userdata-store、
+// /User/settings.json）から必要キーだけ読む。トークン・
+// baselineはIDE本体と共有し、同時同期はlocalStorageロックで
+// 止める。競合解決はローカル/リモート採用の2択までで、
+// 3-wayマージエディタ・変更履歴・復元はIDE本体に任せる。
+type SyncService = 'drive' | 'dropbox'
+const syncStates: Record<SyncService, MobileSyncState> = {
+  drive: { connected: false, syncing: false, conflicts: [], account: null },
+  dropbox: { connected: false, syncing: false, conflicts: [], account: null }
+}
+let syncModules: {
+  drive: typeof import('../drive/drive')
+  dropbox: typeof import('../dropbox/dropbox')
+} | null = null
+let syncSettings: Record<string, unknown> = {}
+
+async function loadSyncSettings(): Promise<void> {
+  // settings.jsonはJSONCのため、同期に要るキーだけ正規表現で拾う
+  // （setup.tsのhomeBackendPreferenceと同じ方式）
+  const text = await new Promise<string>((resolve) => {
+    const req = indexedDB.open('vscode-web-db')
+    req.onerror = () => resolve('')
+    req.onsuccess = () => {
+      const db = req.result
+      try {
+        const get = db
+          .transaction('vscode-userdata-store', 'readonly')
+          .objectStore('vscode-userdata-store')
+          .get('/User/settings.json')
+        get.onsuccess = () => {
+          const value: unknown = get.result
+          if (value instanceof Uint8Array) {
+            resolve(new TextDecoder().decode(value))
+          } else if (typeof value === 'string') resolve(value)
+          else resolve('')
+          db.close()
         }
+        get.onerror = () => resolve('')
+      } catch {
+        resolve('')
       }
-    })
+    }
+  })
+  const pick = (key: string): unknown => {
+    const escaped = key.replace(/\./g, '\\.')
+    const match = new RegExp(
+      `"${escaped}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*"|true|false|-?[0-9.]+)`
+    ).exec(text)
+    if (!match) return undefined
+    try {
+      return JSON.parse(match[1]) as unknown
+    } catch {
+      return undefined
+    }
+  }
+  syncSettings = {}
+  for (const key of [
+    'code-static.drive.folderName',
+    'code-static.drive.autoSave',
+    'code-static.drive.autoSaveDebounceSeconds',
+    'code-static.drive.syncIntervalMinutes',
+    'code-static.dropbox.autoSave',
+    'code-static.dropbox.autoSaveDebounceSeconds',
+    'code-static.dropbox.syncIntervalMinutes'
+  ]) {
+    const value = pick(key)
+    if (value !== undefined) syncSettings[key] = value
+  }
+}
+
+function renderSyncPanel(): void {
+  const panel = $('sync-panel')
+  panel.innerHTML = ''
+  const services: Array<[SyncService, string]> = [
+    ['drive', 'Drive'],
+    ['dropbox', 'Dropbox']
+  ]
+  for (const [service, label] of services) {
+    const state = syncStates[service]
+    const row = document.createElement('div')
+    row.className = 'sync-row'
+    const text = document.createElement('span')
+    text.className = 'sync-state'
+    text.textContent = state.syncing
+      ? `${label}: ${t('mobile.syncing')}`
+      : state.connected
+        ? `${label}: ${state.account ?? t(service === 'drive' ? 'mobile.driveConnected' : 'mobile.dropboxConnected')}${
+            state.conflicts.length > 0
+              ? ` / ${t('mobile.conflicts', { count: state.conflicts.length })}`
+              : ''
+          }`
+        : `${label}: ${t('mobile.notConnected')}`
+    row.appendChild(text)
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = 'sync-button'
+    button.dataset.service = service
+    button.disabled = state.syncing
+    button.textContent = state.connected
+      ? t('mobile.sync')
+      : service === 'drive'
+        ? t('mobile.reconnect')
+        : t('mobile.connect')
+    button.addEventListener('click', () => void syncAction(service))
+    row.appendChild(button)
+    panel.appendChild(row)
+    if (state.conflicts.length > 0) {
+      const hint = document.createElement('p')
+      hint.className = 'sync-hint'
+      hint.textContent = t('mobile.conflictHint')
+      panel.appendChild(hint)
+      for (const rel of state.conflicts) {
+        const item = document.createElement('div')
+        item.className = 'sync-conflict'
+        const name = document.createElement('span')
+        name.className = 'sync-conflict-name'
+        name.textContent = rel
+        item.appendChild(name)
+        for (const choice of ['local', 'remote'] as const) {
+          const resolve = document.createElement('button')
+          resolve.type = 'button'
+          resolve.className = 'sync-resolve'
+          resolve.dataset.service = service
+          resolve.dataset.rel = rel
+          resolve.dataset.choice = choice
+          resolve.textContent =
+            choice === 'local' ? t('mobile.keepLocal') : t('mobile.keepRemote')
+          resolve.addEventListener('click', () =>
+            void resolveSyncConflict(service, rel, choice)
+          )
+          item.appendChild(resolve)
+        }
+        panel.appendChild(item)
+      }
+    }
+  }
+}
+
+async function syncAction(service: SyncService): Promise<void> {
+  if (syncModules == null) return
+  // 未保存の編集が同期対象フォルダ内なら先に保存する
+  if (editorDirty && editorPath != null) await saveFile()
+  const mod = syncModules[service]
+  const state = syncStates[service].connected
+    ? service === 'drive'
+      ? await (mod as typeof import('../drive/drive')).mobileDriveSync()
+      : await (mod as typeof import('../dropbox/dropbox')).mobileDropboxSync()
+    : service === 'drive'
+      ? await (mod as typeof import('../drive/drive')).mobileDriveConnect()
+      : await (mod as typeof import('../dropbox/dropbox')).mobileDropboxConnect()
+  syncStates[service] = state
+  renderSyncPanel()
+  await refreshFiles()
+  if (
+    editorPath != null &&
+    !editorDirty &&
+    (editorPath.includes('/workspace/gdrive/') ||
+      editorPath.includes('/workspace/dropbox/'))
+  ) {
+    // ダウンロードで変わった可能性があるため開き直す
+    await openFile(editorPath).catch(() => {})
+    showView('files')
+  }
+}
+
+async function resolveSyncConflict(
+  service: SyncService,
+  rel: string,
+  choice: 'local' | 'remote'
+): Promise<void> {
+  if (syncModules == null) return
+  const mod = syncModules[service]
+  syncStates[service] =
+    service === 'drive'
+      ? await (mod as typeof import('../drive/drive')).mobileDriveResolveConflict(rel, choice)
+      : await (mod as typeof import('../dropbox/dropbox')).mobileDropboxResolveConflict(rel, choice)
+  renderSyncPanel()
+  await refreshFiles()
+}
+
+async function initSync(): Promise<void> {
+  await loadSyncSettings()
+  setSyncHost({
+    notify: (_kind, message) => setStatus(message),
+    progress: async (title, task) => {
+      setStatus(title)
+      try {
+        return await task((message) => {
+          if (message) setStatus(message)
+        })
+      } finally {
+        renderSyncPanel()
+      }
+    },
+    configValue: (section, key) => syncSettings[`${section}.${key}`],
+    stateChanged: () => {
+      if (syncModules != null) {
+        syncStates.drive = syncModules.drive.mobileDriveState()
+        syncStates.dropbox = syncModules.dropbox.mobileDropboxState()
+      }
+      renderSyncPanel()
+    }
+  })
   const [drive, dropbox] = await Promise.all([
-    has('drive-access-token'),
-    has('dropbox-tokens')
+    import('../drive/drive'),
+    import('../dropbox/dropbox')
   ])
-  $('files-sync').textContent = [
-    drive ? t('mobile.driveConnected') : `Drive: ${t('mobile.notConnected')}`,
-    dropbox
-      ? t('mobile.dropboxConnected')
-      : `Dropbox: ${t('mobile.notConnected')}`
-  ].join(' / ')
+  syncModules = { drive, dropbox }
+  syncStates.drive = await drive.mobileDriveInit()
+  syncStates.dropbox = await dropbox.mobileDropboxInit()
+  renderSyncPanel()
 }
 
 // --- エディタ ---
@@ -770,7 +961,7 @@ async function boot(): Promise<void> {
   registerCommands()
   await initWorkspace()
   await refreshFiles()
-  await refreshSyncStatus()
+  await initSync().catch((e) => setStatus(e instanceof Error ? e.message : String(e)))
   $('boot').hidden = true
   if (!sabOk) {
     // SAB不可でもFSデーモン接続（MessagePort）とファイル操作は
@@ -797,6 +988,16 @@ async function boot(): Promise<void> {
     submitLine,
     refreshFiles,
     displayState,
+    syncStates: () => syncStates,
+    // 競合一覧UIの検証用（実アカウント無しで表示確認する）
+    setSyncStatesForTest: (
+      drive: MobileSyncState,
+      dropbox: MobileSyncState
+    ) => {
+      syncStates.drive = drive
+      syncStates.dropbox = dropbox
+      renderSyncPanel()
+    },
     get editorPath() {
       return editorPath
     },
