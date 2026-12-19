@@ -5519,7 +5519,15 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   残っていても無視される）。認証専用ページ
   `public/dropbox-auth.html`
   をSW素通し（COOP/COEPなし）で開き、結果はBroadcastChannel
-  （nonce付き）で受け取る。スコープは `account_info.read` /
+  （nonce付き）で受け取る。キャンセル判定はDrive認証と同じく
+  認証ページのbeforeunload通知＋5分タイムアウトで行い、
+  `popup.closed`ポーリングは使わない（IDEはCOOP same-origin、
+  認証ページはCOOPなしのため開いた時点でbrowsing context groupが
+  切り替わり、`popup.closed`が即trueになって成功通知より先に
+  キャンセル確定する不具合があった。2026-12-19実機報告・修正）。
+  認証ページ側の失敗（トークン交換・state不一致等）は理由を
+  BroadcastChannelでIDEへ伝え、エラー通知と出力チャンネルに残す。
+  スコープは `account_info.read` /
   `files.metadata.read` / `files.metadata.write` /
   `files.content.read` / `files.content.write`。
   `token_access_type=offline` のリフレッシュトークンとアクセス

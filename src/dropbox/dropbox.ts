@@ -303,6 +303,9 @@ interface AuthPageResult {
   accountId?: string
   cancelled?: boolean
   error?: string
+  // 認証ページからの通知種別。'closed'は結果未送信のまま閉じられた
+  // 場合（キャンセル扱い）、'ready'は開いた直後の生存通知
+  type?: string
 }
 
 function openAuthPage(): Promise<AuthPageResult> {
@@ -315,27 +318,38 @@ function openAuthPage(): Promise<AuthPageResult> {
   url.searchParams.set('appKey', key)
   url.searchParams.set('nonce', nonce)
   url.searchParams.set('lang', currentLocale())
-  const popup = window.open(url.toString(), 'browser-ide-dropbox-auth')
+  const popup = window.open(
+    url.toString(),
+    'browser-ide-dropbox-auth',
+    'popup,width=560,height=680'
+  )
   if (!popup) {
     channel.close()
     return Promise.reject(new Error(t('dropbox.popupBlocked')))
   }
+  // popup.closedのポーリングでキャンセル判定してはいけない。
+  // IDE本体はCOOP same-origin、認証ページはCOOPなしのため、開いた
+  // 時点でbrowsing context groupが切り替わり、opener側の参照では
+  // popup.closedが即座にtrueになる（2026-12-19実測。成功通知が
+  // 届く前にキャンセル確定し、認証が常に失敗していた）。
+  // Drive認証と同じく、認証ページのbeforeunload通知（type:'closed'）
+  // とタイムアウトで判定する
   return new Promise((resolve, reject) => {
-    const timer = setInterval(() => {
-      if (popup.closed) {
-        cleanup()
-        reject(new Error(t('dropbox.authCancelled')))
-      }
-    }, 500)
+    const timer = setTimeout(() => {
+      cleanup()
+      reject(new Error(t('dropbox.authFailed', { detail: 'timeout' })))
+    }, 5 * 60 * 1000)
     const cleanup = () => {
-      clearInterval(timer)
+      clearTimeout(timer)
       channel.close()
     }
     channel.onmessage = (event) => {
-      cleanup()
       const result = event.data as AuthPageResult
-      if (result.cancelled) reject(new Error(t('dropbox.authCancelled')))
-      else if (result.error || !result.accessToken) {
+      if (result.type === 'ready') return
+      cleanup()
+      if (result.type === 'closed' || result.cancelled) {
+        reject(new Error(t('dropbox.authCancelled')))
+      } else if (result.error || !result.accessToken) {
         reject(
           new Error(
             t('dropbox.authFailed', { detail: result.error ?? 'unknown' })

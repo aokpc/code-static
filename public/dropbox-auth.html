@@ -13,8 +13,11 @@
       app secret不使用）。token_access_type=offlineでリフレッシュ
       トークンを受け取り、結果は同一オリジンのBroadcastChannel
       （nonce付きチャンネル名）でIDEへ渡す。
-      App keyはIDE設定 browser-ide.dropbox.appKey からクエリで受け取る
+      App keyはIDEに埋め込み済みの定数をクエリで受け取る
       （公開識別子）。トークンはこのページに保存しない。
+      結果未送信のまま閉じられた場合はbeforeunloadで
+      {type:'closed'}を送り、IDE側でキャンセル扱いにする。
+      IDE側はpopup.closedで判定しない（COOP差で即trueになるため）。
       リダイレクトURIはこのページ自身のURL（クエリなし）。
       Dropboxアプリ側に完全一致で登録すること。
     -->
@@ -66,10 +69,31 @@
         statusEl.className = ng ? 'ng' : ''
       }
 
+      // チャンネルはページ滞在中開いたままにする（送信直後のcloseや
+      // window.closeで通知が落ちる経路を避ける。drive-auth.htmlと同じ）
+      let channel = null
+      let finished = false
+      let navigating = false
+      function openChannel(nonce) {
+        if (!nonce || channel) return
+        channel = new BroadcastChannel(`browser-ide-dropbox-${nonce}`)
+        channel.postMessage({ type: 'ready' })
+        let closedSent = false
+        const notifyClosed = () => {
+          // Dropboxへの遷移（navigating）と結果送信後（finished）は
+          // キャンセルではない。それ以外で閉じられたらIDEへ伝える
+          if (!finished && !navigating && !closedSent) {
+            closedSent = true
+            channel.postMessage({ type: 'closed' })
+          }
+        }
+        window.addEventListener('beforeunload', notifyClosed)
+        window.addEventListener('pagehide', notifyClosed)
+      }
       function sendResult(nonce, result) {
-        const channel = new BroadcastChannel(`browser-ide-dropbox-${nonce}`)
-        channel.postMessage(result)
-        channel.close()
+        openChannel(nonce)
+        finished = true
+        if (channel) channel.postMessage(result)
       }
 
       function base64Url(bytes) {
@@ -85,7 +109,10 @@
         const appKey = params.get('appKey') || ''
         const nonce = params.get('nonce') || ''
         if (!appKey || !nonce) {
-          setStatus('App keyが指定されていません。IDEの設定 browser-ide.dropbox.appKey を確認してください。', true)
+          setStatus('App keyが指定されていません。IDEからもう一度接続してください。', true)
+          if (nonce) {
+            sendResult(nonce, { cancelled: false, error: 'missing app key' })
+          }
           return
         }
         startButton.disabled = true
@@ -108,6 +135,7 @@
         url.searchParams.set('token_access_type', 'offline')
         url.searchParams.set('scope', SCOPES)
         url.searchParams.set('state', nonce)
+        navigating = true
         location.href = url.toString()
       }
 
@@ -122,6 +150,13 @@
         sessionStorage.removeItem('browser-ide-dropbox-auth')
         if (!saved || saved.nonce !== state) {
           setStatus('認証状態が一致しません。IDEからもう一度接続してください。', true)
+          // 理由をIDE側へ伝える（キャンセルに丸めない）
+          if (state) {
+            sendResult(state, {
+              cancelled: false,
+              error: 'state mismatch (sessionStorage lost?)'
+            })
+          }
           return
         }
         setStatus('トークンを取得しています…')
@@ -169,6 +204,9 @@
 
       const code = params.get('code')
       const error = params.get('error')
+      // どの入口でも先にチャンネルを開く（beforeunloadのclosed通知と
+      // ready通知のため）。戻り時はstateがnonce
+      openChannel(params.get('nonce') || params.get('state') || '')
       if (code) {
         void finishAuth(code, params.get('state') || '')
       } else if (error) {

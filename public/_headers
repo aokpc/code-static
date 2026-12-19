@@ -35,6 +35,15 @@
 /drive-auth.html
   Cache-Control: no-cache
   Cross-Origin-Opener-Policy: same-origin-allow-popups
+# Dropbox認証専用ページ。drive-authと同じ理由でCOOPを明示する。
+# なおIDE側のキャンセル判定はpopup.closedに依存しない
+# （COOP差で即trueになるため。beforeunload通知方式）
+/dropbox-auth
+  Cache-Control: no-cache
+  Cross-Origin-Opener-Policy: same-origin-allow-popups
+/dropbox-auth.html
+  Cache-Control: no-cache
+  Cross-Origin-Opener-Policy: same-origin-allow-popups
 # プライバシーポリシー（OAuthアプリ公開用）。SW素通しが前提で、
 # 改定がすぐ反映されるようno-cacheにする。クリーンURLと元の両方
 /privacy
