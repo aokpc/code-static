@@ -29,6 +29,7 @@ import {
   serialMonitorHtml,
   serialPlotterHtml
 } from './arduino-serial-ui'
+import { ensureEmptyDiagram } from './diagram-seed'
 import { DEFAULT_DIAGRAM } from './emulator-core'
 import { emulatorPanelHtml } from './emulator-view'
 import { loadElementsScript } from './part-catalog'
@@ -1718,6 +1719,7 @@ export async function arduinoNewSketchCommand(): Promise<void> {
     .then(() => true)
     .catch(() => false)
   if (!exists) await writeBytes(path, new TextEncoder().encode(EMPTY_SKETCH))
+  await ensureEmptyDiagram(dir)
   const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(path))
   await vscode.window.showTextDocument(doc)
 }
@@ -1850,6 +1852,7 @@ export async function arduinoCommandHandler(
         return 1
       }
       await writeBytes(path, new TextEncoder().encode(EMPTY_SKETCH))
+      await ensureEmptyDiagram(path.split('/').slice(0, -1).join('/'))
       log(t('arduino.created', { path }))
       return 0
     }

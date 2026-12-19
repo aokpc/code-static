@@ -260,8 +260,9 @@ code-staticはDropbox, Inc.と提携・推奨関係にありません。
 
 ## Arduino（ATmega328P / Uno・Nano）
 
-- 左端のArduinoアイコンから、ボード選択・新規スケッチ（setup/loopのみ）・
-  新規example（公式/ライブラリ）・コンパイル・書き込み・
+- 左端のArduinoアイコンから、ボード選択・新規スケッチ（setup/loopのみ、
+  Unoのみの空の `diagram.json` 付き）・新規example（公式/ライブラリ、
+  同様に `diagram.json` 付き）・コンパイル・書き込み・
   シリアルモニタ/プロッタへ進めます
 - シェルでも `arduino compile <sketch.ino>` /
   `arduino upload <sketch.ino>` / `arduino monitor [baud]` /

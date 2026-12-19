@@ -606,6 +606,18 @@ export const DEFAULT_DIAGRAM = {
   dependencies: {}
 }
 
+/** 新規スケッチ／example作成時に置く空の図（Unoのみ、配線なし）。 */
+export const EMPTY_DIAGRAM = {
+  version: 1,
+  author: 'code-static',
+  editor: 'wokwi',
+  parts: [
+    { type: 'wokwi-arduino-uno', id: 'uno', top: 20, left: 20, attrs: {} }
+  ],
+  connections: [],
+  dependencies: {}
+}
+
 // HD44780（LCD1602）モデル。4ビット/8ビット両対応。
 export class Hd44780 {
   private ddram = new Uint8Array(128).fill(0x20)

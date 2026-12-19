@@ -13,6 +13,7 @@ import {
   installedLibraries
 } from './arduino-libs'
 import { writeBytes, zenfsPromises } from '../core/vfs'
+import { ensureEmptyDiagram } from './diagram-seed'
 import { fetchWithTimeout } from '../core/net'
 import {
   ARDUINO_CORE_LIBRARIES_BASE,
@@ -214,6 +215,7 @@ export async function copyExampleToWorkspace(
       if (/\.ino$/i.test(entry.name)) mainIno = `${dir}/${destName}`
     }
     if (mainIno == null) throw new Error(t('arduino.example.noIno'))
+    await ensureEmptyDiagram(dir)
     return mainIno
   }
   if (example.url == null) throw new Error(t('arduino.example.noSource'))
@@ -226,5 +228,6 @@ export async function copyExampleToWorkspace(
   const text = await res.text()
   const path = `${dir}/${folderName}.ino`
   await writeBytes(path, new TextEncoder().encode(text))
+  await ensureEmptyDiagram(dir)
   return path
 }

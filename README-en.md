@@ -431,7 +431,9 @@ Java sockets are not supported.
   Runs a compiled .hex and shows a parts view (@wokwi/elements images,
   with custom-drawn fallback if fetching fails) plus H/L glow on wiring.
   Circuit data prefers `diagram.json` in the sketch folder, otherwise a
-  default pin13→resistor→LED diagram. Serial output is relayed to the
+  default pin13→resistor→LED diagram. Creating a new sketch or example
+  also generates an empty `diagram.json` containing only an Uno
+  (an existing one is never overwritten) Serial output is relayed to the
   monitor/plotter and is also reachable from pyserial via
   `arduinosim://`
 - `diagram.json` editor: add/delete parts, drag to move, add/delete
