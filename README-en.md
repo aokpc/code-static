@@ -17,6 +17,7 @@ workbench, embedded). Static hosting is all the deployment it needs.
 |---|---|
 | Current version | https://code-static.pages.dev/ |
 | Mobile version | https://code-static.pages.dev/mobile |
+| Mobile version (workbench prototype) | https://code-static.pages.dev/mobile-workbench |
 | Legacy version (no SAB required) | https://aokpc.github.io/code-static/ |
 | Preview host | https://code-static-prev-host.pages.dev/ |
 | apt proxy | https://code-static-apt-cors.aokpcgithub.workers.dev/ |
@@ -851,6 +852,20 @@ numbers; no completion/hover/definition/clangd), which stops after
 degraded (file browsing, editing, Drive/Dropbox sync, and Pyright
 diagnostics only). There is no mobile version on the
 legacy github.io site (different origin).
+
+### Mobile version (workbench prototype)
+
+https://code-static.pages.dev/mobile-workbench is a prototype that
+starts the VSCode workbench itself in a mobile configuration (single
+editor group, sidebar and panel initially hidden, minimap and
+breadcrumbs off, larger fonts, activity and status bars hidden, and a
+bottom touch bar). Highlighting, LSP, SCM, extensions, and the
+Drive/Dropbox sync UI are the same as the full IDE, at the cost of
+heavier startup and memory than the mobile version (/mobile). Layout
+state is kept in-page only and does not overwrite the full IDE layout.
+Settings are shared, so explicit settings.json values win over the
+mobile defaults. SharedArrayBuffer is required; there is no degraded
+mode. This is an unverified-on-real-devices prototype.
 
 ## Limitations and unverified areas
 

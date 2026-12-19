@@ -16,6 +16,7 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
 |---|---|
 | 現行版 | https://code-static.pages.dev/ |
 | スマホ版 | https://code-static.pages.dev/mobile |
+| スマホ版（workbench試作） | https://code-static.pages.dev/mobile-workbench |
 | 旧版（SAB無し対応） | https://aokpc.github.io/code-static/ |
 | プレビューホスト | https://code-static-prev-host.pages.dev/ |
 | aptプロキシ | https://code-static-apt-cors.aokpcgithub.workers.dev/ |
@@ -814,6 +815,21 @@ IDE本体のコマンド「code-static: スマホ版を開く」からも開け�
   FSへ接続できない場合がある
 - 旧版（github.io）にはスマホ版は無い（別オリジンでデータ共有
   できないため）
+
+### スマホ版（workbench試作）
+
+https://code-static.pages.dev/mobile-workbench に、VSCode workbench
+自体をスマホ用構成（単一エディタグループ、サイドバー・パネル初期
+非表示、ミニマップ・パンくず無効、フォント拡大、アクティビティバー・
+ステータスバー非表示、下部タッチバー）で起動する試作がある。
+ハイライト・LSP・SCM・拡張機能・Drive/Dropbox同期UI等はIDE本体と
+同じものが使える代わりに、起動とメモリはスマホ版（/mobile）より重い。
+IDE本体のコマンド「code-static: スマホ版（workbench試作）を開く」
+からも開ける。レイアウト状態はIDE本体と共有せず、ページ内だけに
+保持する（リロードで初期レイアウトへ戻る）。設定は共有されるため、
+settings.jsonで明示した項目はスマホ用既定値より優先される。
+SAB必須で、不可環境では旧版案内画面で止まる（縮退動作は無い）。
+実機未検証の試作であり、仕様は変わる可能性がある。
 
 ## 制約・未検証
 

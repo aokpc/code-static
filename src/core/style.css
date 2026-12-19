@@ -37,3 +37,74 @@ body {
     text-align: center;
   }
 }
+
+/* workbenchスマホ版（試作）: 下部タッチバー分だけworkbenchを縮め、
+   visualViewport高さへ追随する。タップ対象はCSS上書きで拡大を試みる
+   （workbench内部DOM依存のため上流更新で壊れる可能性がある） */
+body.mobile-workbench #workbench {
+  height: calc(var(--mw-viewport-height, 100dvh) - 56px);
+  width: 100vw;
+}
+body.mobile-workbench.mw-modifiers-open #workbench {
+  height: calc(var(--mw-viewport-height, 100dvh) - 104px);
+}
+#mobile-touch-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 10001;
+  background: #252526;
+  border-top: 1px solid #3c3c3c;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+#mobile-touch-bar .mw-row {
+  display: flex;
+  height: 56px;
+}
+#mobile-touch-bar .mw-row[hidden] {
+  display: none;
+}
+#mobile-touch-bar .mw-modifiers {
+  height: 48px;
+}
+#mobile-touch-bar button {
+  flex: 1 1 0;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  background: transparent;
+  color: #cccccc;
+  font-size: 13px;
+  touch-action: manipulation;
+}
+#mobile-touch-bar button:active {
+  background: #37373d;
+}
+body.mobile-workbench .monaco-workbench .part.editor .tabs-container .tab {
+  height: 44px !important;
+}
+body.mobile-workbench .monaco-list .monaco-list-row {
+  min-height: 36px;
+}
+body.mobile-workbench .monaco-workbench .part.sidebar .title-label h2 {
+  font-size: 14px;
+}
+body.mobile-workbench .quick-input-widget {
+  width: calc(100vw - 16px) !important;
+  left: 8px !important;
+  margin-left: 0 !important;
+}
+
+/* サイドバーはオーバーレイ表示にする（グリッド上の幅166pxでは
+   ファイル名が切れる。increaseViewWidthは効かなかったためCSSで
+   広げる。内部DOM依存で上流更新時に要再確認） */
+body.mobile-workbench .monaco-workbench .part.sidebar {
+  position: absolute !important;
+  left: 0;
+  top: 35px;
+  bottom: 57px;
+  width: min(88vw, 350px) !important;
+  height: auto !important;
+  z-index: 999;
+}

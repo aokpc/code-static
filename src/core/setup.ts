@@ -32,7 +32,9 @@ import getScmServiceOverride from '@codingame/monaco-vscode-scm-service-override
 import getSearchServiceOverride from '@codingame/monaco-vscode-search-service-override'
 import getSecretStorageServiceOverride from '@codingame/monaco-vscode-secret-storage-service-override'
 import getSnippetServiceOverride from '@codingame/monaco-vscode-snippets-service-override'
-import getStorageServiceOverride from '@codingame/monaco-vscode-storage-service-override'
+import getStorageServiceOverride, {
+  StorageScope
+} from '@codingame/monaco-vscode-storage-service-override'
 import getTerminalServiceOverride from '@codingame/monaco-vscode-terminal-service-override'
 import getTextmateServiceOverride from '@codingame/monaco-vscode-textmate-service-override'
 import getThemeServiceOverride from '@codingame/monaco-vscode-theme-service-override'
@@ -76,6 +78,10 @@ import '@codingame/monaco-vscode-theme-defaults-default-extension'
 import '@codingame/monaco-vscode-theme-seti-default-extension'
 
 import { registerBuiltinExtensions } from './builtin-extensions'
+import {
+  MOBILE_WORKBENCH_SETTINGS,
+  isMobileWorkbench
+} from './mobile-workbench'
 import {
   LOCALE_STORAGE_KEY,
   clearUrlAppliedLocale,
@@ -304,7 +310,35 @@ export const services: IEditorOverrideServices = {
   ...getOutputServiceOverride(),
   ...getTerminalServiceOverride(new ShellTerminalBackend()),
   ...getAccessibilityServiceOverride(),
-  ...getStorageServiceOverride(),
+  // workbenchスマホ版（試作）ではワークスペーススコープのストレージ
+  // （レイアウト状態等）をメモリ内だけにし、IDE本体のレイアウトを
+  // 上書きしない。設定・拡張・トークンは従来どおり共有する
+  ...(isMobileWorkbench()
+    ? getStorageServiceOverride({
+        databaseFactories: {
+          [StorageScope.WORKSPACE]: () => {
+            const items = new Map<string, string>()
+            return {
+              onDidChangeItemsExternal: (() => ({
+                dispose: () => {}
+              })) as never,
+              getItems: async () => new Map(items),
+              updateItems: async (request: {
+                insert?: Map<string, string>
+                delete?: Set<string>
+              }) => {
+                for (const [key, value] of request.insert ?? []) {
+                  items.set(key, value)
+                }
+                for (const key of request.delete ?? []) items.delete(key)
+              },
+              optimize: async () => {},
+              close: async () => {}
+            } as never
+          }
+        }
+      })
+    : getStorageServiceOverride()),
   ...getLifecycleServiceOverride(),
   ...getEnvironmentServiceOverride(),
   ...getWorkspaceTrustOverride(),
@@ -335,6 +369,7 @@ export const constructOptions: IWorkbenchConstructionOptions = {
   },
   configurationDefaults: {
     ...DEFAULT_SETTINGS,
+    ...(isMobileWorkbench() ? MOBILE_WORKBENCH_SETTINGS : {}),
     'window.title': 'code-static${separator}${dirty}${activeEditorShort}'
   },
   productConfiguration: {
@@ -368,20 +403,23 @@ export const constructOptions: IWorkbenchConstructionOptions = {
     }
   },
   defaultLayout: {
-    editors: [
-      // 初回は実体 ~/workspace 配下。既存ユーザーは保存済みfolders先頭に
-      // 合わせる（workspaceDirはinitVfsが決める。レイアウト保存済みなら
-      // defaultLayout自体が使われない）
-      { uri: vscode.Uri.file(`${workspaceDir}/main.c`), viewColumn: 1 },
-      { uri: vscode.Uri.file(`${workspaceDir}/README.md`), viewColumn: 2 }
-    ],
+    editors: isMobileWorkbench()
+      ? // スマホ版試作: 単一エディタグループのみ
+        [{ uri: vscode.Uri.file(`${workspaceDir}/main.c`), viewColumn: 1 }]
+      : [
+          // 初回は実体 ~/workspace 配下。既存ユーザーは保存済みfolders先頭に
+          // 合わせる（workspaceDirはinitVfsが決める。レイアウト保存済みなら
+          // defaultLayout自体が使われない）
+          { uri: vscode.Uri.file(`${workspaceDir}/main.c`), viewColumn: 1 },
+          { uri: vscode.Uri.file(`${workspaceDir}/README.md`), viewColumn: 2 }
+        ],
     layout: {
       editors: {
         orientation: 0,
-        groups: [{ size: 1 }, { size: 1 }]
+        groups: isMobileWorkbench() ? [{ size: 1 }] : [{ size: 1 }, { size: 1 }]
       }
     },
-    views: [{ id: 'workbench.view.explorer' }],
+    views: isMobileWorkbench() ? [] : [{ id: 'workbench.view.explorer' }],
     force: false
   }
 }

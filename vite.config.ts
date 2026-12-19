@@ -288,6 +288,14 @@ function serviceWorkerPlugin(): Plugin {
           (m) => `./${m[1]}`
         )
       )
+      const mobileWorkbenchHtml = fs.readFileSync(
+        path.join(distDir, 'mobile-workbench.html'), 'utf8')
+      referenced.push(
+        './mobile-workbench.html',
+        ...[...mobileWorkbenchHtml.matchAll(/(?:src|href)="\.\/([^"]+)"/g)].map(
+          (m) => `./${m[1]}`
+        )
+      )
       const core = [
         './',
         './index.html',
@@ -343,10 +351,11 @@ export default defineConfig({
     target: 'esnext',
     chunkSizeWarningLimit: 10000,
     rollupOptions: {
-      // IDE本体とスマホ版（mobile.html）の2エントリ
+      // IDE本体・スマホ版（mobile.html）・workbenchスマホ版試作の3エントリ
       input: {
         main: path.resolve('index.html'),
-        mobile: path.resolve('mobile.html')
+        mobile: path.resolve('mobile.html'),
+        mobileWorkbench: path.resolve('mobile-workbench.html')
       }
     }
   },

@@ -203,6 +203,10 @@ const coreExtension: BuiltinExtension = {
           title: t('cmd.openMobile')
         },
         {
+          command: 'code-static.openMobileWorkbench',
+          title: t('cmd.openMobileWorkbench')
+        },
+        {
           command: 'code-static.clearCacheAndReload',
           title: t('cmd.clearCache')
         },
@@ -425,6 +429,10 @@ const coreExtension: BuiltinExtension = {
       api.commands.registerCommand('code-static.openMobile', () => {
         window.open(new URL('mobile.html', window.location.href), '_blank')
       }),
+      api.commands.registerCommand('code-static.openMobileWorkbench', () => {
+        window.open(
+          new URL('mobile-workbench.html', window.location.href), '_blank')
+      }),
       api.commands.registerCommand('code-static.installVsix', () =>
         installVsixCommand(api)
       ),
@@ -474,6 +482,7 @@ const coreExtension: BuiltinExtension = {
     // 小画面ではスマホ版への誘導を一度だけ出す（強制遷移はしない）
     if (
       window.innerWidth < 600 &&
+      !/(^|\/)mobile-workbench(\.html)?$/.test(window.location.pathname) &&
       localStorage.getItem('code-static.mobileNoticeDismissed') == null
     ) {
       void api.window

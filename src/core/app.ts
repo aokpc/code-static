@@ -16,7 +16,14 @@ import {
   notifyHomeBackendGuidance,
   notifyOriginGuidance
 } from './legacy-origin'
+import {
+  installMobileWorkbenchUi,
+  isMobileWorkbench,
+  prepareMobileWorkbenchLayout
+} from './mobile-workbench'
 import './style.css'
+
+if (isMobileWorkbench()) prepareMobileWorkbenchLayout()
 
 const container = document.createElement('div')
 container.id = 'workbench'
@@ -34,6 +41,9 @@ await activateNodeExtensions().catch((e) =>
   console.warn('Node拡張の有効化に失敗:', e)
 )
 
+// workbenchスマホ版（試作）: 下部タッチバーと初期レイアウト
+if (isMobileWorkbench()) installMobileWorkbenchUi()
+
 // ローディング表示を消す
 const loading = document.getElementById('loading')
 if (loading) {
@@ -43,7 +53,7 @@ if (loading) {
 
 // 初回起動FSへの遅延追加（通知を出して追加ファイルを
 // ~/workspace へダウンロードする。完了後は以後何もしない）
-void ensureInitialFiles().catch((e) =>
+if (!isMobileWorkbench()) void ensureInitialFiles().catch((e) =>
   console.warn('追加ファイルのダウンロードに失敗:', e)
 )
 
