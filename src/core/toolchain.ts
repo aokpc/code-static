@@ -121,9 +121,9 @@ export const TKINTER_ASSETS: ReadonlyArray<{
   },
   {
     name: 'tk-assets.zip',
-    bytes: 5_047_481,
+    bytes: 5_053_077,
     sha256:
-      '8032953927b682db33a350e87b143d5d68270e48b1cbba32c906c3a7ed7fda6b'
+      'ed9fd795f2d5328350485dbd00bb4f56cca06be179afd558ce785541b26d0a44'
   }
 ]
 

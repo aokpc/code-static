@@ -41,7 +41,7 @@ python gui.py
 - 資産は同一オリジンの `public/tkinter/` に同梱し、表示有効な Python
   実行時に遅延取得して SHA-256 照合してから配置する:
   - `_tkinter.cpython-314-wasm32-emscripten.so`（4,537,442 B）
-  - `tk-assets.zip`（5,047,481 B）— Tcl/Tk ライブラリ一式と
+  - `tk-assets.zip`（5,053,077 B）— Tcl/Tk ライブラリ一式と
     `fonts/`（Noto Sans CJK JP / Mono JP のサブセット 4 面、
     `fonts.conf`、OFL ライセンス）
   - 合計約 9.58MB。各ファイルとも Cloudflare Pages の
@@ -63,6 +63,10 @@ python gui.py
   GUI 不使用実行は Worker を再利用するので、通常の Python 実行が
   毎回冷起動になることはない。tkinter を使った実行の次回 Python 起動は
   Worker 再生成ぶん遅くなる。
+- ICU（libicu）は同梱していない。Tk の ICU 連携コマンド
+  （`tk::startOfCluster` など）は `tk-assets.zip` 内の `tk.tcl` で
+  Tcl フォールバックへ差し替えてあるため、Backspace 等の編集キーは
+  書記素クラスタ単位ではなく文字単位で動く。
 
 ## 制限
 

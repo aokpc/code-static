@@ -106,8 +106,11 @@ const KEYSYMS = (() => {
     51: 0x2c, 52: 0x2e, 53: 0x2f, 54: 0xffe2, 56: 0xffe9, 57: 0x20,
     58: 0xffe5, // Caps_Lock
     97: 0xffe4, 100: 0xffea, 103: 0xff52, 105: 0xff51,
-    106: 0xff53, 108: 0xff54, 110: 0xff50, 111: 0xff55,
-    115: 0xff57, 116: 0xff56, 119: 0xffff, // Home Prior End Next Delete
+    106: 0xff53, 108: 0xff54,
+    // evdev: Home 102 / Prior 104 / End 107 / Next 109 /
+    // Insert 110 / Delete 111（X keycode ではない）
+    102: 0xff50, 104: 0xff55, 107: 0xff57, 109: 0xff56,
+    110: 0xff63, 111: 0xffff,
     125: 0xffeb, 126: 0xffec
   })
   for (let i = 0; i < 10; i++) map[59 + i] = 0xffbe + i // F1-F10

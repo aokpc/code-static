@@ -4288,7 +4288,7 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   経路（カーネル生成時のモードで固定、切替はカーネル再起動後）
 - 資産: `public/tkinter/`へ同梱（同一オリジン、native実行時のみ
   遅延取得＋SHA-256照合）。`_tkinter...so` 4,537,442バイト、
-  `tk-assets.zip` 5,047,481バイト（fonts/にNoto Sans CJK JP /
+  `tk-assets.zip` 5,053,077バイト（fonts/にNoto Sans CJK JP /
   Mono JPサブセット4面＋fonts.conf＋OFLライセンス含む）。
   合計約9.58MB、各ファイルともCloudflare Pages 25MiB/ファイル
   制限内。実行時envはDISPLAY/TCL_LIBRARY/TK_LIBRARYに加え
@@ -4313,6 +4313,21 @@ Google Auth Platformでアプリを公開し、公開ステータスは
   `Cannot read properties of null (reading 'parent')`のみ）。
   続けてshimへ戻して通常実行が終了コード0で完走することも確認
   （worker再生成＋shim回帰）
+- EntryでBackspace／Leftを押すとPyodide fatal error
+  （`RuntimeError: null function`）で固まる不具合を修正
+  （2026-12-19）。原因はキー変換ではなく、Entryのクラス
+  バインディングが呼ぶ`tk::startOfCluster`／`endOfCluster`等の
+  ICU連携コマンド。libicuが無いのにC実装コマンドが登録され、
+  関数ポインタがNULLのまま呼ばれていた。`tk-assets.zip`内の
+  `tk9.0/tk.tcl`で、ICU連携5コマンド
+  （`endOfWord`／`startOfNextWord`／`startOfPreviousWord`／
+  `endOfCluster`／`startOfCluster`）をTclフォールバックで
+  常に上書きするよう変更し、zipのサイズ／SHA-256ピンを更新。
+  結合文字等の書記素クラスタ単位の削除・移動は行われず、
+  文字単位になる。あわせてXWaylandシムのevdev→keysym変換で
+  Home／Prior／End／Next／Insert／DeleteがX keycode前提の
+  番号になっておりDeleteがPriorとして届いていたため、
+  evdev番号（102／104／107／109／110／111）へ修正した
 
 ## SAB localhost TCP/UDP（2026-12-17、async-vfs-runtimeから引き継ぎ）
 
