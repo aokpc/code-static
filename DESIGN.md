@@ -5638,3 +5638,20 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   食い違う場合は競合・上書きの可能性がある。ルート全体が対象の
   ため、`.dbignore` で除外していない大きなフォルダを同期対象に
   すると初回ダウンロードが大きくなる
+
+## ライセンス方針（2026-12-19）
+
+- 自作部分（コード・ドキュメント・アイコン・seed・demos・
+  feature-docs・avfs-files等）はMITライセンス。`LICENSE`
+  （Copyright (c) 2026 code-static contributors、個人名は出さない）、
+  package.jsonの`"license": "MIT"`、README日英のライセンス節で表示
+- 第三者部品はMITの対象外。同梱物・実行時取得物の一覧、ライセンス、
+  表示・対応ソースの義務は`THIRD_PARTY_NOTICES.md`に集約する
+- 要注意部品: ZenFS系（LGPL-3.0-or-later、バンドル組み込み）、
+  PySide6/Qt（GPL-3.0-only、分離配布・対応ソース同所配置・既定無効）、
+  OpenJDK（GPL-2.0+Classpath例外）、同梱glibc（LGPL-2.1+）、
+  cli-tools deb内GPL部品、Noto CJKサブセット（OFL-1.1）
+- 既知の不足: PySide6以外のGPL/LGPL部品は対応ソースを同所に置かず、
+  上流入手先の案内のみ。厳密遵守を求める場合は追加対応が必要
+  （詳細は`THIRD_PARTY_NOTICES.md`末尾）
+- 旧版（legacy/github-io）にも同じ方針を適用する

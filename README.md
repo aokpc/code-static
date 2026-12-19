@@ -797,7 +797,7 @@ collab / git / preview / deb / node / lsp / workers / i18n。
 | ライブラリ | 用途 | ライセンス |
 |---|---|---|
 | @codingame/monaco-vscode-api 41.0.0 ほか @codingame系 | VSCode workbench・サービス・default-extension（LaTeX含む）・日本語パック | MIT |
-| @zenfs/core 3.0.0 / @zenfs/dom 1.4.0 | 仮想FS | MIT |
+| @zenfs/core 3.0.0 / @zenfs/dom 1.4.0 | 仮想FS | LGPL-3.0-or-later |
 | isomorphic-git 1.45.10 / buffer 6.0.3 | git | MIT |
 | yjs 13.6 / y-webrtc 10.3 | 共同編集 | MIT |
 | acorn 8.15 / semver 7.8 | ESM指定子書き換え / npm semver解決 | MIT / ISC |
@@ -828,3 +828,9 @@ collab / git / preview / deb / node / lsp / workers / i18n。
 旧回路エミュレーター avr-circuit-emu（CircuitJS1使用）は廃止・
 凍結し、エミュレーターはIDE内蔵（avr8js）になった。
 CircuitJS1由来コードは本リポジトリに無い。
+
+## ライセンス
+
+自作部分は MIT ライセンス（`LICENSE`）です。同梱・取得する
+第三者部品には各部品のライセンスが適用されます。一覧と義務は
+`THIRD_PARTY_NOTICES.md` を参照してください。

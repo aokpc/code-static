@@ -857,7 +857,7 @@ is exposed only with `?testhook=1` in the URL or localStorage
 | Library | Purpose | License |
 |---|---|---|
 | @codingame/monaco-vscode-api 41.0.0 and other @codingame packages | VSCode workbench, services, default extensions (including LaTeX), Japanese pack | MIT |
-| @zenfs/core 3.0.0 / @zenfs/dom 1.4.0 | Virtual FS | MIT |
+| @zenfs/core 3.0.0 / @zenfs/dom 1.4.0 | Virtual FS | LGPL-3.0-or-later |
 | isomorphic-git 1.45.10 / buffer 6.0.3 | git | MIT |
 | yjs 13.6 / y-webrtc 10.3 | Collaborative editing | MIT |
 | acorn 8.15 / semver 7.8 | ESM specifier rewriting / npm semver resolution | MIT / ISC |
@@ -888,3 +888,9 @@ is exposed only with `?testhook=1` in the URL or localStorage
 The old circuit emulator avr-circuit-emu (which used CircuitJS1) has been
 retired and frozen; the emulator is now built into the IDE (avr8js).
 No CircuitJS1-derived code exists in this repository.
+
+## License
+
+The original code is licensed under the MIT License (`LICENSE`).
+Bundled and fetched third-party components remain under their own
+licenses; see `THIRD_PARTY_NOTICES.md` for the list and obligations.
