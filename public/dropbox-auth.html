@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="robots" content="noindex" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
-    <title>browser-ide Dropbox 認証</title>
+    <title>code-static — Dropbox認証</title>
     <!--
       Dropbox連携の認証専用ページ（drive-auth.htmlと同じ理由で
       Service Workerを素通しし、COOP/COEPなしで開く）。
@@ -31,29 +31,41 @@
       main { max-width: 560px; margin: 0 auto; }
       h1 { font-size: 20px; margin: 0 0 8px; }
       .lead { color: #9d9d9d; font-size: 14px; }
+      /* ボタン色はIDEのアクセント色。Dropboxブルーは模倣しない */
       button {
-        background: #0061ff; color: #fff; border: 0; border-radius: 4px;
+        background: #0e639c; color: #fff; border: 0; border-radius: 4px;
         padding: 8px 18px; font-size: 15px; cursor: pointer; margin-top: 16px;
       }
       button:disabled { background: #3c3c3c; color: #808080; cursor: default; }
       #status { font-size: 14px; margin-top: 16px; white-space: pre-wrap; }
       #status.ng { color: #f48771; }
+      .note { color: #9d9d9d; font-size: 13px; margin-top: 24px; }
+      a { color: #4daafc; }
     </style>
   </head>
   <body>
     <main>
-      <h1 id="title">Dropbox 認証</h1>
+      <h1 id="title">code-static — Dropbox認証</h1>
       <p class="lead" id="lead">
-        Dropboxアカウント全体のファイルへアクセスします（Full Dropbox）。
-        同期対象はIDE内の workspace/dropbox 配下だけです。
+        code-staticが、
+        Dropboxアカウント全体のファイルへアクセスします（Full Dropbox。
+        他アカウントから共有されたフォルダを編集できるようにするため）。
+        同期対象はIDE内の workspace/dropbox 配下だけです。初期状態では
+        何も同期されず、.dbignoreで明示した項目だけが対象になります。
       </p>
       <button id="start">Dropboxで認証する</button>
       <p id="status"></p>
+      <p class="note">
+        code-staticはDropbox, Inc.と提携・推奨関係にありません。
+        データの取り扱いは
+        <a href="/privacy" target="_blank" rel="noopener">プライバシーポリシー</a>
+        を参照してください。
+      </p>
     </main>
     <script>
       'use strict'
+      // account_info.readは付けない（最小権限。表示名は取得しない）
       const SCOPES = [
-        'account_info.read',
         'files.metadata.read',
         'files.metadata.write',
         'files.content.read',

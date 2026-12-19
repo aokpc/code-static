@@ -523,7 +523,7 @@ async function collectDebugInfo(
   const push = (line = ''): void => {
     lines.push(line)
   }
-  push(`browser-ide デバッグ情報 (${new Date().toISOString()})`)
+  push(`code-static デバッグ情報 (${new Date().toISOString()})`)
   push(`URL: ${redactUrl(window.location.href)}`)
   push(`UA: ${navigator.userAgent}`)
   push(

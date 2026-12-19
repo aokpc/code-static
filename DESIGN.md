@@ -5507,6 +5507,11 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 
 ## Dropbox連携（2026-12-19、mainのみ）
 
+アプリ名はcode-static（ユーザー決定2026-12-19）。Dropboxアプリ名・
+PWA manifest名・表示名はcode-staticに揃える。設定キー接頭辞
+`browser-ide.` や拡張ID等の既存の内部識別子は互換性のため変更
+しない。
+
 以前凍結されていたDropbox連携の再開。アカウントフルアクセス
 （Full Dropbox）で、Dropboxルート配下を `workspace/dropbox`
 （実体 `/home/user/workspace/dropbox`、固定）へ展開・同期する。
@@ -5565,9 +5570,11 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   キャンセル確定する不具合があった。2026-12-19実機報告・修正）。
   認証ページ側の失敗（トークン交換・state不一致等）は理由を
   BroadcastChannelでIDEへ伝え、エラー通知と出力チャンネルに残す。
-  スコープは `account_info.read` /
-  `files.metadata.read` / `files.metadata.write` /
-  `files.content.read` / `files.content.write`。
+  スコープは `files.metadata.read` / `files.metadata.write` /
+  `files.content.read` / `files.content.write` の4件。
+  `account_info.read` は最小権限のため外した（2026-12-19。
+  アカウント表示はトークン応答のaccount_idで代替し、表示名は
+  取得しない。コンソール側Permissionsのチェック外しは別途行う）。
   `token_access_type=offline` のリフレッシュトークンとアクセス
   トークンはIndexedDB `browser-ide-secrets`（キー `dropbox-tokens`）
   へ保存し、失効時は自動更新、切断時は失効API＋保存分削除。
@@ -5576,8 +5583,8 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   自前アプリへ差し替える場合はコードの定数変更が必要）:
   1. https://www.dropbox.com/developers/apps で「Create app」
   2. 「Scoped access」を選び、アクセス範囲は「Full Dropbox」
-     （App Folderではない）。名前は任意（例: code-static）
-  3. Permissionsタブで上記5スコープにチェックし「Submit」
+     （App Folderではない）。名前は `code-static`
+  3. Permissionsタブで上記4スコープにチェックし「Submit」
      （Submitしないとトークンに含まれない）
   4. Settingsタブ「OAuth 2」の Redirect URIs に
      `https://code-static.pages.dev/dropbox-auth` を完全一致で追加
@@ -5588,7 +5595,14 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   5. App keyを `src/dropbox/dropbox.ts` の定数へ埋め込む
   開発ステータスで追加ユーザーは有効化済み（500人まで連携可、
   2026-12-19）。50人連携に達すると2週間以内に本番申請の承認が
-  要る。申請時は上記の共有フォルダ理由を説明材料にする
+  要る。申請時は上記の共有フォルダ理由を説明材料にする。
+  ブランディング／利用規約適合（2026-12-19確認・修正）:
+  privacy.htmlにDropbox連携節（日英、開発者の責任明記）を追加し、
+  認証ページに見出しのアプリ名・非提携の一文・プライバシー
+  ポリシーへのリンク・.dbignore初期全除外の説明を追加、ボタン色は
+  Dropboxブルーを避けた。Brandingタブ用アイコンは既存アイコン
+  から `public/icons/icon-64.png` / `icon-256.png` を生成済み
+  （コンソールへのアップロードは別途行う）
 - API制約: 一覧は `files/list_folder`（recursive、limit 2000）＋
   `list_folder/continue` でページネーション。単発アップロード上限
   150MBのため、8MiB超はupload session（8MiBチャンク、4MiBの倍数）

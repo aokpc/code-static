@@ -836,7 +836,7 @@ export const ja = {
   'shell.unsupportedOption': '{cmd}: {arg}: 未対応のオプションです\n',
   'shell.noSuchFile': '{cmd}: {file}: そのようなファイルやディレクトリはありません\n',
   'shell.isDir': '{cmd}: {file}: ディレクトリです\n',
-  'shell.banner': 'browser-ide shell — help でコマンド一覧（~ は永続化）\r\n',
+  'shell.banner': 'code-static shell — help でコマンド一覧（~ は永続化）\r\n',
   'shell.disabled': 'シェル拡張 browser-ide.terminal が無効です。拡張機能ビューで有効化してください。\r\n',
   'git.help': '使い方: git <command> [args]\n  init [-b <branch>]        リポジトリを作成\n  status [-s]               状態表示\n  add [-f] <path>...        ステージ\n  commit -m <msg> [-a]      コミット\n  log [--oneline] [-n N]    履歴\n  diff [--staged] [path]    差分\n  branch [-a] [name] [-d <name>]  ブランチ一覧・作成・削除\n  checkout [-b] <branch> / checkout -- <path>\n  switch [-c] <branch>      ブランチ切替\n  merge <branch> / merge --continue / merge --abort\n  restore [--staged] <path> 変更を破棄 / ステージ解除\n  reset [--hard|--mixed]    HEADへ戻す\n  rm [--cached] <path> / mv <from> <to>\n  config [key] [value]      設定\n  remote [-v] / remote add <name> <url> / remote remove <name>\n  clone [--depth N] <url> [dir]\n  fetch [remote] / pull [remote] [branch] / push [-u] [-f] [remote] [branch]\n  stash [push|pop|apply|list|drop] / tag [name]\n  rev-parse [--abbrev-ref] [ref] / show [ref]\n詳細は git <command> -h。\nclone/fetch/pull/pushは公共CORSプロキシ経由。PATはセッション内のみ保持。',
   'git.help.init': '使い方: git init [-b <branch>] [dir]\n空のリポジトリを作成。dir省略時はカレント。\n  -b, --initial-branch <branch>  初期ブランチ（既定: main）',

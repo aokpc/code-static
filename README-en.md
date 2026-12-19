@@ -1,4 +1,4 @@
-# browser-ide
+# code-static
 
 [日本語](README.md)
 
@@ -513,8 +513,9 @@ Syncs the whole Dropbox account (Full Dropbox) into
 `workspace/dropbox` (fixed target, main only; not in the legacy
 version). Full Dropbox access is used so folders shared by other
 accounts can be edited; the sync scope itself is narrowed
-explicitly with `.dbignore`. The app key is embedded; no setup is
-needed. Connect
+explicitly with `.dbignore`. The Dropbox app name is `code-static`
+and its app key is embedded; no setup is needed. code-static is not
+affiliated with or endorsed by Dropbox, Inc. Connect
 from the account menu ("Sign in to Dropbox") or the command
 "Browser IDE: Connect to Dropbox". Auth is OAuth 2.0 authorization
 code + PKCE; the refresh token stays in the browser and is deleted

@@ -238,8 +238,9 @@ Google Driveと同期できます。`gdrive` 外のファイルは同期され�
 
 Dropboxアカウント全体を `workspace/dropbox` へ同期できます
 （対象は固定）。アカウント全体なのは、他アカウントから共有された
-フォルダも編集できるようにするためです。App keyは埋め込み済みで
-設定は不要です。
+フォルダも編集できるようにするためです。Dropboxアプリ名は
+`code-static`で、App keyは埋め込み済みのため設定は不要です。
+code-staticはDropbox, Inc.と提携・推奨関係にありません。
 
 - 接続: 左下のアカウントメニュー「Dropboxにサインイン」、または
   コマンドパレット「Browser IDE: Dropboxに接続」

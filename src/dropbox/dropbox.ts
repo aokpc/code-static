@@ -61,8 +61,9 @@ import {
 } from './sync-core'
 
 export const DROPBOX_AUTH_PROVIDER_ID = 'browser-ide-dropbox'
+// account_info.readは付けない（2026-12-19、最小権限のため）。
+// アカウント表示はトークン応答のaccount_idで代替する
 const DROPBOX_SCOPES = [
-  'account_info.read',
   'files.metadata.read',
   'files.metadata.write',
   'files.content.read',
@@ -270,10 +271,9 @@ async function restoreToken(): Promise<void> {
       tokenState = stored
       sessionAccount = {
         id: stored.accountId || 'dropbox',
-        label: 'Dropbox'
+        label: stored.accountId || 'Dropbox'
       }
       updateStatus()
-      void fetchAccountInfo().catch(() => {})
       scheduleScmRefresh(true)
       refreshTimeline()
     }
@@ -360,17 +360,15 @@ function openAuthPage(): Promise<AuthPageResult> {
   })
 }
 
-async function fetchAccountInfo(): Promise<void> {
-  const account = await rpc<{
-    account_id: string
-    name?: { display_name?: string }
-    email?: string
-  }>('users/get_current_account', null)
+// アカウント表示はトークン応答のaccount_idのみで作る。
+// 表示名取得（users/get_current_account）はaccount_info.readが
+// 要るため呼ばない（最小権限。既存の接続済みトークンでも動く）
+function syncSessionAccount(): void {
+  const accountId = tokenState?.accountId ?? ''
   sessionAccount = {
-    id: account.account_id,
-    label: account.name?.display_name ?? account.email ?? 'Dropbox'
+    id: accountId || 'dropbox',
+    label: accountId || 'Dropbox'
   }
-  if (tokenState) tokenState.accountId = account.account_id
   updateStatus()
 }
 
@@ -1213,8 +1211,7 @@ async function signIn(): Promise<vscode.AuthenticationSession> {
       accountId: result.accountId ?? ''
     }
     await persistToken()
-    await fetchAccountInfo()
-    await persistToken()
+    syncSessionAccount()
     // 初回連携: ルート直下全項目を除外した.dbignoreを用意する。
     // 既定は明示保存のため、接続直後に自動では同期しない
     const remote = await listRemoteTree()
@@ -1238,7 +1235,7 @@ async function connectCommand(): Promise<void> {
     if (hasSession()) {
       await withNotificationProgress(t('dropbox.progressConnect'), async () => {
         await ensureAccessToken()
-        await fetchAccountInfo()
+        syncSessionAccount()
         const remote = await listRemoteTree()
         await ensureDbignore(remote)
         await excludeNewRootItems(remote)

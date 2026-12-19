@@ -322,7 +322,7 @@ export const services: IEditorOverrideServices = {
 export const constructOptions: IWorkbenchConstructionOptions = {
   enableWorkspaceTrust: false,
   windowIndicator: {
-    label: 'browser-ide',
+    label: 'code-static',
     tooltip: '',
     command: ''
   },
@@ -331,15 +331,15 @@ export const constructOptions: IWorkbenchConstructionOptions = {
   },
   configurationDefaults: {
     ...DEFAULT_SETTINGS,
-    'window.title': 'browser-ide${separator}${dirty}${activeEditorShort}'
+    'window.title': 'code-static${separator}${dirty}${activeEditorShort}'
   },
   productConfiguration: {
     // Node拡張（mainのみ）をweb種別として有効化判定を通す（実行は自前Node）
     extensionKind: Object.fromEntries(
       nodeExtensionIds().map((id) => [id, ['web']])
     ),
-    nameShort: 'browser-ide',
-    nameLong: 'browser-ide',
+    nameShort: 'code-static',
+    nameLong: 'code-static',
     // ギャラリーはOpen VSX（Microsoft Marketplaceは規約上使えない）
     extensionsGallery: {
       serviceUrl: 'https://open-vsx.org/vscode/gallery',

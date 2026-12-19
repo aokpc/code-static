@@ -2148,7 +2148,7 @@ export function createVscodeModule({ host, info, trackActive }) {
 
   const env = {
     get appName() {
-      return state.env.appName ?? 'browser-ide'
+      return state.env.appName ?? 'code-static'
     },
     get appHost() {
       return state.env.appHost ?? 'web'

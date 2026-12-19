@@ -2,7 +2,8 @@
 """public/icon.svg と同じ意匠でPNGアイコンを生成する（外部素材なし、PIL描画）。
 
 使い方: python3 scripts/generate-icons.py
-出力: public/icons/icon-{192,512}.png, maskable-512.png, apple-touch-icon.png,
+出力: public/icons/icon-{64,192,256,512}.png, maskable-512.png,
+      apple-touch-icon.png,
       public/favicon-32.png
 """
 from pathlib import Path
@@ -62,7 +63,10 @@ def draw(size: int, maskable: bool = False) -> Image.Image:
 def main() -> None:
     icons = ROOT / "public" / "icons"
     icons.mkdir(parents=True, exist_ok=True)
+    # icon-64/256はDropbox Brandingタブ用
+    draw(64).save(icons / "icon-64.png")
     draw(192).save(icons / "icon-192.png")
+    draw(256).save(icons / "icon-256.png")
     draw(512).save(icons / "icon-512.png")
     draw(512, maskable=True).save(icons / "maskable-512.png")
     draw(180).save(icons / "apple-touch-icon.png")

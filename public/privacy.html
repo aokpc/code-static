@@ -32,11 +32,11 @@
   <body>
     <main>
       <h1>code-static プライバシーポリシー</h1>
-      <p class="updated">最終更新: 2026-12-16</p>
+      <p class="updated">最終更新: 2026-12-19</p>
       <p>
         code-static（以下「本アプリ」）は、ブラウザ上のみで動作する
-        静的ページの統合開発環境（IDE）です。本アプリ自体はサーバーを
-        持たず、利用者のデータを収集・送信する仕組みを持ちません。
+        静的ページの統合開発環境（IDE）です。本アプリ自体はサーバーを持たず、利用者のデータを
+        収集・送信する仕組みを持ちません。
       </p>
 
       <h2>データの保存場所</h2>
@@ -78,12 +78,48 @@
         </li>
       </ul>
 
+      <h2>Dropbox連携</h2>
+      <ul>
+        <li>
+          本アプリは、利用者が明示的に接続した場合にのみ、Dropbox
+          APIへアクセスします。アクセス範囲はDropboxアカウント全体
+          （Full Dropbox）です。他アカウントから共有されたフォルダを
+          編集できるようにするためで、アプリ専用フォルダのみの
+          アクセスでは共有フォルダに届きません。
+        </li>
+        <li>
+          同期範囲は、利用者が
+          <code>workspace/dropbox/.dbignore</code> で明示した項目だけに
+          限られます。初期状態では何も同期されず、利用者が除外行を
+          消した項目だけが同期対象になります。同期は既定では明示操作
+          （同期ボタン）でのみ行われ、自動保存・定期同期は設定で
+          有効化した場合にのみ動作します。
+        </li>
+        <li>
+          アクセストークンとリフレッシュトークンはブラウザ内
+          （IndexedDB）にのみ保存されます。切断操作で保存分は削除され、
+          Dropbox側への失効要求も行われます。トークンやファイルを
+          第三者へ送信することはありません。
+        </li>
+        <li>
+          Dropboxへアップロードされたファイルは、利用者自身のDropbox
+          アカウント内に保存されます。その取り扱いはDropboxの
+          プライバシーポリシーに従います。
+        </li>
+        <li>
+          本アプリの開発者は、連携で扱うデータのプライバシー、
+          セキュリティ、完全性について責任を負います。本アプリは
+          Dropbox, Inc.と提携・推奨関係にありません。
+        </li>
+      </ul>
+
       <h2>外部への通信</h2>
       <p>
         本アプリは、機能の利用に応じて次の外部サービスへ通信します。
         いずれも利用者がその機能を使った場合にのみ発生し、ワークスペース
         の内容が送信されるのは、利用者が明示的に操作した場合
-        （git push、Google Drive同期、共同編集、プレビュー表示等）に
+        （git push、Google Drive同期、Dropbox同期、共同編集、
+        プレビュー表示等）に
         限られます。通信先の詳細は
         <a href="https://github.com/aokpc/code-static/blob/main/domains.md">通信先ドメイン一覧</a>
         を参照してください。
@@ -97,6 +133,7 @@
         <li>apt: code-static-apt-cors.aokpcgithub.workers.dev 経由でDebianパッケージを取得します</li>
         <li>共同編集: y-webrtc-eu.fly.dev（公開シグナリング）と参加者間のWebRTC接続で、ファイルとチャットを共有します。招待リンクを持つ人は読み書きできるため、秘密情報を含めないでください</li>
         <li>Google Drive連携: accounts.google.com、apis.google.com、docs.google.com、www.googleapis.com、oauth2.googleapis.com</li>
+        <li>Dropbox連携: www.dropbox.com、api.dropboxapi.com、content.dropboxapi.com</li>
       </ul>
       <p>
         本アプリはアクセス解析や広告のためのトラッキングを行いません。
@@ -121,11 +158,12 @@
 
       <div class="en" lang="en">
         <h1>code-static Privacy Policy</h1>
-        <p class="updated">Last updated: 2026-12-16</p>
+        <p class="updated">Last updated: 2026-12-19</p>
         <p>
-          code-static is a browser-only integrated development environment
-          (IDE) delivered as a static page. It has no server of its own and
-          does not collect or transmit user data.
+          code-static is a browser-only integrated development
+          environment (IDE) delivered as a static page. It has no server
+          of its own and does not
+          collect or transmit user data.
         </p>
 
         <h2>Where data is stored</h2>
@@ -167,6 +205,40 @@
           </li>
         </ul>
 
+        <h2>Dropbox integration</h2>
+        <ul>
+          <li>
+            The app accesses the Dropbox API only when you explicitly
+            connect it. The access type is Full Dropbox (the whole
+            account), so that folders shared by other accounts can be
+            edited; app-folder access cannot reach shared folders.
+          </li>
+          <li>
+            Sync is limited to items you explicitly allow in
+            <code>workspace/dropbox/.dbignore</code>. Initially nothing
+            syncs; only items whose exclusion lines you remove become
+            sync targets. Sync happens only on explicit action (the
+            sync button) by default; automatic saving and periodic
+            sync run only if you enable them in settings.
+          </li>
+          <li>
+            The access token and refresh token are stored only in your
+            browser (IndexedDB). Disconnecting deletes the stored
+            tokens and requests revocation from Dropbox. Tokens and
+            files are never sent to third parties.
+          </li>
+          <li>
+            Files uploaded to Dropbox are stored in your own Dropbox
+            account and are subject to Dropbox's privacy policy.
+          </li>
+          <li>
+            The developer of this app is responsible for the privacy,
+            security, and integrity of the data handled through this
+            integration. This app is not affiliated with or endorsed by
+            Dropbox, Inc.
+          </li>
+        </ul>
+
         <h2>External communications</h2>
         <p>
           Depending on the features you use, the app communicates with
@@ -178,9 +250,12 @@
           (code-static-prev-host.pages.dev), an apt proxy
           (code-static-apt-cors.aokpcgithub.workers.dev), a public
           WebRTC signaling server for collaboration
-          (y-webrtc-eu.fly.dev), and Google APIs for the Drive
-          integration. Workspace content is sent only when you explicitly
-          act (git push, Drive sync, collaboration, preview, etc.). See
+          (y-webrtc-eu.fly.dev), Google APIs for the Drive
+          integration, and Dropbox (www.dropbox.com,
+          api.dropboxapi.com, content.dropboxapi.com) for the Dropbox
+          integration. Workspace content is sent only when you
+          explicitly act (git push, Drive sync, Dropbox sync,
+          collaboration, preview, etc.). See
           the
           <a href="https://github.com/aokpc/code-static/blob/main/domains.md">list of contacted domains</a>
           for details. Do not preview or share folders containing secrets.

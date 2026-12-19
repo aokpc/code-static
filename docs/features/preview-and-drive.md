@@ -46,7 +46,9 @@
   Dropboxアカウント全体（Full Dropbox）が対象です。他アカウント
   から共有されたフォルダも編集できるようにするためで、同期範囲は
   `.dbignore` で明示的に絞ります
-- App keyは埋め込み済みで、設定は不要です
+- Dropboxアプリ名は `code-static`。App keyは埋め込み済みで、
+  設定は不要です。code-staticはDropbox, Inc.と提携・推奨関係に
+  ありません
 - 接続: アカウントメニュー「Dropboxにサインイン」または
   コマンドパレット「Browser IDE: Dropboxに接続」。接続だけでは
   アップロードされません（明示保存が既定）。自動保存は設定

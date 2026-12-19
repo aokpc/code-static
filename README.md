@@ -1,4 +1,4 @@
-# browser-ide
+# code-static
 
 [English](README-en.md)
 
@@ -472,8 +472,10 @@ Picker選択ファイルだけにアクセスし、Drive全体は読まない）
 Dropboxアカウント全体（Full Dropbox）を `workspace/dropbox` 配下へ
 展開・同期する（対象は固定、mainのみ。旧版には無い）。Full
 Dropboxなのは、他アカウントから共有されたフォルダも編集できる
-ようにするためで、同期範囲は `.dbignore` で明示的に絞る。App keyは
-埋め込み済みで設定は不要。接続は左下アカウントメニュー
+ようにするためで、同期範囲は `.dbignore` で明示的に絞る。Dropbox
+アプリ名は `code-static`、App keyは埋め込み済みで設定は不要。
+code-staticはDropbox, Inc.と提携・推奨関係にない。接続は左下
+アカウントメニュー
 「Dropboxにサインイン」
 またはコマンド「Browser IDE: Dropboxに接続」。認証はOAuth 2.0
 authorization code + PKCEで、リフレッシュトークンはブラウザ内に

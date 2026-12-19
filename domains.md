@@ -115,6 +115,14 @@ gitの通信先ホストはcloneするリポジトリのURL次第で変わる
 | `www.googleapis.com/drive/v3/*`、`www.googleapis.com/upload/drive/v3/*` | 任意（Drive同期時） | Drive REST API（専用フォルダ同期） | 未実測（同上） |
 | `oauth2.googleapis.com/revoke` | 任意（Drive切断時） | トークン失効 | 未実測（同上） |
 
+## Dropbox連携
+
+| ドメイン／パス | 必須/任意 | 用途 | 実測 |
+|---|---|---|---|
+| `www.dropbox.com/oauth2/authorize` | 任意（Dropbox接続時） | OAuth認可（認証専用ページdropbox-auth.htmlから遷移） | ○（実アカウント接続を実機確認、2026-12-19） |
+| `api.dropboxapi.com/oauth2/token`、`api.dropboxapi.com/2/*` | 任意（Dropbox接続・同期時） | トークン取得・更新、ファイル一覧・削除・履歴等のAPI | ○（同上） |
+| `content.dropboxapi.com/2/*` | 任意（Dropbox同期時） | ファイルのアップロード／ダウンロード | ○（同上） |
+
 ## まとめ（最小構成）
 
 - IDE本体だけ使う場合: `code-static.pages.dev` のみ必須
