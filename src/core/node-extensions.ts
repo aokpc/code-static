@@ -36,6 +36,12 @@ import { getAvfsManager } from '../shell/avfs-engine'
 import { NodeHostBridge } from '../node/host-bridge'
 import { runNestedNodeForExtension } from '../shell/tools'
 import { fetchBytesCapped } from './integrity'
+import {
+  GALLERY_TARGET_PLATFORMS,
+  galleryDownloadUrl,
+  galleryMetadataUrl,
+  galleryVsixTooLarge
+} from './gallery-vsix-core.js'
 
 const EXTENSIONS_DIR = '/home/user/.local/extensions'
 const STORAGE_DIR = '/home/user/.local/extensions/.storage'
@@ -1559,13 +1565,26 @@ function ensureWebviewViewPlaceholder(
       resolveWebviewView: async (webviewView, context, token) => {
         await activateNodeExtension(state)
         const guest = state.webviewViewProviders.get(viewId)
-        if (guest?.resolveWebviewView == null) return
+        if (guest?.resolveWebviewView == null) {
+          console.warn(
+            `Node拡張 ${state.id} がwebviewビュー ${viewId} のproviderを登録していません`
+          )
+          return
+        }
         const viewHandle = makeHandle(state, webviewView)
-        await guest.resolveWebviewView(
-          deserializeValue(state, viewHandle),
-          context,
-          token
-        )
+        try {
+          await guest.resolveWebviewView(
+            deserializeValue(state, viewHandle),
+            context,
+            token
+          )
+        } catch (e) {
+          console.warn(
+            `Node拡張 ${state.id} のwebviewビュー ${viewId} 解決に失敗:`,
+            e
+          )
+          throw e
+        }
       }
     })
     state.disposables.push(disposable)
@@ -2310,13 +2329,20 @@ function installGalleryHook(): void {
         ) => vscode.Disposable
         uninstall?: (extension: unknown) => Promise<void>
       }
+      // extensionPack同梱分も含め1件ずつ直列に変換する。信頼確認
+      // ダイアログの同時表示を避け、1件の失敗・拒否で他の同梱拡張
+      // まで巻き添えにしない（各拡張は独立に判定する）
+      let queue: Promise<void> = Promise.resolve()
       management.onDidInstallExtensions?.((results) => {
         for (const result of results) {
           if (result.error != null || result.local == null) continue
           const manifest = result.local.manifest
           if (extensionKindOf(manifest as never) !== 'node') continue
-          void convertGalleryNodeExtension(management, result.local).catch(
-            (e) => console.warn('ギャラリーNode拡張の変換に失敗:', e)
+          const local = result.local
+          queue = queue.then(() =>
+            convertGalleryNodeExtension(management, local).catch((e) =>
+              console.warn('ギャラリーNode拡張の変換に失敗:', e)
+            )
           )
         }
       })
@@ -2324,6 +2350,38 @@ function installGalleryHook(): void {
       console.warn('ギャラリー監視の設置に失敗:', e)
     }
   })()
+}
+
+/**
+ * Open VSXメタデータからVSIX取得先を解決する。universal版を優先し、
+ * プラットフォーム別しか無い場合はlinux-x64版を選ぶ（理由は
+ * gallery-vsix-core.js）。取得先が無ければnull。
+ */
+async function resolveGalleryVsix(
+  manifest: Manifest
+): Promise<{ platform: string; url: string } | null> {
+  for (const platform of GALLERY_TARGET_PLATFORMS) {
+    const metadataUrl = galleryMetadataUrl(
+      manifest.publisher,
+      manifest.name,
+      manifest.version,
+      platform
+    )
+    const response = await fetch(metadataUrl).catch(() => null)
+    if (response == null || !response.ok) continue
+    const metadata = await response.json().catch(() => null)
+    const url = galleryDownloadUrl(metadata, platform)
+    if (url != null) return { platform, url }
+  }
+  return null
+}
+
+/** HEADでVSIXサイズを調べる。不明ならnull（取得時上限に委ねる）。 */
+async function galleryVsixSize(url: string): Promise<number | null> {
+  const response = await fetch(url, { method: 'HEAD' }).catch(() => null)
+  if (response == null || !response.ok) return null
+  const length = Number(response.headers.get('content-length'))
+  return Number.isFinite(length) && length > 0 ? length : null
 }
 
 async function convertGalleryNodeExtension(
@@ -2335,33 +2393,71 @@ async function convertGalleryNodeExtension(
   if (states.has(id.toLowerCase())) return
   const displayName =
     typeof manifest.displayName === 'string' ? manifest.displayName : id
-  const choice = await vscode.window.showWarningMessage(
-    t('nodeExt.galleryConfirm', {
-      displayName,
-      id,
-      version: manifest.version
-    }),
-    { modal: true },
-    t('vsix.install')
-  )
-  if (choice !== t('vsix.install')) {
-    // 実行しない: 標準登録も外す（有効化できないまま残さない）
+  try {
+    const resolved = await resolveGalleryVsix(manifest)
+    if (resolved == null) {
+      throw new Error(
+        t('nodeExt.galleryVsixNotFound', { id, version: manifest.version })
+      )
+    }
+    // 巨大VSIXはダウンロード前に止める（432MB級を黙って落とさない）
+    const size = await galleryVsixSize(resolved.url)
+    if (galleryVsixTooLarge(size, MAX_VSIX_BYTES)) {
+      throw new Error(
+        t('nodeExt.galleryVsixTooLarge', {
+          displayName,
+          id,
+          sizeMb: Math.round((size as number) / 1024 / 1024),
+          maxMb: MAX_VSIX_BYTES / 1024 / 1024
+        })
+      )
+    }
+    const confirmKey =
+      resolved.platform === 'universal'
+        ? 'nodeExt.galleryConfirm'
+        : 'nodeExt.galleryConfirmPlatform'
+    const choice = await vscode.window.showWarningMessage(
+      t(confirmKey, {
+        displayName,
+        id,
+        version: manifest.version,
+        platform: resolved.platform
+      }),
+      { modal: true },
+      t('vsix.install')
+    )
+    if (choice !== t('vsix.install')) {
+      // 実行しない: 標準登録も外す（有効化できないまま残さない）
+      await management.uninstall?.(local).catch(() => {})
+      return
+    }
+    const bytes = await fetchBytesCapped(resolved.url, MAX_VSIX_BYTES, 'VSIX')
+    await installVsixFromGallery(vscode, bytes, 'Open VSX')
+  } catch (e) {
+    // 変換できない拡張は標準登録のまま残さない（有効化できないため）。
+    // 外すのは当該拡張のみで、同梱拡張（extensionPack）は独立に判定する
+    console.warn('ギャラリーNode拡張の変換に失敗:', e)
     await management.uninstall?.(local).catch(() => {})
+    void vscode.window.showErrorMessage(
+      t('nodeExt.galleryConvertFailed', {
+        displayName,
+        id,
+        detail: e instanceof Error ? e.message : String(e)
+      })
+    )
     return
   }
-  const url =
-    `https://open-vsx.org/api/${encodeURIComponent(manifest.publisher)}/` +
-    `${encodeURIComponent(manifest.name)}/${encodeURIComponent(manifest.version)}/` +
-    `file/${encodeURIComponent(manifest.publisher)}.${encodeURIComponent(manifest.name)}-${encodeURIComponent(manifest.version)}.vsix`
-  const bytes = await fetchBytesCapped(url, MAX_VSIX_BYTES, 'VSIX')
-  await installVsixFromGallery(vscode, bytes, 'Open VSX')
   // 標準登録を外して二重登録を避ける（実体はNodeホスト側に移った）
   await management.uninstall?.(local).catch(() => {})
-  const action = await vscode.window.showInformationMessage(
-    t('nodeExt.galleryInstalled', { displayName, id }),
-    t('common.reloadNow')
-  )
-  if (action === t('common.reloadNow')) window.location.reload()
+  // 通知の応答待ちで変換キューを止めない（同梱拡張の変換が続くため）
+  void vscode.window
+    .showInformationMessage(
+      t('nodeExt.galleryInstalled', { displayName, id }),
+      t('common.reloadNow')
+    )
+    .then((action) => {
+      if (action === t('common.reloadNow')) window.location.reload()
+    })
 }
 
 /** 登録済みNode拡張ID（remote.extensionKind既定値の投入用）。 */
