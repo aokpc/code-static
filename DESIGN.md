@@ -5526,6 +5526,10 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   保持するためread()が遅れても取りこぼさない、空行の終了コードは
   undefined。イベントのterminal / executionはcreateTerminal /
   executeCommandが返したオブジェクトと同一（clientIdで束縛）。
+- 動作条件（2026-12-19、ユーザー実機確認）: Safari実機でNode拡張の
+  インストールとwebview表示を確認済み。ただし大型のNode拡張
+  （LaTeX Workshop級）は動作が重く（ラグい）、実質的には使えない。
+  README日英とseed READMEにその旨を明記した。
 - 検証（2026-12-19、ヘッドレスChrome、ローカルdist）: Cline
   （saoudrizwan.claude-dev 4.1.30）をギャラリーインストール→Nodeホスト
   移行→リロード→アクティビティバー表示（アイコン200）→有効化→

@@ -71,8 +71,9 @@ is deleted on startup. Files in the workspace are not deleted.
   (current version only; the legacy version runs Web extensions only).
   Node extensions from the gallery are moved to the built-in Node host
   after a trust confirmation. Webview views/panels and custom editors
-  work (Cline's provider setup screen verified). Terminal shell
-  integration (`shellIntegration.executeCommand`, output reading, exit
+  work (Cline's provider setup screen verified). Large Node extensions
+  (LaTeX Workshop class) are too slow to be practically usable.
+  Terminal shell integration (`shellIntegration.executeCommand`, output reading, exit
   codes, start/end events) also works.
   Extensions with only platform-specific
   VSIX builds use the linux-x64 build (bundled native binaries generally
@@ -828,7 +829,8 @@ is exposed only with `?testhook=1` in the URL or localStorage
   Access API (Chrome / Edge only), Arduino upload and pyserial real
   ports = WebSerial (same), collaborative editing = WebRTC
 - Node extensions run on the current version only (the legacy version
-  runs Web extensions only). Only the main vscode API surface is
+  runs Web extensions only). Large Node extensions are too slow to be
+  practically usable. Only the main vscode API surface is
   implemented; debug / tasks / scm / notebooks / authentication / chat /
   lm / tests etc. are not implemented (calling them raises a
   not-implemented error). Native modules (.node) do not work. Disabling

@@ -65,6 +65,7 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
   Node拡張は信頼確認のうえ自前Nodeホストへ移して実行する。
   webviewビュー／パネル・カスタムエディタも動作する
   （Clineのプロバイダ設定画面表示を確認済み）。
+  大型のNode拡張（LaTeX Workshop級）は動作が重く、実質的には使えません。
   terminal shell integration（`shellIntegration.executeCommand`、
   出力読み取り・終了コード・開始/終了イベント）も使える。
   プラットフォーム別VSIXしか無い拡張はlinux-x64版を取得する
@@ -772,7 +773,8 @@ collab / git / preview / deb / node / lsp / workers / i18n。
 - 機能ごとの追加前提: フォルダを開く=File System Access API
   （Chrome / Edgeのみ）、Arduino書き込み・pyserial実ポート=
   WebSerial（同）、共同編集=WebRTC
-- Node拡張は現行版のみ（旧版はWeb拡張のみ）。vscode APIは主要面のみで、
+- Node拡張は現行版のみ（旧版はWeb拡張のみ）。大型のNode拡張は動作が
+  重く、実質的には使えません。vscode APIは主要面のみで、
   debug / tasks / scm / notebooks / authentication / chat / lm / tests 等は
   未実装（呼ぶと未実装エラーになる）。ネイティブモジュール（.node）は
   使えない。内蔵拡張の無効化反映はリロード時
