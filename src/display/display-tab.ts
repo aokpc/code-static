@@ -109,6 +109,14 @@ let transport: TransportModule | null = null
 let compositorModule: CompositorModule | null = null
 let shim: XWaylandShim | null = null
 let panel: vscode.WebviewPanel | null = null
+// 表示タブが前面にあるか。非表示（別タブ表示中）は描画を止める
+// （2026-12-20 ユーザー選択）。タブ閉鎖時と同じく接続・プロセスは
+// 継続し、present のスナップショット取り込み・バッファ release・
+// frame callback 即時完了でクライアントを固めない
+let panelVisible = false
+// スマホ版表示ビューが前面にあるか／canvas 接続済みか
+let mobileVisible = false
+let mobileAttached = false
 let fallbackCanvas: HTMLCanvasElement | null = null
 let fallbackTimer: ReturnType<typeof setTimeout> | null = null
 let fallbackDirty = false
@@ -520,7 +528,7 @@ function startFallback(): void {
   fallbackCanvas.width = displayWidth
   fallbackCanvas.height = displayHeight
   compositor.attachCanvas(fallbackCanvas)
-  compositor.setRenderingEnabled(true)
+  compositor.setRenderingEnabled(panelVisible)
   // フレームは描画があった時だけ送る（最大10fpsへ間引き）。
   // 旧実装は無条件に100ms間隔で toDataURL(PNG)＋postMessage して
   // いたため、無操作でもペイントとメモリ churn が続いた
@@ -528,6 +536,9 @@ function startFallback(): void {
   const sendFrame = (): void => {
     fallbackTimer = null
     if (!fallbackDirty) return
+    // 非表示中は dataURL 化も送信もしない。再表示時の present が
+    // onRender 経由で最新フレームを送り直す
+    if (!panelVisible) return
     fallbackDirty = false
     if (panel == null || fallbackCanvas == null) return
     const dataUrl = fallbackCanvas.toDataURL('image/png')
@@ -611,6 +622,22 @@ function handlePanelMessage(msg: DisplayPanelMessage): void {
   }
 }
 
+/**
+ * 表示タブの表示/非表示切替。非表示では合成・canvas 描画・
+ * フォールバックの dataURL 送信を止める。再表示では
+ * setRenderingEnabled(true) が全面再描画＋present するため
+ * 最新画面になる。入力フォーカスは無効化時に leave され、
+ * 再有効化時に前面 surface へ戻る（コンポジタ側の既存挙動）。
+ */
+function applyPanelVisibility(visible: boolean): void {
+  panelVisible = visible
+  if (!visible && fallbackTimer != null) {
+    clearTimeout(fallbackTimer)
+    fallbackTimer = null
+  }
+  compositor?.setRenderingEnabled(visible)
+}
+
 /** 表示タブを開く（既に開いていれば前面化する単一タブ）。 */
 export function openDisplayPanel(): void {
   if (api == null) return
@@ -627,12 +654,17 @@ export function openDisplayPanel(): void {
       { enableScripts: true, retainContextWhenHidden: true }
     )
     panel = created
+    panelVisible = created.visible
     // 初期メッセージ（ready-fallback）を取りこぼさないよう
     // HTML 設定より前に受信登録する
     created.webview.onDidReceiveMessage(handlePanelMessage)
+    created.onDidChangeViewState((e) => {
+      if (panel === created) applyPanelVisibility(e.webviewPanel.visible)
+    })
     created.webview.html = displayPanelHtml()
     created.onDidDispose(() => {
       if (panel === created) panel = null
+      panelVisible = false
       stopFallback()
       // タブ閉鎖: レンダリングだけ止める。接続・プロセスは継続し、
       // close 要求は送らない。新規 window で再立ち上げする
@@ -656,7 +688,7 @@ export function registerDisplay(
     attach(canvas: HTMLCanvasElement): boolean {
       if (compositor == null) return false
       compositor.attachCanvas(canvas)
-      compositor.setRenderingEnabled(true)
+      compositor.setRenderingEnabled(panelVisible)
       return true
     }
   }
@@ -675,6 +707,7 @@ export function displayState(): {
   width: number
   height: number
   panelOpen: boolean
+  panelVisible: boolean
   renderingEnabled: boolean
   attachments: number
   surfaces: Array<{
@@ -692,6 +725,7 @@ export function displayState(): {
     width: compositor?.width ?? displayWidth,
     height: compositor?.height ?? displayHeight,
     panelOpen: panel != null,
+    panelVisible,
     renderingEnabled: compositor?.renderingEnabled ?? false,
     attachments: attachmentCount,
     surfaces: (compositor?.surfaces ?? [])
@@ -734,13 +768,26 @@ export async function attachMobileDisplayCanvas(
   canvas.width = displayWidth
   canvas.height = displayHeight
   comp.attachCanvas(canvas)
-  comp.setRenderingEnabled(true)
+  mobileAttached = true
+  // 接続待ちの間に別ビューへ移っていたら描画しない
+  comp.setRenderingEnabled(mobileVisible)
   return true
 }
 
 export function detachMobileDisplayCanvas(): void {
+  mobileAttached = false
+  mobileVisible = false
   compositor?.detachCanvas()
   compositor?.setRenderingEnabled(false)
+}
+
+/**
+ * スマホ版表示ビューの表示/非表示切替。非表示では描画を止め、
+ * 再表示で全面再描画＋present して最新画面にする。
+ */
+export function setMobileDisplayVisible(visible: boolean): void {
+  mobileVisible = visible
+  if (mobileAttached) compositor?.setRenderingEnabled(visible)
 }
 
 /** スマホ版表示ビューからのポインタ入力（座標は仮想ディスプレイ座標）。 */

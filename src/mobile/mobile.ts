@@ -56,8 +56,10 @@ import {
   attachMobileDisplayCanvas,
   detachMobileDisplayCanvas,
   displayResolution,
+  displayState,
   mobileDisplayPointer,
-  setDisplayWindowMappedHandler
+  setDisplayWindowMappedHandler,
+  setMobileDisplayVisible
 } from '../display/display-tab'
 import './mobile.css'
 
@@ -162,6 +164,8 @@ function showView(view: View): void {
     $(`view-${name}`).hidden = name !== view
     tabButtons.get(name)?.classList.toggle('active', name === view)
   }
+  // 表示ビューを離れている間は描画を止める
+  setMobileDisplayVisible(view === 'display')
   if (view === 'display') void attachDisplay()
   if (view === 'terminal') $('term-input').focus()
 }
@@ -792,6 +796,7 @@ async function boot(): Promise<void> {
     saveFile,
     submitLine,
     refreshFiles,
+    displayState,
     get editorPath() {
       return editorPath
     },

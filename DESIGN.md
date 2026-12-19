@@ -5855,3 +5855,26 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   ターミナル実行・Python実行・clangコンパイル実行・表示ビュー
   アタッチを確認。実機（iOS Safari/Android Chrome）のSAB成立、
   長押し選択、キーボード実挙動、メモリ上限は未検証
+
+## 表示タブ/表示ビュー非表示時の描画停止（2026-12-20）
+
+- 経緯: 表示タブはretainContextWhenHiddenで、別タブへ切り替えても
+  コンポジタの描画が続いていた（静止時は定期描画なしだが、
+  GUIが描き続ける間は非表示でも合成・canvas描画・
+  フォールバックdataURL送信が続く）。ユーザーが非表示時停止を選択
+- IDE本体: WebviewPanelのonDidChangeViewStateでvisible切替時に
+  setRenderingEnabledを切り替える。直接canvas接続・
+  フォールバック（dataURL）両経路とも非表示中は止まる
+  （フォールバックは保留タイマも破棄し、送信直前にもvisibleを
+  確認する）。タブ閉鎖時の既存挙動（detach＋描画停止、接続・
+  プロセス継続、close要求なし）は不変
+- スマホ版: ビュー切替でsetMobileDisplayVisibleを呼び、
+  表示ビューを離れたら描画停止、戻ったら再開する。
+  canvas接続待ちの間に別ビューへ移った場合も描画しない
+- 非表示中もpresentのスナップショット取り込み・バッファ
+  release・frame callback即時完了は行うため、描き続ける
+  GUIアプリは固まらない。再表示時は全面再描画＋presentで
+  最新画面になる。入力フォーカスは無効化時にleaveされ、
+  再有効化時に前面surfaceへ戻る（コンポジタ既存挙動）
+- 旧版（legacy/github-io）には仮想ディスプレイ自体が無いため
+  対象外
