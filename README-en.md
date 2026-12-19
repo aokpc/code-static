@@ -511,7 +511,10 @@ The dedicated folder name is `browser-ide.drive.folderName`
 
 Syncs the whole Dropbox account (Full Dropbox) into
 `workspace/dropbox` (fixed target, main only; not in the legacy
-version). The app key is embedded; no setup is needed. Connect
+version). Full Dropbox access is used so folders shared by other
+accounts can be edited; the sync scope itself is narrowed
+explicitly with `.dbignore`. The app key is embedded; no setup is
+needed. Connect
 from the account menu ("Sign in to Dropbox") or the command
 "Browser IDE: Connect to Dropbox". Auth is OAuth 2.0 authorization
 code + PKCE; the refresh token stays in the browser and is deleted

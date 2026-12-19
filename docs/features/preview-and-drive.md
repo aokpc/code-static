@@ -43,7 +43,9 @@
 ### Dropbox同期
 
 - 同期対象は `workspace/dropbox` 配下のみ（固定、mainのみ）。
-  Dropboxアカウント全体（Full Dropbox）が対象です
+  Dropboxアカウント全体（Full Dropbox）が対象です。他アカウント
+  から共有されたフォルダも編集できるようにするためで、同期範囲は
+  `.dbignore` で明示的に絞ります
 - App keyは埋め込み済みで、設定は不要です
 - 接続: アカウントメニュー「Dropboxにサインイン」または
   コマンドパレット「Browser IDE: Dropboxに接続」。接続だけでは
