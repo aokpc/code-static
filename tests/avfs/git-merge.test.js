@@ -18,7 +18,7 @@ import {
 const author = { name: 'a', email: 'a@example.com' }
 
 async function setupRepo() {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-ide-merge-'))
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'code-static-merge-'))
   const put = async (filepath, content) => {
     fs.writeFileSync(path.join(dir, filepath), content)
     await git.add({ fs, dir, filepath })

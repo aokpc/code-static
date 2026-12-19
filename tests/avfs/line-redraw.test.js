@@ -125,7 +125,7 @@ const wrap = (text, cols) => {
 
 test('横幅を超える入力を1文字ずつ打っても行が複製されない', () => {
   const term = new MiniTerm(40)
-  const { draw } = makeDrawer(term, 'user@browser-ide:~/workspace$ ')
+  const { draw } = makeDrawer(term, 'user@code-static:~/workspace$ ')
   let line = ''
   for (const ch of 'echo ' + 'a'.repeat(200)) {
     line += ch
@@ -133,7 +133,7 @@ test('横幅を超える入力を1文字ずつ打っても行が複製されな�
   }
   assert.deepEqual(
     term.screen(),
-    wrap('user@browser-ide:~/workspace$ echo ' + 'a'.repeat(200), 40)
+    wrap('user@code-static:~/workspace$ echo ' + 'a'.repeat(200), 40)
   )
 })
 

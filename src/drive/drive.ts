@@ -12,13 +12,13 @@
 // code-static.pages.devとaokpc.github.ioでは専用フォルダを共有できる
 // （トークンはオリジンごとに取得、約1時間で失効）。失効前なら
 // 再読み込みで再接続を求めないよう、トークンはgit PATと同じ
-// ブラウザ内IndexedDB（browser-ide-secrets、キーdrive-access-token）
+// ブラウザ内IndexedDB（code-static-secrets、キーdrive-access-token）
 // へ期限付きで保存し、起動時に復元する。ワークスペースのファイル・
 // settings.jsonには書かず、ログ・デバッグ出力へも出さない。
 // 切断コマンドと401応答で保存分も消す。
 //
 // アカウント管理はVSCode標準のアカウント機能へ寄せる。内蔵拡張が
-// 認証プロバイダ（id: browser-ide-google-drive）を登録し、
+// 認証プロバイダ（id: code-static-google-drive）を登録し、
 // アカウントメニューからサインイン／サインアウトできる。セッション
 // （アクセストークン＋アカウント表示名＋失効時刻）の保持・復元・
 // 失効通知はプロバイダ経由で一元化し、同期・SCM・変更履歴は
@@ -70,12 +70,12 @@ const PROJECT_NUMBER = '146441366658'
 void CLIENT_ID
 void PROJECT_NUMBER
 
-export const DRIVE_AUTH_PROVIDER_ID = 'browser-ide-google-drive'
+export const DRIVE_AUTH_PROVIDER_ID = 'code-static-google-drive'
 const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file'
 const DRIVE_API = 'https://www.googleapis.com/drive/v3'
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3'
 const FOLDER_MIME = 'application/vnd.google-apps.folder'
-const BASELINE_KEY = 'browser-ide.drive.baseline.v1'
+const BASELINE_KEY = 'code-static.drive.baseline.v1'
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 const GDIGNORE_NAME = '.gdignore'
 /** ローカル同期対象（固定）。表示上は workspace/gdrive */
@@ -230,12 +230,12 @@ function log(line: string): void {
 }
 
 function config(): vscode.WorkspaceConfiguration {
-  return vscode.workspace.getConfiguration('browser-ide.drive')
+  return vscode.workspace.getConfiguration('code-static.drive')
 }
 
 function configuredFolderName(): string {
-  const name = config().get<string>('folderName', 'browser-ide').trim()
-  return name === '' ? 'browser-ide' : name
+  const name = config().get<string>('folderName', 'code-static').trim()
+  return name === '' ? 'code-static' : name
 }
 
 function tokenValid(): boolean {
@@ -249,13 +249,13 @@ function updateStatus(): void {
     statusBar.command = undefined
   } else if (conflictCount > 0) {
     statusBar.text = t('drive.statusConflict', { count: conflictCount })
-    statusBar.command = 'browser-ide.drive.sync'
+    statusBar.command = 'code-static.drive.sync'
   } else if (tokenValid()) {
     statusBar.text = t('drive.statusConnected')
-    statusBar.command = 'browser-ide.drive.sync'
+    statusBar.command = 'code-static.drive.sync'
   } else {
     statusBar.text = t('drive.statusDisconnected')
-    statusBar.command = 'browser-ide.drive.connect'
+    statusBar.command = 'code-static.drive.connect'
   }
   statusBar.tooltip =
     tokenValid() && sessionAccount
@@ -276,7 +276,7 @@ function openAuthPage(mode: 'auth' | 'picker'): Promise<AuthPageResult> {
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
     b.toString(16).padStart(2, '0')
   ).join('')
-  const channel = new BroadcastChannel(`browser-ide-drive-${nonce}`)
+  const channel = new BroadcastChannel(`code-static-drive-${nonce}`)
   const url = new URL('drive-auth.html', window.location.href)
   url.searchParams.set('mode', mode)
   url.searchParams.set('nonce', nonce)
@@ -285,7 +285,7 @@ function openAuthPage(mode: 'auth' | 'picker'): Promise<AuthPageResult> {
   // 呼び出し側はawaitを挟まずにここへ来ること
   const popup = window.open(
     url.toString(),
-    'browser-ide-drive-auth',
+    'code-static-drive-auth',
     'popup,width=560,height=680'
   )
   if (!popup) {
@@ -384,12 +384,12 @@ async function setToken(info: TokenInfo): Promise<void> {
 }
 
 // --- トークン永続化（再読み込みで再接続を求めないため） ---
-// git PATと同じIndexedDB（browser-ide-secrets）の別キーへ、
+// git PATと同じIndexedDB（code-static-secrets）の別キーへ、
 // アクセストークンと失効時刻だけを保存する。refresh tokenは
 // ブラウザ向けGISでは発行されないため、失効後は再接続が必要
 // （同意済みならポップアップで最小限の操作で済む）。
 
-const TOKEN_DB = 'browser-ide-secrets'
+const TOKEN_DB = 'code-static-secrets'
 const TOKEN_STORE = 'kv'
 const TOKEN_KEY = 'drive-access-token'
 
@@ -544,7 +544,7 @@ async function ensureFolder(): Promise<string> {
       '&fields=files(id,name,appProperties,modifiedTime)&spaces=drive'
   )
   const existing =
-    found.files.find((f) => f.appProperties?.browserIdeFolder === '1') ??
+    found.files.find((f) => f.appProperties?.codeStaticFolder === '1') ??
     found.files[0]
   if (existing) {
     folderId = existing.id
@@ -555,7 +555,7 @@ async function ensureFolder(): Promise<string> {
       body: JSON.stringify({
         name,
         mimeType: FOLDER_MIME,
-        appProperties: { browserIdeFolder: '1' }
+        appProperties: { codeStaticFolder: '1' }
       })
     })
     folderId = created.id
@@ -670,7 +670,7 @@ async function uploadFile(
     : { name, parents: [parentId] }
   const fields = 'id,name,mimeType,md5Checksum,modifiedTime,size'
   if (bytes.byteLength <= MULTIPART_LIMIT) {
-    const boundary = `browser-ide-${crypto.randomUUID()}`
+    const boundary = `code-static-${crypto.randomUUID()}`
     const head = new TextEncoder().encode(
       `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
         `${JSON.stringify(metadata)}\r\n--${boundary}\r\n` +
@@ -1809,7 +1809,7 @@ async function historyCommand(presetRel?: string): Promise<void> {
 // scm.createSourceControlとworkspace.registerTimelineProviderの
 // 両方があり、実機（ヘッドレスChrome）でも登録できることを確認済み。
 
-const CONTENT_SCHEME = 'browser-ide-drive'
+const CONTENT_SCHEME = 'code-static-drive'
 
 type ScmKind =
   | 'conflict'
@@ -1898,18 +1898,18 @@ function makeResource(rel: string, kind: ScmKind): DriveResourceState {
     command:
       kind === 'nativeBlocked'
         ? {
-            command: 'browser-ide.drive.nativeBlockedNotice',
+            command: 'code-static.drive.nativeBlockedNotice',
             title: t('drive.scmNativeBlocked'),
             arguments: [rel]
           }
         : kind === 'conflict'
           ? {
-              command: 'browser-ide.drive.openMerge',
+              command: 'code-static.drive.openMerge',
               title: t('cmd.driveOpenMerge'),
               arguments: [rel]
             }
           : {
-              command: 'browser-ide.drive.openDiff',
+              command: 'code-static.drive.openDiff',
               title: t('drive.scmDiffTitle', { file: rel }),
               arguments: [rel]
             }
@@ -1939,15 +1939,15 @@ let scmCounts = { conflicts: 0, local: 0, remote: 0, unsynced: 0, native: 0 }
 function updateDriveActionButton(): void {
   if (!driveScm) return
   const saveCommand: vscode.Command = {
-    command: 'browser-ide.drive.save',
+    command: 'code-static.drive.save',
     title: t('drive.actionUpload')
   }
   const syncCommand: vscode.Command = {
-    command: 'browser-ide.drive.sync',
+    command: 'code-static.drive.sync',
     title: t('drive.actionSync')
   }
   const refreshCommand: vscode.Command = {
-    command: 'browser-ide.drive.refreshScm',
+    command: 'code-static.drive.refreshScm',
     title: t('cmd.driveRefreshScm')
   }
   if (syncing) {
@@ -1960,7 +1960,7 @@ function updateDriveActionButton(): void {
   if (!tokenValid()) {
     driveScm.actionButton = {
       command: {
-        command: 'browser-ide.drive.connect',
+        command: 'code-static.drive.connect',
         title: `$(cloud) ${t('drive.actionConnect')}`
       },
       enabled: true
@@ -2031,7 +2031,7 @@ async function refreshScmInner(fetchRemote: boolean): Promise<void> {
     driveScm.count = 0
     driveScm.statusBarCommands = [
       {
-        command: 'browser-ide.drive.connect',
+        command: 'code-static.drive.connect',
         title: t('drive.statusDisconnected')
       }
     ]
@@ -2180,7 +2180,7 @@ async function refreshScmInner(fetchRemote: boolean): Promise<void> {
     updateDriveActionButton()
     driveScm.statusBarCommands = [
       {
-        command: 'browser-ide.drive.sync',
+        command: 'code-static.drive.sync',
         title: t('drive.statusConnected'),
         tooltip: configuredFolderName()
       }
@@ -2501,7 +2501,7 @@ const timelineTreeProvider: vscode.TreeDataProvider<DriveTimelineItem> = {
         item.iconPath = new vscode.ThemeIcon('cloud')
         item.contextValue = 'driveRevision'
         item.command = {
-          command: 'browser-ide.drive.openRevisionDiff',
+          command: 'code-static.drive.openRevisionDiff',
           title: t('drive.scmRevisionDiffTitle', {
             file: rel,
             time: time.toLocaleString()
@@ -2530,7 +2530,7 @@ const timelineTreeProvider: vscode.TreeDataProvider<DriveTimelineItem> = {
 
 export function registerDrive(api: typeof vscode): vscode.Disposable[] {
   vscodeApi = api
-  output = api.window.createOutputChannel('Browser IDE Drive')
+  output = api.window.createOutputChannel('code-static Drive')
   statusBar = api.window.createStatusBarItem(
     api.StatusBarAlignment.Left,
     90
@@ -2612,7 +2612,7 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
       }
     }),
     api.workspace.registerTimelineProvider(
-      'browser-ide.drive',
+      'code-static.drive',
       'Google Drive',
       'file',
       {
@@ -2645,7 +2645,7 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
             item.iconPath = new api.ThemeIcon('cloud')
             item.contextValue = 'driveRevision'
             item.command = {
-              command: 'browser-ide.drive.openRevisionDiff',
+              command: 'code-static.drive.openRevisionDiff',
               title: t('drive.scmRevisionDiffTitle', {
                 file: rel,
                 time: time.toLocaleString()
@@ -2676,47 +2676,47 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
         scheduleAutoSave()
       }
     }),
-    api.commands.registerCommand('browser-ide.drive.connect', () =>
+    api.commands.registerCommand('code-static.drive.connect', () =>
       connectCommand()
     ),
-    api.commands.registerCommand('browser-ide.drive.disconnect', () =>
+    api.commands.registerCommand('code-static.drive.disconnect', () =>
       disconnectCommand()
     ),
     // アカウントメニュー用（接続コマンドと同じ経路）
-    api.commands.registerCommand('browser-ide.drive.signIn', () =>
+    api.commands.registerCommand('code-static.drive.signIn', () =>
       connectCommand()
     ),
-    api.commands.registerCommand('browser-ide.drive.sync', () =>
+    api.commands.registerCommand('code-static.drive.sync', () =>
       runSync(true)
     ),
-    api.commands.registerCommand('browser-ide.drive.import', () =>
+    api.commands.registerCommand('code-static.drive.import', () =>
       importCommand()
     ),
-    api.commands.registerCommand('browser-ide.drive.openFolder', () =>
+    api.commands.registerCommand('code-static.drive.openFolder', () =>
       openFolderCommand()
     ),
-    api.commands.registerCommand('browser-ide.drive.history', () =>
+    api.commands.registerCommand('code-static.drive.history', () =>
       historyCommand()
     ),
-    api.commands.registerCommand('browser-ide.drive.save', () =>
+    api.commands.registerCommand('code-static.drive.save', () =>
       runSave(true)
     ),
-    api.commands.registerCommand('browser-ide.drive.refreshScm', () =>
+    api.commands.registerCommand('code-static.drive.refreshScm', () =>
       withNotificationProgress(t('drive.progressRefresh'), () =>
         refreshScm(true)
       )
     ),
     api.window.registerTreeDataProvider(
-      'browser-ide.driveTimeline',
+      'code-static.driveTimeline',
       timelineTreeProvider
     ),
     api.window.onDidChangeActiveTextEditor(() => refreshTimeline()),
-    api.commands.registerCommand('browser-ide.drive.refreshTimeline', () => {
+    api.commands.registerCommand('code-static.drive.refreshTimeline', () => {
       cachedRemote = null
       refreshTimeline()
     }),
     api.commands.registerCommand(
-      'browser-ide.drive.nativeBlockedNotice',
+      'code-static.drive.nativeBlockedNotice',
       (rel: string) => {
         void api.window.showWarningMessage(
           t('drive.nativeBlocked', { name: rel })
@@ -2724,21 +2724,21 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
       }
     ),
     api.commands.registerCommand(
-      'browser-ide.drive.openDiff',
+      'code-static.drive.openDiff',
       (rel: string) => openDiffCommand(rel)
     ),
     api.commands.registerCommand(
-      'browser-ide.drive.openMerge',
+      'code-static.drive.openMerge',
       (arg?: DriveResourceState | string) =>
         openMergeCommand(typeof arg === 'string' ? arg : (arg?.rel ?? ''))
     ),
     api.commands.registerCommand(
-      'browser-ide.drive.resolveConflictLocal',
+      'code-static.drive.resolveConflictLocal',
       (arg?: DriveResourceState | string) =>
         resolveConflict(typeof arg === 'string' ? arg : (arg?.rel ?? ''), 'local')
     ),
     api.commands.registerCommand(
-      'browser-ide.drive.resolveConflictRemote',
+      'code-static.drive.resolveConflictRemote',
       (arg?: DriveResourceState | string) =>
         resolveConflict(
           typeof arg === 'string' ? arg : (arg?.rel ?? ''),
@@ -2746,7 +2746,7 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
         )
     ),
     api.commands.registerCommand(
-      'browser-ide.drive.historyForFile',
+      'code-static.drive.historyForFile',
       (arg?: DriveResourceState | vscode.Uri) => {
         const rel =
           arg instanceof api.Uri
@@ -2756,7 +2756,7 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
       }
     ),
     api.commands.registerCommand(
-      'browser-ide.drive.openRevisionDiff',
+      'code-static.drive.openRevisionDiff',
       async (itemId: string) => {
         const entry = revisionTargets.get(itemId)
         if (!entry?.target.rel) return
@@ -2776,21 +2776,21 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
       }
     ),
     api.commands.registerCommand(
-      'browser-ide.drive.restoreRevision',
+      'code-static.drive.restoreRevision',
       async (item: unknown) => {
         const entry = revisionEntryFromItem(item)
         if (entry) await restoreRevisionTarget(entry, false)
       }
     ),
     api.commands.registerCommand(
-      'browser-ide.drive.copyRevision',
+      'code-static.drive.copyRevision',
       async (item: unknown) => {
         const entry = revisionEntryFromItem(item)
         if (entry) await restoreRevisionTarget(entry, true)
       }
     ),
     api.commands.registerCommand(
-      'browser-ide.drive.pinRevision',
+      'code-static.drive.pinRevision',
       async (item: unknown) => {
         const entry = revisionEntryFromItem(item)
         if (!entry) return
@@ -2816,7 +2816,7 @@ export function registerDrive(api: typeof vscode): vscode.Disposable[] {
       }
     ),
     api.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('browser-ide.drive')) {
+      if (event.affectsConfiguration('code-static.drive')) {
         folderId = null
         folderNameCache = ''
         cachedRemote = null

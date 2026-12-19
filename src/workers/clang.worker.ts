@@ -309,7 +309,7 @@ async function runShared(
       linkInputs.push(input)
       continue
     }
-    let objectName = `.browser-ide-sidemod-${sourceIndex++}.o`
+    let objectName = `.code-static-sidemod-${sourceIndex++}.o`
     while (objectName in result) objectName = `_${objectName}`
     const isCxx = commandName === 'clang++' || CXX_EXT.test(input)
     const includeOpts = isCxx
@@ -457,7 +457,7 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
     }
     sync.flushNow()
     console.info(
-      `[browser-ide] ${commandName} load=${Math.round(compileStarted - loadStarted)}ms ` +
+      `[code-static] ${commandName} load=${Math.round(compileStarted - loadStarted)}ms ` +
         `compile=${Math.round(performance.now() - compileStarted)}ms fetched=${fetched}`
     )
     post(

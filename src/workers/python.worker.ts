@@ -71,7 +71,7 @@ async function loadPyodideOnce(id: number): Promise<Pyodide> {
         jsglobals: jsGlobals
       })
       disableJsBridge(py)
-      console.info(`[browser-ide] pyodide load=${Math.round(performance.now() - started)}ms`)
+      console.info(`[code-static] pyodide load=${Math.round(performance.now() - started)}ms`)
       pyodide = py
       return py
     })().catch((e) => {
@@ -318,11 +318,11 @@ function installWriteSync(
 const BOOTSTRAP = `
 import os, sys, traceback
 
-def __browser_ide_main():
-    mode = __browser_ide_mode
-    argv = list(__browser_ide_argv)
-    cwd = __browser_ide_cwd
-    env = dict(__browser_ide_env)
+def __code_static_main():
+    mode = __code_static_mode
+    argv = list(__code_static_argv)
+    cwd = __code_static_cwd
+    env = dict(__code_static_env)
     os.chdir(cwd)
     os.environ.update(env)
     sys.argv = argv
@@ -336,7 +336,7 @@ def __browser_ide_main():
             import runpy
             runpy.run_path(argv[0], run_name='__main__')
         elif mode == 'code':
-            code = compile(__browser_ide_code, '<string>', 'exec')
+            code = compile(__code_static_code, '<string>', 'exec')
             exec(code, {'__name__': '__main__', '__file__': '<string>'})
         elif mode == 'module':
             import runpy
@@ -358,7 +358,7 @@ def __browser_ide_main():
         traceback.print_exc()
         return 1
 
-__browser_ide_main()
+__code_static_main()
 `
 
 interface PythonJob {
@@ -388,9 +388,9 @@ async function runRepl(py: Pyodide, sync: WriteSyncReporter): Promise<number> {
   // InteractiveConsoleをJS側ループで駆動する（Ctrl+C/Dの制御のため）
   py.runPython(`
 import code as __code
-__browser_ide_console = __code.InteractiveConsole({'__name__': '__main__'})
+__code_static_console = __code.InteractiveConsole({'__name__': '__main__'})
 `)
-  const console_ = py.globals.get('__browser_ide_console')
+  const console_ = py.globals.get('__code_static_console')
   const version = py.runPython('import sys; sys.version.split()[0]')
   emit('stdout', new TextEncoder().encode(`Python ${version} (Pyodide)\n`))
   let more = false
@@ -990,7 +990,7 @@ async function runNotebook(
         emit('stderr', new TextEncoder().encode(message + '\\n'))
     })
   } catch (e) {
-    console.warn('[browser-ide] loadPackagesFromImports failed', e)
+    console.warn('[code-static] loadPackagesFromImports failed', e)
   }
   const modulesBefore = new Set<string>(
     py.runPython('import sys; list(sys.modules)').toJs() as string[]
@@ -1080,7 +1080,7 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
     // subprocess差し替え（ホスト委譲）。currentIdは実行ごとに変わるため
     // ホストオブジェクトは都度作り、shimも毎回入れ直す
     py.globals.set(
-      '__browser_ide_subprocess_host',
+      '__code_static_subprocess_host',
       makeSubprocessHost({
         post: (message: NodeHostMessage) =>
           post(message as unknown as ToolResponse),
@@ -1113,11 +1113,11 @@ self.onmessage = serialMessageHandler<ToolRequest>(async (event) => {
         code = result.code
         sitePackages = result.sitePackages
       } else {
-        py.globals.set('__browser_ide_mode', job.mode)
-        py.globals.set('__browser_ide_argv', py.toPy(job.argv))
-        py.globals.set('__browser_ide_cwd', req.cwd)
-        py.globals.set('__browser_ide_env', py.toPy(req.env))
-        py.globals.set('__browser_ide_code', job.code ?? '')
+        py.globals.set('__code_static_mode', job.mode)
+        py.globals.set('__code_static_argv', py.toPy(job.argv))
+        py.globals.set('__code_static_cwd', req.cwd)
+        py.globals.set('__code_static_env', py.toPy(req.env))
+        py.globals.set('__code_static_code', job.code ?? '')
         code = Number(await py.runPythonAsync(BOOTSTRAP))
       }
     } finally {

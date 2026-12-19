@@ -4,7 +4,7 @@
 // ファイル群をリアルタイム同期する。テキストファイルはY.Textで文字単位、
 // バイナリは256KBまでbase64スナップショット、大容量は除外する。
 // 接続はWebRTC DataChannel（P2P）。シグナリングはy-webrtc既定の公開
-// サーバ（設定browser-ide.collab.signalingUrlsで差し替え可能）。
+// サーバ（設定code-static.collab.signalingUrlsで差し替え可能）。
 // 同一ブラウザのタブ間はBroadcastChannelでも同期する（y-webrtc標準）。
 //
 // 注意: ルーム名を知る者は誰でも読み書きできる。秘密情報を含む
@@ -767,7 +767,7 @@ export function openChatPanel(): void {
     return
   }
   const panel = vscode.window.createWebviewPanel(
-    'browser-ide.collab',
+    'code-static.collab',
     t('collab.chatTitle', { room: s.room }),
     vscode.ViewColumn.Beside,
     { enableScripts: true }
@@ -1100,7 +1100,7 @@ async function startCollabInner(
     )
     return
   }
-  const config = vscode.workspace.getConfiguration('browser-ide.collab')
+  const config = vscode.workspace.getConfiguration('code-static.collab')
   let room = options.room
   if (room == null || room === '') {
     room = await vscode.window.showInputBox({
@@ -1148,7 +1148,7 @@ async function startCollabInner(
     vscode.StatusBarAlignment.Left,
     90
   )
-  statusBar.command = 'browser-ide.collab.menu'
+  statusBar.command = 'code-static.collab.menu'
   statusBar.show()
 
   const s: Session = {
@@ -1658,7 +1658,7 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
   getChildren(): CollabTreeItem[] {
     const s = session
     const configuredName = vscode.workspace
-      .getConfiguration('browser-ide.collab')
+      .getConfiguration('code-static.collab')
       .get<string>('name', '')
     const items: CollabTreeItem[] = []
     if (s == null) {
@@ -1668,13 +1668,13 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
           description: t('collab.view.disconnected'),
           tooltip: t('collab.view.notStartedTooltip'),
           icon: 'circle-slash',
-          command: 'browser-ide.collab.start'
+          command: 'code-static.collab.start'
         },
         {
           label: t('collab.view.start'),
           description: t('collab.view.startDesc'),
           icon: 'broadcast',
-          command: 'browser-ide.collab.start'
+          command: 'code-static.collab.start'
         }
       )
     } else {
@@ -1689,24 +1689,24 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
           tooltip:
             t('collab.view.connectedTooltip'),
           icon: 'broadcast',
-          command: 'browser-ide.collab.menu'
+          command: 'code-static.collab.menu'
         },
         {
           label: t('collab.copyInvite'),
           icon: 'link',
-          command: 'browser-ide.collab.copyInvite'
+          command: 'code-static.collab.copyInvite'
         },
         {
           label: t('collab.openChat'),
           description:
             s.unread > 0 ? t('collab.view.unread', { count: s.unread }) : undefined,
           icon: 'comment-discussion',
-          command: 'browser-ide.collab.chat'
+          command: 'code-static.collab.chat'
         },
         {
           label: t('collab.stop'),
           icon: 'debug-stop',
-          command: 'browser-ide.collab.stop'
+          command: 'code-static.collab.stop'
         },
         ...(s.terminalHost
           ? [
@@ -1716,7 +1716,7 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
                   ? t('collab.view.sharingInput')
                   : t('collab.view.sharingViewOnly'),
                 icon: 'terminal',
-                command: 'browser-ide.collab.stopShareTerminal'
+                command: 'code-static.collab.stopShareTerminal'
               }
             ]
           : s.terminalMeta.get('active') === true
@@ -1730,7 +1730,7 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
                     )
                   }),
                   icon: 'terminal',
-                  command: 'browser-ide.collab.openSharedTerminal'
+                  command: 'code-static.collab.openSharedTerminal'
                 }
               ]
             : [
@@ -1740,20 +1740,20 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
                   tooltip:
                     t('collab.view.shareTerminalTooltip'),
                   icon: 'terminal',
-                  command: 'browser-ide.collab.shareTerminal'
+                  command: 'code-static.collab.shareTerminal'
                 }
               ]),
         {
           label: t('collab.view.participants', { count: people.length }),
           icon: 'organization',
-          command: 'browser-ide.collab.refreshView'
+          command: 'code-static.collab.refreshView'
         }
       )
       for (const person of people) {
         items.push({
           label: person.name + (person.self ? t('collab.selfSuffix') : ''),
           icon: 'account',
-          command: 'browser-ide.collab.refreshView'
+          command: 'code-static.collab.refreshView'
         })
       }
     }
@@ -1768,15 +1768,15 @@ class CollabViewProvider implements vscode.TreeDataProvider<CollabTreeItem> {
       tooltip:
         t('collab.view.nameTooltip'),
       icon: 'edit',
-      command: 'browser-ide.collab.setName'
+      command: 'code-static.collab.setName'
     })
     return items
   }
 }
 
-/** 表示名を設定する（設定 browser-ide.collab.name へ保存）。 */
+/** 表示名を設定する（設定 code-static.collab.name へ保存）。 */
 export async function collabSetNameCommand(): Promise<void> {
-  const config = vscode.workspace.getConfiguration('browser-ide.collab')
+  const config = vscode.workspace.getConfiguration('code-static.collab')
   const current = config.get<string>('name', '')
   const name = await vscode.window.showInputBox({
     prompt: t('collab.namePrompt'),
@@ -1797,15 +1797,15 @@ export function registerCollabView(api: typeof vscode): vscode.Disposable[] {
   const provider = new CollabViewProvider()
   viewRefresh = () => provider.refresh()
   return [
-    api.window.registerTreeDataProvider('browser-ide.collabView', provider),
-    api.commands.registerCommand('browser-ide.collab.refreshView', () =>
+    api.window.registerTreeDataProvider('code-static.collabView', provider),
+    api.commands.registerCommand('code-static.collab.refreshView', () =>
       provider.refresh()
     ),
-    api.commands.registerCommand('browser-ide.collab.setName', () =>
+    api.commands.registerCommand('code-static.collab.setName', () =>
       collabSetNameCommand()
     ),
     api.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('browser-ide.collab')) {
+      if (event.affectsConfiguration('code-static.collab')) {
         provider.refresh()
       }
     }),

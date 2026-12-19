@@ -1030,8 +1030,8 @@ async function notifyTreeDiff(root: string, before: Set<string>): Promise<void> 
 
 // --- 認証 ---
 // PATは既定でセッション内メモリのみ。コマンド
-// 「Browser IDE: Git HTTPSトークンを設定」で明示設定した場合だけ、
-// ブラウザ内IndexedDB（browser-ide-secrets）に永続保存する。
+// 「code-static: Git HTTPSトークンを設定」で明示設定した場合だけ、
+// ブラウザ内IndexedDB（code-static-secrets）に永続保存する。
 // ワークスペースのファイル・.git/config・settings.jsonには書かない
 // （共同編集・プレビュー・git pushで漏れないため）。
 // トークン値はログ・デバッグ情報へ一切出さない。
@@ -1043,7 +1043,7 @@ async function notifyTreeDiff(root: string, before: Set<string>): Promise<void> 
 // 入力をユーザーに求める（キャンセルで認証なし＝失敗）。
 /** セッション内トークン（キー: https://host 等のオリジン）。 */
 const sessionTokens = new Map<string, string>()
-const TOKEN_DB = 'browser-ide-secrets'
+const TOKEN_DB = 'code-static-secrets'
 const TOKEN_STORE = 'kv'
 const TOKEN_KEY = 'git-https-token'
 
@@ -1114,7 +1114,7 @@ export async function gitTokenConfigured(): Promise<boolean> {
 
 const tokenWarning = (): string => t('git.tokenWarning')
 
-/** 「Browser IDE: Git HTTPSトークンを設定」コマンド本体。 */
+/** 「code-static: Git HTTPSトークンを設定」コマンド本体。 */
 export async function setGitTokenCommand(): Promise<void> {
   const hostInput = await vscode.window.showInputBox({
     title: t('git.tokenSetTitle'),
@@ -1143,7 +1143,7 @@ export async function setGitTokenCommand(): Promise<void> {
   )
 }
 
-/** 「Browser IDE: Git HTTPSトークンを削除」コマンド本体。 */
+/** 「code-static: Git HTTPSトークンを削除」コマンド本体。 */
 export async function deleteGitTokenCommand(): Promise<void> {
   const configured = await gitTokenConfigured()
   if (!configured) {
@@ -1502,7 +1502,7 @@ async function runGitCommandInner(ctx: ExternalContext): Promise<number> {
       return 0
     }
     if (sub === '--version' || sub === 'version') {
-      line('git version 2.x (isomorphic-git 1.45.10, browser-ide)')
+      line('git version 2.x (isomorphic-git 1.45.10, code-static)')
       return 0
     }
     const { git, http } = await loadGit()

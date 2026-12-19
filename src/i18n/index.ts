@@ -2,7 +2,7 @@
 //
 // 表示言語は起動時に一度だけ決まる（言語パックもmanifestの表示名も
 // workbench初期化前に確定するため）。解決順:
-// 1. localStorage 'browser-ide.locale'（設定 browser-ide.locale の写し）
+// 1. localStorage 'code-static.locale'（設定 code-static.locale の写し）
 // 2. URLパラメータ ?lang=ja|en（初回起動時のみ。localStorageへ写し、
 //    sessionStorageに印を付けてsetup/core側でsettings.jsonへ反映する。
 //    既存ユーザーの明示設定がある場合はsetup側でそちらへ戻す）
@@ -15,9 +15,9 @@ import { en } from './messages.en'
 export type Locale = 'ja' | 'en'
 export type { MessageKey }
 
-export const LOCALE_STORAGE_KEY = 'browser-ide.locale'
+export const LOCALE_STORAGE_KEY = 'code-static.locale'
 /** ?lang= を初回適用した印（sessionStorage。settings反映後に消す） */
-export const URL_LOCALE_SESSION_KEY = 'browser-ide.locale.fromUrl'
+export const URL_LOCALE_SESSION_KEY = 'code-static.locale.fromUrl'
 
 const catalogs = { ja, en } as const
 

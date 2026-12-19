@@ -238,7 +238,7 @@ export function makeChildProcessModule(deps: NodeChildProcessDeps): {
         type: 'node-host-ipc',
         id: deps.runId(),
         seq: this.seq,
-        message: { __browserIdeDisconnect: true }
+        message: { __codeStaticDisconnect: true }
       })
       this.emit('disconnect')
     }

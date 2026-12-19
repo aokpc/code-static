@@ -1,4 +1,4 @@
-# browser-ide
+# code-static
 
 [日本語](README.md)
 
@@ -6,6 +6,11 @@ A vscode.dev-style static-page IDE that runs entirely in the browser.
 Virtual shell / virtual FS / real-folder editing / C (clang) / Python /
 Node.js / Linux ELF / Arduino / git / collaborative editing, with no
 server of its own. See [DESIGN.md](DESIGN.md) for design details and
+
+On 2026-12-19 the app was renamed from browser-ide to code-static,
+including setting keys, extension IDs, and storage IDs. No migration
+is performed: settings, connections, installed extensions, and home
+data from the old name are reset and deleted on startup.
 history (Japanese).
 
 The editor is built on @codingame/monaco-vscode-api (the real VSCode
@@ -21,7 +26,7 @@ staticode.f5.si redirects to the current URL).
 
 - The VSCode workbench itself (Explorer, tab editor, terminal, SCM,
   Extensions view, ...). Japanese/English UI switching
-  (setting `browser-ide.locale`, default ja; on first launch only,
+  (setting `code-static.locale`, default ja; on first launch only,
   `?lang=en` / `?lang=ja` also works and never overwrites an existing
   user's setting). Built-in messages live in a typed catalog
   (`src/i18n/`, ja/en) and follow the display language
@@ -43,7 +48,7 @@ staticode.f5.si redirects to the current URL).
     stubs (`/typeshed-fallback`), and Arduino headers (`/arduino`,
     `/libraries`) are served read-only to the editor
   - Startup state in the status bar. Can be disabled via
-    `browser-ide.lsp.clangd.enabled` / `browser-ide.lsp.pyright.enabled`.
+    `code-static.lsp.clangd.enabled` / `code-static.lsp.pyright.enabled`.
     A server crash does not break the editor
 - Extensions: search, install, enable/disable, and uninstall from
   Open VSX (open-vsx.org) in the standard Extensions view
@@ -107,7 +112,7 @@ shell operations act on the same FS directly.
 
 ### Shell
 
-A pseudo-terminal, "Browser IDE Shell": help / echo / printf / ls / cat /
+A pseudo-terminal, "code-static Shell": help / echo / printf / ls / cat /
 pwd / cd / mkdir / touch / rm / cp / mv / ln / tree / grep / wc / head /
 tail / env / export / alias / source / bash / sh (scripts, -c, piped
 input, subshell isolation) / which / chmod / test / clear / whoami /
@@ -127,7 +132,7 @@ command substitution (`$(...)` and backticks), parameter expansion
 `(...)`, so typical sh scripts (ps2pdf, etc.) run as-is.
 Line editing (Ctrl+A/E/K/U/W, Alt+B/F/D, history, full-width character
 support), and coloring (prompt, ls file types, grep matches, input-line
-highlighting; disable via NO_COLOR or `browser-ide.shell.color`).
+highlighting; disable via NO_COLOR or `code-static.shell.color`).
 `~/.bashrc` is loaded at startup and history is persisted.
 Copy/paste: Cmd+C / Cmd+V (Mac), Ctrl+Shift+C/V.
 
@@ -135,7 +140,7 @@ Copy/paste: Cmd+C / Cmd+V (Mac), Ctrl+Shift+C/V.
 
 Each runtime lazy-loads in a dedicated Worker and runs on a snapshot of
 the collection scope. The scope can be changed via
-`browser-ide.fs.collectRoot`: `cwd` (default, under the current
+`code-static.fs.collectRoot`: `cwd` (default, under the current
 directory only), `home` (under `/home/user`, excluding system data
 under `.local`), or `workspace` (under `/home/user/workspace`). The
 working directory does not change, and a wider scope makes files
@@ -147,7 +152,7 @@ the workspace while running, not just at exit (clang outputs sync at
 compile completion). The reverse direction (editor edits into a running
 guest) is not synced. Collection limits default to 2000 files / 64 MB
 (Node: 20000 files / 256 MB) and can be changed via
-`browser-ide.fs.collectMaxFiles` / `collectMaxTotalMB` /
+`code-static.fs.collectMaxFiles` / `collectMaxTotalMB` /
 `nodeCollectMaxFiles` / `nodeCollectMaxTotalMB`. Limits apply to the
 whole widened scope.
 Interactive stdin uses a SharedArrayBuffer + Atomics.wait blocking
@@ -228,7 +233,7 @@ input becomes EOF while piped/redirected input still works).
   (TUIs included). `apt install <name>` auto-fetches through a
   Cloudflare Worker CORS proxy (submodule `apt-proxy-worker/`, default
   `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`, setting
-  `browser-ide.apt.mirrorUrl`), with a SHA256 chain check from Release
+  `code-static.apt.mirrorUrl`), with a SHA256 chain check from Release
   to the Packages index to the .deb (no PGP verification).
   Maintainer scripts are not run. Missing dependencies are reported
   with links. Example: after `apt install ghostscript`,
@@ -301,7 +306,7 @@ integration.
 - Remote: clone / fetch / pull / push go through the public CORS proxy
   https://cors.isomorphic-git.org. Auth PATs are kept in session memory
   by default. Explicitly setting one via the command
-  "Browser IDE: Set Git HTTPS token" persists it in browser IndexedDB
+  "code-static: Set Git HTTPS token" persists it in browser IndexedDB
   (outside the workspace), bound to its destination host, and it is
   only ever sent to that host. It is never written to the workspace,
   .git/config, settings.json, or logs.
@@ -325,21 +330,21 @@ integration.
 
 Syncs the `gdrive` folder in the workspace (`workspace/gdrive`, fixed) with a dedicated Google Drive folder. Files outside `gdrive` are not synced. Connect
 from the account menu at the bottom left ("Sign in to Google Drive")
-or the command "Browser IDE: Connect to Google Drive". Sign-in runs
+or the command "code-static: Connect to Google Drive". Sign-in runs
 in a dedicated auth page popup, and the scope is `drive.file` only
 (access is limited to the dedicated folder and files you pick; the
 rest of your Drive is never read). The token is stored in the
 browser, expires after about an hour, and is deleted on disconnect.
-The dedicated folder name is the `browser-ide.drive.folderName`
-setting (default `browser-ide`).
+The dedicated folder name is the `code-static.drive.folderName`
+setting (default `code-static`).
 
 - Saving is explicit by default; connecting alone uploads nothing.
   Use the large button in the Source Control view ("Upload (N)" when
   uploads are pending, otherwise "Sync") or the command. Sync is
   bidirectional, including pulling Drive-side updates. The
-  `browser-ide.drive.autoSave` setting (off by default) enables
+  `code-static.drive.autoSave` setting (off by default) enables
   automatic saving (interval:
-  `browser-ide.drive.autoSaveDebounceSeconds`)
+  `code-static.drive.autoSaveDebounceSeconds`)
 - The SCM view groups conflicts, local changes, Drive-side updates,
   and unsynced files, with diffs and editor gutter change markers.
   Conflicts are never overwritten; click one to open the 3-way merge
@@ -357,7 +362,7 @@ setting (default `browser-ide`).
 
 ### Preview serving
 
-The command "Browser IDE: Preview folder" (Ctrl+Alt+V, or right-click
+The command "code-static: Preview folder" (Ctrl+Alt+V, or right-click
 in Explorer) serves a folder over HTTP, viewable in an editor tab
 (WebviewPanel) and via a new-tab URL. Default index.html, relative path
 resolution, 404 page, and automatic change detection with live reload
@@ -366,7 +371,7 @@ UI (preview-ui) are separate extensions; disabling the UI does not stop
 serving.
 
 - Default is the cross-origin mode: files are synced to a preview host
-  (setting `browser-ide.preview.hostUrl`, default
+  (setting `code-static.preview.hostUrl`, default
   `https://code-static-prev-host.pages.dev/`; submodule `preview-host/`) whose
   service worker serves them. Served JS cannot reach the IDE origin
   (the workspace). A Cloudflare Worker in front of the host adds
@@ -379,7 +384,7 @@ serving.
   the preview tab (iframe); it cannot be opened in a new tab, by direct
   URL, or embedded by an external site (403). To run JS, explicitly
   enable the setting
-  `browser-ide.preview.sameOrigin.allowScripts`. Served JS then runs on
+  `code-static.preview.sameOrigin.allowScripts`. Served JS then runs on
   the IDE origin and can reach the workspace, so only for your own
   trusted code. Serving stops while the IDE tab is closed
 - If the host is unreachable, falling back to same-origin mode is
@@ -389,7 +394,7 @@ serving.
 - Links to preview URLs (`{hostUrl}preview/<id>/...` and same-origin
   `preview/<id>/...`, including Node http pseudo-server URLs) open in
   the preview tab iframe instead of a new browser tab (setting
-  `browser-ide.preview.openLinksInIframe`, enabled by default).
+  `code-static.preview.openLinksInIframe`, enabled by default).
   Ordinary web links and the tab's open-in-new-tab button are unchanged
 
 ### Collaborative editing
@@ -405,7 +410,7 @@ Shared terminal: the host's shell I/O can be broadcast to all
 participants (input permission chosen at start: view-only, the default
 and recommended, or allow participant input).
 Signaling uses y-webrtc's public servers by default
-(setting `browser-ide.collab.signalingUrls`); data flows directly over
+(setting `code-static.collab.signalingUrls`); data flows directly over
 WebRTC P2P.
 **Security note: anyone who knows the room name (and password) can read
 and write. Do not share folders containing secrets. Joining overwrites
@@ -423,11 +428,11 @@ JS fetched from CDNs is verified against known SHA-256 hashes before
 execution (wasm assets fetched internally by libraries are exempt).
 If a hashed asset 404s etc., the cache is purged and the page reloads
 once automatically (self-heal); a manual
-"Browser IDE: Clear all caches and reload" command also exists
+"code-static: Clear all caches and reload" command also exists
 (IndexedDB data such as the workspace is not deleted).
 If the IDE itself fails to start, the recovery page `recovery.html`
 (linked from the boot-error screen, or via the
-"Browser IDE: Open Recovery Page (Clear Storage)" command) bypasses
+"code-static: Open Recovery Page (Clear Storage)" command) bypasses
 the Service Worker and can clear the workspace, settings, extensions,
 git token, caches, Service Worker registration, etc., per item or all at once.
 
@@ -441,7 +446,7 @@ Large workers (clangd / Pyright / TS and HTML language servers / clang /
 Pyodide) stay resident and wasm memory does not shrink, so using
 everything exceeds 1 GB for Chrome as a whole. Idle large workers are
 stopped to release memory (setting
-`browser-ide.memory.idleShutdownMinutes`, default 10, 0 disables;
+`code-static.memory.idleShutdownMinutes`, default 10, 0 disables;
 never while running, in a REPL, or while a target tab is open;
 Python imports and REPL variables are lost).
 
@@ -612,7 +617,7 @@ preview / deb / node / lsp / workers / i18n; only the entry
 - `public/manifest.webmanifest` / `public/icons/` … PWA manifest and icons
 - `scripts/` … icon generation, catalog checking
 
-`window.__browserIde` is exposed for verification (to be removed when
+`window.__codeStatic` is exposed for verification (to be removed when
 complete).
 
 ## Limitations

@@ -18,7 +18,7 @@ import { REAL_WORKSPACE_DIR, WORKSPACE_DIR, zenfsPromises } from './vfs'
 import { seedSampleWorkspace } from './workspace'
 
 export const INIT_GIT_REPO_PARAM = 'initgitrepo'
-const INITIALIZED_KEY = 'browser-ide.initialized'
+const INITIALIZED_KEY = 'code-static.initialized'
 
 type Pending =
   | { kind: 'clone'; url: string }

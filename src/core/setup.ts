@@ -185,7 +185,7 @@ const DEFAULT_SETTINGS: Record<string, unknown> = {
 // 設定変更もギャラリーから入れた拡張もリロードで消える
 const userDataProvider = await createIndexedDBProviders()
 // ?lang= の初回適用と既存設定の整合: settings.jsonに明示された
-// browser-ide.locale がある既存ユーザーはそちらを優先し、仮適用した
+// code-static.locale がある既存ユーザーはそちらを優先し、仮適用した
 // 言語を戻してリロードする（上書きしない）。明示設定が無ければ
 // 初回シードに含め、既存ファイルがある場合はcore拡張が設定へ書く。
 const urlLocale = urlAppliedLocale()
@@ -201,7 +201,7 @@ if (urlLocale != null) {
     .catch(() => '')
   // settings.jsonはJSONC（コメント可）のため、正規表現で明示値を拾う
   const explicitLocale =
-    /"browser-ide\.locale"\s*:\s*"(ja|en)"/.exec(existing)?.[1]
+    /"code-static\.locale"\s*:\s*"(ja|en)"/.exec(existing)?.[1]
   if (
     (explicitLocale === 'ja' || explicitLocale === 'en') &&
     explicitLocale !== urlLocale
@@ -213,7 +213,7 @@ if (urlLocale != null) {
     await new Promise<never>(() => {})
   }
   if (explicitLocale === urlLocale) clearUrlAppliedLocale()
-  seedSettings = { ...DEFAULT_SETTINGS, 'browser-ide.locale': urlLocale }
+  seedSettings = { ...DEFAULT_SETTINGS, 'code-static.locale': urlLocale }
 }
 await Promise.all([
   initUserConfiguration(JSON.stringify(seedSettings, null, 2)),
@@ -243,7 +243,7 @@ export const services: IEditorOverrideServices = {
   ...getModelServiceOverride(),
   ...getNotificationServiceOverride(),
   // Jupyterノートブック（Notebook API）。serializer/controllerは
-  // 内蔵拡張browser-ide.jupyterが登録する
+  // 内蔵拡張code-static.jupyterが登録する
   ...getNotebookServiceOverride(),
   ...getTextmateServiceOverride(),
   ...getThemeServiceOverride(),
@@ -276,7 +276,7 @@ export const services: IEditorOverrideServices = {
 export const constructOptions: IWorkbenchConstructionOptions = {
   enableWorkspaceTrust: false,
   windowIndicator: {
-    label: 'browser-ide',
+    label: 'code-static',
     tooltip: '',
     command: ''
   },
@@ -285,11 +285,11 @@ export const constructOptions: IWorkbenchConstructionOptions = {
   },
   configurationDefaults: {
     ...DEFAULT_SETTINGS,
-    'window.title': 'browser-ide${separator}${dirty}${activeEditorShort}'
+    'window.title': 'code-static${separator}${dirty}${activeEditorShort}'
   },
   productConfiguration: {
-    nameShort: 'browser-ide',
-    nameLong: 'browser-ide',
+    nameShort: 'code-static',
+    nameLong: 'code-static',
     // ギャラリーはOpen VSX（Microsoft Marketplaceは規約上使えない）
     extensionsGallery: {
       serviceUrl: 'https://open-vsx.org/vscode/gallery',

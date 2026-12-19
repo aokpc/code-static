@@ -59,7 +59,7 @@ export const BASHRC_PATH = '/home/user/.bashrc'
 export const BASH_HISTORY_PATH = '/home/user/.bash_history'
 
 /** 初期投入する .bashrc（無いときだけ書く。既存ユーザーのものは上書きしない）。 */
-const DEFAULT_BASHRC = `# browser-ide shell の初期設定。シェル起動時に読み込まれます。
+const DEFAULT_BASHRC = `# code-static shell の初期設定。シェル起動時に読み込まれます。
 # alias や export を書くと新しいターミナルから効きます。
 alias gcc='clang'
 alias g++='clang++'
@@ -109,7 +109,7 @@ const RESERVED_ROOT_NAMES = new Set([
   'typeshed-fallback',
   'arduino',
   'libraries',
-  '.browser-ide'
+  '.code-static'
 ])
 
 /**
@@ -771,7 +771,7 @@ async function initVfsInner(
 ): Promise<InitVfsResult> {
   await configure({
     mounts: {
-      '/home': { backend: IndexedDB, storeName: 'browser-ide-home' },
+      '/home': { backend: IndexedDB, storeName: 'code-static-home' },
       '/tmp': InMemory,
       '/mnt': InMemory
     }

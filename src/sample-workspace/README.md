@@ -14,13 +14,13 @@
 - 拡張機能タブからOpen VSXのWeb拡張をインストールできます
   （.vsixファイルからの手動インストールも可）
 - `site/` のサンプルはコマンドパレット
-  「Browser IDE: フォルダをプレビュー配信」で `site` を選ぶと
+  「code-static: フォルダをプレビュー配信」で `site` を選ぶと
   エディタ横にプレビュー表示され、保存でライブリロードされます。
   既定は別オリジンプレビューでJSも動きます。同一オリジン版
-  （設定 `browser-ide.preview.hostUrl` を空にした場合）は、既定で
+  （設定 `code-static.preview.hostUrl` を空にした場合）は、既定で
   JavaScript実行を拒否し警告を表示します。拒否中は表示も
   プレビュータブ内に限られ、新規タブでは開けません。許可するには設定
-  `browser-ide.preview.sameOrigin.allowScripts` を明示的に
+  `code-static.preview.sameOrigin.allowScripts` を明示的に
   有効化してください（信頼できる自分のコード専用）
 
 ## ターミナル（シェル）
@@ -89,11 +89,11 @@ C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
 ## フォルダ
 
 - フォルダを開く: Ctrl+K Ctrl+O、またはエクスプローラ右クリック
-  「Browser IDE: フォルダを開く」でChromeの実フォルダを
+  「code-static: フォルダを開く」でChromeの実フォルダを
   `/mnt/<名前>` にマウントして直接編集できます（Chrome/Edgeのみ）。
   右クリックから再度開く・マウント解除もできます
 - フォルダのアップロード: エクスプローラでフォルダを右クリック→
-  「Browser IDE: フォルダをアップロード」で中身をコピーできます
+  「code-static: フォルダをアップロード」で中身をコピーできます
 - 初回起動時に開くワークスペースは `/home/user/workspace`
   （`~/workspace`、`/workspace` は互換用リンク）で、
   IndexedDBに永続化されます（リロードしても残ります）
@@ -104,15 +104,15 @@ C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
 アップロードされません（明示保存が既定です）。
 
 - 接続: 左下のアカウントメニュー「Google Driveにサインイン」、
-  またはコマンドパレット「Browser IDE: Google Driveに接続」。
+  またはコマンドパレット「code-static: Google Driveに接続」。
   認証ページがポップアップで開くので、許可してください
   （ポップアップがブロックされたら許可して再実行）。
   接続は約1時間有効で、期限切れ後は再接続が必要です。
   切断はアカウントメニュー、または
-  「Browser IDE: Google Drive接続を解除」
-- 同期先: Drive内に専用フォルダ `browser-ide` が作られ、
+  「code-static: Google Drive接続を解除」
+- 同期先: Drive内に専用フォルダ `code-static` が作られ、
   `workspace/gdrive` 配下と同期されます（Drive側フォルダ名は設定
-  `browser-ide.drive.folderName` で変更可）。
+  `code-static.drive.folderName` で変更可）。
   アクセス範囲はこの専用フォルダと、後述のPickerで選んだ
   ファイルだけです（Drive全体は読みません）
 - 保存・同期: ソース管理ビュー（左端の分岐アイコン）の
@@ -120,10 +120,10 @@ C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
   あれば「アップロード（N件）」、なければ「同期」です。
   アップロードはローカル変更をDriveへ上げる操作、同期は
   Drive側の更新取り込み（pull相当）も含む双方向です。
-  コマンドパレットの「Browser IDE: Google Driveと今すぐ同期」
+  コマンドパレットの「code-static: Google Driveと今すぐ同期」
   でも同じです。自動保存したい場合は設定
-  `browser-ide.drive.autoSave` を有効にしてください
-  （既定は無効。間隔は `browser-ide.drive.autoSaveDebounceSeconds`）
+  `code-static.drive.autoSave` を有効にしてください
+  （既定は無効。間隔は `code-static.drive.autoSaveDebounceSeconds`）
 - 状態表示: ソース管理ビューに競合・ローカル変更・
   Drive側更新・未同期がグループ表示され、クリックで差分が
   見られます。エディタ左端にも変更行マーカーが出ます
@@ -136,14 +136,14 @@ C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
   作られます（.gitignore互換の書式）。同期したくないものは
   ここへ書いてください。`.git` / `node_modules` /
   `__pycache__` は常時除外です。空フォルダは同期されません
-- 取り込み: 「Browser IDE: Google Driveからファイルを取り込み」
+- 取り込み: 「code-static: Google Driveからファイルを取り込み」
   で、PickerからDrive上の既存ファイルを個別に選んで
   `workspace/gdrive` へコピーできます
 - 変更履歴: エクスプローラ下部の「Google Drive 変更履歴」に、
   開いているファイルの過去の版が新しい順に出ます。
   クリックで差分表示、右クリックでその版への復元・
   別名コピー・保持固定ができます。コマンドパレットの
-  「Browser IDE: Google Driveファイルの変更履歴」でも開けます
+  「code-static: Google Driveファイルの変更履歴」でも開けます
 - 対象外: Googleドキュメント／スプレッドシート等の
   Googleネイティブ形式は読み書きしません（表示のみで
   スキップされます）。通常のファイル形式で保存し直した
@@ -167,7 +167,7 @@ C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
 
 ## 共同編集
 
-コマンドパレット「Browser IDE: 共同編集を開始 / 参加」でルーム名を
+コマンドパレット「code-static: 共同編集を開始 / 参加」でルーム名を
 指定すると、ワークスペースを相手とリアルタイム同期できます
 （チャット・参加者表示付き、招待リンク共有可）。
 ルーム名を知る者は誰でも読み書きできるため、秘密情報を含む
@@ -176,11 +176,11 @@ C++（`clang++ -shared`）や例外・STLも使えます。ただしPythonと
 ## 困ったとき
 
 - 表示が壊れた・古い資産を掴んだ疑い: コマンドパレット
-  「Browser IDE: キャッシュを全て削除して再読み込み」
+  「code-static: キャッシュを全て削除して再読み込み」
   （ワークスペース等のデータは消えません）
-- 状態確認: 「Browser IDE: デバッグ情報を表示」
+- 状態確認: 「code-static: デバッグ情報を表示」
 - メモリ節約のため、大型Workerはアイドル10分で自動停止します
-  （設定 `browser-ide.memory.idleShutdownMinutes`、0で無効。
+  （設定 `code-static.memory.idleShutdownMinutes`、0で無効。
   次回利用時に再初期化されます）
 
 ## 初回ダウンロードについて

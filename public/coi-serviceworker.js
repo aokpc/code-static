@@ -1,4 +1,4 @@
-/* browser-ide の Service Worker（1本で2役）:
+/* code-static の Service Worker（1本で2役）:
    1. GitHub Pages等、COOP/COEPヘッダを設定できない静的配信で
       cross-origin isolation（SharedArrayBuffer有効化）を後付けする
       （coi-serviceworker https://github.com/gzuidhof/coi-serviceworker, MIT の方式）
@@ -14,12 +14,12 @@
         （ネットワークエラーでは通知しない＝一時オフラインで発火させない）、
         キャッシュしたindex.htmlを捨ててページへ自己修復を通知する。
         ページ側は新index.htmlの取得成功を確認できた場合に限り、
-        アプリキャッシュ（browser-ide-app-*）のみを掃除して再読み込みする。
+        アプリキャッシュ（code-static-app-*）のみを掃除して再読み込みする。
       - CDNツールチェーン（バージョン固定URLのみ）: 別キャッシュに cache-first で
         保持し、アプリ更新では消さない。固定バージョンを変えたら
         TOOLCHAIN_PREFIXES を更新すること（activate時に範囲外エントリを掃除する）。
-   __BROWSER_IDE_BUILD_VERSION__ / __BROWSER_IDE_PRECACHE__ /
-   __BROWSER_IDE_TOOLCHAIN__ / __BROWSER_IDE_MIME__ は vite.config.ts の
+   __CODE_STATIC_BUILD_VERSION__ / __CODE_STATIC_PRECACHE__ /
+   __CODE_STATIC_TOOLCHAIN__ / __CODE_STATIC_MIME__ は vite.config.ts の
    プラグインがビルド時（dev時は配信時）に差し替える。ツールチェーンURLと
    MIME表の単一定義は src/core/toolchain.ts / src/core/mime.ts。
 
@@ -29,21 +29,21 @@
       SW再起動後もURLは生きるが、IDEタブが開いていないと配信できない
       （503を返す）。配信コンテンツのJSは既定で拒否する
       （CSP script-src 'none'。設定
-      browser-ide.preview.sameOrigin.allowScripts を明示的に有効化した
+      code-static.preview.sameOrigin.allowScripts を明示的に有効化した
       場合のみ許可し、その場合はIDEと同一オリジンで動くため
       信頼できる自分のコード専用）。JS拒否中はプレビュータブの
       iframe表示とその配下のサブリソースだけを通し、新規タブ等の
       トップレベル遷移や無関係クライアントからの取得は403にする。
       別オリジン版は preview-host/ 参照。 */
-const BUILD_VERSION = '__BROWSER_IDE_BUILD_VERSION__'
+const BUILD_VERSION = '__CODE_STATIC_BUILD_VERSION__'
 const PRECACHE_URLS =
-  typeof __BROWSER_IDE_PRECACHE__ !== 'undefined' ? __BROWSER_IDE_PRECACHE__ : []
-const APP_CACHE = 'browser-ide-app-' + BUILD_VERSION
-const TOOLCHAIN_CACHE = 'browser-ide-toolchain-v1'
+  typeof __CODE_STATIC_PRECACHE__ !== 'undefined' ? __CODE_STATIC_PRECACHE__ : []
+const APP_CACHE = 'code-static-app-' + BUILD_VERSION
+const TOOLCHAIN_CACHE = 'code-static-toolchain-v1'
 // src/core/toolchain.ts の TOOLCHAIN_CACHE_PREFIXES を注入（単一定義）
 const TOOLCHAIN_PREFIXES =
-  typeof __BROWSER_IDE_TOOLCHAIN__ !== 'undefined'
-    ? __BROWSER_IDE_TOOLCHAIN__
+  typeof __CODE_STATIC_TOOLCHAIN__ !== 'undefined'
+    ? __CODE_STATIC_TOOLCHAIN__
     : []
 
 if (typeof window === 'undefined') {
@@ -109,7 +109,7 @@ if (typeof window === 'undefined') {
         // それより古い世代と、直前世代の非assets（index.html等、古い
         // シェルを掴む原因）は削除する。容量は最大で約2世代分になる
         const appCaches = (await caches.keys()).filter((name) =>
-          name.startsWith('browser-ide-app-')
+          name.startsWith('code-static-app-')
         )
         const previous = appCaches.filter((name) => name !== APP_CACHE).pop()
         for (const name of appCaches) {
@@ -170,7 +170,7 @@ if (typeof window === 'undefined') {
                 resolve(!!(event.data && event.data.crossOriginIsolated))
               }
               try {
-                client.postMessage({ type: 'browser-ide-coi-check' }, [
+                client.postMessage({ type: 'code-static-coi-check' }, [
                   channel.port2
                 ])
               } catch (e) {
@@ -309,7 +309,7 @@ if (typeof window === 'undefined') {
       includeUncontrolled: true
     })
     for (const client of clients) {
-      client.postMessage({ type: 'browser-ide-asset-missing', url, status: 404 })
+      client.postMessage({ type: 'code-static-asset-missing', url, status: 404 })
     }
   }
 
@@ -332,7 +332,7 @@ if (typeof window === 'undefined') {
         url.pathname.includes('/assets/')
       ) {
         for (const name of await caches.keys()) {
-          if (!name.startsWith('browser-ide-app-') || name === APP_CACHE) {
+          if (!name.startsWith('code-static-app-') || name === APP_CACHE) {
             continue
           }
           const prev = await validCached(await caches.open(name), request)
@@ -450,7 +450,7 @@ if (typeof window === 'undefined') {
   }
 
   // ---- プレビュー配信 ----
-  const PREVIEW_REGISTRY_CACHE = 'browser-ide-preview-registry'
+  const PREVIEW_REGISTRY_CACHE = 'code-static-preview-registry'
   const previewSessions = new Map() // id -> {root, allowScripts}
   // 独自Nodeのhttp疑似サーバ（id集合。永続化しない。SW再起動時は
   // IDE側の実行も終わっているか、再listenで登録し直される）
@@ -460,7 +460,7 @@ if (typeof window === 'undefined') {
 
   // src/core/mime.ts の MIME_TABLE を注入（単一定義）
   const PREVIEW_MIME =
-    typeof __BROWSER_IDE_MIME__ !== 'undefined' ? __BROWSER_IDE_MIME__ : {}
+    typeof __CODE_STATIC_MIME__ !== 'undefined' ? __CODE_STATIC_MIME__ : {}
 
   function previewMime(path) {
     const ext = path.split('.').pop().toLowerCase()
@@ -527,7 +527,7 @@ if (typeof window === 'undefined') {
   }
 
   // 素通しページ（drive-auth等）のclientId集合。ページ側が
-  // browser-ide-bypass-client で登録し、fetchハンドラが同期的に
+  // code-static-bypass-client で登録し、fetchハンドラが同期的に
   // event.clientId で判定する。request.referrerは
   // strict-origin-when-cross-originでパスが落ちるため使えない
   // （nonce付きURLをunsafe-urlで漏らすのも避ける）。
@@ -566,22 +566,22 @@ if (typeof window === 'undefined') {
     ) {
       return
     }
-    if (data.type === 'browser-ide-bypass-client') {
+    if (data.type === 'code-static-bypass-client') {
       // 素通しページ自身からの登録だけ受ける（source.urlで検証）
       const source = event.source
       if (source && typeof source.id === 'string' && isBypassPageUrl(source.url)) {
         bypassClientIds.add(source.id)
       }
       const port = event.ports && event.ports[0]
-      if (port) port.postMessage({ type: 'browser-ide-bypass-client' })
-    } else if (data.type === 'browser-ide-sw-info') {
+      if (port) port.postMessage({ type: 'code-static-bypass-client' })
+    } else if (data.type === 'code-static-sw-info') {
       // デバッグ情報・自己修復用: このSWの世代とCOEPモードを返す。
       // 旧SW（このハンドラが無い版）は応答しないため、ページ側は
       // タイムアウトで「旧世代」と判別できる
       const port = event.ports && event.ports[0]
       if (port) {
         port.postMessage({
-          type: 'browser-ide-sw-info',
+          type: 'code-static-sw-info',
           buildVersion: BUILD_VERSION,
           coep: COEP_VALUE,
           isWebKit: IS_WEBKIT,
@@ -677,7 +677,7 @@ if (typeof window === 'undefined') {
       '<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">' +
       '<title>' + status + ' ' + escapeHtml(title) + '</title></head><body>' +
       '<h1>' + status + ' ' + escapeHtml(title) + '</h1><p>' + escapeHtml(detail) + '</p>' +
-      '<p><a href="' + escapeHtml(scope) + '">browser-ideを開く</a></p></body></html>'
+      '<p><a href="' + escapeHtml(scope) + '">code-staticを開く</a></p></body></html>'
     return new Response(body, {
       status,
       headers: previewHeaders('text/html; charset=utf-8', request)
@@ -741,7 +741,7 @@ if (typeof window === 'undefined') {
         'IDE内のプレビュータブ（iframe）でのみ表示できます。' +
         '新規タブや直接のURL指定では開けません。' +
         '新規タブで開くには設定 ' +
-        'browser-ide.preview.sameOrigin.allowScripts を有効化してください' +
+        'code-static.preview.sameOrigin.allowScripts を有効化してください' +
         '（信頼できる自分のコードでのみ有効化してください）。',
       request
     )
@@ -796,7 +796,7 @@ if (typeof window === 'undefined') {
       '<script' +
       (nonce ? ' nonce="' + nonce + '"' : '') +
       '>(function(){async function poll(){try{' +
-      "var r=await fetch('__browser_ide_livereload__', {cache:'no-store'});" +
+      "var r=await fetch('__code_static_livereload__', {cache:'no-store'});" +
       'if(r.status===200){location.reload();return;}' +
       '}catch(e){await new Promise(function(res){setTimeout(res,1000)});}' +
       'poll();}poll();})();</' +
@@ -925,7 +925,7 @@ if (typeof window === 'undefined') {
       return previewIframeOnlyError(request)
     }
     // ライブリロードのロングポーリング
-    if (relPath.endsWith('__browser_ide_livereload__')) {
+    if (relPath.endsWith('__code_static_livereload__')) {
       const changed = await new Promise((resolve) => {
         let waiters = livereloadWaiters.get(id)
         if (!waiters) livereloadWaiters.set(id, (waiters = new Set()))
@@ -1186,7 +1186,7 @@ if (typeof window === 'undefined') {
         safeRespond(event, networkOnly(request), request)
         return
       }
-      if (url.searchParams.has('browser-ide-heal-check')) {
+      if (url.searchParams.has('code-static-heal-check')) {
         // ページ側自己修復の事前確認（新index.htmlが実際に取得できるか）。
         // キャッシュ済みindex.htmlで「成功」と誤判定しないよう、
         // 必ずネットワークへ行く（旧SW下でもクエリ付きURLは
@@ -1283,7 +1283,7 @@ if (typeof window === 'undefined') {
     const scriptUrl =
       /** @type {HTMLScriptElement | null} */ (document.currentScript)?.src
     if (!scriptUrl) return
-    const RELOAD_FLAG = 'browser-ide-coi-reloaded'
+    const RELOAD_FLAG = 'code-static-coi-reloaded'
     // 制御中SWへ世代・COEPモードを問い合わせる。旧SW（応答ハンドラが
     // 無い版）はタイムアウトしてnullになる＝旧世代と判別できる
     const querySwInfo = (worker) =>
@@ -1299,7 +1299,7 @@ if (typeof window === 'undefined') {
           resolve(event.data)
         }
         try {
-          worker.postMessage({ type: 'browser-ide-sw-info' }, [channel.port2])
+          worker.postMessage({ type: 'code-static-sw-info' }, [channel.port2])
         } catch (e) {
           clearTimeout(timer)
           resolve(null)
@@ -1361,7 +1361,7 @@ if (typeof window === 'undefined') {
       // 欠けた資産を参照していない（＝古いindexを掴んでいる）」ことを
       // 確認できた場合に限り、アプリキャッシュのみ掃除して
       // 一度だけ再読み込みする（無限リロード防止のガード付き）
-      const HEAL_FLAG = 'browser-ide-cache-healed-at'
+      const HEAL_FLAG = 'code-static-cache-healed-at'
       let healInProgress = false
       let lastHealAttemptAt = 0
       // 新index.htmlの取得確認。取得できない/200でない/自アプリの
@@ -1372,7 +1372,7 @@ if (typeof window === 'undefined') {
         try {
           const indexUrl = new URL('./index.html', scriptUrl)
           indexUrl.searchParams.set(
-            'browser-ide-heal-check',
+            'code-static-heal-check',
             String(Date.now())
           )
           const response = await fetch(indexUrl, {
@@ -1431,11 +1431,11 @@ if (typeof window === 'undefined') {
           }
           console.warn('coi-serviceworker: アプリキャッシュを掃除して再読み込みします', reason)
           try {
-            // 削除はアプリ自身のキャッシュ（browser-ide-app-*）のみ。
+            // 削除はアプリ自身のキャッシュ（code-static-app-*）のみ。
             // ツールチェーン（再取得が高コスト）、プレビュー登録、
             // 同一オリジンの他アプリのキャッシュには触らない
             for (const name of await caches.keys()) {
-              if (name.startsWith('browser-ide-app-')) {
+              if (name.startsWith('code-static-app-')) {
                 await caches.delete(name)
               }
             }
@@ -1458,19 +1458,19 @@ if (typeof window === 'undefined') {
         }
       }
       navigator.serviceWorker.addEventListener('message', (event) => {
-        if (event.data && event.data.type === 'browser-ide-asset-missing') {
+        if (event.data && event.data.type === 'code-static-asset-missing') {
           // status付き通知は404の場合のみ対象（旧SWのstatus無し通知は、
           // heal側の新index取得確認でオフライン誤発火を弾く）
           if (event.data.status && event.data.status !== 404) return
           void heal('asset missing: ' + event.data.url, event.data.url)
         }
-        if (event.data && event.data.type === 'browser-ide-coi-check') {
+        if (event.data && event.data.type === 'code-static-coi-check') {
           // 新SWのactivate時救済への応答（応答が無い旧コードだけ
           // SW側がnavigateする）
           const port = event.ports && event.ports[0]
           if (port) {
             port.postMessage({
-              type: 'browser-ide-coi-check',
+              type: 'code-static-coi-check',
               crossOriginIsolated: window.crossOriginIsolated
             })
           }

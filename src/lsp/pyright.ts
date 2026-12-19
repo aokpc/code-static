@@ -186,7 +186,7 @@ async function startPyright(
   }
   foreground.postMessage({ type: 'browser/boot', mode: 'foreground' })
 
-  const config = vscode.workspace.getConfiguration('browser-ide.lsp.pyright')
+  const config = vscode.workspace.getConfiguration('code-static.lsp.pyright')
   const typeCheckingMode = config.get<string>('typeCheckingMode', 'standard')
 
   return {

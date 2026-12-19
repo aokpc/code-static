@@ -201,14 +201,14 @@ export function makeSubprocessHost(deps: SubprocessHostDeps): {
 
 /** sys.modules['subprocess'] を差し替えるPythonコード。 */
 export const SUBPROCESS_PY = `
-import base64 as _browser_ide_b64
-import io as _browser_ide_io
-import json as _browser_ide_json
-import os as _browser_ide_os
-import sys as _browser_ide_sys
-import types as _browser_ide_types
+import base64 as _code_static_b64
+import io as _code_static_io
+import json as _code_static_json
+import os as _code_static_os
+import sys as _code_static_sys
+import types as _code_static_types
 
-_browser_ide_host = __browser_ide_subprocess_host
+_code_static_host = __code_static_subprocess_host
 
 PIPE = -1
 STDOUT = -2
@@ -260,7 +260,7 @@ _SIGNAL_NUMBERS = {
     'SIGQUIT': 3, 'SIGABRT': 6, 'SIGSEGV': 11,
 }
 
-class _PipeWriter(_browser_ide_io.RawIOBase):
+class _PipeWriter(_code_static_io.RawIOBase):
     """Popen.stdin の最小実装（close/communicateで一括投入）。"""
     def __init__(self, proc):
         self._proc = proc
@@ -317,8 +317,8 @@ class Popen:
         self._devnull_stderr = stderr == DEVNULL
         self._stdin_devnull = stdin == DEVNULL
         self.stdin = _PipeWriter(self) if stdin == PIPE else None
-        self.stdout = _browser_ide_io.BytesIO() if stdout == PIPE else None
-        self.stderr = _browser_ide_io.BytesIO() if stderr == PIPE else None
+        self.stdout = _code_static_io.BytesIO() if stdout == PIPE else None
+        self.stderr = _code_static_io.BytesIO() if stderr == PIPE else None
         self._stdin_sent = False
 
         if shell:
@@ -330,28 +330,28 @@ class Popen:
         else:
             shell_command = None
             if isinstance(args, (str, bytes)):
-                command, cmd_args = _browser_ide_os.fsdecode(args), []
+                command, cmd_args = _code_static_os.fsdecode(args), []
             else:
-                argv = [_browser_ide_os.fsdecode(a) for a in args]
+                argv = [_code_static_os.fsdecode(a) for a in args]
                 if not argv:
                     raise ValueError('args must not be empty')
                 command, cmd_args = argv[0], argv[1:]
             if executable is not None:
-                command = _browser_ide_os.fsdecode(executable)
+                command = _code_static_os.fsdecode(executable)
             # sys.executable はPyodideの /home/pyodide/this.program を
             # 指すため、シェルのpythonコマンドへ読み替える
-            if command == _browser_ide_sys.executable or command.endswith('/this.program'):
+            if command == _code_static_sys.executable or command.endswith('/this.program'):
                 command = 'python'
         spec = {
             'command': command,
             'args': cmd_args,
-            'cwd': _browser_ide_os.fsdecode(cwd) if cwd is not None else _browser_ide_os.getcwd(),
-            'env': dict(env) if env is not None else dict(_browser_ide_os.environ),
+            'cwd': _code_static_os.fsdecode(cwd) if cwd is not None else _code_static_os.getcwd(),
+            'env': dict(env) if env is not None else dict(_code_static_os.environ),
             'mergeStderr': stderr == STDOUT,
         }
         if shell_command is not None:
             spec['shellCommand'] = shell_command
-        result = _browser_ide_json.loads(_browser_ide_host.start(_browser_ide_json.dumps(spec)))
+        result = _code_static_json.loads(_code_static_host.start(_code_static_json.dumps(spec)))
         self._seq = result['seq']
         self.pid = result['pid']
         if result.get('error'):
@@ -366,8 +366,8 @@ class Popen:
             return
         self._stdin_sent = True
         if data:
-            _browser_ide_host.stdin(self._seq, _browser_ide_b64.b64encode(data).decode('ascii'))
-        _browser_ide_host.stdin(self._seq, None)
+            _code_static_host.stdin(self._seq, _code_static_b64.b64encode(data).decode('ascii'))
+        _code_static_host.stdin(self._seq, None)
 
     def _finish(self, result):
         if self.returncode is not None:
@@ -377,21 +377,21 @@ class Popen:
         if code is None and signal:
             code = -_SIGNAL_NUMBERS.get(signal, 15)
         self.returncode = code if code is not None else 1
-        self._stdout_data = _browser_ide_b64.b64decode(result.get('stdout') or '')
-        self._stderr_data = _browser_ide_b64.b64decode(result.get('stderr') or '')
+        self._stdout_data = _code_static_b64.b64decode(result.get('stdout') or '')
+        self._stderr_data = _code_static_b64.b64decode(result.get('stderr') or '')
         if self.stdout is not None:
-            self.stdout = _browser_ide_io.BytesIO(self._stdout_data)
+            self.stdout = _code_static_io.BytesIO(self._stdout_data)
         if self.stderr is not None:
-            self.stderr = _browser_ide_io.BytesIO(self._stderr_data)
+            self.stderr = _code_static_io.BytesIO(self._stderr_data)
         # inherit指定は終了時にまとめて親の標準出力へ流す
         if self._inherit_stdout and self._stdout_data:
-            _browser_ide_sys.stdout.flush()
-            _browser_ide_sys.stdout.buffer.write(self._stdout_data)
-            _browser_ide_sys.stdout.buffer.flush()
+            _code_static_sys.stdout.flush()
+            _code_static_sys.stdout.buffer.write(self._stdout_data)
+            _code_static_sys.stdout.buffer.flush()
         if self._inherit_stderr and self._stderr_data:
-            _browser_ide_sys.stderr.flush()
-            _browser_ide_sys.stderr.buffer.write(self._stderr_data)
-            _browser_ide_sys.stderr.buffer.flush()
+            _code_static_sys.stderr.flush()
+            _code_static_sys.stderr.buffer.write(self._stderr_data)
+            _code_static_sys.stderr.buffer.flush()
 
     def _decode(self, data):
         if data is None:
@@ -403,7 +403,7 @@ class Popen:
     def poll(self):
         if self.returncode is not None:
             return self.returncode
-        result = _browser_ide_json.loads(_browser_ide_host.poll(self._seq))
+        result = _code_static_json.loads(_code_static_host.poll(self._seq))
         if not result.get('done'):
             return None
         self._finish(result)
@@ -413,7 +413,7 @@ class Popen:
         if self.returncode is not None:
             return self.returncode
         timeout_ms = -1 if timeout is None else int(timeout * 1000)
-        result = _browser_ide_json.loads(_browser_ide_host.wait(self._seq, timeout_ms))
+        result = _code_static_json.loads(_code_static_host.wait(self._seq, timeout_ms))
         if not result.get('done'):
             raise TimeoutExpired(self.args, timeout)
         self._finish(result)
@@ -439,16 +439,16 @@ class Popen:
 
     def kill(self):
         if self.returncode is None:
-            _browser_ide_host.kill(self._seq, 'SIGKILL')
+            _code_static_host.kill(self._seq, 'SIGKILL')
 
     def terminate(self):
         if self.returncode is None:
-            _browser_ide_host.kill(self._seq, 'SIGTERM')
+            _code_static_host.kill(self._seq, 'SIGTERM')
 
     def send_signal(self, sig):
         if self.returncode is None:
             name = sig if isinstance(sig, str) else 'SIGTERM'
-            _browser_ide_host.kill(self._seq, name)
+            _code_static_host.kill(self._seq, name)
 
     def __enter__(self):
         return self
@@ -533,7 +533,7 @@ def getstatusoutput(cmd):
     result = run(cmd, shell=True, stdout=PIPE, stderr=STDOUT, text=True)
     return result.returncode, result.stdout.rstrip('\\n')
 
-__module = _browser_ide_types.ModuleType('subprocess')
+__module = _code_static_types.ModuleType('subprocess')
 __module.__dict__.update({
     'PIPE': PIPE, 'STDOUT': STDOUT, 'DEVNULL': DEVNULL,
     'Popen': Popen, 'run': run, 'call': call, 'check_call': check_call,
@@ -547,5 +547,5 @@ __module.__dict__.update({
                 'check_call', 'check_output', 'CompletedProcess',
                 'CalledProcessError', 'TimeoutExpired', 'SubprocessError'],
 })
-_browser_ide_sys.modules['subprocess'] = __module
+_code_static_sys.modules['subprocess'] = __module
 `

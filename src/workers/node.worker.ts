@@ -1472,7 +1472,7 @@ function builtinModule(name: string): unknown {
         arch: () => 'x64',
         type: () => 'Linux',
         release: () => '0.0.0',
-        hostname: () => 'browser-ide',
+        hostname: () => 'code-static',
         homedir: () => '/home/user',
         tmpdir: () => '/tmp',
         EOL: '\n',
@@ -2668,7 +2668,7 @@ async function run(request: ToolRequest): Promise<void> {
         type: 'node-host-ipc',
         id: c.id,
         seq: 0,
-        message: { __browserIdeDisconnect: true }
+        message: { __codeStaticDisconnect: true }
       })
       c.processObj.emit('disconnect')
     }

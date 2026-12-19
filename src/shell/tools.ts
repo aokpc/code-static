@@ -37,12 +37,12 @@ import { createModuleWorker } from '../core/worker-blob'
 const EXCLUDE_DIRS = new Set(['.git', 'node_modules', '__pycache__'])
 
 /**
- * 実行前ファイル収集の上限。設定 browser-ide.fs.* から反映される
+ * 実行前ファイル収集の上限。設定 code-static.fs.* から反映される
  * （既定は通常2000ファイル/64MB、Nodeはnode_modules込みのため
  * 20000ファイル/256MB）。site-packages/rootfs等のシステムデータは
  * ワークスペース規模と無関係なため内部定数のまま。
  */
-/** 実行前ファイル収集の範囲（設定 browser-ide.fs.collectRoot）。 */
+/** 実行前ファイル収集の範囲（設定 code-static.fs.collectRoot）。 */
 export type CollectRootMode = 'cwd' | 'home' | 'workspace'
 
 export interface CollectLimits {
@@ -521,7 +521,7 @@ async function withToolLock<T>(
 interface CollectOptions {
   /** node_modulesを含める（Node実行用。永続化先がワークスペースのため） */
   includeNodeModules?: boolean
-  /** Node用の緩和上限（設定 browser-ide.fs.nodeCollect*）を使う */
+  /** Node用の緩和上限（設定 code-static.fs.nodeCollect*）を使う */
   relaxedLimits?: boolean
 }
 
@@ -948,7 +948,7 @@ async function collectRootfs(): Promise<
   const { files, links } = await collectFiles(ROOTFS_DIR, {
     maxFiles: MAX_ROOTFS_FILES,
     maxBytes: MAX_ROOTFS_BYTES,
-    exclude: (name, prefix) => prefix === '' && name === '.browser-ide',
+    exclude: (name, prefix) => prefix === '' && name === '.code-static',
     recordLinks: true
   })
   if (Object.keys(files).length === 0 && Object.keys(links).length === 0) {
@@ -1084,7 +1084,7 @@ async function runTool(
         )
       )
       .catch((e) => {
-        console.warn('[browser-ide] 書き込み時同期の適用に失敗', e)
+        console.warn('[code-static] 書き込み時同期の適用に失敗', e)
       })
   }
 
@@ -1769,9 +1769,9 @@ async function runNodeExec(
         if (message.type === 'node-host-ipc' && extra.fork === true) {
           // fork子からのprocess.sendは親Workerへ中継する
           const payload = message.message as
-            | { __browserIdeDisconnect?: boolean }
+            | { __codeStaticDisconnect?: boolean }
             | undefined
-          if (payload?.__browserIdeDisconnect === true) {
+          if (payload?.__codeStaticDisconnect === true) {
             extra.onIpcDisconnect?.()
           } else {
             extra.onIpc?.(message.message)

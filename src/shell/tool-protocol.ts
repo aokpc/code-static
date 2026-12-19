@@ -34,7 +34,7 @@ export interface ToolRequest {
   /** 収集範囲配下のファイル（clang: ソース、wasm: preopen、python: 同期投入） */
   files: FileTree
   /**
-   * filesのツリーが根付く絶対パス（設定 browser-ide.fs.collectRoot）。
+   * filesのツリーが根付く絶対パス（設定 code-static.fs.collectRoot）。
    * 無ければcwd。cwd自体は従来どおり作業ディレクトリで、収集範囲だけが
    * 広がる。書き込み時同期・書き戻しの相対パスもこのルート基準。
    */

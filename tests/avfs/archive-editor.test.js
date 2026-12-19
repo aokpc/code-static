@@ -18,8 +18,8 @@ test('種別判定', () => {
 
 test('zip展開先は元ファイルと同じディレクトリ配下', () => {
   assert.equal(
-    zipDestDir('/home/user/workspace/browser-ide-demos-1.0.0.zip'),
-    '/home/user/workspace/browser-ide-demos-1.0.0_unzipped'
+    zipDestDir('/home/user/workspace/code-static-demos-1.0.0.zip'),
+    '/home/user/workspace/code-static-demos-1.0.0_unzipped'
   )
   assert.equal(zipDestDir('/a/b/c.zip'), '/a/b/c_unzipped')
 })

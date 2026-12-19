@@ -30,7 +30,7 @@ function getPicker(): ShowDirectoryPicker | null {
 }
 
 // --- ハンドルの永続化（IndexedDBに構造化クローンで保存） ---
-const DB_NAME = 'browser-ide'
+const DB_NAME = 'code-static'
 const STORE_NAME = 'handles'
 const LAST_FOLDER_KEY = 'lastFolder'
 
@@ -234,7 +234,7 @@ export async function promptReopenLastFolder(): Promise<void> {
 
 /** 検証・デバッグ用フック（ヘッドレス検証でOPFSハンドルをマウントする等）。 */
 export function installTestHook(): void {
-  ;(window as unknown as { __browserIde: unknown }).__browserIde = {
+  ;(window as unknown as { __codeStatic: unknown }).__codeStatic = {
     mountDirectoryHandle: mountAndAddFolder,
     mountedFolders,
     fs: zenfsPromises,

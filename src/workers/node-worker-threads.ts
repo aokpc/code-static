@@ -328,9 +328,9 @@ export function makeWorkerThreadsModule(
       if (message == null || typeof message !== 'object') return
       if (isWorkerConsoleMessage(message)) {
         // ホスト側のconsole転送購読へそのまま中継する
-        const { level, text } = message.__browserIdeConsole
+        const { level, text } = message.__codeStaticConsole
         ;(globalThis as unknown as Worker).postMessage({
-          __browserIdeConsole: { level, text: `[worker_threads] ${text}` }
+          __codeStaticConsole: { level, text: `[worker_threads] ${text}` }
         })
         return
       }

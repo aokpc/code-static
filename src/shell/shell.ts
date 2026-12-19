@@ -422,7 +422,7 @@ export class Shell {
   /** alias定義（~/.bashrcやaliasコマンドで設定）。 */
   aliases = new Map<string, string>()
   private oldPwd: string | null = null
-  /** 設定 browser-ide.shell.color の反映先（ターミナル側が更新する） */
+  /** 設定 code-static.shell.color の反映先（ターミナル側が更新する） */
   colorMode: ShellColorMode = 'auto'
 
   constructor(
@@ -451,7 +451,7 @@ export class Shell {
     const plain = this.promptPlain()
     if (!this.colorEnabled()) return plain
     return (
-      paint(true, ANSI.boldGreen, 'user@browser-ide') +
+      paint(true, ANSI.boldGreen, 'user@code-static') +
       ':' +
       paint(true, ANSI.boldBlue, this.displayCwd()) +
       '$ '
@@ -460,7 +460,7 @@ export class Shell {
 
   /** 色コードなしのプロンプト（表示幅計算用）。 */
   promptPlain(): string {
-    return `user@browser-ide:${this.displayCwd()}$ `
+    return `user@code-static:${this.displayCwd()}$ `
   }
 
   /** rootfs/PATHに実在するコマンド名のキャッシュ（ハイライト既知判定用）。 */

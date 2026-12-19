@@ -27,14 +27,14 @@ function injectServiceWorkerPlaceholders(
   precache: string[]
 ): string {
   const injected = sw
-    .replaceAll('__BROWSER_IDE_BUILD_VERSION__', version)
-    .replaceAll('__BROWSER_IDE_PRECACHE__', JSON.stringify(precache))
+    .replaceAll('__CODE_STATIC_BUILD_VERSION__', version)
+    .replaceAll('__CODE_STATIC_PRECACHE__', JSON.stringify(precache))
     .replaceAll(
-      '__BROWSER_IDE_TOOLCHAIN__',
+      '__CODE_STATIC_TOOLCHAIN__',
       JSON.stringify(TOOLCHAIN_CACHE_PREFIXES)
     )
-    .replaceAll('__BROWSER_IDE_MIME__', JSON.stringify(MIME_TABLE))
-  const leftover = injected.match(/__BROWSER_IDE_[A-Z_]+__/g)
+    .replaceAll('__CODE_STATIC_MIME__', JSON.stringify(MIME_TABLE))
+  const leftover = injected.match(/__CODE_STATIC_[A-Z_]+__/g)
   if (leftover) {
     throw new Error(
       `service worker placeholder not injected: ${[...new Set(leftover)].join(', ')}`
@@ -83,7 +83,7 @@ let stripMapsReplacements = 0
 
 function serviceWorkerPlugin(): Plugin {
   return {
-    name: 'browser-ide-service-worker',
+    name: 'code-static-service-worker',
     // dev時: public/ のSWはプレースホルダ未差し替えのまま配信されると
     // ツールチェーンキャッシュ対象とプレビューMIMEが空になるため、
     // 配信時に差し替える（プリキャッシュはdevでは行わない）
@@ -123,7 +123,7 @@ function serviceWorkerPlugin(): Plugin {
       // 直行し、pages.devではSPAフォールバックHTML（MIME不一致）、
       // github.ioでは404になって一覧等が表示されない（Zip Tools実測）。
       // ファイル実体は本体SW経由と同じIndexedDB
-      // （browser-ide-extensions/vsix、src/core/vsix.ts）から直接読む。
+      // （code-static-extensions/vsix、src/core/vsix.ts）から直接読む。
       // 対象は自スコープ直下の vsix-files/ のみで、保存済みファイルへの
       // 完全一致だけを返す（本体SW側の配信範囲を広げない）。
       // あわせてギャラリー拡張のwebview資源
@@ -136,7 +136,7 @@ function serviceWorkerPlugin(): Plugin {
         if (!/^service-worker-.*\.js$/.test(name)) continue
         const file = path.join(assetsDir, name)
         const patch = [
-          '// browser-ide: Webview内側iframe（fake.html）へCOEP/CORPを後付けする',
+          '// code-static: Webview内側iframe（fake.html）へCOEP/CORPを後付けする',
           "self.addEventListener('fetch', (event) => {",
           '  const request = event.request',
           "  if (request.mode !== 'navigate') return",
@@ -212,7 +212,7 @@ function serviceWorkerPlugin(): Plugin {
           `${t.repeat(6)}} catch {`,
           `${t.repeat(7)}return;`,
           `${t.repeat(6)}}`,
-          `${t.repeat(6)}// browser-ide: fake.htmlはビルドでfake-<hash>.htmlに改名される`,
+          `${t.repeat(6)}// code-static: fake.htmlはビルドでfake-<hash>.htmlに改名される`,
           `${t.repeat(6)}if (contentDocument && /\\/fake(?:-[^/]+)?\\.html$/.test(contentDocument.location.pathname) && contentDocument.readyState !== 'loading') {`,
           `${t.repeat(7)}clearInterval(interval);`,
           `${t.repeat(7)}onFrameLoaded(contentDocument);`,

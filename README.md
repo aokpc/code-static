@@ -1,4 +1,4 @@
-# browser-ide
+# code-static
 
 [English](README-en.md)
 
@@ -6,6 +6,11 @@
 仮想シェル / 仮想FS / 実フォルダ編集 / C(clang) / Python / Node.js /
 Linux ELF / Arduino / git / 共同編集までを、サーバーなしで実現する。
 設計の詳細と経緯は [DESIGN.md](DESIGN.md) を参照。
+
+2026-12-19に旧名browser-ideから表示名・設定キー・拡張ID・保存先IDまで
+code-staticへ全変更した。移行は行わずリセットするため、旧名時代の
+設定・接続・インストール済み拡張・ホームデータは引き継がれず、
+起動時に削除される。
 
 エディタ基盤は @codingame/monaco-vscode-api（本物のVSCode workbench埋め込み）。
 配信は静的ホスティングのみで足りる（現行: Cloudflare Pages
@@ -20,7 +25,7 @@ https://aokpc.github.io/code-static/ に残し、起動時に新版への
 
 - VSCode workbenchそのもの（エクスプローラ・タブエディタ・ターミナル・
   SCM・拡張機能ビュー等）。日本語/英語UI切替
-  （設定 `browser-ide.locale`、既定ja。初回起動時のみ `?lang=en` /
+  （設定 `code-static.locale`、既定ja。初回起動時のみ `?lang=en` /
   `?lang=ja` でも指定可。既存ユーザーの設定は上書きしない）。
   自前メッセージは型付きカタログ（`src/i18n/`、ja/en）に集約され
   表示言語に追従する
@@ -40,7 +45,7 @@ https://aokpc.github.io/code-static/ に残し、起動時に新版への
     （`/typeshed-fallback`）・Arduinoヘッダ（`/arduino`、`/libraries`）を
     読み取り専用でエディタに供給する
   - ステータスバーに起動状態を表示。設定
-    `browser-ide.lsp.clangd.enabled` / `browser-ide.lsp.pyright.enabled`
+    `code-static.lsp.clangd.enabled` / `code-static.lsp.pyright.enabled`
     で無効化できる。サーバが落ちてもエディタ本体は壊れない
 - 拡張機能: 標準の拡張機能ビューでOpen VSX（open-vsx.org）から
   検索・インストール・有効化/無効化・アンインストール
@@ -101,7 +106,7 @@ https://aokpc.github.io/code-static/ に残し、起動時に新版への
 
 ### シェル
 
-疑似ターミナル「Browser IDE Shell」。help / echo / printf / ls / cat /
+疑似ターミナル「code-static Shell」。help / echo / printf / ls / cat /
 pwd / cd / mkdir / touch / rm / cp / mv / ln / tree / grep / wc / head /
 tail / env / export / alias / source / bash / sh（スクリプト・-c・
 パイプ入力・サブシェル分離）/ which / chmod / test / clear / whoami /
@@ -120,14 +125,14 @@ clangのリンク出力・.deb展開ファイル・npm binシムには実行ビ�
 一般的なshスクリプト（ps2pdf等）がそのまま動く。
 行編集（Ctrl+A/E/K/U/W、Alt+B/F/D、履歴、全角文字対応）、
 色付け（プロンプト・ls種別・grepマッチ・入力行ハイライト。
-NO_COLOR / 設定 `browser-ide.shell.color` で無効化可）。
+NO_COLOR / 設定 `code-static.shell.color` で無効化可）。
 起動時に `~/.bashrc` を読み込み、履歴は永続化される。
 コピー/ペーストは Cmd+C / Cmd+V（Mac）、Ctrl+Shift+C/V。
 
 ### 実行系
 
 いずれも専用Workerで遅延ロードし、収集範囲配下をスナップショット
-投入して実行する。収集範囲は設定 `browser-ide.fs.collectRoot` で
+投入して実行する。収集範囲は設定 `code-static.fs.collectRoot` で
 変更できる: `cwd`（既定、カレントディレクトリ配下のみ）/
 `home`（`/home/user` 配下。`.local` 配下のシステムデータは除く）/
 `workspace`（`/home/user/workspace` 配下）。作業ディレクトリは
@@ -138,7 +143,7 @@ cwdが範囲外（/mnt配下等）の場合はcwd配下のみになる。
 ワークスペースへ同期される（clangの生成物はコンパイル完了時点）。
 逆方向（エディタ編集→実行中ゲスト）は同期しない。
 収集上限は既定2000ファイル・64MB（Nodeは20000ファイル・256MB）で、
-設定 `browser-ide.fs.collectMaxFiles` / `collectMaxTotalMB` /
+設定 `code-static.fs.collectMaxFiles` / `collectMaxTotalMB` /
 `nodeCollectMaxFiles` / `nodeCollectMaxTotalMB` で変更できる。
 上限は広げた収集範囲全体に適用される。
 Node・wasm（./a.out）・ELFでは、コピー範囲外（収集ルート外や
@@ -240,7 +245,7 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   `apt install <名前>` はCloudflare Worker用CORSプロキシ
   （サブモジュール `apt-proxy-worker/`、既定
   `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`、
-  設定 `browser-ide.apt.mirrorUrl`）経由で自動取得する
+  設定 `code-static.apt.mirrorUrl`）経由で自動取得する
   （Release→Packages索引→.debのSHA256連鎖照合付き。PGP署名検証はしない）。
   maintainer scriptは実行しない。依存不足は警告＋リンク表示。
   例: `apt install ghostscript` 後、`ps2pdf input.ps` でPDF変換できる
@@ -306,7 +311,7 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
 - リモート: clone / fetch / pull / push は公共CORSプロキシ
   https://cors.isomorphic-git.org 経由。
   認証PATは既定ではセッション内メモリのみ。
-  コマンド「Browser IDE: Git HTTPSトークンを設定」で明示設定すると
+  コマンド「code-static: Git HTTPSトークンを設定」で明示設定すると
   ブラウザ内IndexedDB（ワークスペース外）に送信先ホストへ紐付けて
   永続保存され、そのホストへの通信でだけ自動使用される
   （他ホストへは送信されない）。ワークスペース・.git/config・
@@ -329,19 +334,19 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
 
 ワークスペース内の `gdrive` フォルダ（`workspace/gdrive`、固定）とGoogle Drive専用フォルダの同期。`gdrive` 外のファイルは同期対象外。接続は
 左下アカウントメニュー「Google Driveにサインイン」または
-コマンド「Browser IDE: Google Driveに接続」。認証は専用ページ
+コマンド「code-static: Google Driveに接続」。認証は専用ページ
 （drive-auth）のポップアップで行い、スコープは `drive.file`
 のみ（専用フォルダとPicker選択ファイルだけにアクセスし、
 Drive全体は読まない）。トークンはブラウザ内に保存され約1時間で
 失効、切断で削除される。専用フォルダ名は設定
-`browser-ide.drive.folderName`（既定 `browser-ide`）。
+`code-static.drive.folderName`（既定 `code-static`）。
 
 - 保存は明示保存が既定で、接続だけではアップロードされない。
   ソース管理ビューの大きなボタン（アップロード待ちがあれば
   「アップロード（N件）」、なければ「同期」）またはコマンドで
   実行する。同期はDrive側更新の取り込み（pull相当）を含む双方向。
-  設定 `browser-ide.drive.autoSave`（既定無効）で自動保存も可
-  （間隔 `browser-ide.drive.autoSaveDebounceSeconds`）
+  設定 `code-static.drive.autoSave`（既定無効）で自動保存も可
+  （間隔 `code-static.drive.autoSaveDebounceSeconds`）
 - SCMビューに競合・ローカル変更・Drive側更新・未同期を
   グループ表示し、差分表示とエディタの変更行ガターに対応。
   競合は上書きせず残し、クリックで3-wayマージエディタを開いて
@@ -356,7 +361,7 @@ Drive全体は読まない）。トークンはブラウザ内に保存され約
 
 ### プレビュー配信
 
-コマンド「Browser IDE: フォルダをプレビュー配信」（Ctrl+Alt+V、
+コマンド「code-static: フォルダをプレビュー配信」（Ctrl+Alt+V、
 エクスプローラ右クリックでも可）で、フォルダをHTTP配信し
 エディタタブ（WebviewPanel）と新規タブURLで開ける。
 index.html既定、相対パス解決、404表示、ファイル変更の自動検知・
@@ -364,7 +369,7 @@ index.html既定、相対パス解決、404表示、ファイル変更の自動�
 配信実体（preview-server）とUI（preview-ui）は別拡張で、
 UIを無効化しても配信は止まらない。
 
-- 既定は別オリジン版: 設定 `browser-ide.preview.hostUrl`
+- 既定は別オリジン版: 設定 `code-static.preview.hostUrl`
   （既定 `https://code-static-prev-host.pages.dev/`）のプレビューホスト
   （サブモジュール `preview-host/`）へファイル群を同期し、そちらの
   Service Workerが配信する。配信コンテンツのJSはIDEオリジン
@@ -375,7 +380,7 @@ UIを無効化しても配信は止まらない。
   警告と設定への導線を表示。ライブリロードのみnonceで通す）。
   拒否中は表示もプレビュータブ（iframe）内に限られ、新規タブや
   直接のURL指定・外部サイトからの埋め込みでは開けない（403）。
-  JSを動かすには設定 `browser-ide.preview.sameOrigin.allowScripts` を
+  JSを動かすには設定 `code-static.preview.sameOrigin.allowScripts` を
   明示的に有効化する。その場合、配信コンテンツのJSはIDEと同一オリジンで
   動くためワークスペースへアクセスし得る。信頼できる自分のコード専用。
   IDEタブを閉じている間は配信できない
@@ -386,7 +391,7 @@ UIを無効化しても配信は止まらない。
 - preview系URL（`{hostUrl}preview/<id>/...` と同一オリジンの
   `preview/<id>/...`、Node http疑似サーバーのURL含む）のリンクは、
   新規タブではなくプレビュータブのiframeで開く（設定
-  `browser-ide.preview.openLinksInIframe`、既定有効）。通常の
+  `code-static.preview.openLinksInIframe`、既定有効）。通常の
   webリンクとタブ内「新規タブで開く」ボタンは従来どおり
 
 ### 共同編集
@@ -402,7 +407,7 @@ Yjs + y-webrtc。アクティビティバーの共同編集ビューから
 （入力権限は開始時に「閲覧のみ（既定・推奨）」か
 「参加者の入力も許可」を選ぶ）。
 シグナリングはy-webrtc既定の公開サーバ
-（設定 `browser-ide.collab.signalingUrls` で差し替え可能）、
+（設定 `code-static.collab.signalingUrls` で差し替え可能）、
 データはWebRTC P2Pで直接やり取りする。
 **セキュリティ注意: ルーム名（とパスワード）を知る者は誰でも
 読み書きできる。秘密情報を含むフォルダを共有しないこと。
@@ -421,11 +426,11 @@ CDNから取得するJSは既知のSHA-256と照合してから実行する
 （wasm資産はライブラリ内部取得のため対象外）。
 ハッシュ資産の404等を検知するとキャッシュを掃除して一度だけ
 自動再読み込みする自己修復があり、手動復旧用に
-「Browser IDE: キャッシュを全て削除して再読み込み」もある
+「code-static: キャッシュを全て削除して再読み込み」もある
 （ワークスペース等のIndexedDBデータは消えない）。
 IDE自体が起動しない場合は、Service Workerを通らない復旧ページ
 `recovery.html`（起動失敗画面のリンク、または
-「Browser IDE: 復旧ページを開く（ストレージ消去）」コマンド）から、
+「code-static: 復旧ページを開く（ストレージ消去）」コマンド）から、
 ワークスペース・設定・拡張機能・gitトークン・キャッシュ・
 Service Worker登録等を項目ごとに、または全て消去できる。
 
@@ -437,7 +442,7 @@ clang約27MB、Pyodide約6.4MB、clangd約21.6MB（clang取得済みなら
 大型Worker（clangd / Pyright / TS・HTML言語サーバ / clang / Pyodide）は
 常駐しwasmメモリは縮まないため、全部使うとChrome全体で1GB超になる。
 アイドル時に大型Workerを停止して解放する
-（設定 `browser-ide.memory.idleShutdownMinutes`、既定10分、0で無効。
+（設定 `code-static.memory.idleShutdownMinutes`、既定10分、0で無効。
 実行中・REPL中・対象タブ表示中は停止しない。
 Pythonのimport済みモジュール・REPL変数は失われる）。
 
@@ -615,7 +620,7 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
 - `public/manifest.webmanifest` / `public/icons/` … PWAマニフェストとアイコン
 - `scripts/` … アイコン生成、カタログ検査
 
-検証用に `window.__browserIde` を公開している（完成時に削除予定）。
+検証用に `window.__codeStatic` を公開している（完成時に削除予定）。
 
 ## 制約
 
@@ -632,7 +637,7 @@ preview / deb / node / lsp / workers / i18n。入口の `src/main.ts` のみ直�
   外部Web拡張ではサンドボックス警告が出る。
   内蔵拡張の無効化反映はリロード時
 - 実行系の対象は既定ではcwd配下のみ（上限・除外は上記「実行系」
-  参照）。設定 `browser-ide.fs.collectRoot` でホーム/ワークスペース
+  参照）。設定 `code-static.fs.collectRoot` でホーム/ワークスペース
   全体へ広げられるが、範囲が広いほど開始時のコピーが重くなる。
   stdinは行単位（cooked mode相当）で、1文字単位の入力はEnterまで
   届かない。パイプラインはステージ逐次実行で、キャプチャは32MBで

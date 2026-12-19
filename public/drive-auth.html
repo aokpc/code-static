@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="robots" content="noindex" />
     <meta name="referrer" content="strict-origin-when-cross-origin" />
-    <title>browser-ide Google Drive 認証</title>
+    <title>code-static Google Drive 認証</title>
     <!--
       Google Drive連携の認証・Picker専用ページ。
       IDE本体はcross-origin isolationのためCOOP same-origin + COEP
@@ -53,7 +53,7 @@
     <main>
       <h1 id="title">Google Drive 認証</h1>
       <p class="lead" id="lead">
-        browser-ideが作成した専用フォルダと、あなたが選択したファイルだけに
+        code-staticが作成した専用フォルダと、あなたが選択したファイルだけに
         アクセスします（drive.fileスコープ）。
       </p>
       <button id="start" disabled>読み込み中…</button>
@@ -76,7 +76,7 @@
         ja: {
           titleAuth: 'Google Drive 認証',
           titlePicker: 'Google Drive から取り込み',
-          lead: 'browser-ideが作成した専用フォルダと、あなたが選択したファイルだけにアクセスします（drive.fileスコープ）。',
+          lead: 'code-staticが作成した専用フォルダと、あなたが選択したファイルだけにアクセスします（drive.fileスコープ）。',
           loading: '読み込み中…',
           startAuth: 'Googleで認証する',
           startPicker: '認証してファイルを選ぶ',
@@ -95,7 +95,7 @@
         en: {
           titleAuth: 'Google Drive sign-in',
           titlePicker: 'Import from Google Drive',
-          lead: 'Access is limited to the dedicated folder browser-ide created and files you pick (drive.file scope).',
+          lead: 'Access is limited to the dedicated folder code-static created and files you pick (drive.file scope).',
           loading: 'Loading...',
           startAuth: 'Sign in with Google',
           startPicker: 'Sign in and pick files',
@@ -113,7 +113,7 @@
         }
       }[lang]
       document.documentElement.lang = lang
-      document.title = 'browser-ide ' + (mode === 'picker' ? texts.titlePicker : texts.titleAuth)
+      document.title = 'code-static ' + (mode === 'picker' ? texts.titlePicker : texts.titleAuth)
       document.getElementById('title').textContent =
         mode === 'picker' ? texts.titlePicker : texts.titleAuth
       document.getElementById('lead').textContent = texts.lead
@@ -147,7 +147,7 @@
         statusEl.textContent = texts.noNonce
         statusEl.className = 'ng'
       } else {
-        channel = new BroadcastChannel('browser-ide-drive-' + nonce)
+        channel = new BroadcastChannel('code-static-drive-' + nonce)
         send({ type: 'ready' })
         window.addEventListener('beforeunload', () => {
           if (!finished) send({ type: 'closed' })
@@ -228,7 +228,7 @@
             resolve()
           }
           try {
-            controller.postMessage({ type: 'browser-ide-bypass-client' }, [
+            controller.postMessage({ type: 'code-static-bypass-client' }, [
               channel.port2
             ])
           } catch (e) {

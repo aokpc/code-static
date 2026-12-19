@@ -53,12 +53,12 @@ Linux ELF / clang / Java を同時実行するプロトタイプ。
   チャンク化は保存のみでメモリ上は全体保持、sysroot投入が遅い
 - シグナル配送・シェル本体は無い。Safari/Firefox・実機未検証
 
-### 1.2 browser-ide（取り込み先）
+### 1.2 code-static（取り込み先）
 
 - 実行系は `collectTree` スナップショット（cwd配下をWorkerへ
   コピー）＋書き込み時同期＋終了時差分書き戻し。収集範囲は
-  設定 `browser-ide.fs.collectRoot`、上限は
-  `browser-ide.fs.collectMaxFiles` 等で変更可能
+  設定 `code-static.fs.collectRoot`、上限は
+  `code-static.fs.collectMaxFiles` 等で変更可能
 - SAB遅延FS（2026-12-15）でコピー範囲外アクセスを補うが、
   パス単位・全体読み書き・キャッシュ無効化なしであり、
   スナップショット骨格は残る。Python・clangは未接続
@@ -71,7 +71,7 @@ Linux ELF / clang / Java を同時実行するプロトタイプ。
   設定・キーバインドが依存するため維持が原則
 - 凍結事項: OPFS化は凍結（再開は明示指示のみ）、
   Nodeエージェントtodoは手動再開、検証用フック
-  `window.__browserIde` は完成時に削除
+  `window.__codeStatic` は完成時に削除
 
 ## 2. 目的と非目的
 
@@ -146,7 +146,7 @@ Linux ELF / clang / Java を同時実行するプロトタイプ。
 ### 4.1 ワークスペースデータ
 
 - **移行は原則不要とする。** 第1段階ではVFSデーモンの
-  バックエンド実体を現行ZenFS（IndexedDB `browser-ide-home`）
+  バックエンド実体を現行ZenFS（IndexedDB `code-static-home`）
   のまま中継型で立て、データ形式を変えない。
   デーモン所有へ移す段階でも、同じIndexedDBストアを
   バックエンドとして読める形を維持し、既存ユーザーの
@@ -160,7 +160,7 @@ Linux ELF / clang / Java を同時実行するプロトタイプ。
 
 - コマンドIDは変更しない。実行系の差し替えは内蔵拡張の
   内部実装として行い、無効化時の挙動も現行通りとする
-- 設定 `browser-ide.fs.collectRoot` / `collectMax*` は、
+- 設定 `code-static.fs.collectRoot` / `collectMax*` は、
   スナップショット廃止後も当面は残し、意味が無くなる段階で
   「互換モード（SAB不可フォールバック）用」として説明を
   更新するか、非推奨として残す。キーの削除はしない
@@ -168,7 +168,7 @@ Linux ELF / clang / Java を同時実行するプロトタイプ。
   新旧切替フラグ）。切替フラグは段階完了後に既定を新方式へ
   寄せ、最終段階で撤去を判断する
 - インストール済み拡張、gitトークン（IndexedDB
-  `browser-ide-secrets`）、ユーザー設定・キーバインドには
+  `code-static-secrets`）、ユーザー設定・キーバインドには
   触れない。秘密をFS上に置かない現行方針を維持し、
   デーモンACLで `.git` / `~/.local` の現行ポリシー
   （読み取り可・書き込み制限）を一元化する
@@ -270,7 +270,7 @@ IndexedDBバックエンドでも達成できる。
   （SAB不可フォールバックを残す場合は互換モードとして隔離）
 - 完了条件: 全利用者が同一FSを見て、collect系設定が
   互換モード専用として整理されている。検証用フック
-  `window.__browserIde` の削除判断と合わせて行う
+  `window.__codeStatic` の削除判断と合わせて行う
 - 検証: 全実行系・git・プレビュー・共同編集・LSPの
   総合回帰、Safari実機、メモリ常駐量の再測定
 - 切り戻し: この段階は原則切り戻し不可（所有権移行のため）。

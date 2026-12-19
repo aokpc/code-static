@@ -22,7 +22,7 @@ export const NOTEBOOK_TYPE = 'jupyter-notebook'
 type Api = typeof vscode
 
 /** 未知フィールド保持用のメタデータキー（保存時に取り除いて復元する）。 */
-const RAW_KEY = '__browserIdeRaw'
+const RAW_KEY = '__codeStaticRaw'
 
 interface RawNotebook {
   cells?: unknown[]
@@ -464,7 +464,7 @@ async function executeCell(
 
 export function registerJupyter(api: Api): vscode.Disposable[] {
   const controller = api.notebooks.createNotebookController(
-    'browser-ide.pyodide-kernel',
+    'code-static.pyodide-kernel',
     NOTEBOOK_TYPE,
     'Python 3 (Pyodide)'
   )
@@ -486,7 +486,7 @@ export function registerJupyter(api: Api): vscode.Disposable[] {
       new IpynbSerializer(api),
       { transientOutputs: false }
     ),
-    api.commands.registerCommand('browser-ide.jupyter.newNotebook', async () => {
+    api.commands.registerCommand('code-static.jupyter.newNotebook', async () => {
       const data = new api.NotebookData([
         new api.NotebookCellData(
           api.NotebookCellKind.Markup,
@@ -506,7 +506,7 @@ export function registerJupyter(api: Api): vscode.Disposable[] {
       await api.window.showNotebookDocument(document)
     }),
     api.commands.registerCommand(
-      'browser-ide.jupyter.restartKernel',
+      'code-static.jupyter.restartKernel',
       async () => {
         const editor = api.window.activeNotebookEditor
         const uri = editor?.notebook.uri
@@ -527,7 +527,7 @@ export function registerJupyter(api: Api): vscode.Disposable[] {
       }
     ),
     api.commands.registerCommand(
-      'browser-ide.jupyter.clearOutputs',
+      'code-static.jupyter.clearOutputs',
       async () => {
         const editor = api.window.activeNotebookEditor
         if (editor == null) return
