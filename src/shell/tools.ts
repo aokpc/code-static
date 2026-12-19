@@ -1161,6 +1161,13 @@ async function runTool(
 // --- 各コマンド ---
 
 async function runClangInner(ctx: ExternalContext): Promise<number> {
+  // cc / gcc 等は clang へ写像（argv[0] はドライバ判定用に寄せる）
+  const driver =
+    ctx.command === 'c++' || ctx.command === 'g++'
+      ? 'clang++'
+      : ctx.command === 'cc' || ctx.command === 'gcc'
+        ? 'clang'
+        : ctx.command
   const { root, cwd } = resolveCollect(ctx.cwd)
   const files = await collectTree(root)
   const before = await digestTree(files)
@@ -1169,7 +1176,7 @@ async function runClangInner(ctx: ExternalContext): Promise<number> {
     ctx,
     fsSync: { base: root, before },
     request: {
-      args: [ctx.command, ...ctx.args],
+      args: [driver, ...ctx.args],
       cwd,
       env: ctx.env,
       files,

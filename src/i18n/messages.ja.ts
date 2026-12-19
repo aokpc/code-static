@@ -32,7 +32,7 @@ export const ja = {
   'cmd.terminalPaste': 'ターミナル: 貼り付け',
   'config.shellColor': 'シェルの色付け。auto=ターミナル直結時のみ（NO_COLOR環境変数で無効化）、always=NO_COLORを無視、never=無効。パイプ・リダイレクト先には常に色コードを出しません',
   'ext.clang.description': 'シェルのclang / clang++ / ./a.out（YoWASP clang + WASI実行、Worker内）',
-  'help.clang': '  clang <args>         Cをコンパイル（clang++でC++、-sharedでPython ctypes用.so生成）',
+  'help.clang': '  clang <args>         Cをコンパイル（clang++/g++でC++、cc/gccも可、-sharedでPython ctypes用.so生成）',
   'help.wasmLd': '  wasm-ld <args>       wasmリンカ（YoWASP同梱）',
   'help.wasm': '  ./a.out [args]       コンパイル済みwasmを実行',
   'ext.elf.description': 'シェルのelf / ./prog.elf / dpkg / apt（blinkユーザーモードエミュレーション、Worker内）',
