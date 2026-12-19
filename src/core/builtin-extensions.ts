@@ -28,6 +28,7 @@ import {
   t,
   urlAppliedLocale
 } from '../i18n'
+import { retryRealFolderSync } from './vfs'
 import {
   installTestHook,
   openFolderCommand,
@@ -996,6 +997,10 @@ const workspaceExtension: BuiltinExtension = {
         {
           command: 'code-static.unmountFolder',
           title: t('cmd.unmountFolder')
+        },
+        {
+          command: 'code-static.retryFolderSync',
+          title: t('cmd.retryFolderSync')
         }
       ],
       menus: {
@@ -1041,6 +1046,9 @@ const workspaceExtension: BuiltinExtension = {
       api.commands.registerCommand(
         'code-static.unmountFolder',
         (uri?: vscode.Uri) => unmountFolderCommand(uri)
+      ),
+      api.commands.registerCommand('code-static.retryFolderSync', () =>
+        retryRealFolderSync()
       )
     ]
     void promptReopenLastFolder()

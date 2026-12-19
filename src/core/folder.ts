@@ -7,6 +7,7 @@ import { uploadFolderFiles } from './upload'
 import {
   mountDirectoryHandle,
   mountedFolders,
+  realFolderSyncState,
   unmountDirectoryHandle,
   zenfsPromises
 } from './vfs'
@@ -237,6 +238,7 @@ export function installTestHook(): void {
   ;(window as unknown as { __codeStatic: unknown }).__codeStatic = {
     mountDirectoryHandle: mountAndAddFolder,
     mountedFolders,
+    realFolderSyncState,
     fs: zenfsPromises,
     vscode,
     uploadFolderFiles: (

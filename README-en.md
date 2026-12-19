@@ -106,7 +106,9 @@ shell operations act on the same FS directly.
 - `/mnt/<name>` … an opened real folder (edited in place; Chrome/Edge
   only. The handle is stored in IndexedDB and restored on revisit after
   re-granting permission. External changes are detected by 3-second
-  polling)
+  polling. Editor saves complete immediately and are synced to the real
+  folder in the background (syncing/failed state is shown in the status
+  bar; unsynced saves are retried on the next mount))
 - Folder upload (webkitdirectory; works without File System Access,
   with progress, cancel, and collision confirmation)
 
