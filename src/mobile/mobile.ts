@@ -12,6 +12,9 @@
 // Shell＋dispatchExternalCommand、tools.ts の実行ハンドラ登録、
 // display-tab.ts のスマホ用アタッチ口を再利用する。workbench の
 // initialize は呼ばない。
+// 診断のみLSP（段階3）: .py/.pyiを開いた時だけPyrightを遅延起動し、
+// エディタ下部に診断リストと行番号色付けを出す（pyright-diagnostics.ts）。
+// 補完・ホバー・定義ジャンプ・clangdは入れない。
 import { currentLocale, t } from '../i18n'
 import { cleanLegacyBrowserIdeData } from '../core/legacy-cleanup'
 import { initWorkspace } from '../core/workspace'
@@ -71,6 +74,12 @@ import {
   languageForPath,
   type HighlightLanguage
 } from './highlight-core.js'
+import {
+  PyrightDiagnostics,
+  isPythonPath,
+  type DiagnosticsState,
+  type MobileDiagnostic
+} from './pyright-diagnostics'
 import './mobile.css'
 
 cleanLegacyBrowserIdeData()
@@ -113,6 +122,13 @@ app.innerHTML = `
           autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
       </div>
     </div>
+    <div id="editor-diagnostics" hidden>
+      <div id="diag-head">
+        <span id="diag-status" role="status"></span>
+        <button id="diag-retry" type="button" hidden></button>
+      </div>
+      <ul id="diag-list"></ul>
+    </div>
   </section>
   <section id="view-terminal" class="view" hidden>
     <pre id="term-out"></pre>
@@ -150,6 +166,7 @@ $('bar-title').textContent = t('mobile.title')
 $('bar-ide').textContent = t('mobile.openIde')
 $('files-up').textContent = `↑ ${t('mobile.parent')}`
 $('editor-save').textContent = t('mobile.save')
+$('diag-retry').textContent = t('mobile.diagRetry')
 $('editor-run').textContent = `▶ ${t('mobile.run')}`
 $('display-hint').textContent = t('mobile.displayHint')
 $('boot').textContent = t('mobile.loading')
@@ -355,12 +372,20 @@ async function fileMenu(name: string): Promise<void> {
       editorPath = joinPath(currentDir, next)
       editorLanguage = languageForPath(editorPath)
       updateHighlight()
+      syncDiagnosticsForOpenFile()
     }
     updateEditorHead()
     await refreshFiles()
   } else if (action === '2') {
     if (!window.confirm(t('mobile.deleteConfirm', { name }))) return
     await shellFileSystem.remove(path, true)
+    if (editorPath === path) {
+      currentDiagnostics = []
+      diagnosticsVersion++
+      pyright.setInactive()
+      renderDiagnostics()
+      updateLines()
+    }
     await refreshFiles()
   }
 }
@@ -619,12 +644,144 @@ function updateEditorHead(): void {
       ? t('mobile.noFile')
       : `${editorPath.split('/').pop()}${editorDirty ? ' ●' : ''}`
 }
+
+// --- 診断（Pyright、.py/.pyiのみ遅延起動） ---
+let currentDiagnostics: MobileDiagnostic[] = []
+let diagnosticsVersion = 0
+let diagState: DiagnosticsState = 'stopped'
+let diagDetail: string | undefined
+const pyright = new PyrightDiagnostics({
+  onState: (state, detail) => {
+    diagState = state
+    diagDetail = detail
+    renderDiagnostics()
+  },
+  onDiagnostics: (path, diagnostics) => {
+    if (path !== editorPath) return
+    currentDiagnostics = diagnostics
+    diagnosticsVersion++
+    renderDiagnostics()
+    updateLines()
+  }
+})
+
+function severityLabel(severity: number): string {
+  if (severity === 1) return t('mobile.diagSeverityError')
+  if (severity === 2) return t('mobile.diagSeverityWarning')
+  if (severity === 3) return t('mobile.diagSeverityInfo')
+  return t('mobile.diagSeverityHint')
+}
+
+function jumpToDiagnostic(diagnostic: MobileDiagnostic): void {
+  const lines = editorText.value.split('\n')
+  const line = Math.min(diagnostic.line, lines.length - 1)
+  let offset = 0
+  for (let i = 0; i < line; i++) offset += lines[i].length + 1
+  offset += Math.min(diagnostic.character, lines[line].length)
+  editorText.focus()
+  editorText.setSelectionRange(offset, offset)
+  editorText.scrollTop = Math.max(
+    0,
+    line * fontSize * 1.5 - editorText.clientHeight / 3
+  )
+  editorLines.scrollTop = editorText.scrollTop
+}
+
+function renderDiagnostics(): void {
+  const panel = $('editor-diagnostics')
+  const isPython = editorPath != null && isPythonPath(editorPath)
+  panel.hidden = !isPython
+  if (!isPython) return
+  const status = $('diag-status')
+  $<HTMLButtonElement>('diag-retry').hidden = diagState !== 'error'
+  if (diagState === 'starting') {
+    status.textContent = diagDetail ?? t('mobile.diagStarting')
+  } else if (diagState === 'error') {
+    status.textContent = t('mobile.diagError', { detail: diagDetail ?? '' })
+  } else if (diagState === 'running') {
+    status.textContent =
+      currentDiagnostics.length === 0
+        ? `${t('mobile.diagnostics')}: ${t('mobile.diagNone')}`
+        : `${t('mobile.diagnostics')}: ${t('mobile.diagCount', {
+            count: currentDiagnostics.length
+          })}`
+  } else {
+    status.textContent = t('mobile.diagnostics')
+  }
+  const list = $('diag-list')
+  list.innerHTML = ''
+  const sorted = [...currentDiagnostics].sort(
+    (a, b) => a.line - b.line || a.character - b.character
+  )
+  for (const diagnostic of sorted) {
+    const li = document.createElement('li')
+    const button = document.createElement('button')
+    button.type = 'button'
+    button.className = `diag-item diag-sev-${diagnostic.severity}`
+    button.textContent =
+      t('mobile.diagItem', {
+        line: diagnostic.line + 1,
+        severity: severityLabel(diagnostic.severity),
+        message: diagnostic.message
+      }) + (diagnostic.code != null ? ` (${diagnostic.code})` : '')
+    button.addEventListener('click', () => jumpToDiagnostic(diagnostic))
+    li.appendChild(button)
+    list.appendChild(li)
+  }
+}
+
+$('diag-retry').addEventListener('click', () => {
+  if (editorPath != null) pyright.retry(editorPath, editorText.value)
+})
+
+/** 開いた/切り替えたファイルに合わせて診断セッションを同期する。 */
+function syncDiagnosticsForOpenFile(): void {
+  if (editorPath != null && isPythonPath(editorPath)) {
+    currentDiagnostics = pyright.diagnosticsFor(editorPath)
+    diagnosticsVersion++
+    pyright.openDocument(editorPath, editorText.value)
+  } else {
+    currentDiagnostics = []
+    diagnosticsVersion++
+    pyright.setInactive()
+  }
+  renderDiagnostics()
+  updateLines()
+}
+
+let lastLineCount = -1
+let lastDiagnosticsVersion = -1
 function updateLines(): void {
   const count = editorText.value.split('\n').length
-  editorLinesCode.textContent = Array.from(
-    { length: count },
-    (_, i) => String(i + 1)
-  ).join('\n')
+  if (count !== lastLineCount || diagnosticsVersion !== lastDiagnosticsVersion) {
+    lastLineCount = count
+    lastDiagnosticsVersion = diagnosticsVersion
+    const severityByLine = new Map<number, number>()
+    for (const diagnostic of currentDiagnostics) {
+      const current = severityByLine.get(diagnostic.line)
+      if (current == null || diagnostic.severity < current) {
+        severityByLine.set(diagnostic.line, diagnostic.severity)
+      }
+    }
+    editorLinesCode.textContent = ''
+    for (let i = 0; i < count; i++) {
+      const span = document.createElement('span')
+      span.textContent = String(i + 1)
+      const severity = severityByLine.get(i)
+      if (severity != null) {
+        span.className =
+          severity === 1
+            ? 'diag-line-error'
+            : severity === 2
+              ? 'diag-line-warning'
+              : 'diag-line-info'
+      }
+      editorLinesCode.appendChild(span)
+      if (i < count - 1) {
+        editorLinesCode.appendChild(document.createTextNode('\n'))
+      }
+    }
+  }
   syncEditorScroll()
 }
 // ハイライト層と行番号はスクロールバー分のずれが出ないよう、
@@ -654,6 +811,7 @@ editorText.addEventListener('input', () => {
   updateEditorHead()
   updateLines()
   scheduleHighlight()
+  if (editorPath != null) pyright.changeDocument(editorPath, editorText.value)
 })
 editorText.addEventListener('scroll', syncEditorScroll)
 // IME変換中は背面ハイライトと二重表示にならないよう素の文字を見せる
@@ -693,6 +851,7 @@ async function openFile(path: string): Promise<void> {
   updateLines()
   updateHighlight()
   syncEditorScroll()
+  syncDiagnosticsForOpenFile()
   showView('editor')
 }
 
@@ -702,6 +861,7 @@ async function saveFile(): Promise<void> {
   editorDirty = false
   updateEditorHead()
   setStatus(t('mobile.saved'))
+  pyright.saveDocument(editorPath, editorText.value)
 }
 $('editor-save').addEventListener('click', () => void saveFile())
 
@@ -998,7 +1158,8 @@ async function boot(): Promise<void> {
     }
   }
   const sabOk = !forceNoSab && sabSupported()
-  // スマホ版は軽量構成: LSP・拡張は無く、Python事前起動もしない
+  // スマホ版は軽量構成: 拡張は無く、Python事前起動もしない。
+  // Pyright診断も.pyを開くまで起動しない（メモリ対策）
   // （iOSのタブメモリ上限対策。実行系Workerは使う時だけ起動する）
   setPythonWarmPool(0)
   setRuntimePool('python', 1)
@@ -1053,6 +1214,15 @@ async function boot(): Promise<void> {
     },
     get editorLanguage() {
       return editorLanguage
+    },
+    get diagnosticsState() {
+      return diagState
+    },
+    get diagnostics() {
+      return currentDiagnostics
+    },
+    get pyrightStartMs() {
+      return pyright.lastStartMs
     },
     get currentDir() {
       return currentDir

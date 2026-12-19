@@ -5900,3 +5900,54 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   JS正規表現と除算は直前トークンによるヒューリスティック判定
 - IME変換中はハイライト層を隠して変換中の文字をそのまま表示し、
   確定後に再色付けする（日本語入力の二重表示回避）
+## スマホ版 診断のみLSP（段階3、2026-12-20）
+
+- .py/.pyiを開いた時だけPyrightを遅延起動し、診断のみ表示する
+  （補完・ホバー・定義ジャンプ・clangdは入れない）。同時1サーバ、
+  別言語ファイルへ切り替えて3分でアイドル停止、解析範囲は
+  diagnosticMode: openFilesOnly（pyright.tsのconfiguration共通）
+- bridge.ts（VSCode API変換）は使わず、LspClient＋pyrightDefinitionの
+  上に診断コールバックとドキュメント同期だけの薄い層
+  src/mobile/pyright-diagnostics.ts を置く。編集は300msデバウンスの
+  全文didChange、保存時はflush＋didSave、開いた.pyは疑似オープンの
+  まま残してimport解決の対象にする（IDE本体のsyncUnopenedFilesと同扱い）
+- 設定読み取りの差し替え: pyright.ts / pyside6-stubs.ts の
+  vscode.workspace.getConfigurationを src/lsp/config-reader.ts 経由にし、
+  IDE本体はregisterLspServerがreaderを登録（従来どおりsettings.jsonを
+  読む）、スマホ版は未登録のため既定値（typeCheckingMode=standard、
+  PySide6スタブなし）で起動する。これでpyright.tsからvscode静的
+  importが消えた。pyright本体は.pyを開いた時に動的importする
+- 表示: エディタ下部診断リスト（行番号・深刻度・メッセージ・コード、
+  タップで該当行へカーソル移動＋スクロール）と行番号色付け
+  （updateLinesがspan化。行数・診断版数が変わらなければ再構築しない）
+- Pyright WorkerはSAB不要のため、?nosab=1縮退でも診断は動く
+  （ヘッドレスChrome 390x844で確認: 型エラー3件表示、タップで4行目へ
+  移動、編集修正で診断消滅、.txt切替でパネル非表示、nosabでも診断表示。
+  起動は初回約29秒（CDN取得込み）、2回目約20秒）
+- 未検証: アイドル停止の実発火（3分待ち）、実機iOS Safariでの
+  メモリ・起動時間、IDE本体のsettings.json変更反映（reader経由に
+  変わったが読み取り経路自体は従来と同一）
+
+## スマホ版 Drive/Dropbox同期（段階1、2026-12-20）
+
+- 同期ロジックはIDE本体と1本化し、複製しない。通知・進捗・
+  設定読み取り・ログだけを src/core/sync-host.js のUIアダプタで
+  差し替える。ホスト未設定時（IDE本体）は従来どおりVSCode通知と
+  workspace.getConfigurationを使うため本体挙動は不変。
+  progress.tsもホスト経由に切り替わる
+- スマホ版UI: ファイルビュー上部にDrive/Dropboxそれぞれ
+  状態表示＋同期（未接続時は接続/再接続）ボタン、競合一覧と
+  ローカル/リモート採用の2択。3-wayマージエディタ・変更履歴・
+  復元は入れない。明示同期ボタン中心で、自動保存・定期同期は
+  設定が有効な場合のみ既存タイマーが動く
+- 設定はsettings.json（IndexedDB vscode-web-db /
+  vscode-userdata-store の /User/settings.json）から同期関連
+  キーだけ正規表現で読む（folderNameを誤読して別フォルダへ
+  同期しないため）。Pyright診断の設定は既定値のまま
+- トークン・baseline・ignoreはIDE本体と共有。同時同期は
+  localStorageロック（心拍20秒、60秒で失効）で別ページの
+  同期を中止する。Driveトークンは約1時間で失効するため
+  再接続導線（認証専用ページ＋BroadcastChannel既存方式）を
+  ボタンに出す。Dropboxはrefresh自動更新
+- 未検証: 実アカウント同期、Drive再接続ポップアップが
+  スマホブラウザで成立するか、実機iOS/Android

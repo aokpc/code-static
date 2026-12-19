@@ -835,12 +835,21 @@ bottom-tab layout, with 44px touch targets, software-keyboard height
 tracking, and a terminal modifier row (Ctrl/Esc/Tab/arrows).
 It shares the workspace and Drive/Dropbox tokens with the full IDE
 (same origin), and reuses the same shell and runtimes
-(Python / Node / C / ELF / Java / git / apt). Extensions, SCM, LSP,
-debugging, and Drive/Dropbox sync operations are full-IDE only.
-Syntax highlighting uses a small built-in tokenizer covering
-C/C++, Python, JS/TS, shell, JSON, and HTML/CSS (by extension;
-unknown languages and files over 256 KB are shown plain). Without SharedArrayBuffer it runs degraded
-(file browsing and editing only). There is no mobile version on the
+(Python / Node / C / ELF / Java / git / apt). Extensions, SCM, and
+debugging are full-IDE only. Syntax highlighting uses a small
+built-in tokenizer covering C/C++, Python, JS/TS, shell, JSON, and
+HTML/CSS (by extension; unknown languages and files over 256 KB are
+shown plain). Drive/Dropbox sync buttons and a conflict list
+(keep local / keep remote) share the sync logic, tokens, and
+baseline with the full IDE, with a lock against simultaneous sync;
+the 3-way merge editor, history, and restore are full-IDE only.
+Opening a .py/.pyi file lazily starts Pyright for diagnostics only
+(list below the editor, tap to jump to the line, colored line
+numbers; no completion/hover/definition/clangd), which stops after
+3 minutes on a non-Python file and always uses default settings
+(typeCheckingMode=standard). Without SharedArrayBuffer it runs
+degraded (file browsing, editing, Drive/Dropbox sync, and Pyright
+diagnostics only). There is no mobile version on the
 legacy github.io site (different origin).
 
 ## Limitations and unverified areas

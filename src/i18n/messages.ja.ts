@@ -1240,6 +1240,17 @@ export const ja = {
   'mobile.keepLocal': 'ローカル採用',
   'mobile.keepRemote': 'リモート採用',
   'mobile.conflictHint': '競合は上書きされません。採用を選ぶか、IDE本体のマージエディタで解決してください',
+  'mobile.diagnostics': '診断',
+  'mobile.diagNone': '問題はありません',
+  'mobile.diagCount': '{count} 件の問題',
+  'mobile.diagStarting': 'Pyright 起動中…',
+  'mobile.diagError': 'Pyright 起動失敗: {detail}',
+  'mobile.diagRetry': '再試行',
+  'mobile.diagItem': '{line}行目 [{severity}] {message}',
+  'mobile.diagSeverityError': 'エラー',
+  'mobile.diagSeverityWarning': '警告',
+  'mobile.diagSeverityInfo': '情報',
+  'mobile.diagSeverityHint': 'ヒント',
 } as const
 
 export type MessageKey = keyof typeof ja

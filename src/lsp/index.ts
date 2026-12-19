@@ -11,6 +11,7 @@ import {
   isSupportedDocument,
   type LspServerDefinition
 } from './bridge'
+import { setLspConfigReader } from './config-reader'
 
 export { clangdDefinition, getClangdDiagnostics } from './clangd'
 export { pyrightDefinition } from './pyright'
@@ -47,6 +48,11 @@ export function registerLspServer(
   definition: LspServerDefinition,
   api: typeof vscode = vscode
 ): vscode.Disposable {
+  // pyright.ts / pyside6-stubs.ts の設定読み取りをVSCode設定へ接続する
+  // （スマホ版はこの登録をしないため既定値で起動する）
+  setLspConfigReader((section, key, fallback) =>
+    api.workspace.getConfiguration(section).get<string>(key, fallback)
+  )
   const session = new LspSession(definition)
   sessions.set(definition.id, session)
   const statusBar = api.window.createStatusBarItem(

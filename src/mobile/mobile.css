@@ -102,6 +102,33 @@ button:active { background: #094771; }
 .hl-pre { color: #c586c0; }
 .hl-tag { color: #569cd6; }
 .hl-attr { color: #9cdcfe; }
+/* 診断パネル（Pyright、.py/.pyi表示中のみ） */
+#editor-diagnostics {
+  border-top: 1px solid #3c3c3c; background: #252526;
+  max-height: 32%; display: flex; flex-direction: column;
+}
+#editor-diagnostics[hidden] { display: none; }
+#diag-head {
+  display: flex; align-items: center; gap: 8px; padding: 4px 8px;
+  font-size: 13px; color: #9d9d9d;
+}
+#diag-status { flex: 1; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+#diag-retry { min-height: 36px; font-size: 13px; }
+#diag-list { list-style: none; margin: 0; padding: 0; overflow-y: auto;
+  -webkit-overflow-scrolling: touch; }
+#diag-list .diag-item {
+  display: block; width: 100%; min-height: 44px; text-align: left;
+  border: 0; border-top: 1px solid #2d2d2d; border-radius: 0;
+  background: transparent; font-size: 13px; line-height: 1.4;
+  white-space: normal; word-break: break-word;
+}
+#diag-list .diag-sev-1 { color: #f48771; }
+#diag-list .diag-sev-2 { color: #cca700; }
+#diag-list .diag-sev-3, #diag-list .diag-sev-4 { color: #75beff; }
+#editor-lines .diag-line-error { color: #f48771; font-weight: 700; }
+#editor-lines .diag-line-warning { color: #cca700; font-weight: 700; }
+#editor-lines .diag-line-info { color: #75beff; font-weight: 700; }
 #term-out {
   flex: 1; min-height: 0; margin: 0; padding: 8px; overflow: auto;
   font-family: ui-monospace, Menlo, Consolas, monospace;

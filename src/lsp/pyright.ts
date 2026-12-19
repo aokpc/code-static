@@ -7,8 +7,8 @@
 // - jsDelivrから遅延ロードし、blob URL化してWorkerを起動する。distには同梱しない
 // - ワークスペースの.pyは initializationOptions.files で仮想FSへ供給する
 import { t } from '../i18n'
-import * as vscode from 'vscode'
 import { verifySha256 } from '../core/integrity'
+import { readLspConfig } from './config-reader'
 import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, workspaceRoots } from './files'
 import { SITE_PACKAGES_DIR } from '../shell/tool-protocol'
@@ -294,8 +294,13 @@ async function startPyright(
   }
   foreground.postMessage({ type: 'browser/boot', mode: 'foreground' })
 
-  const config = vscode.workspace.getConfiguration('code-static.lsp.pyright')
-  const typeCheckingMode = config.get<string>('typeCheckingMode', 'standard')
+  // IDE本体ではregisterLspServerが登録したreader経由でsettings.jsonを
+  // 読む。スマホ版はreader未登録のため既定のstandardになる
+  const typeCheckingMode = readLspConfig(
+    'code-static.lsp.pyright',
+    'typeCheckingMode',
+    'standard'
+  )
 
   return {
     transport: {

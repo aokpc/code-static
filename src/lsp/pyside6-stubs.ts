@@ -11,8 +11,8 @@
 // （import自体が有効化案内で止まるため、補完だけ効く状態にしない）。
 // 旧シムスタブ（shim撤去で削除）はシム公開APIの部分集合で実APIと
 // 差異が大きいため再利用しない。
-import * as vscode from 'vscode'
 import { fetchBytesCapped, verifySha256 } from '../core/integrity'
+import { readLspConfig } from './config-reader'
 import { PYSIDE6_ASSET_DIR } from '../core/toolchain'
 import { extractZip } from '../core/vsix'
 import { AVFS_PYSIDE6_STUBS_DIR } from '../core/avfs-files-core.js'
@@ -27,10 +27,11 @@ const MAX_STUBS_ZIP_BYTES = 1024 * 1024
 const MAX_STUBS_TOTAL_BYTES = 8 * 1024 * 1024
 
 export function isPySide6NativeEnabled(): boolean {
+  // IDE本体ではregisterLspServerが登録したreader経由でsettings.jsonを
+  // 読む。スマホ版はreader未登録のためdisabled扱いになる
   return (
-    vscode.workspace
-      .getConfiguration('code-static.runtime.python')
-      .get<string>('pyside6', 'disabled') === 'native'
+    readLspConfig('code-static.runtime.python', 'pyside6', 'disabled') ===
+    'native'
   )
 }
 

@@ -789,13 +789,23 @@ IDE本体のコマンド「code-static: スマホ版を開く」からも開け�
   .py / .js / .c / .cpp / .sh に対応する
 - GUIプログラムは表示タブ相当の表示ビューに出る
   （タップ=クリック、ドラッグ、長押し=右クリック）
-- 軽量構成: LSP・拡張機能・SCM・デバッグは無く、Pythonの
+- 軽量構成: 拡張機能・SCM・デバッグは無く、Pythonの
   事前起動もしない。実行系Workerは使う時だけ起動する。
   シンタックスハイライトは自前簡易トークナイザで
   C/C++・Python・JS/TS・シェル・JSON・HTML/CSSに対応する
   （拡張子判定、不明言語と256KB超はプレーン表示）
-- SharedArrayBuffer不可環境では、ファイル閲覧・編集保存だけの
-  縮退動作になる（実行・表示は不可）。iOS Safariは15.2以降で
+- Drive/Dropbox同期ボタンと競合一覧（ローカル/リモート採用）を
+  持つ。同期ロジック・トークン・baselineはIDE本体と共有し、
+  同時同期はロックで止める。3-wayマージエディタ・変更履歴・
+  復元はIDE本体のみ
+- .py / .pyi を開いた時だけPyrightを遅延起動し、診断のみ表示する
+  （エディタ下部の診断リスト、タップで該当行へ移動、行番号の色付け。
+  補完・ホバー・定義ジャンプ・clangdは無し）。別言語ファイルへ
+  切り替えて3分経つと停止する。設定は既定値
+  （typeCheckingMode=standard）で、IDE本体のsettings.jsonは読まない
+- SharedArrayBuffer不可環境では、ファイル閲覧・編集保存、
+  Drive/Dropbox同期、Pyright診断だけの縮退動作になる
+  （実行・表示は不可。PyrightはSAB不要）。iOS Safariは15.2以降で
   cross-origin isolation成立時のみSABが使える。COOP/COEPは
   IDE本体と同じService Workerが後付けし、WebKitではCOEP
   require-corpになる
