@@ -505,6 +505,33 @@ The dedicated folder name is `browser-ide.drive.folderName`
   copy under a new name, pin retention) are supported.
   Native formats such as Google Docs are neither read nor written
 
+### Dropbox integration
+
+Syncs the whole Dropbox account (Full Dropbox) into
+`workspace/dropbox` (fixed target, main only; not in the legacy
+version). You must create a "Full Dropbox" app in the Dropbox
+developer console and set its app key in
+`browser-ide.dropbox.appKey` (see DESIGN.md for the steps). Connect
+from the account menu ("Sign in to Dropbox") or the command
+"Browser IDE: Connect to Dropbox". Auth is OAuth 2.0 authorization
+code + PKCE; the refresh token stays in the browser and is deleted
+on disconnect.
+
+- On first connect, every folder and file directly under the Dropbox
+  root is written to `workspace/dropbox/.dbignore` as an exclusion.
+  Initially nothing syncs except `.dbignore` itself; remove a line
+  to sync that item. Root items added later on Dropbox are also
+  appended to `.dbignore` as exclusions with a notification (they
+  never start syncing silently)
+- Explicit save is the default. Sync both ways from the Source
+  Control "Sync" button or the command. `browser-ide.dropbox.autoSave`
+  enables auto-save, `syncIntervalMinutes` periodic sync
+- SCM view, gutter markers, history view, line-level 3-way
+  auto-merge, and the merge editor match the Google Drive
+  integration. `.git` / `node_modules` / `__pycache__` are always
+  excluded. Empty folders are not synced. Uploads over 8 MiB use an
+  upload session
+
 ### Preview hosting
 
 The command "Browser IDE: Serve Folder as Preview" (Ctrl+Alt+V) serves a

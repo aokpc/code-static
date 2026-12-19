@@ -61,6 +61,7 @@ import {
   setPySide6Mode
 } from '../display/display-tab'
 import { registerDrive } from '../drive/drive'
+import { registerDropbox } from '../dropbox/dropbox'
 import { registerJupyter } from '../jupyter/notebook'
 import { uploadFolderCommand } from './upload'
 import {
@@ -1826,6 +1827,205 @@ const driveExtension: BuiltinExtension = {
   activate: (api) => registerDrive(api)
 }
 
+
+const dropboxExtension: BuiltinExtension = {
+  manifest: manifest({
+    name: 'dropbox',
+    displayName: 'Browser IDE Dropbox',
+    description: t('ext.dropbox.description'),
+    enabledApiProposals: ['scmActionButton'],
+    activationEvents: [
+      'onStartupFinished',
+      'onAuthenticationRequest:browser-ide-dropbox'
+    ],
+    contributes: {
+      authentication: [{ id: 'browser-ide-dropbox', label: 'Dropbox' }],
+      commands: [
+        {
+          command: 'browser-ide.dropbox.connect',
+          title: t('cmd.dropboxConnect')
+        },
+        {
+          command: 'browser-ide.dropbox.disconnect',
+          title: t('cmd.dropboxDisconnect')
+        },
+        {
+          command: 'browser-ide.dropbox.signIn',
+          title: t('cmd.dropboxSignIn')
+        },
+        { command: 'browser-ide.dropbox.sync', title: t('cmd.dropboxSync') },
+        {
+          command: 'browser-ide.dropbox.openFolder',
+          title: t('cmd.dropboxOpenFolder')
+        },
+        {
+          command: 'browser-ide.dropbox.history',
+          title: t('cmd.dropboxHistory')
+        },
+        { command: 'browser-ide.dropbox.save', title: t('cmd.dropboxSave') },
+        {
+          command: 'browser-ide.dropbox.openMerge',
+          title: t('cmd.dropboxOpenMerge')
+        },
+        {
+          command: 'browser-ide.dropbox.resolveConflictLocal',
+          title: t('cmd.dropboxResolveLocal')
+        },
+        {
+          command: 'browser-ide.dropbox.resolveConflictRemote',
+          title: t('cmd.dropboxResolveRemote')
+        },
+        {
+          command: 'browser-ide.dropbox.refreshScm',
+          title: t('cmd.dropboxRefreshScm'),
+          icon: '$(refresh)'
+        },
+        {
+          command: 'browser-ide.dropbox.refreshTimeline',
+          title: t('cmd.dropboxRefreshTimeline'),
+          icon: '$(refresh)'
+        },
+        {
+          command: 'browser-ide.dropbox.historyForFile',
+          title: t('cmd.dropboxHistoryForFile')
+        },
+        {
+          command: 'browser-ide.dropbox.restoreRevision',
+          title: t('cmd.dropboxRestoreRevision')
+        },
+        {
+          command: 'browser-ide.dropbox.copyRevision',
+          title: t('cmd.dropboxCopyRevision')
+        }
+      ],
+      views: {
+        explorer: [
+          {
+            id: 'browser-ide.dropboxTimeline',
+            name: t('view.dropboxTimeline')
+          }
+        ]
+      },
+      menus: {
+        'view/title': [
+          {
+            command: 'browser-ide.dropbox.refreshTimeline',
+            when: 'view == browser-ide.dropboxTimeline',
+            group: 'navigation'
+          }
+        ],
+        'view/item/context': [
+          {
+            command: 'browser-ide.dropbox.restoreRevision',
+            when: 'view == browser-ide.dropboxTimeline && viewItem == dropboxRevision',
+            group: 'inline'
+          },
+          {
+            command: 'browser-ide.dropbox.copyRevision',
+            when: 'view == browser-ide.dropboxTimeline && viewItem == dropboxRevision'
+          }
+        ],
+        'scm/title': [
+          {
+            command: 'browser-ide.dropbox.save',
+            when: 'scmProvider == dropbox',
+            group: 'navigation'
+          },
+          {
+            command: 'browser-ide.dropbox.sync',
+            when: 'scmProvider == dropbox',
+            group: 'navigation'
+          },
+          {
+            command: 'browser-ide.dropbox.refreshScm',
+            when: 'scmProvider == dropbox',
+            group: 'navigation'
+          }
+        ],
+        'scm/resourceState/context': [
+          {
+            command: 'browser-ide.dropbox.historyForFile',
+            when: 'scmProvider == dropbox && config.browser-ide.dropbox.showInlineButtons',
+            group: 'inline'
+          },
+          {
+            command: 'browser-ide.dropbox.openMerge',
+            when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts && config.browser-ide.dropbox.showInlineButtons',
+            group: 'inline'
+          },
+          {
+            command: 'browser-ide.dropbox.historyForFile',
+            when: 'scmProvider == dropbox'
+          },
+          {
+            command: 'browser-ide.dropbox.openMerge',
+            when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts'
+          },
+          {
+            command: 'browser-ide.dropbox.resolveConflictLocal',
+            when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts'
+          },
+          {
+            command: 'browser-ide.dropbox.resolveConflictRemote',
+            when: 'scmProvider == dropbox && scmResourceGroup == dropbox-conflicts'
+          }
+        ],
+        'timeline/item/context': [
+          {
+            command: 'browser-ide.dropbox.restoreRevision',
+            when: 'timelineItem == dropboxRevision',
+            group: 'inline'
+          },
+          {
+            command: 'browser-ide.dropbox.copyRevision',
+            when: 'timelineItem == dropboxRevision'
+          }
+        ],
+        'explorer/context': [
+          {
+            command: 'browser-ide.dropbox.historyForFile',
+            when: 'resourceScheme == file',
+            group: 'navigation'
+          }
+        ]
+      },
+      configuration: {
+        title: 'Browser IDE Dropbox',
+        properties: {
+          'browser-ide.dropbox.appKey': {
+            type: 'string',
+            default: '',
+            description: t('config.dropboxAppKey')
+          },
+          'browser-ide.dropbox.syncIntervalMinutes': {
+            type: 'number',
+            default: 0,
+            minimum: 0,
+            description: t('config.dropboxSyncInterval')
+          },
+          'browser-ide.dropbox.autoSave': {
+            type: 'boolean',
+            default: false,
+            description: t('config.dropboxAutoSave')
+          },
+          'browser-ide.dropbox.autoSaveDebounceSeconds': {
+            type: 'number',
+            default: 30,
+            minimum: 5,
+            description: t('config.dropboxAutoSaveDebounce')
+          },
+          'browser-ide.dropbox.showInlineButtons': {
+            type: 'boolean',
+            default: false,
+            description: t('config.dropboxShowInlineButtons')
+          }
+        }
+      }
+    }
+  }),
+  activate: (api) => registerDropbox(api)
+}
+
 const builtinExtensions: BuiltinExtension[] = [
   coreExtension,
   shellExtension,
@@ -1845,7 +2045,8 @@ const builtinExtensions: BuiltinExtension[] = [
   workspaceExtension,
   collabExtension,
   arduinoExtension,
-  driveExtension
+  driveExtension,
+  dropboxExtension
 ]
 
 interface ExtensionState {

@@ -545,6 +545,8 @@ if (typeof window === 'undefined') {
         rel === 'recovery.html' ||
         rel === 'recovery' ||
         rel === 'drive-auth.html' ||
+        rel === 'dropbox-auth.html' ||
+        rel === 'dropbox-auth' ||
         rel === 'drive-auth' ||
         rel === 'privacy.html' ||
         rel === 'privacy'
@@ -1080,6 +1082,8 @@ if (typeof window === 'undefined') {
         rel === 'recovery.html' ||
         rel === 'recovery' ||
         rel === 'drive-auth.html' ||
+        rel === 'dropbox-auth.html' ||
+        rel === 'dropbox-auth' ||
         rel === 'drive-auth' ||
         rel === 'privacy.html' ||
         rel === 'privacy'
@@ -1109,6 +1113,8 @@ if (typeof window === 'undefined') {
             rel === 'recovery.html' ||
             rel === 'recovery' ||
             rel === 'drive-auth.html' ||
+            rel === 'dropbox-auth.html' ||
+            rel === 'dropbox-auth' ||
             rel === 'drive-auth' ||
             rel === 'privacy.html' ||
             rel === 'privacy'

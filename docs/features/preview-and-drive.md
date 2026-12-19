@@ -1,4 +1,4 @@
-# 同一オリジンプレビューのJS既定拒否とDrive同期対象
+# 同一オリジンプレビューのJS既定拒否とDrive/Dropbox同期対象
 
 ## 使い方
 
@@ -39,6 +39,25 @@
 - 取り込み: 「Browser IDE: Google Driveからファイルを取り込み」
   でPickerから個別ファイルを `workspace/gdrive` へコピー
   できます
+
+### Dropbox同期
+
+- 同期対象は `workspace/dropbox` 配下のみ（固定、mainのみ）。
+  Dropboxアカウント全体（Full Dropbox）が対象です
+- 利用にはDropbox開発者コンソールで「Full Dropbox」アプリを
+  作成し、App keyを設定 `browser-ide.dropbox.appKey` へ入れる
+  必要があります（手順はDESIGN.md）
+- 接続: アカウントメニュー「Dropboxにサインイン」または
+  コマンドパレット「Browser IDE: Dropboxに接続」。接続だけでは
+  アップロードされません（明示保存が既定）。自動保存は設定
+  `browser-ide.dropbox.autoSave`
+- 初回連携時、Dropboxルート直下のフォルダ全て＋ファイル全てを
+  `workspace/dropbox/.dbignore` へ除外として書き込みます。
+  初期状態では `.dbignore` 以外何も同期されず、行を消した項目
+  だけが同期対象になります。後から増えたルート直下項目も
+  検出時に `.dbignore` へ追記して除外し通知します
+- 同期・SCM・ガター・変更履歴・3-way自動マージ・競合処理は
+  Google Drive連携と同じです
 
 ## code-staticでの実装方法
 
@@ -90,3 +109,23 @@ Node http疑似サーバは対象外です。
   操作は未検証です（モックでのQAと、未接続時のSCM表示確認
   まで）
 - アップロード直後にSCM表示の反映が一瞬遅れる場合があります
+
+### Dropbox同期対象
+
+- 実体は `/home/user/workspace/dropbox`。接続・同期・一覧時に
+  無ければ作成されます
+- 認証はOAuth 2.0 authorization code + PKCE（公開クライアント、
+  app secret不使用）。認証専用ページ `dropbox-auth.html` を
+  SW素通しで開き、結果はBroadcastChannelで受け取ります。
+  リフレッシュトークンはIndexedDB `browser-ide-secrets` へ
+  保存し、失効時は自動更新します
+- `.dbignore` は `workspace/dropbox/.dbignore` で常に同期対象。
+  除外対象はアップロードもダウンロードも削除伝播もせず、
+  基準状態は残ります（除外を外したときに競合扱いになりません）
+- 同期判定は `src/dropbox/sync-core.js`、自動マージは
+  `src/drive/merge.ts` を再利用します。8MiB超のアップロードは
+  upload session（8MiBチャンク）で送ります
+- 制限: チーム／共有フォルダの名前空間はルート名前空間のみ対象。
+  空フォルダは同期しません。パスは大文字小文字を区別する
+  ローカル側と、区別しないDropbox側で食い違う場合があります。
+  実アカウント操作はApp key設定後に要確認です

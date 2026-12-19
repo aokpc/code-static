@@ -31,9 +31,9 @@ export const INITIAL_FILES = [
   {
     assetPath: 'feature-docs/browser-ide-feature-docs-1.0.0.zip',
     fileName: 'browser-ide-feature-docs-1.0.0.zip',
-    bytes: 38_907,
+    bytes: 39_792,
     sha256:
-      '63e2a1e12c67282c58027371ffa900dcef2ca5c24b20bf6087fe6cf5f6bd7fe8',
+      '9cb61d72e5c315e6b3420865fc7b9a99323d381caf0b756114b7851510646aa9',
     since: 2
   }
 ]

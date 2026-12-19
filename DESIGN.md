@@ -5474,3 +5474,83 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   zovo.zip-archive-explorer 0.2.27（mainのみ）で手動VSIX・ギャラリー経由の
   両方からインストール→有効化→コマンド実行、zipのカスタムエディタ／
   ツリービュー表示。Web拡張（Zip Tools）の回帰は作業報告参照。
+
+## Dropbox連携（2026-12-19、mainのみ）
+
+以前凍結されていたDropbox連携の再開。アカウントフルアクセス
+（Full Dropbox）で、Dropboxルート配下を `workspace/dropbox`
+（実体 `/home/user/workspace/dropbox`、固定）へ展開・同期する。
+旧版には入れない。
+
+- 機能はGoogle Drive連携と同じ: 明示保存が既定（自動保存は設定
+  `browser-ide.dropbox.autoSave`、定期同期は `syncIntervalMinutes`）、
+  SCM同期ボタン（アップロードはドロップダウン）、変更行ガター
+  （quickDiff）、変更履歴ビュー（自前ツリー＋Timeline、復元・
+  別名コピー。保持固定はDropboxに無いため無し）、行単位3-way
+  自動マージ（基準revのrevisionを共通祖先に取得）、重なる変更のみ
+  競合として3-wayマージエディタ、進捗通知、console出力チャンネル
+  「Browser IDE Dropbox」、VSCodeアカウント機能統合
+  （認証プロバイダ `browser-ide-dropbox`）、削除伝播（反対側が
+  基準から変わっていない場合のみ）、基準状態はlocalStorage
+  `browser-ide.dropbox.baseline.v1`（アカウントID＋localRootで検証）。
+  Picker取り込みとGoogleネイティブ形式ブロックはDropboxに
+  相当が無いため無し。「Webで開く」はdropbox.com/homeを開く
+- 同期判定・.dbignore・content_hashは `src/dropbox/sync-core.js`
+  に分離し単体テストで検証。自動マージは `src/drive/merge.ts`
+  を再利用。Drive実装自体は回帰回避のため触っていない
+- `.dbignore`（`workspace/dropbox/.dbignore`、.gitignore互換）:
+  初回連携時にDropboxルート直下のフォルダ全て＋ファイル全てを
+  除外として書き込む（ユーザー訂正2026-12-19）。初期状態では
+  `.dbignore` 以外何も同期されず、行を消した項目だけが同期対象。
+  後からDropbox側に増えたルート直下項目も黙って同期し始めず、
+  検出時に `.dbignore` へ追記して除外し通知する。既知項目は
+  localStorage `browser-ide.dropbox.knownRootItems.v1` で管理し、
+  利用者が行を消した項目を再追記しない。ローカルで作った新規
+  ファイルはDropbox側に無いため検出されず通常どおりアップロード
+  される。Dropbox側に既に `.dbignore` がある場合は生成せず
+  ダウンロードして使う。除外対象は双方向とも同期せず基準状態を
+  残す。`.dbignore` 自体は常に同期対象。`.git` / `node_modules` /
+  `__pycache__` は常時除外で否定でも外せない。空フォルダは
+  同期しない
+- 認証: OAuth 2.0 authorization code + PKCE（S256、公開クライアント、
+  app secret不使用）。App keyは設定 `browser-ide.dropbox.appKey`
+  で利用者が指定する。認証専用ページ `public/dropbox-auth.html`
+  をSW素通し（COOP/COEPなし）で開き、結果はBroadcastChannel
+  （nonce付き）で受け取る。スコープは `account_info.read` /
+  `files.metadata.read` / `files.metadata.write` /
+  `files.content.read` / `files.content.write`。
+  `token_access_type=offline` のリフレッシュトークンとアクセス
+  トークンはIndexedDB `browser-ide-secrets`（キー `dropbox-tokens`）
+  へ保存し、失効時は自動更新、切断時は失効API＋保存分削除。
+  コード・ログ・設定・チャットへトークンを出さない
+- Dropboxアプリ作成手順（利用者作業）:
+  1. https://www.dropbox.com/developers/apps で「Create app」
+  2. 「Scoped access」を選び、アクセス範囲は「Full Dropbox」
+     （App Folderではない）。名前は任意（例: code-static）
+  3. Permissionsタブで上記5スコープにチェックし「Submit」
+     （Submitしないとトークンに含まれない）
+  4. Settingsタブ「OAuth 2」の Redirect URIs に
+     `https://code-static.pages.dev/dropbox-auth` を完全一致で追加
+     （Cloudflare PagesのクリーンURLのため拡張子なし。ローカル開発は
+     `http://localhost:5173/dropbox-auth.html` 等、実際に開くURLと
+     完全一致させる）。「Allow public clients (Implicit Grant &
+     PKCE)」は有効のまま
+  5. App keyをコピーし、IDE設定 `browser-ide.dropbox.appKey` へ設定
+  開発ステータスのままで自分のアカウントでは使える。他の利用者へ
+  広げる場合は本番申請と利用者上限の確認が要る
+- API制約: 一覧は `files/list_folder`（recursive、limit 2000）＋
+  `list_folder/continue` でページネーション。単発アップロード上限
+  150MBのため、8MiB超はupload session（8MiBチャンク、4MiBの倍数）
+  で送る。変更判定はrev＋content_hash（4MiBブロックSHA-256の
+  連結SHA-256）。削除は `files/delete_v2`。履歴は
+  `files/list_revisions`＋`rev:` ダウンロード。429はRetry-Afterを
+  尊重して一度だけ再試行。APIホストは `api.dropboxapi.com` /
+  `content.dropboxapi.com` で、CORSでブラウザから直接呼べる前提
+  （実アカウント未検証）
+- 制限・未検証: 実アカウント操作はApp keyが無いため未検証
+  （同期判定は単体テスト、API呼び出し形は公式仕様に基づく）。
+  チーム／共有フォルダの名前空間はルート名前空間のみ対象。
+  パスの大文字小文字はDropbox側が区別しないため、ローカル側と
+  食い違う場合は競合・上書きの可能性がある。ルート全体が対象の
+  ため、`.dbignore` で除外していない大きなフォルダを同期対象に
+  すると初回ダウンロードが大きくなる

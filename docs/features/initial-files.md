@@ -45,7 +45,7 @@ demos zip が再追加されることはありません。
 
 C guestスタブ・Pythonシム・初期FSシードなど、従来JSへ
 `?raw` で取り込んでFSへ供給していたファイル群は、
-`public/avfs-files/browser-ide-avfs-files-1.2.4.zip`
+`public/avfs-files/browser-ide-avfs-files-1.2.5.zip`
 （101,943 B、manifest同梱）にまとめられています。
 
 - 起動時にサイズ・zipのSHA-256・ファイルごとのSHA-256を

@@ -50,7 +50,7 @@ unzip ~/workspace/browser-ide-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
   Moduleキャッシュ / `-j=2`、wasmコンパイルバースト、
   アイドル時Worker停止
 - [preview-and-drive.md](preview-and-drive.md) — 同一オリジン
-  プレビューのJS既定拒否、Google Drive同期対象
+  プレビューのJS既定拒否、Google Drive/Dropbox同期対象
   `workspace/gdrive`
 
 ## 前提
