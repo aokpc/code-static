@@ -13,6 +13,19 @@
  */
 export function parseGitIndexStages(bytes) {
   const out = new Map()
+  for (const [name, entries] of parseGitIndexEntries(bytes)) {
+    out.set(name, entries.map((entry) => entry.stage))
+  }
+  return out
+}
+
+/**
+ * .git/index（v2/v3/v4）を読み、パス -> [{ stage, oid }] を返す。
+ * oidはエントリ内SHA-1（40桁hex）。3-wayマージエディタへ
+ * stage 1/2/3 の内容を渡すために使う。
+ */
+export function parseGitIndexEntries(bytes) {
+  const out = new Map()
   try {
     if (bytes.length < 12) return out
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -29,6 +42,11 @@ export function parseGitIndexStages(bytes) {
       if (offset + 62 > bytes.length) break
       const flags = view.getUint16(offset + 60)
       const stage = (flags >> 12) & 0x3
+      // SHA-1は固定部62バイトのうち40バイト目から20バイト
+      let oid = ''
+      for (let j = 0; j < 20; j++) {
+        oid += bytes[offset + 40 + j].toString(16).padStart(2, '0')
+      }
       const nameLength = flags & 0xfff
       offset += 62
       // v3/v4 で拡張フラグが立つ場合は追加2バイト
@@ -61,9 +79,9 @@ export function parseGitIndexStages(bytes) {
         offset = entryStart + Math.ceil((end - entryStart + 1) / 8) * 8
       }
       prevName = name
-      const stages = out.get(name) ?? []
-      stages.push(stage)
-      out.set(name, stages)
+      const entries = out.get(name) ?? []
+      entries.push({ stage, oid })
+      out.set(name, entries)
     }
   } catch {
     return new Map()

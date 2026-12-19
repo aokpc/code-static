@@ -28,6 +28,7 @@ import {
   conflictKindFromStages,
   conflictShortCode,
   mergedResultFor,
+  parseGitIndexEntries,
   parseGitIndexStages,
   type ConflictKind
 } from './merge-core.js'
@@ -843,6 +844,32 @@ export function readStageContent(
   filepath: string
 ): Promise<Uint8Array | null> {
   return withRepoLock(root, false, () => readStageContentInner(root, filepath))
+}
+
+/**
+ * 未マージindexのstage（1=base / 2=ours / 3=theirs）の内容。
+ * 3-wayマージエディタ用。該当stageが無ければnull。
+ */
+export function readConflictStageContent(
+  root: string,
+  filepath: string,
+  stage: number
+): Promise<Uint8Array | null> {
+  return withRepoLock(root, false, async () => {
+    const gitDir = await resolveGitDir(root)
+    const bytes = await pfs.readFile(`${gitDir}/index`).catch(() => null)
+    if (bytes == null) return null
+    const entries = parseGitIndexEntries(new Uint8Array(bytes)).get(filepath)
+    const entry = entries?.find((e) => e.stage === stage)
+    if (entry == null) return null
+    const { git } = await loadGit()
+    try {
+      const { blob } = await git.readBlob({ fs: zenfsFs, dir: root, oid: entry.oid })
+      return blob
+    } catch {
+      return null
+    }
+  })
 }
 export function listRemoteBranches(root: string): Promise<string[]> {
   return withRepoLock(root, false, () => listRemoteBranchesInner(root))

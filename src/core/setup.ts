@@ -59,6 +59,10 @@ import '@codingame/monaco-vscode-markdown-basics-default-extension'
 // （vscode.markdown-it-renderer）を提供する。basicsだけでは
 // Markdownセルのレンダラーが無く警告表示になる
 import '@codingame/monaco-vscode-markdown-language-features-default-extension'
+// git競合マーカーのハイライトと「現在の変更を取り込む」等のCodeLens
+// （vscode.merge-conflict。onStartupFinishedで活性化し、開いた
+// ドキュメント内の競合マーカーを走査する）
+import '@codingame/monaco-vscode-merge-conflict-default-extension'
 import '@codingame/monaco-vscode-notebook-renderers-default-extension'
 import '@codingame/monaco-vscode-python-default-extension'
 import '@codingame/monaco-vscode-typescript-basics-default-extension'

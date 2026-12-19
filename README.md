@@ -312,6 +312,21 @@ Worker側にキャッシュする（再アクセスは往復なし）。範囲�
   .gitignoreを尊重し、サブディレクトリや /mnt 配下でもルートを発見する。
   commit/mergeには作者設定（`user.name` / `user.email` または
   GIT_AUTHOR_NAME / GIT_AUTHOR_EMAIL）が必要。cloneには不要
+- 手動マージ対応: `git merge` 競合時は競合マーカー入りファイルと
+  未マージindexを書き、`.git/MERGE_HEAD` / `MERGE_MSG` を記録して
+  マージ途中状態に入る。自動マージ分はステージ済みになる。
+  編集→`git add`→`git commit`（`-m`省略時はMERGE_MSG）または
+  `git merge --continue` で、第2親を持つマージコミットが作られる。
+  未解消のままのcommit、マージ途中の再merge・checkout/switch・stashは
+  エラー。`git merge --abort` はマージが触れたパスだけをHEADへ戻し、
+  無関係な変更は保持する。`git status` は `UU` 等の短縮コードと
+  「Unmerged paths:」節を表示し、SCMビューには「マージの競合」
+  グループと `!` バッジが出て、未解消の間はコミットボタンが
+  無効化される。競合ファイルを開くと競合箇所がハイライトされ、
+  「現在の変更を取り込む」「入力側の変更を取り込む」
+  「両方の変更を取り込む」のCodeLensで解消できる。SCM競合
+  グループのコンテキストメニューやエディタタイトルからは
+  3-wayマージエディタでも開ける
 - リモート: clone / fetch / pull / push は公共CORSプロキシ
   https://cors.isomorphic-git.org 経由。
   認証PATは既定ではセッション内メモリのみ。

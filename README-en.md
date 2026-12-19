@@ -307,6 +307,22 @@ integration.
   and under /mnt. Commit/merge need an author identity
   (`user.name` / `user.email` or GIT_AUTHOR_NAME / GIT_AUTHOR_EMAIL);
   clone does not
+- Manual merge support: on a `git merge` conflict, files with conflict
+  markers and an unmerged index are written, `.git/MERGE_HEAD` /
+  `MERGE_MSG` are recorded, and the repo enters a mid-merge state.
+  Auto-merged parts are staged.
+  Edit → `git add` → `git commit` (MERGE_MSG if `-m` is omitted) or
+  `git merge --continue` creates a merge commit with a second parent.
+  Committing while unresolved, and re-merging, checkout/switch, or stash
+  mid-merge, are errors. `git merge --abort` restores only the paths the
+  merge touched back to HEAD, preserving unrelated changes. `git status`
+  shows short codes such as `UU` and an "Unmerged paths:" section, and
+  the SCM view shows a "Merge conflicts" group with a `!` badge and
+  disables the commit button while conflicts are unresolved. Opening a
+  conflicted file highlights the conflict blocks and offers CodeLens
+  actions (Accept Current / Accept Incoming / Accept Both). The SCM
+  conflict group's context menu and the editor title can also open it
+  in the 3-way merge editor
 - Remote: clone / fetch / pull / push go through the public CORS proxy
   https://cors.isomorphic-git.org. Auth PATs are kept in session memory
   by default. Explicitly setting one via the command

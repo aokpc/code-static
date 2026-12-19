@@ -12,6 +12,7 @@ import {
   conflictKindFromStages,
   conflictShortCode,
   mergedResultFor,
+  parseGitIndexEntries,
   parseGitIndexStages
 } from '../../src/git/merge-core.js'
 
@@ -75,6 +76,23 @@ test('git merge競合: マーカー・未マージindex・解消commitで親2つ
   const stages = parseGitIndexStages(fs.readFileSync(path.join(dir, '.git/index')))
   assert.deepEqual(stages.get('f.txt'), [1, 2, 3])
   assert.equal(conflictKindFromStages(stages.get('f.txt')), 'both-modified')
+  // stage別oidが読め、内容がbase/ours/theirsと一致する
+  // （3-wayマージエディタへ渡すstage 1/2/3の取得経路）
+  const entries = parseGitIndexEntries(
+    fs.readFileSync(path.join(dir, '.git/index'))
+  ).get('f.txt')
+  assert.deepEqual(entries.map((e) => e.stage), [1, 2, 3])
+  const contents = []
+  for (const entry of entries) {
+    assert.match(entry.oid, /^[0-9a-f]{40}$/)
+    const { blob } = await git.readBlob({ fs, dir, oid: entry.oid })
+    contents.push(Buffer.from(blob).toString('utf8'))
+  }
+  assert.deepEqual(contents, [
+    'base\ncommon\n',
+    'main\ncommon\n',
+    'feature\ncommon\n'
+  ])
   // 未解消のままcommitはエラー
   await assert.rejects(
     git.commit({ fs, dir, author, message: 'premature' }),
