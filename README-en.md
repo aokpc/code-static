@@ -124,7 +124,9 @@ immediately.
 - `/mnt/<name>` … an opened real folder (edited directly. Chrome/Edge
   only. Handles are stored in IndexedDB and can be restored on revisit by
   re-granting permission. External changes are detected by polling every
-  3 seconds)
+  3 seconds. Editor saves complete immediately and are synced to the real
+  folder in the background (syncing/failed state is shown in the status
+  bar; unsynced saves are retried on the next mount))
 - Multiple tabs can be used at once. The leader tab owns the VFS daemon;
   other tabs share the same FS via SharedWorker + Web Locks. Closing the
   leader hands over to another tab (on handover, unanswered requests

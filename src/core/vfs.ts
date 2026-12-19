@@ -47,6 +47,8 @@ import {
   statBuiltin
 } from './builtin-files'
 import type { ShellFileSystem } from '../shell/shell'
+import { RealFolderSync, type SyncedInfo } from './real-folder-sync'
+import type { SyncEntry } from './real-folder-sync-core.js'
 import { ROOTFS_DIR } from '../shell/tool-protocol'
 import {
   ensureAvfsHome,
@@ -397,6 +399,85 @@ function resourcePath(resource: ResourceLike): string {
   return resource.fsPath ?? decodeURIComponent(resource.path)
 }
 
+// --- 実フォルダ保存のバックグラウンド同期 ---
+// /mnt 配下へのエディタ保存は即時完了し、実フォルダへの書き込みは
+// 非同期に行う（real-folder-sync.ts）。シェル・実行プロセスからの
+// 直接書き込みは従来どおり同期的に実フォルダへ書く。
+function mountPointForPath(path: string): string | null {
+  for (const mountPoint of mounts.keys()) {
+    if (path.startsWith(`${mountPoint}/`)) return mountPoint
+  }
+  return null
+}
+
+async function writeRealFolderFile(
+  path: string,
+  content: Uint8Array,
+  entry: SyncEntry
+): Promise<SyncedInfo> {
+  const actualSig = async (): Promise<string | null> => {
+    const st = await pfs.stat(path).catch((e: { code?: string }) => {
+      if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null
+      throw e
+    })
+    return st == null ? null : `${st.mtimeMs}:${st.size}`
+  }
+  if (entry.meta.baselineSig === undefined) {
+    // 保存時点の実ファイル署名を基準として記録する（復元時の競合判定用）
+    entry.meta.baselineSig = await actualSig()
+    realFolderSync.persistBaseline(entry)
+  } else if (!entry.force) {
+    const baseline = entry.meta.baselineSig as string | null
+    const current = await actualSig()
+    if (current !== baseline) {
+      // 保存後に実ファイルが変わっている。内容が同じなら同期済み扱い、
+      // 違う場合は外部変更を上書きせず競合として失敗させる
+      const existing =
+        current == null
+          ? null
+          : new Uint8Array(await pfs.readFile(path).catch(() => new Uint8Array()))
+      const same =
+        existing != null &&
+        existing.length === content.length &&
+        existing.every((byte, i) => byte === content[i])
+      if (!same) {
+        throw new Error(t('folder.syncConflict', { path }))
+      }
+      return { sig: current as string, size: content.length }
+    }
+  }
+  try {
+    await pfs.writeFile(path, content)
+  } catch (e) {
+    if ((e as { code?: string })?.code !== 'ENOENT') throw e
+    await pfs.mkdir(parentOf(path), { recursive: true })
+    await pfs.writeFile(path, content)
+  }
+  const sig = (await actualSig()) ?? `0:${content.length}`
+  notifyChange(path, FileChangeType.UPDATED)
+  return { sig, size: content.length }
+}
+
+export const realFolderSync = new RealFolderSync(writeRealFolderFile)
+
+/** 実フォルダ同期の失敗分を再試行する（コマンド・ステータスバー用）。 */
+export function retryRealFolderSync(): void {
+  realFolderSync.retryAll()
+}
+
+/** 検証用: 実フォルダ同期の状態。 */
+export function realFolderSyncState(): {
+  pending: number
+  failed: number
+  paths: string[]
+} {
+  return {
+    pending: realFolderSync.pendingCount,
+    failed: realFolderSync.queue.failedCount,
+    paths: realFolderSync.entries().map((entry) => entry.path)
+  }
+}
+
 // --- VSCode向けファイルシステムプロバイダ ---
 class ZenFSProvider {
   capabilities =
@@ -432,8 +513,32 @@ class ZenFSProvider {
         throw toProviderError(e)
       }
     }
+    const pending = realFolderSync.get(path)
+    if (pending != null) {
+      return {
+        type: FileType.File,
+        ctime: pending.savedAt,
+        mtime: pending.savedAt,
+        size: pending.content.length
+      }
+    }
     try {
       const st = await pfs.stat(path)
+      const overlay = realFolderSync.syncedOverlay.get(path)
+      if (overlay != null && !st.isDirectory()) {
+        if (overlay.sig === `${st.mtimeMs}:${st.size}`) {
+          // バックグラウンド同期完了で実mtimeだけが進んでも、保存時点の
+          // mtimeを返し続ける（エディタが外部変更と誤認しないため）
+          return {
+            type: FileType.File,
+            ctime: overlay.savedAt,
+            mtime: overlay.savedAt,
+            size: overlay.size
+          }
+        }
+        // 実ファイルが同期後に変わった（外部変更）。オーバーレイを外す
+        realFolderSync.syncedOverlay.delete(path)
+      }
       const lst = await pfs.lstat(path).catch(() => null)
       let type = st.isDirectory() ? FileType.Directory : FileType.File
       if (lst?.isSymbolicLink()) type |= FileType.SymbolicLink
@@ -472,7 +577,20 @@ class ZenFSProvider {
       }
       return entries
     }
-    return this.readdirZenfs(path)
+    const entries: [string, FileType][] = await this.readdirZenfs(path).catch((e) => {
+      // 未同期の新規ファイルだけがあるディレクトリは実体にまだ無い
+      if ((e as { code?: string })?.code === 'ENOENT') return []
+      throw e
+    })
+    const names = new Set(entries.map(([name]) => name))
+    for (const entry of realFolderSync.entries()) {
+      if (parentOf(entry.path) !== path) continue
+      const name = entry.path.slice(path.length + 1)
+      if (name !== '' && !name.includes('/') && !names.has(name)) {
+        entries.push([name, FileType.File])
+      }
+    }
+    return entries
   }
 
   private async readdirZenfs(path: string): Promise<[string, FileType][]> {
@@ -509,6 +627,8 @@ class ZenFSProvider {
         throw toProviderError(e)
       }
     }
+    const pending = realFolderSync.get(path)
+    if (pending != null) return new Uint8Array(pending.content)
     try {
       return new Uint8Array(await pfs.readFile(path))
     } catch (e) {
@@ -524,6 +644,26 @@ class ZenFSProvider {
     const path = resourcePath(resource)
     if (!isHandled(path)) throw notHandled(path)
     if (isBuiltinPath(path)) throw readonlyError(path)
+    const mountPoint = mountPointForPath(path)
+    if (mountPoint != null) {
+      // 実フォルダ保存は即時完了し、書き込みはバックグラウンド同期する
+      const pending = realFolderSync.get(path)
+      if (pending != null && !opts.overwrite) {
+        throw FileSystemProviderError.create(path, FileSystemProviderErrorCode.FileExists)
+      }
+      if (pending == null && (!opts.create || !opts.overwrite)) {
+        const exists = await pathExists(path)
+        if (!exists && !opts.create) {
+          throw FileSystemProviderError.create(path, FileSystemProviderErrorCode.FileNotFound)
+        }
+        if (exists && !opts.overwrite) {
+          throw FileSystemProviderError.create(path, FileSystemProviderErrorCode.FileExists)
+        }
+      }
+      realFolderSync.enqueueSave(path, new Uint8Array(content), mountPoint)
+      notifyChange(path, FileChangeType.UPDATED)
+      return
+    }
     try {
       const exists = await pathExists(path)
       if (!exists && !opts.create) {
@@ -561,6 +701,9 @@ class ZenFSProvider {
     if (!isHandled(path)) throw notHandled(path)
     if (isBuiltinPath(path)) throw readonlyError(path)
     try {
+      // 未同期分を書き切ってから消す（削除後に同期が復活させないため）
+      await realFolderSync.flush(path)
+      realFolderSync.syncedOverlay.delete(path)
       await pfs.rm(path, { recursive: opts.recursive, force: false })
       notifyChange(path, FileChangeType.DELETED)
     } catch (e) {
@@ -580,6 +723,10 @@ class ZenFSProvider {
       throw readonlyError(isBuiltinPath(fromPath) ? fromPath : toPath)
     }
     try {
+      await realFolderSync.flush(fromPath)
+      await realFolderSync.flush(toPath)
+      realFolderSync.syncedOverlay.delete(fromPath)
+      realFolderSync.syncedOverlay.delete(toPath)
       if (!opts.overwrite && (await pathExists(toPath))) {
         throw FileSystemProviderError.create(toPath, FileSystemProviderErrorCode.FileExists)
       }
@@ -787,6 +934,9 @@ async function initVfsInner(
   setHomeBackendPreference(options.homeBackendPreference ?? 'opfs')
   // 実行プロセス等の書き込みをエディタ・LSPへ通知する
   setHomeWatchHandler((path, type) => {
+    // 未同期の保存があるパスは、自分のバックグラウンド書き込みを
+    // 外部変更として通知しない（競合は書き込み側の署名判定で検知）
+    if (realFolderSync.get(path) != null) return
     notifyChange(
       path,
       type === 'create'
@@ -1061,6 +1211,8 @@ async function mountDirectoryHandleInner(
   // （マウント名のタブ間調停は未対応。同一フォルダ前提では実害なし）
   await mountDaemonWebAccess(mountPoint, handle)
   mounts.set(mountPoint, handle)
+  // 前回未同期だった保存分があれば再同期する
+  void realFolderSync.restore(mountPoint)
   notifyChange(mountPoint, FileChangeType.ADDED)
   return mountPoint
 }
@@ -1076,6 +1228,8 @@ async function unmountDirectoryHandleInner(
   mountPoint: string
 ): Promise<boolean> {
   if (!mounts.has(mountPoint)) return false
+  // 未同期分を書き切ってから解除する（失敗時はマウントを残す）
+  await realFolderSync.flush(mountPoint)
   mounts.delete(mountPoint)
   await unmountDaemonWebAccess(mountPoint).catch(() => {})
   notifyChange(mountPoint, FileChangeType.DELETED)

@@ -42,6 +42,7 @@ import {
 import {
   mountDirectoryHandle,
   mountedFolders,
+  realFolderSyncState,
   unmountDirectoryHandle,
   zenfsPromises
 } from './vfs'
@@ -289,6 +290,7 @@ export function installTestHook(): void {
   ;(window as unknown as { __codeStatic: unknown }).__codeStatic = {
     mountDirectoryHandle: mountAndAddFolder,
     mountedFolders,
+    realFolderSyncState,
     // async-vfs移行の検証用
     getAvfsManager,
     ensureClangAssets,
