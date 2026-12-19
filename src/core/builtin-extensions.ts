@@ -698,7 +698,8 @@ const clangExtension: BuiltinExtension = {
   }),
   activate: () => [
     registerExternalCommand({
-      names: ['clang', 'clang++', 'wasm-ld'],
+      // cc / gcc 等も clang へ写像する（make の既定 CC=cc / CXX=g++ 対応）
+      names: ['clang', 'clang++', 'wasm-ld', 'cc', 'c++', 'gcc', 'g++'],
       helpLines: [t('help.clang'), t('help.wasmLd')],
       handler: clangCommandHandler
     }),

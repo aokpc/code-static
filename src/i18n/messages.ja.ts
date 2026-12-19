@@ -63,7 +63,7 @@ export const ja = {
   'cmd.terminalPaste': 'ターミナル: 貼り付け',
   'config.shellColor': 'シェルの色付け。auto=ターミナル直結時のみ（NO_COLORで無効）、always=NO_COLORを無視、never=無効。パイプ・リダイレクト先には出さない',
   'ext.clang.description': 'シェルのclang / clang++ / ./a.out',
-  'help.clang': '  clang <args>         Cをコンパイル（clang++でC++、-sharedで.so生成）',
+  'help.clang': '  clang <args>         Cをコンパイル（clang++/g++でC++、cc/gccも可、-sharedで.so生成）',
   'help.wasmLd': '  wasm-ld <args>       wasmリンカ',
   'help.wasm': '  ./a.out [args]       コンパイル済みwasmを実行',
   'ext.elf.description': 'シェルのelf / ./prog.elf / dpkg / apt',

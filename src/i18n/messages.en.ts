@@ -64,7 +64,7 @@ export const en: Messages = {
   'cmd.terminalPaste': 'Terminal: Paste',
   'config.shellColor': 'Shell coloring. auto=only when connected directly to a terminal (disabled by the NO_COLOR environment variable), always=ignore NO_COLOR, never=disabled. Color codes are never sent to pipes or redirect targets',
   'ext.clang.description': 'Shell clang / clang++ / ./a.out (YoWASP clang + WASI execution, in a Worker)',
-  'help.clang': '  clang <args>         Compile C (C++ with clang++; -shared builds a .so for Python ctypes)',
+  'help.clang': '  clang <args>         Compile C (C++ with clang++/g++; cc/gcc also work; -shared builds a .so for Python ctypes)',
   'help.wasmLd': '  wasm-ld <args>       wasm linker (bundled with YoWASP)',
   'help.wasm': '  ./a.out [args]       Run compiled wasm',
   'ext.elf.description': 'Shell elf / ./prog.elf / dpkg / apt (blink user-mode emulation, in a Worker)',
