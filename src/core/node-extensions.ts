@@ -29,8 +29,14 @@ import {
   listStoredExtensions,
   setNodeExtensionHook,
   setNodeExtensionUninstallHook,
+  uninstallVsixById,
   type StoredExtension
 } from './vsix'
+import { deleteExtensionBackup } from './extension-backup'
+import {
+  isNodeExtensionStorageKey,
+  shouldCleanupOnStandardUninstall
+} from './extension-uninstall-core.js'
 import { deletePath, writeBytes, zenfsPromises } from './vfs'
 import { getAvfsManager } from '../shell/avfs-engine'
 import { NodeHostBridge } from '../node/host-bridge'
@@ -104,6 +110,12 @@ type GuestCallback = (...args: unknown[]) => Promise<unknown>
 
 const states = new Map<string, NodeExtensionState>()
 let galleryHookInstalled = false
+/**
+ * 内部都合で標準登録を外したID（小文字）。ギャラリー変換時は実体が
+ * Nodeホストへ移るため標準登録だけ外すが、それを利用者の
+ * アンインストールと誤判定して自前管理分まで消してはいけない。
+ */
+const internalStandardUninstallIds = new Set<string>()
 
 function extensionPath(id: string): string {
   return `${EXTENSIONS_DIR}/${id.toLowerCase()}`
@@ -2752,17 +2764,29 @@ function registerNodeExtension(state: NodeExtensionState): void {
 export async function loadNodeExtensions(): Promise<void> {
   setNodeExtensionUninstallHook(async (id) => {
     const state = states.get(id.toLowerCase())
-    if (state == null) return
-    await deactivateNodeExtension(state).catch(() => {})
-    for (const disposable of state.disposables.splice(0)) {
-      try { disposable.dispose() } catch { /* ignore */ }
+    if (state != null) {
+      await deactivateNodeExtension(state).catch(() => {})
+      for (const disposable of state.disposables.splice(0)) {
+        try { disposable.dispose() } catch { /* ignore */ }
+      }
+      for (const key of [...placeholderKeys]) {
+        if (key.startsWith(`${state.id}:`)) placeholderKeys.delete(key)
+      }
+      states.delete(id.toLowerCase())
     }
-    for (const key of [...placeholderKeys]) {
-      if (key.startsWith(`${state.id}:`)) placeholderKeys.delete(key)
-    }
-    states.delete(id.toLowerCase())
-    await deletePath(extensionPath(state.id)).catch(() => {})
-    await deletePath(`${STORAGE_DIR}/${state.id.toLowerCase()}`).catch(() => {})
+    // 状態が無くても展開ファイル等の残骸は消す（再アンインストールで
+    // 残骸が消えるようにする）
+    await deletePath(extensionPath(id)).catch(() => {})
+    await deletePath(`${STORAGE_DIR}/${id.toLowerCase()}`).catch(() => {})
+    await deletePath(`${STORAGE_DIR}/${id}`).catch(() => {})
+    // Memento／secrets（localStorage裏付け）も消す
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (isNodeExtensionStorageKey(key, id)) {
+          localStorage.removeItem(key)
+        }
+      }
+    } catch { /* ignore */ }
   })
   setNodeExtensionHook(async (stored) => {
     const state = createState(stored)
@@ -2953,7 +2977,43 @@ function installGalleryHook(): void {
           ) => void
         ) => vscode.Disposable
         uninstall?: (extension: unknown) => Promise<void>
+        onDidUninstallExtension?: (
+          listener: (e: {
+            identifier: { id: string }
+            error?: unknown
+          }) => void
+        ) => vscode.Disposable
       }
+      // 標準UIのアンインストールを自前管理分へも反映する。これが無いと
+      // 保存済みVSIX・展開ファイルが残り、リロード時に復活する
+      management.onDidUninstallExtension?.((e) => {
+        void (async () => {
+          const knownIds = new Set(states.keys())
+          for (const stored of await listStoredExtensions().catch(() => [])) {
+            if (
+              stored.kind === 'node' ||
+              extensionKindOf(stored.manifest) === 'node'
+            ) {
+              knownIds.add(stored.id)
+            }
+          }
+          if (
+            shouldCleanupOnStandardUninstall({
+              id: e.identifier.id,
+              error: e.error,
+              suppressedIds: internalStandardUninstallIds,
+              knownIds
+            })
+          ) {
+            await uninstallVsixById(e.identifier.id).catch((error) =>
+              console.warn(
+                `Node拡張のアンインストール後始末に失敗 (${e.identifier.id}):`,
+                error
+              )
+            )
+          }
+        })()
+      })
       // extensionPack同梱分も含め1件ずつ直列に変換する。信頼確認
       // ダイアログの同時表示を避け、1件の失敗・拒否で他の同梱拡張
       // まで巻き添えにしない（各拡張は独立に判定する）
@@ -3009,13 +3069,42 @@ async function galleryVsixSize(url: string): Promise<number | null> {
   return Number.isFinite(length) && length > 0 ? length : null
 }
 
+/**
+ * 内部都合で標準登録だけ外す。利用者のアンインストールと誤判定して
+ * 自前管理分まで消さないよう、イベント処理が終わるまで抑制する。
+ * gallery記録バックアップも消す（残ると起動時復旧で標準登録が復活する）。
+ */
+async function uninstallStandardRegistration(
+  management: { uninstall?: (extension: unknown) => Promise<void> },
+  local: { manifest: Manifest; location: vscode.Uri },
+  id: string
+): Promise<void> {
+  internalStandardUninstallIds.add(id.toLowerCase())
+  try {
+    await management.uninstall?.(local).catch((e) =>
+      console.warn(`標準登録の解除に失敗 (${id}):`, e)
+    )
+    await deleteExtensionBackup(id).catch(() => {})
+  } finally {
+    setTimeout(
+      () => internalStandardUninstallIds.delete(id.toLowerCase()),
+      30000
+    )
+  }
+}
+
 async function convertGalleryNodeExtension(
   management: { uninstall?: (extension: unknown) => Promise<void> },
   local: { manifest: Manifest; location: vscode.Uri }
 ): Promise<void> {
   const manifest = local.manifest
   const id = `${manifest.publisher}.${manifest.name}`
-  if (states.has(id.toLowerCase())) return
+  if (states.has(id.toLowerCase())) {
+    // 既にNodeホスト側にある。標準登録が残っていると二重に生き続ける
+    // ため外す（バックアップ復旧等で標準登録が復活した場合の後始末）
+    await uninstallStandardRegistration(management, local, id)
+    return
+  }
   const displayName =
     typeof manifest.displayName === 'string' ? manifest.displayName : id
   try {
@@ -3053,7 +3142,7 @@ async function convertGalleryNodeExtension(
     )
     if (choice !== t('vsix.install')) {
       // 実行しない: 標準登録も外す（有効化できないまま残さない）
-      await management.uninstall?.(local).catch(() => {})
+      await uninstallStandardRegistration(management, local, id)
       return
     }
     const bytes = await fetchBytesCapped(resolved.url, MAX_VSIX_BYTES, 'VSIX')
@@ -3062,7 +3151,7 @@ async function convertGalleryNodeExtension(
     // 変換できない拡張は標準登録のまま残さない（有効化できないため）。
     // 外すのは当該拡張のみで、同梱拡張（extensionPack）は独立に判定する
     console.warn('ギャラリーNode拡張の変換に失敗:', e)
-    await management.uninstall?.(local).catch(() => {})
+    await uninstallStandardRegistration(management, local, id)
     void vscode.window.showErrorMessage(
       t('nodeExt.galleryConvertFailed', {
         displayName,
@@ -3073,7 +3162,7 @@ async function convertGalleryNodeExtension(
     return
   }
   // 標準登録を外して二重登録を避ける（実体はNodeホスト側に移った）
-  await management.uninstall?.(local).catch(() => {})
+  await uninstallStandardRegistration(management, local, id)
   // 通知の応答待ちで変換キューを止めない（同梱拡張の変換が続くため）
   void vscode.window
     .showInformationMessage(

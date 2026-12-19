@@ -20,6 +20,7 @@ import { parseJsonRecord } from './validate'
 import { mimeTypeFor } from './mime'
 import * as vscode from 'vscode'
 import { decompressCapped, fetchBytesCapped } from './integrity'
+import { deleteExtensionBackup } from './extension-backup'
 
 const DB_NAME = 'code-static-extensions'
 const STORE_NAME = 'vsix'
@@ -563,11 +564,18 @@ export async function installVsixFromUrlCommand(api: typeof vscode): Promise<voi
 
 /** 検証用・内部用: ID指定でアンインストールする。 */
 export async function uninstallVsixById(id: string): Promise<void> {
+  // 保存時のID表記と大文字小文字が違う場合があるため実キーへ寄せる
+  const stored = (await listStoredExtensions().catch(() => [])).find(
+    (entry) => entry.id.toLowerCase() === id.toLowerCase()
+  )
+  const storedId = stored?.id ?? id
   // Node拡張は実行中ホストの停止と展開ファイル削除も行う
-  await nodeExtensionUninstallHook?.(id).catch((e) =>
+  await nodeExtensionUninstallHook?.(storedId).catch((e) =>
     console.warn(`Node拡張の後始末に失敗 (${id}):`, e)
   )
-  await idb('readwrite', (store) => store.delete(id))
+  await idb('readwrite', (store) => store.delete(storedId))
+  // gallery記録バックアップも消す（残ると起動時の復旧で再登録される）
+  await deleteExtensionBackup(id).catch(() => {})
   // 標準の拡張管理側の記録（extensions.json）も消す
   try {
     const {

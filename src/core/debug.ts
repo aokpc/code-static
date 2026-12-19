@@ -17,6 +17,12 @@ import { sharedMemoryProbe } from '../shell/stdin-channel'
 import { getPreviewServerApi } from '../preview/preview-server'
 import { getToolWorkerStates } from '../shell/tools'
 import { refreshHomeBackendInfo } from './avfs-home'
+import {
+  deleteExtensionBackup,
+  listExtensionBackups,
+  putExtensionBackup
+} from './extension-backup'
+import { listStoredExtensions } from './vsix'
 
 const CHANNEL_NAME = 'code-static Debug'
 const MAX_LOG_LINES = 500
@@ -160,74 +166,6 @@ export async function readExtensionRecords(): Promise<ExtensionRecord[]> {
 
 // --- gallery拡張記録のバックアップと復旧 ---
 
-const BACKUP_DB = 'code-static-gallery-backup'
-const BACKUP_STORE = 'extensions'
-
-interface BackupEntry {
-  id: string
-  version: string
-  location: string
-  savedAt: number
-}
-
-function backupDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(BACKUP_DB, 1)
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore(BACKUP_STORE, { keyPath: 'id' })
-    }
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
-  })
-}
-
-async function backupPut(entry: BackupEntry): Promise<void> {
-  const db = await backupDb()
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(BACKUP_STORE, 'readwrite')
-      tx.objectStore(BACKUP_STORE).put(entry)
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error)
-    })
-  } finally {
-    db.close()
-  }
-}
-
-async function backupDelete(id: string): Promise<void> {
-  const db = await backupDb()
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(BACKUP_STORE, 'readwrite')
-      tx.objectStore(BACKUP_STORE).delete(id)
-      tx.oncomplete = () => resolve()
-      tx.onerror = () => reject(tx.error)
-    })
-  } finally {
-    db.close()
-  }
-}
-
-async function backupAll(): Promise<BackupEntry[]> {
-  // idbGetAllで開くとストア無しの空DBが作られて以後のputが失敗するため、
-  // 必ずbackupDb（onupgradeneededでストア作成）経由で開く
-  const db = await backupDb().catch(() => null)
-  if (db == null) return []
-  try {
-    return await new Promise<BackupEntry[]>((resolve, reject) => {
-      const tx = db.transaction(BACKUP_STORE, 'readonly')
-      const request = tx.objectStore(BACKUP_STORE).getAll()
-      request.onsuccess = () => resolve(request.result as BackupEntry[])
-      request.onerror = () => reject(request.error)
-    })
-  } catch {
-    return []
-  } finally {
-    db.close()
-  }
-}
-
 /** VSIX手動インストール分はvsix.tsが復旧するため、バックアップ対象外。 */
 function isVsixLocation(location: string): boolean {
   return location.includes('/vsix-files/')
@@ -245,17 +183,30 @@ export async function syncExtensionBackup(
     return [] as ExtensionRecord[]
   })
   const recordIds = new Set(records.map((r) => r.id.toLowerCase()))
+  // 自前管理（VSIX保存済み。ギャラリー変換済みNode拡張を含む）の分は
+  // vsix.ts／node-extensions.tsが復旧するためバックアップ対象外。
+  // 残っているバックアップは標準登録を復活させるだけなので消す
+  const storedIds = new Set(
+    (await listStoredExtensions().catch(() => [])).map((stored) =>
+      stored.id.toLowerCase()
+    )
+  )
   for (const record of records) {
     if (isVsixLocation(record.location)) continue
-    await backupPut({
+    if (storedIds.has(record.id.toLowerCase())) continue
+    await putExtensionBackup({
       id: record.id,
       version: record.version,
       location: record.location,
       savedAt: Date.now()
     }).catch(() => {})
   }
-  const backups = await backupAll()
+  const backups = await listExtensionBackups()
   for (const backup of backups) {
+    if (storedIds.has(backup.id.toLowerCase())) {
+      await deleteExtensionBackup(backup.id).catch(() => {})
+      continue
+    }
     if (recordIds.has(backup.id.toLowerCase())) continue
     // 記録から消えている: locationから再登録して復旧する
     debugLog(
@@ -364,14 +315,18 @@ async function confirmRecordSaved(id: string): Promise<void> {
       debugLog(
         `拡張機能: 記録保存を確認 ${record.id}@${record.version} (記録${records.length}件, location=${record.location})`
       )
-      if (!isVsixLocation(record.location)) {
-        await backupPut({
+      const stored = await listStoredExtensions().catch(() => [])
+      const isStored = stored.some(
+        (entry) => entry.id.toLowerCase() === id.toLowerCase()
+      )
+      if (!isVsixLocation(record.location) && !isStored) {
+        await putExtensionBackup({
           id: record.id,
           version: record.version,
           location: record.location,
           savedAt: Date.now()
         }).catch((e) => debugLog(`拡張機能: バックアップ保存に失敗: ${String(e)}`))
-        const backups = await backupAll()
+        const backups = await listExtensionBackups()
         debugLog(`拡張機能: バックアップ保存済み（${backups.length}件）`)
       }
       return
@@ -504,7 +459,7 @@ export async function watchExtensionManagement(): Promise<vscode.Disposable[]> {
           debugLog(
             `拡張機能: アンインストール ${e.identifier.id}${e.error != null ? ` (失敗: ${String(e.error)})` : ''}`
           )
-          if (e.error == null) void backupDelete(e.identifier.id).catch(() => {})
+          if (e.error == null) void deleteExtensionBackup(e.identifier.id).catch(() => {})
         })
       )
     }
@@ -653,7 +608,7 @@ async function collectDebugInfo(
   } catch (e) {
     push(`インストール記録の読み取りに失敗: ${String(e)}`)
   }
-  const backups = await backupAll()
+  const backups = await listExtensionBackups()
   push(
     `gallery記録バックアップ (${backups.length}件): ` +
       backups.map((b) => `${b.id}@${b.version}`).join(', ')
@@ -719,7 +674,7 @@ export async function showDebugInfoCommand(
 export async function logExtensionStateOnStartup(): Promise<void> {
   try {
     const records = await readExtensionRecords()
-    const backups = await backupAll()
+    const backups = await listExtensionBackups()
     debugLog(
       `拡張機能: 起動時インストール記録 ${records.length}件` +
         (records.length > 0
