@@ -448,6 +448,10 @@ del _b, _sys, _orig_import, _make_warn_import
  */
 function activateThreadingShim(guest) {
   guest.threadingShim = installThreadingShims()
+  // pygame ラッパは表示チャネルの有無によらず設置する。無い実行で
+  // 実 pygame-ce の init() を呼ぶと SDL 初期化が fatal error になり
+  // Worker ごと落ちるため（ラッパ側で失敗として数える）
+  installPygameShim()
   installShimImportWarning(guest.threadingShim)
   if (!guest.threadingShim) return
   threadGeneration++
@@ -724,17 +728,30 @@ function deactivateSerialShim(guest) {
   guest.serialBridge = null
 }
 
+// pygame ラッパ設置（表示チャネルの有無によらず常時。理由は
+// activateThreadingShim のコメント参照）
+let pygameShimInstalled = false
+function installPygameShim() {
+  if (pygameShimInstalled || pyodide == null) return true
+  try {
+    installShimFiles(['_avfs_display.py', 'pygame.py'])
+  } catch (e) {
+    currentGuest?.emitStderr(new TextEncoder().encode(
+      `warning: pygame shim unavailable (${e})\n`))
+    return false
+  }
+  pygameShimInstalled = true
+  return true
+}
+
 // 表示シム設置（初回のみファイル配置。有効化は実行ごとに sys.path 操作）
 let displayShimsInstalled = false
 function installDisplayShims() {
   if (displayShimsInstalled || pyodide == null) return true
   try {
-    // pygame.py は実 pygame-ce（Pyodide 公式パッケージ）への
-    // ラッパ。表示チャネル付き実行でのみ設置され、display /
-    // event / key / mouse の入出力面だけを差し替える
+    installPygameShim()
     installShimFiles([
-      '_avfs_display.py', '_avfs_unimplemented.py', 'cv2_imshow.py',
-      'opencv_imshow.py', 'pygame.py'
+      '_avfs_unimplemented.py', 'cv2_imshow.py', 'opencv_imshow.py'
     ])
   } catch (e) {
     currentGuest?.emitStderr(new TextEncoder().encode(

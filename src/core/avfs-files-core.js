@@ -7,11 +7,11 @@
 // 再生成し、bytes / sha256 を更新すること。
 
 export const AVFS_FILES = {
-  version: '1.2.12',
-  assetPath: 'avfs-files/code-static-avfs-files-1.2.12.zip',
-  bytes: 102012,
+  version: '1.2.13',
+  assetPath: 'avfs-files/code-static-avfs-files-1.2.13.zip',
+  bytes: 102320,
   sha256:
-    '51cf53c28eb85935a930e400d975c88c905adbec7933360fd1adf8cf964f3e91',
+    '1d70feb2d848d73eba9e204553795b9eda1742f962964683ec7ea7b448b17b6c',
   // 実 FS 上の展開先。guest/ python-shim/ sample-workspace/ と
   // manifest.json（展開済みマーカー）が入る
   managedDir: '/home/user/.local/avfs-files'

@@ -41,16 +41,18 @@ python game.py
   セル）に worker が `loadPackage('pygame-ce')` で先行取得する。
   取得に失敗した場合は警告のみで実行を続ける（その場合
   `import pygame` は失敗する）。
-- 表示チャネルが無い実行ではラッパ自体が設置されず、実 pygame-ce が
-  そのまま import される（Surface のみの利用は可能）。
+- 表示チャネルが無い実行（表示設定無効・SAB 不可・アタッチ失敗）でも
+  ラッパは設置され、`pygame.init()` は display を失敗として数えて
+  `(1, 3)` を返す。`display.set_mode()` は `pygame.error` になる
+  （実 SDL 初期化の fatal error 回避）。Surface のみの利用は可能。
 
 ## code-static での実装方法
 
 - 資産の同梱は無い。Pyodide 公式パッケージ pygame-ce 2.5.7 を
   CDN から取得する（wheel 約 1.5MB）。
 - SDL のビデオ初期化は Worker 内で fatal error になるため、
-  `src/avfs/display/python-shim/pygame.py` のラッパが表示チャネル付き
-  実行でのみ `import pygame` を受け、実 pygame-ce を読み込んで
+  `src/avfs/display/python-shim/pygame.py` のラッパが表示チャネルの
+  有無によらず `import pygame` を受け、実 pygame-ce を読み込んで
   display / event / key / mouse の入出力面だけを差し替える:
   - `display.set_mode` は実 Surface ＋表示タブ側の Wayland ウィンドウを
     作る。

@@ -20,7 +20,8 @@ const workerPath = path.join(
 
 test('worker が pygame.py 設置と pygame-ce 先行取得を持つ', () => {
   const worker = fs.readFileSync(workerPath, 'utf8')
-  assert.ok(worker.includes("'pygame.py': pygamePy"))
+  assert.ok(worker.includes('installPygameShim'))
+  assert.ok(worker.includes("'_avfs_display.py', 'pygame.py'"))
   assert.ok(worker.includes("loadPackage('pygame-ce')"))
   assert.ok(worker.includes('preloadPygame'))
 })
@@ -103,6 +104,10 @@ version = types.SimpleNamespace(ver='2.5.7')
     fs.writeFileSync(path.join(tmp, '_avfs_display.py'), `
 calls = []
 queue = []
+_available = True
+
+def available():
+    return _available
 
 def create_window(width, height, title=''):
     calls.append(('create', width, height, title))
@@ -178,6 +183,23 @@ assert loaded.convert().get_flags() & pygame.SRCALPHA
 
 pygame.quit()
 assert ('destroy', 7) in disp.calls, disp.calls
+
+# 表示チャネル無し: init は display を失敗として数え、例外にしない。
+# set_mode / display.init は pygame.error（実 SDL の fatal 回避）
+disp._available = False
+assert pygame.init() == (1, 3), pygame.init()
+assert not pygame.display.get_init()
+for fn in (lambda: pygame.display.set_mode((100, 100)),
+           pygame.display.init):
+    try:
+        fn()
+    except pygame.error:
+        pass
+    else:
+        raise AssertionError('pygame.error が出ていない')
+disp._available = True
+assert pygame.init() == (2, 2), pygame.init()
+pygame.quit()
 print('ALL OK')
 `
     const out = execFileSync('python3', ['-c', code], {

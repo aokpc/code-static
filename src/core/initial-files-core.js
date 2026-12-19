@@ -31,9 +31,9 @@ export const INITIAL_FILES = [
   {
     assetPath: 'feature-docs/code-static-feature-docs-1.0.0.zip',
     fileName: 'code-static-feature-docs-1.0.0.zip',
-    bytes: 39_794,
+    bytes: 39_868,
     sha256:
-      'a1012155b033024e2dcd4bac4d8b3c36485534eb3a2ba31c408520cc4d669a58',
+      '5c5ee764272cac481e8f15d150468411fd8b9e4402b56b2996ebdf72c767f1ac',
     since: 2
   }
 ]

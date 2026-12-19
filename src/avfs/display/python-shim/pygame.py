@@ -20,8 +20,12 @@ sprite / font / transform / time はビデオ初期化なしで Worker 内で
 
 描画・スプライト・フォント等は実 pygame-ce のまま。mixer は
 Worker に AudioContext が無く初期化できない（実測）ため未対応。
-表示チャネルが無い実行では本モジュール自体が設置されないので、
-実 pygame-ce がそのまま import される（Surface のみの利用可）。
+本モジュールは表示チャネルの有無によらず設置される。表示チャネル
+が無い実行（表示設定無効・SAB 不可・アタッチ失敗）で実 pygame-ce
+の init() を呼ぶと SDL ビデオ初期化が Pyodide の fatal error
+（ReferenceError: screen is not defined）になり Worker ごと落ちる
+ため、その場合もラッパが受け、init() は display を失敗として数え、
+display.set_mode() は pygame.error を出す（Surface 等は利用可）。
 """
 
 import sys as _sys
@@ -240,6 +244,11 @@ _pg.image.load = _image_load
 # --- display ---
 
 def _set_mode(size=(0, 0), flags=0, depth=0, display=0, vsync=0):
+    if not _disp.available():
+        raise _pg.error(
+            "display channel not provided: enable "
+            "code-static.runtime.display.enabled and run in a "
+            "SharedArrayBuffer-capable browser")
     width, height = int(size[0]), int(size[1])
     if width <= 0 or height <= 0:
         width, height = 800, 450
@@ -303,7 +312,18 @@ _pg.display.set_caption = _set_caption
 _pg.display.get_caption = lambda: (_state.title, _state.title)
 _pg.display.get_surface = lambda: _state.surface
 _pg.display.get_init = lambda: _state.display_initialized
-_pg.display.init = lambda: setattr(_state, "display_initialized", True)
+
+
+def _display_init():
+    if not _disp.available():
+        raise _pg.error(
+            "display channel not provided: enable "
+            "code-static.runtime.display.enabled and run in a "
+            "SharedArrayBuffer-capable browser")
+    _state.display_initialized = True
+
+
+_pg.display.init = _display_init
 _pg.display.quit = _display_quit
 _pg.display.get_driver = lambda: "avfs-wayland"
 _pg.display.Info = _Info
@@ -454,9 +474,14 @@ _pg.mouse.set_cursor = lambda *args: None
 def _init():
     success = 0
     fail = 0
-    # display はブリッジ経由で成立する
-    _state.display_initialized = True
-    success += 1
+    # display はブリッジ経由で成立する。チャネルが無ければ
+    # 本家仕様どおり失敗として数え、例外にはしない
+    if _disp.available():
+        _state.display_initialized = True
+        success += 1
+    else:
+        _state.display_initialized = False
+        fail += 1
     try:
         _pg.font.init()
         success += 1

@@ -4506,14 +4506,19 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   pygame配線を code-static へ反映。Pyodide 公式パッケージ
   pygame-ce 2.5.7（SDL 2.32.10、wheel 約1.5MB、CDN取得・資産同梱不要）
 - SDL ビデオ初期化は Worker 内で fatal error になるため、
-  `src/avfs/display/python-shim/pygame.py` ラッパが表示チャネル付き
-  実行でのみ `import pygame` を受け、実 pygame-ce を読み込んで
+  `src/avfs/display/python-shim/pygame.py` ラッパが表示チャネルの
+  有無によらず `import pygame` を受け、実 pygame-ce を読み込んで
   display / event / key / mouse の入出力面だけを差し替える。
   `display.set_mode` は実 Surface＋Wayland ウィンドウ、
   `flip`/`update` は BGRA を commit して入力を取り込み、
   `event.get`/`poll`/`wait` はブリッジ入力を pygame Event へ変換する。
-  表示チャネルが無い実行ではラッパ自体が設置されず、実 pygame-ce が
-  そのまま import される（Surface のみの利用可）
+  表示チャネルが無い実行（表示設定無効・SAB不可・アタッチ失敗）でも
+  ラッパが受け、`pygame.init()` は display を失敗として数えて
+  `(1, 3)` を返し、`display.set_mode()` は `pygame.error` になる。
+  以前はラッパ未設置で実 `init()` が SDL fatal error
+  （ReferenceError: screen is not defined）で Worker ごと落ちていた
+  （2026-12-19 ユーザー報告・表示無効で再現して修正）。
+  Surface のみの利用は表示なしでも可
 - worker はコードが pygame に触れる場合（-c のコード、スクリプト本文、
   モジュール名、ノートブックセル）に `loadPackage('pygame-ce')` を
   先行取得する。取得失敗時は警告のみで実行を続ける
