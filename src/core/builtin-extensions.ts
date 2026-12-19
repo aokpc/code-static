@@ -387,6 +387,15 @@ const coreExtension: BuiltinExtension = {
             minimum: 1,
             description:
               t('config.runtimePoolJava')
+          },
+          'code-static.mobile.c.compileCommand': {
+            type: 'string',
+            default: 'clang -fsyntax-only {file}',
+            description:
+              t('config.mobileCCompileCommand', {
+                file: '{file}',
+                dir: '{dir}'
+              })
           }
         }
       }

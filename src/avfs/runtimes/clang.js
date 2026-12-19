@@ -637,6 +637,7 @@ export async function compile({
   let compileOnly = false
   let preprocessOnly = false
   let emitAsm = false
+  let syntaxOnly = false
   let shared = false
   let emscriptenTarget = false
   let noStdlib = false
@@ -686,6 +687,7 @@ export async function compile({
     if (arg === '-c') { compileOnly = true; continue }
     if (arg === '-E') { preprocessOnly = true; continue }
     if (arg === '-S') { emitAsm = true; continue }
+    if (arg === '-fsyntax-only') { syntaxOnly = true; continue }
     if (arg === '-shared') { shared = true; continue }
     // legacy -shared 経路が読み捨てていた指定（emscripten 設定・
     // リンク専用フラグ）。意味は side module 生成側で固定される
@@ -861,17 +863,17 @@ export async function compile({
 
   if (inputs.length === 0) return fail('no input files')
   if (compileOnly && shared) return fail('-c and -shared cannot be combined')
-  if ((preprocessOnly || emitAsm) && shared) {
-    return fail('-E/-S and -shared cannot be combined')
+  if ((preprocessOnly || emitAsm || syntaxOnly) && shared) {
+    return fail('-E/-S/-fsyntax-only and -shared cannot be combined')
   }
   if (output === '-') {
     // -o - は標準出力。-E のみ対応（リンク出力の stdout 化はしない）
     if (!preprocessOnly) return fail("'-o -' is only supported with -E")
     output = null
   }
-  const singleOutput = compileOnly || preprocessOnly || emitAsm
+  const singleOutput = compileOnly || preprocessOnly || emitAsm || syntaxOnly
   if (singleOutput && output != null && inputs.length > 1) {
-    return fail('cannot specify -o with -c/-E/-S and multiple input files')
+    return fail('cannot specify -o with -c/-E/-S/-fsyntax-only and multiple input files')
   }
   // emscripten target 指定でリンクまで行う場合は side module 生成と
   // 同じ扱いにする（sysroot に emscripten 用 crt は無いため通常
@@ -895,7 +897,7 @@ export async function compile({
       if (lang === 'c++') anyCxx = true
     } else if (LINK_EXT.has(ext)) {
       if (singleOutput) {
-        return fail(`cannot use -c/-E/-S with link input '${input.path}'`)
+        return fail(`cannot use -c/-E/-S/-fsyntax-only with link input '${input.path}'`)
       }
       linkInputs.push(path)
     } else {
@@ -932,18 +934,27 @@ export async function compile({
   for (const [index, source] of sources.entries()) {
     const baseName = source.path.split('/').pop().replace(/\.[^.]+$/, '')
     // -E は -o 無指定なら標準出力へ（cc1 の -o -）。-S は .s、
-    // -c は .o が既定出力
+    // -c は .o が既定出力。-fsyntax-only は出力なし（cc1へ -o は
+    // 渡すが生成物は作らない。outputsへも入れない）
     const object = preprocessOnly && output == null
       ? '-'
-      : singleOutput
-        ? abs(output ?? `${absCwd}/${baseName}.${emitAsm ? 's' : 'o'}`)
-        : `/tmp/avfs-clang-${stamp}-${index}.o`
+      : syntaxOnly
+        ? `/tmp/avfs-clang-${stamp}-${index}.o`
+        : singleOutput
+          ? abs(output ?? `${absCwd}/${baseName}.${emitAsm ? 's' : 'o'}`)
+          : `/tmp/avfs-clang-${stamp}-${index}.o`
     const { code } = await runClangWasi({
       wasmBytes, wasmModule, fsSync, cwd: absCwd, env, stdout, stderr,
       args: [
         source.lang === 'c++' ? 'clang++' : 'clang', '-cc1',
         '-triple', triple,
-        ...(preprocessOnly ? ['-E'] : emitAsm ? ['-S'] : ['-emit-obj']),
+        ...(preprocessOnly
+          ? ['-E']
+          : emitAsm
+            ? ['-S']
+            : syntaxOnly
+              ? ['-fsyntax-only']
+              : ['-emit-obj']),
         '-main-file-name', source.path.split('/').pop(),
         '-resource-dir', resourceDir ?? sysroot, '-isysroot', sysroot,
         // cwd 初期化コードへはユーザーの -std=c++17 等を渡さない
@@ -960,7 +971,7 @@ export async function compile({
     })
     if (code !== 0) return { code, stage: 'cc1', outputs }
     if (singleOutput) {
-      if (object !== '-') outputs.push(object)
+      if (object !== '-' && !syntaxOnly) outputs.push(object)
     } else objects.push(object)
   }
   if (singleOutput) return { code: 0, stage: 'done', outputs }

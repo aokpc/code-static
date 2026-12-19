@@ -804,6 +804,18 @@ IDE本体のコマンド「code-static: スマホ版を開く」からも開け�
   補完・ホバー・定義ジャンプ・clangdは無し）。別言語ファイルへ
   切り替えて3分経つと停止する。設定は既定値
   （typeCheckingMode=standard）で、IDE本体のsettings.jsonは読まない
+- C/C++ファイル（.c/.h/.cpp/.cc/.cxx/.hpp/.hh）編集中は、変更時
+  1秒間隔でドライコンパイル（構文チェックのみ）し、構文エラーを
+  Pyright診断と同じリストへ表示する。未保存内容が対象で、実ファイルは
+  上書きしない（同ディレクトリの一時ファイル経由、実行後に削除）。
+  コマンドは設定 `code-static.mobile.c.compileCommand` で変更でき、
+  `{file}`へ一時ファイル、`{dir}`へ実ファイルのディレクトリが入る。
+  既定は単純clang（`clang -fsyntax-only {file}`、C++はclang++）。
+  空文字で無効。設定変更はスマホ版のリロード後に反映される
+- エディタの改行は現在行のインデントを引き継ぎ、開き括弧や
+  Pythonの行末`:`の後では一段深くなる。Backspaceはインデント末尾で
+  一段分まとめて消す。Cmd/Ctrl+ZでUndo、Cmd/Ctrl+Shift+Zと
+  Ctrl+YでRedo（エディタ上部のボタンでも可）
 - SharedArrayBuffer不可環境では、ファイル閲覧・編集保存、
   Drive/Dropbox同期、Pyright診断だけの縮退動作になる
   （実行・表示は不可。PyrightはSAB不要）。iOS Safariは15.2以降で

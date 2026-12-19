@@ -848,7 +848,20 @@ Opening a .py/.pyi file lazily starts Pyright for diagnostics only
 (list below the editor, tap to jump to the line, colored line
 numbers; no completion/hover/definition/clangd), which stops after
 3 minutes on a non-Python file and always uses default settings
-(typeCheckingMode=standard). Without SharedArrayBuffer it runs
+(typeCheckingMode=standard). Editing a C/C++ file
+(.c/.h/.cpp/.cc/.cxx/.hpp/.hh) dry-compiles it (syntax check only)
+every 1 second after edits and shows syntax errors in the same
+diagnostics list; the unsaved content is checked via a temp file in
+the same directory (removed afterwards), never overwriting the real
+file. The command is configurable via
+`code-static.mobile.c.compileCommand` (`{file}` expands to the temp
+file, `{dir}` to the real directory; default is plain clang,
+`clang -fsyntax-only {file}`, clang++ for C++; empty disables it;
+applies after reloading the mobile page). Enter keeps the current
+line's indentation (one level deeper after an opening bracket or a
+Python `:`), Backspace at the end of indentation deletes one level,
+and Cmd/Ctrl+Z undoes while Cmd/Ctrl+Shift+Z and Ctrl+Y redo
+(also available as editor header buttons). Without SharedArrayBuffer it runs
 degraded (file browsing, editing, Drive/Dropbox sync, and Pyright
 diagnostics only). There is no mobile version on the
 legacy github.io site (different origin).

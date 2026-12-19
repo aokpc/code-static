@@ -35,6 +35,7 @@ export const ja = {
   'config.runtimeJavaEnabled': 'シェルのjava/javacを有効化。初回のみ約66.5MB取得。headlessはkill可能（1プロセス約464MB）、GUIは表示タブ有効時にページ内実行（強制終了不可）。既定は無効',
   'config.runtimeJavaGuiMode': 'Java GUIの表示方式。xwayland: 表示タブへ（既定、kill可能）。copy: canvasをコピーして表示タブへ。overlay: ページ上に最前面表示',
   'config.runtimePoolJava': '同時に実行できるJavaプロセス数の上限（既定1、1プロセス約464MB）。リロード後に反映',
+  'config.mobileCCompileCommand': 'スマホ版エディタのC/C++ドライコンパイル（変更時1秒間隔で構文エラー表示）に使うコマンド。{file}へ未保存内容の一時ファイル、{dir}へ実ファイルのディレクトリが入る。未指定は単純clang（clang/clang++ -fsyntax-only {file}）。空文字で無効。スマホ版のリロード後に反映',
   'ext.java.description': 'シェルのjava / javac（OpenJDK 21）',
   'help.java': '  java <args>          Javaを実行（.java source-file / -jar / -cp、javacでコンパイル）',
   'tools.javaDisabled': 'java: 無効です。設定 code-static.runtime.java.enabled を有効にしてください（初回のみ約66.5MB取得）',
@@ -1208,6 +1209,8 @@ export const ja = {
   'mobile.terminal': 'ターミナル',
   'mobile.display': '表示',
   'mobile.save': '保存',
+  'mobile.undo': '元に戻す',
+  'mobile.redo': 'やり直す',
   'mobile.run': '実行',
   'mobile.saved': '保存しました',
   'mobile.unsaved': '未保存',
@@ -1256,6 +1259,9 @@ export const ja = {
   'mobile.diagSeverityWarning': '警告',
   'mobile.diagSeverityInfo': '情報',
   'mobile.diagSeverityHint': 'ヒント',
+  'mobile.diagCompiling': 'コンパイル中…',
+  'mobile.diagCompileError': 'ドライコンパイル失敗: {detail}',
+  'mobile.diagCompileUnavailable': 'SAB不可のためドライコンパイルは使えません',
 } as const
 
 export type MessageKey = keyof typeof ja

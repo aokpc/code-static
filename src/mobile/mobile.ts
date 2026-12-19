@@ -75,6 +75,19 @@ import {
   type HighlightLanguage
 } from './highlight-core.js'
 import {
+  computeBackspaceDeleteCount,
+  computeEnterEdit
+} from './indent-core.js'
+import {
+  defaultCompileCommand,
+  isCPath
+} from './c-diagnostics-core.js'
+import {
+  CDryCompiler,
+  type CDiagnosticsState
+} from './c-diagnostics'
+import { UndoHistory } from './undo-core.js'
+import {
   PyrightDiagnostics,
   isPythonPath,
   type DiagnosticsState,
@@ -109,6 +122,8 @@ app.innerHTML = `
   <section id="view-editor" class="view" hidden>
     <div id="editor-head">
       <span id="editor-name"></span>
+      <button id="editor-undo" type="button">↩</button>
+      <button id="editor-redo" type="button">↪</button>
       <button id="editor-font-dec" type="button" aria-label="A-">A−</button>
       <button id="editor-font-inc" type="button" aria-label="A+">A＋</button>
       <button id="editor-save" type="button"></button>
@@ -166,6 +181,10 @@ $('bar-title').textContent = t('mobile.title')
 $('bar-ide').textContent = t('mobile.openIde')
 $('files-up').textContent = `↑ ${t('mobile.parent')}`
 $('editor-save').textContent = t('mobile.save')
+$('editor-undo').setAttribute('aria-label', t('mobile.undo'))
+$('editor-undo').title = t('mobile.undo')
+$('editor-redo').setAttribute('aria-label', t('mobile.redo'))
+$('editor-redo').title = t('mobile.redo')
 $('diag-retry').textContent = t('mobile.diagRetry')
 $('editor-run').textContent = `▶ ${t('mobile.run')}`
 $('display-hint').textContent = t('mobile.displayHint')
@@ -383,6 +402,7 @@ async function fileMenu(name: string): Promise<void> {
       currentDiagnostics = []
       diagnosticsVersion++
       pyright.setInactive()
+      cCompiler.cancel()
       renderDiagnostics()
       updateLines()
     }
@@ -478,7 +498,8 @@ async function loadSyncSettings(): Promise<void> {
     'code-static.drive.syncIntervalMinutes',
     'code-static.dropbox.autoSave',
     'code-static.dropbox.autoSaveDebounceSeconds',
-    'code-static.dropbox.syncIntervalMinutes'
+    'code-static.dropbox.syncIntervalMinutes',
+    'code-static.mobile.c.compileCommand'
   ]) {
     const value = pick(key)
     if (value !== undefined) syncSettings[key] = value
@@ -631,7 +652,33 @@ async function initSync(): Promise<void> {
 // --- エディタ ---
 let editorPath: string | null = null
 let editorDirty = false
+let editorSavedValue = ''
 let editorLanguage: HighlightLanguage | null = null
+// Undo/Redoは自前履歴（textarea標準はプログラム的変更で壊れる）。
+// ファイル切替でリセットし、保存しても履歴は保持する
+const editorHistory = new UndoHistory()
+let applyingHistory = false
+let pendingEditHint: string | null = null
+
+function updateUndoButtons(): void {
+  $<HTMLButtonElement>('editor-undo').disabled = !editorHistory.canUndo
+  $<HTMLButtonElement>('editor-redo').disabled = !editorHistory.canRedo
+}
+
+function applyHistoryState(
+  state: { value: string; selectionStart: number; selectionEnd: number } | null
+): void {
+  if (state == null) return
+  applyingHistory = true
+  editorText.value = state.value
+  editorText.focus()
+  editorText.setSelectionRange(state.selectionStart, state.selectionEnd)
+  // 未保存表示・ハイライト・行番号・診断はinput経路で追随させる
+  editorText.dispatchEvent(new Event('input'))
+  applyingHistory = false
+  editorText.setSelectionRange(state.selectionStart, state.selectionEnd)
+  updateUndoButtons()
+}
 const editorText = $<HTMLTextAreaElement>('editor-text')
 const editorLines = $('editor-lines')
 const editorLinesCode = $('editor-lines-code')
@@ -645,7 +692,7 @@ function updateEditorHead(): void {
       : `${editorPath.split('/').pop()}${editorDirty ? ' ●' : ''}`
 }
 
-// --- 診断（Pyright、.py/.pyiのみ遅延起動） ---
+// --- 診断（Pyrightは.py/.pyiのみ遅延起動、C/C++はドライコンパイル） ---
 let currentDiagnostics: MobileDiagnostic[] = []
 let diagnosticsVersion = 0
 let diagState: DiagnosticsState = 'stopped'
@@ -664,6 +711,79 @@ const pyright = new PyrightDiagnostics({
     updateLines()
   }
 })
+
+// C/C++ドライコンパイル。ターミナルのシェルとは別インスタンスで
+// 走らせ、cwdや履歴を乱さない。設定
+// code-static.mobile.c.compileCommand（空文字で無効、未指定は
+// 単純clangの -fsyntax-only）がテンプレートで、{file}へ未保存内容の
+// 一時ファイル、{dir}へ実ファイルのディレクトリが入る
+let cDiagState: CDiagnosticsState | 'unavailable' = 'idle'
+let cDiagDetail: string | undefined
+const dryShell = new Shell(shellFileSystem, dispatchExternalCommand)
+const cCompiler = new CDryCompiler({
+  run: async (commandLine) => {
+    let output = ''
+    const io: ShellIO = {
+      write: (text) => { output += text },
+      writeErr: (text) => { output += text },
+      writeRaw: (text) => { output += text },
+      clear: () => {},
+      attachProcess: () => {},
+      readLine: () => Promise.resolve(null),
+      terminalSize: () => ({ cols: 80, rows: 24 })
+    }
+    await dryShell.exec(commandLine, io)
+    return { exitCode: dryShell.lastExit, output }
+  },
+  writeFile: async (path, text) => {
+    await zenfsPromises.writeFile(path, text)
+  },
+  removeFile: async (path) => {
+    await shellFileSystem.remove(path, false)
+  },
+  onState: (state, detail) => {
+    cDiagState = state
+    cDiagDetail = detail
+    renderDiagnostics()
+  },
+  onDiagnostics: (path, diagnostics) => {
+    if (path !== editorPath) return
+    currentDiagnostics = diagnostics
+    diagnosticsVersion++
+    renderDiagnostics()
+    updateLines()
+  }
+})
+
+const sabAvailable = (): boolean =>
+  !new URLSearchParams(location.search).has('nosab') && sabSupported()
+
+/** compile_command テンプレート。空文字設定は無効（null）。 */
+function compileTemplate(path: string): string | null {
+  const configured = syncSettings['code-static.mobile.c.compileCommand']
+  if (typeof configured === 'string') {
+    if (configured.trim() === '') return null
+    // 設定UIの既定値そのままなら、C++ではclang++へ読み替える
+    if (configured.trim() === 'clang -fsyntax-only {file}') {
+      return defaultCompileCommand(path)
+    }
+    return configured
+  }
+  return defaultCompileCommand(path)
+}
+
+function scheduleCDiagnostics(): void {
+  if (editorPath == null || !isCPath(editorPath)) return
+  const template = compileTemplate(editorPath)
+  if (template == null) return
+  if (!sabAvailable()) {
+    cDiagState = 'unavailable'
+    cDiagDetail = undefined
+    renderDiagnostics()
+    return
+  }
+  cCompiler.schedule(editorPath, editorText.value, template)
+}
 
 function severityLabel(severity: number): string {
   if (severity === 1) return t('mobile.diagSeverityError')
@@ -690,23 +810,41 @@ function jumpToDiagnostic(diagnostic: MobileDiagnostic): void {
 function renderDiagnostics(): void {
   const panel = $('editor-diagnostics')
   const isPython = editorPath != null && isPythonPath(editorPath)
-  panel.hidden = !isPython
-  if (!isPython) return
+  const isC = editorPath != null && isCPath(editorPath) &&
+    compileTemplate(editorPath) != null
+  panel.hidden = !isPython && !isC
+  if (!isPython && !isC) return
   const status = $('diag-status')
-  $<HTMLButtonElement>('diag-retry').hidden = diagState !== 'error'
-  if (diagState === 'starting') {
-    status.textContent = diagDetail ?? t('mobile.diagStarting')
-  } else if (diagState === 'error') {
-    status.textContent = t('mobile.diagError', { detail: diagDetail ?? '' })
-  } else if (diagState === 'running') {
-    status.textContent =
-      currentDiagnostics.length === 0
-        ? `${t('mobile.diagnostics')}: ${t('mobile.diagNone')}`
-        : `${t('mobile.diagnostics')}: ${t('mobile.diagCount', {
-            count: currentDiagnostics.length
-          })}`
+  const diagSummary = (): string =>
+    currentDiagnostics.length === 0
+      ? `${t('mobile.diagnostics')}: ${t('mobile.diagNone')}`
+      : `${t('mobile.diagnostics')}: ${t('mobile.diagCount', {
+          count: currentDiagnostics.length
+        })}`
+  if (isC) {
+    $<HTMLButtonElement>('diag-retry').hidden = cDiagState !== 'error'
+    if (cDiagState === 'running') {
+      status.textContent = t('mobile.diagCompiling')
+    } else if (cDiagState === 'error') {
+      status.textContent = t('mobile.diagCompileError', {
+        detail: cDiagDetail ?? ''
+      })
+    } else if (cDiagState === 'unavailable') {
+      status.textContent = t('mobile.diagCompileUnavailable')
+    } else {
+      status.textContent = diagSummary()
+    }
   } else {
-    status.textContent = t('mobile.diagnostics')
+    $<HTMLButtonElement>('diag-retry').hidden = diagState !== 'error'
+    if (diagState === 'starting') {
+      status.textContent = diagDetail ?? t('mobile.diagStarting')
+    } else if (diagState === 'error') {
+      status.textContent = t('mobile.diagError', { detail: diagDetail ?? '' })
+    } else if (diagState === 'running') {
+      status.textContent = diagSummary()
+    } else {
+      status.textContent = t('mobile.diagnostics')
+    }
   }
   const list = $('diag-list')
   list.innerHTML = ''
@@ -731,16 +869,33 @@ function renderDiagnostics(): void {
 }
 
 $('diag-retry').addEventListener('click', () => {
-  if (editorPath != null) pyright.retry(editorPath, editorText.value)
+  if (editorPath == null) return
+  if (isCPath(editorPath)) {
+    const template = compileTemplate(editorPath)
+    if (template != null && sabAvailable()) {
+      cCompiler.retry(editorPath, editorText.value, template)
+    }
+  } else {
+    pyright.retry(editorPath, editorText.value)
+  }
 })
 
 /** 開いた/切り替えたファイルに合わせて診断セッションを同期する。 */
 function syncDiagnosticsForOpenFile(): void {
   if (editorPath != null && isPythonPath(editorPath)) {
+    cCompiler.cancel()
     currentDiagnostics = pyright.diagnosticsFor(editorPath)
     diagnosticsVersion++
     pyright.openDocument(editorPath, editorText.value)
+  } else if (editorPath != null && isCPath(editorPath)) {
+    pyright.setInactive()
+    currentDiagnostics = []
+    diagnosticsVersion++
+    cDiagState = 'idle'
+    cDiagDetail = undefined
+    scheduleCDiagnostics()
   } else {
+    cCompiler.cancel()
     currentDiagnostics = []
     diagnosticsVersion++
     pyright.setInactive()
@@ -806,12 +961,40 @@ function scheduleHighlight(): void {
   })
 }
 editorText.addEventListener('input', () => {
-  editorDirty = true
-  setStatus(t('mobile.unsaved'))
+  if (!applyingHistory) {
+    editorHistory.record(
+      {
+        value: editorText.value,
+        selectionStart: editorText.selectionStart,
+        selectionEnd: editorText.selectionEnd
+      },
+      pendingEditHint
+    )
+    pendingEditHint = null
+    updateUndoButtons()
+  }
+  editorDirty = editorText.value !== editorSavedValue
+  if (editorDirty) setStatus(t('mobile.unsaved'))
   updateEditorHead()
   updateLines()
   scheduleHighlight()
   if (editorPath != null) pyright.changeDocument(editorPath, editorText.value)
+  scheduleCDiagnostics()
+})
+document.addEventListener('selectionchange', () => {
+  if (document.activeElement === editorText && !applyingHistory) {
+    editorHistory.trackSelection(
+      editorText.selectionStart,
+      editorText.selectionEnd,
+      editorText.value
+    )
+  }
+})
+$('editor-undo').addEventListener('click', () => {
+  applyHistoryState(editorHistory.undo())
+})
+$('editor-redo').addEventListener('click', () => {
+  applyHistoryState(editorHistory.redo())
 })
 editorText.addEventListener('scroll', syncEditorScroll)
 // IME変換中は背面ハイライトと二重表示にならないよう素の文字を見せる
@@ -822,14 +1005,88 @@ editorText.addEventListener('compositionend', () => {
   $('editor-body').classList.remove('composing')
   updateHighlight()
 })
-editorText.addEventListener('keydown', (event) => {
-  if (event.key === 'Tab') {
-    event.preventDefault()
-    const { selectionStart, selectionEnd, value } = editorText
-    editorText.value =
-      value.slice(0, selectionStart) + '  ' + value.slice(selectionEnd)
-    editorText.selectionStart = editorText.selectionEnd = selectionStart + 2
+// 選択範囲を文字列で置き換える。undo履歴を残すため execCommand を
+// 優先し、使えない環境では setRangeText + input 通知へ落とす
+function replaceEditorSelection(
+  start: number,
+  end: number,
+  text: string,
+  cursor: number
+): void {
+  editorText.focus()
+  editorText.setSelectionRange(start, end)
+  if (!document.execCommand('insertText', false, text)) {
+    editorText.setRangeText(text, start, end, 'end')
     editorText.dispatchEvent(new Event('input'))
+  }
+  editorText.setSelectionRange(cursor, cursor)
+}
+editorText.addEventListener('keydown', (event) => {
+  // IME変換中のEnter（確定）は素通しする。isComposing が取れない
+  // 環境向けに keyCode 229 も変換中として扱う
+  const composing = event.isComposing || event.keyCode === 229
+  // Undo/Redo（Cmd/Ctrl+Z、Cmd/Ctrl+Shift+Z、Ctrl+Y）。IME変換中は介入しない
+  if (!composing && (event.ctrlKey || event.metaKey) &&
+      event.key.toLowerCase() === 'z') {
+    event.preventDefault()
+    applyHistoryState(
+      event.shiftKey ? editorHistory.redo() : editorHistory.undo()
+    )
+    return
+  }
+  if (!composing && event.ctrlKey && !event.metaKey &&
+      event.key.toLowerCase() === 'y') {
+    event.preventDefault()
+    applyHistoryState(editorHistory.redo())
+    return
+  }
+  if (event.key === 'Enter' && !composing && !event.ctrlKey && !event.metaKey) {
+    event.preventDefault()
+    pendingEditHint = 'other'
+    const { selectionStart, selectionEnd, value } = editorText
+    const edit = computeEnterEdit(
+      value,
+      selectionStart,
+      selectionEnd,
+      editorLanguage
+    )
+    replaceEditorSelection(
+      selectionStart,
+      selectionEnd + edit.absorbAfter,
+      edit.text,
+      selectionStart + edit.cursorOffset
+    )
+    return
+  }
+  if (event.key === 'Backspace' && !composing) {
+    const { selectionStart, selectionEnd, value } = editorText
+    const count = computeBackspaceDeleteCount(
+      value,
+      selectionStart,
+      selectionEnd
+    )
+    if (count > 1) {
+      event.preventDefault()
+      pendingEditHint = 'other'
+      replaceEditorSelection(
+        selectionStart - count,
+        selectionStart,
+        '',
+        selectionStart - count
+      )
+      return
+    }
+  }
+  if (event.key === 'Tab' && !composing) {
+    event.preventDefault()
+    pendingEditHint = 'other'
+    const { selectionStart, selectionEnd } = editorText
+    replaceEditorSelection(
+      selectionStart,
+      selectionEnd,
+      '  ',
+      selectionStart + 2
+    )
   }
   if ((event.ctrlKey || event.metaKey) && event.key === 's') {
     event.preventDefault()
@@ -847,6 +1104,13 @@ async function openFile(path: string): Promise<void> {
   editorLanguage = languageForPath(path)
   editorText.value = new TextDecoder().decode(bytes)
   editorDirty = false
+  editorSavedValue = editorText.value
+  editorHistory.reset({
+    value: editorText.value,
+    selectionStart: 0,
+    selectionEnd: 0
+  })
+  updateUndoButtons()
   updateEditorHead()
   updateLines()
   updateHighlight()
@@ -859,6 +1123,7 @@ async function saveFile(): Promise<void> {
   if (editorPath == null) return
   await zenfsPromises.writeFile(editorPath, editorText.value)
   editorDirty = false
+  editorSavedValue = editorText.value
   updateEditorHead()
   setStatus(t('mobile.saved'))
   pyright.saveDocument(editorPath, editorText.value)
@@ -885,6 +1150,7 @@ applyFontSize()
 updateEditorHead()
 updateLines()
 updateHighlight()
+updateUndoButtons()
 
 window.addEventListener('beforeunload', (event) => {
   if (editorDirty) event.preventDefault()

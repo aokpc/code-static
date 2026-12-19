@@ -231,12 +231,14 @@ test('compile: ドライバ引数互換（C/C++/-shared/-E/-S/エラー系）',
       const fileio = await run(['clang', 'fileio.c', '-o', 'fileio.wasm'])
       const fileioRun = fileio.code === 0
         ? await runWasm('/home/user/fileio.wasm') : null
+      const syntaxOnly = await run(['clang', '-fsyntax-only', 'foo.c'])
       const badTarget = await run(['clang', '--target=x86_64-linux-gnu',
         'main.c'])
       const badArg = await run(['clang', '-frobnicate', 'main.c'])
       parentPort.postMessage({
         c, cRun, cxx, cxxRun, shared, sharedCompat, preprocessed, asm,
-        tty, ttyRun, fileio, fileioRun, badTarget, badArg, err, out
+        tty, ttyRun, fileio, fileioRun, syntaxOnly, badTarget, badArg,
+        err, out
       })
     `)
     assert.deepEqual(res.c,
@@ -262,6 +264,8 @@ test('compile: ドライバ引数互換（C/C++/-shared/-E/-S/エラー系）',
     assert.equal(res.fileio.code, 0, res.err)
     assert.deepEqual(res.fileioRun,
       { code: 0, out: 'cwd=/home/user\npen,1.50,10' })
+    assert.deepEqual(res.syntaxOnly,
+      { code: 0, stage: 'done', outputs: [] }, res.err)
     assert.equal(res.badTarget.code, 1)
     assert.equal(res.badTarget.stage, 'args')
     assert.equal(res.badArg.code, 1)
