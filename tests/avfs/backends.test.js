@@ -280,6 +280,52 @@ test('chunked: 旧形式（インライン）レコードを読めて移行す�
   assert.equal(await backend.gc(), 1)
 })
 
+test('chunked: メタより大きいチャンクが残っても起動できる', async () => {
+  // 書き込み途中の終了では「チャンク→メタ」順序のため、
+  // メタのsizeより大きいチャンクが残り得る。以前はloadの
+  // data.setがRangeError（offset is out of bounds）になり、
+  // FS全体がIndexedDBフォールバックしていた。
+  const chunks = new MemoryChunkStore()
+  await chunks.put('5:0', new Uint8Array(3000).fill(65))
+  await chunks.put('5:1', new Uint8Array(500).fill(66))
+  const meta = {
+    load: async () => [{
+      ino: 5, kind: 'file',
+      chunked: { size: 2600, chunkSize: 2048, count: 2 }
+    }],
+    put: async () => {},
+    delete: async () => {}
+  }
+  const backend = new ChunkedBackend({ meta, chunks })
+  const records = await backend.load()
+  const data = new Uint8Array(records[0].data)
+  assert.equal(data.length, 2600)
+  assert.equal(data[0], 65)
+  assert.equal(data[2048], 66)
+  assert.equal(data[2547], 66)
+  assert.equal(data[2599], 0) // 短いチャンクの不足分はゼロ
+})
+
+test('chunked: チャンク欠落・短小でもゼロ埋めで起動できる', async () => {
+  const chunks = new MemoryChunkStore()
+  await chunks.put('5:0', new Uint8Array(100).fill(65))
+  const meta = {
+    load: async () => [{
+      ino: 5, kind: 'file',
+      chunked: { size: 2600, chunkSize: 2048, count: 2 }
+    }],
+    put: async () => {},
+    delete: async () => {}
+  }
+  const backend = new ChunkedBackend({ meta, chunks })
+  const records = await backend.load()
+  const data = new Uint8Array(records[0].data)
+  assert.equal(data.length, 2600)
+  assert.equal(data[99], 65)
+  assert.equal(data[100], 0)
+  assert.equal(data[2599], 0)
+})
+
 
 // ---------- OPFS（モックハンドル、第1.5段階で移管） ----------
 

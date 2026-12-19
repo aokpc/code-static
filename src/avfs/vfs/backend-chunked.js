@@ -143,14 +143,39 @@ export class ChunkedBackend {
         continue
       }
       const { size, chunkSize, count } = rec.chunked
+      if (!Number.isSafeInteger(size) || size < 0 ||
+          !Number.isSafeInteger(chunkSize) || chunkSize <= 0 ||
+          !Number.isSafeInteger(count) || count < 0) {
+        throw new Error(
+          `chunk metadata invalid: ino=${rec.ino} ` +
+          `size=${size} chunkSize=${chunkSize} count=${count}`)
+      }
       const data = new Uint8Array(size)
       const parts = []
       for (let i = 0; i < count; i++) {
-        const part = await this.#chunks.get(chunkKey(rec.ino, i))
+        const offset = i * chunkSize
+        const expected = Math.max(0, Math.min(chunkSize, size - offset))
+        let part = await this.#chunks.get(chunkKey(rec.ino, i))
         if (part == null) {
-          throw new Error(`chunk missing: ino=${rec.ino} index=${i}`)
+          // チャンク欠落でFS全体を起動不能にしない。該当範囲は
+          // ゼロ埋めで復旧し、次回putで実体へ書き戻す。
+          console.warn(
+            `chunk missing: ino=${rec.ino} index=${i}; ` +
+            'zero-filling and continuing')
+          part = new Uint8Array(expected)
+        } else if (part.length !== expected) {
+          // 書き込み途中の終了（リロード等）では「チャンク→メタ」の
+          // 順序上、メタのsizeより大きいチャンクが残り得る。
+          // そのままdata.setするとRangeError（offset is out of
+          // bounds）で起動全体が失敗するため、メタのsizeへ切り詰める。
+          // 短い場合も不足分はゼロのままにする。
+          console.warn(
+            `chunk size mismatch: ino=${rec.ino} index=${i} ` +
+            `expected=${expected} actual=${part.length}; ` +
+            'clamping to metadata size')
+          part = part.slice(0, expected)
         }
-        data.set(part, i * chunkSize)
+        if (expected > 0) data.set(part, offset)
         parts.push(part)
       }
       this.#lastChunks.set(rec.ino, parts)

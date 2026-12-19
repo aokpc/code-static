@@ -28,7 +28,14 @@ function encodeRecord(record) {
 }
 
 function decodeRecord(bytes) {
+  if (bytes.length < 4) {
+    throw new Error(`record too short: ${bytes.length} bytes`)
+  }
   const headerLen = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0)
+  if (headerLen > bytes.length - 4) {
+    throw new Error(
+      `record header out of bounds: header=${headerLen} total=${bytes.length}`)
+  }
   const meta = JSON.parse(
     new TextDecoder().decode(bytes.slice(4, 4 + headerLen)))
   const body = bytes.slice(4 + headerLen)
@@ -225,7 +232,15 @@ export class OpfsBackend {
       if (!name.startsWith('ino-')) continue
       const bytes = await this.#readFile(records, name)
       if (bytes.length === 0) continue // 作成直後の空ファイル
-      out.push(decodeRecord(bytes))
+      try {
+        out.push(decodeRecord(bytes))
+      } catch (e) {
+        // 書き込み途中の終了で壊れたレコード1件のためにFS全体を
+        // 起動不能（IndexedDBフォールバック）にしない。実体は
+        // 消さずに残し、そのレコードだけ読み飛ばす。
+        console.warn(
+          `OPFS record unreadable, skipping ${name}: ${e?.message ?? e}`)
+      }
     }
     // locked（別タブ所有）時の自タブ書き込みを重ねる
     const byIno = new Map(out.map((r) => [r.ino, r]))

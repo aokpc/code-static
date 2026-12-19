@@ -51,7 +51,7 @@ export const ja = {
   'display.zoomFit': 'フィット（解像度幅をタブ比率に合わせる）',
   'display.resolution': '仮想ディスプレイ解像度',
   'cmd.displayOpen': '表示タブを開く',
-  'homeBackend.fallback': 'OPFSが使えないため、/homeはIndexedDBで継続しています（理由: {reason}）。使用量: {usage} / 上限 {quota}',
+  'homeBackend.fallback': 'OPFSが使えないため、/homeはIndexedDBで継続しています（理由: {reason}）。OPFS側のファイルは削除されておらず、ここでは見えません。この状態で編集した内容はIndexedDB側へ保存されます。使用量: {usage} / 上限 {quota}',
   'homeBackend.memory': '永続ストレージが使えないため、/homeはメモリ上のみです。リロードするとファイルは失われます（理由: {reason}）。使用量: {usage} / 上限 {quota}',
   'homeBackend.newWorkspace': '/homeは新しい保存先（{backend}）で開始しました。旧ワークスペースは移行されず旧版側に残っています。必要なファイルは旧版で開くか、zipやgit cloneで持ち込んでください。',
   'homeBackend.reloadPrompt': '/home保存先の変更はリロード後に反映されます。切り替えても、もう一方のファイルは自動で戻りません。',

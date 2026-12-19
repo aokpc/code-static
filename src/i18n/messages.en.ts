@@ -52,7 +52,7 @@ export const en: Messages = {
   'display.zoomFit': 'Fit (match resolution width to tab aspect)',
   'display.resolution': 'Virtual display resolution',
   'cmd.displayOpen': 'Open Display Tab',
-  'homeBackend.fallback': 'OPFS is unavailable, so /home continues on IndexedDB (reason: {reason}). Estimated usage: {usage} / quota {quota}',
+  'homeBackend.fallback': 'OPFS is unavailable, so /home continues on IndexedDB (reason: {reason}). Files on OPFS are not deleted, just not visible here; edits made now are saved to IndexedDB. Estimated usage: {usage} / quota {quota}',
   'homeBackend.memory': 'Persistent storage is unavailable, so /home is in memory only. Files will be lost on reload (reason: {reason}). Estimated usage: {usage} / quota {quota}',
   'homeBackend.newWorkspace': '/home started on a new storage backend ({backend}). The old workspace was not migrated and remains on the legacy version (aokpc.github.io/code-static). Open it there, or bring files over via zip export/import or a fresh git clone.',
   'homeBackend.reloadPrompt': 'The /home storage backend change will take effect after reload. Switching backends does not bring files from the other backend back automatically.',

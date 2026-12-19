@@ -5750,3 +5750,26 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   マージエディタが現在／入力／結果（基準）の3ペインで開くことを
   確認
 - mainと旧版（legacy/github-io）の両方へ適用する
+
+## OPFS起動失敗（offset is out of bounds）修正【2026-12-19】
+
+- 症状: 「OPFS probe/init failed: offset is out of bounds」で
+  IndexedDBへフォールバックし、OPFS側workspaceが見えなくなる。
+  再読み込みでも解消しない。改名（18c1dcf）後に報告されたが、
+  OPFS名（code-static-home）とデーモンは改名で不変であり、
+  改名自体が原因ではない
+- 原因: チャンク保存は「チャンク→メタ」の順で書くため、
+  書き込み途中の終了（リロード等）ではメタのsizeより大きい
+  チャンクが残り得る。ChunkedBackend.loadがそのまま
+  data.set(part, offset)するとRangeError
+  （offset is out of bounds）になり、FS全体の初期化が失敗して
+  IndexedDBフォールバックしていた
+- 修正: load時にチャンクをメタのsizeへ切り詰め、短小・欠落は
+  ゼロ埋めで復旧して起動を継続する（警告ログ付き。次回putで
+  実体へ書き戻す）。OPFSレコードが壊れている場合も、その
+  レコードだけ読み飛ばして実体は消さない。フォールバック警告
+  文言に「OPFS側ファイルは削除されておらず見えないだけ」を明記
+- 検証: 単体テスト2件追加（メタより大きいチャンク、欠落・短小）。
+  ヘッドレスChromeで実OPFSのチャンク末尾へ余分なバイトを足した
+  状態から再起動し、OPFSのまま起動して既存ファイルが読める
+  ことを確認
