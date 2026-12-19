@@ -48,8 +48,12 @@ python game.py
 
 ## code-static での実装方法
 
-- 資産の同梱は無い。Pyodide 公式パッケージ pygame-ce 2.5.7 を
-  CDN から取得する（wheel 約 1.5MB）。
+- 本体の資産同梱は無い。Pyodide 公式パッケージ pygame-ce 2.5.7 を
+  CDN から取得する（wheel 約 1.5MB）。ただし Pyodide 公式 wheel には
+  型スタブ（.pyi）が含まれないため、同版 2.5.7 公式 wheel 収録の
+  公式 .pyi を avfs-files zip 内
+  （`python-shim/pygame-stubs/pygame/`）へ同梱し、Pyright の
+  extraPaths へ入れて補完・ホバー・診断に使う。
 - SDL のビデオ初期化は Worker 内で fatal error になるため、
   `src/avfs/display/python-shim/pygame.py` のラッパが表示チャネルの
   有無によらず `import pygame` を受け、実 pygame-ce を読み込んで

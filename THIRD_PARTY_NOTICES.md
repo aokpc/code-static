@@ -36,7 +36,7 @@ MIT ライセンスの対象には含まれません。再配布する場合は�
 | PySide6 6.12.1 + Qt 6.12.1（`public/pyside6/`、任意有効化・分離配布） | GPL-3.0-only（Qt for WebAssembly は商用または GPLv3 のみのため GPLv3 を選択。LGPL ではない） | 同ディレクトリに `LICENSE` 全文と `NOTICE.md`（著作権表示・第三者部品一覧）、`corresponding-source/` に対応ソース（分割 tar.xz）を同所配置済み。IDE 本体とは別モジュールとして遅延ロードされ、既定では無効 |
 | code-static-cli-tools deb（`public/cli-tools/`、Debian 13 由来） | 各パッケージのライセンス（nano/tar/make/findutils 等 GPL 系、vim 系、zip/unzip、libncurses/libtinfo/libpcre2/libselinux/libacl/libbz2 等） | deb 内 `usr/share/doc/<パッケージ>/copyright` に各 copyright を保持。出所は `public/cli-tools/README.md`。GPL 部品の対応ソースは Debian ソースパッケージから入手可能だが、本リポジトリ内には置いていない |
 | demos zip（`public/demos/`） | 自作（MIT）。同梱 ELF バイナリ（elf-tcp 等）は自作 C ソースからのビルドで、ソースも同梱 | |
-| feature-docs zip / avfs-files zip | 自作（MIT） | seed README・サンプル・shim・guest スタブ等 |
+| feature-docs zip / avfs-files zip | 自作（MIT）。ただし avfs-files zip 内の pygame 型スタブ（`python-shim/pygame-stubs/pygame/*.pyi`）は pygame-ce 公式スタブで LGPL-2.1+ | seed README・サンプル・shim・guest スタブ等。pygame 型スタブは同版 2.5.7 公式 wheel 収録分をそのまま同梱（colordict/sysfont の最小スタブのみ自作） |
 | coi-serviceworker 方式（`public/coi-serviceworker.js`） | MIT（方式の参照元 https://github.com/gzuidhof/coi-serviceworker 。実装は自作で PWA キャッシュ等を含む） | ファイル冒頭に出所を明記 |
 | アイコン（`public/icon.svg`、`public/icons/`） | 自作（MIT、外部素材なし） | `scripts/generate-icons.py` で生成 |
 

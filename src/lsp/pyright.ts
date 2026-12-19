@@ -30,7 +30,10 @@ import {
 // opencv-python 済みなら site-packages 側の実スタブが解決する
 // （表示系シムは cv2 と競合しない cv2_imshow として分離）。
 // tkinterは本家のみでスタブ供給なし。PySide6はnative有効時のみ
-// 公式.pyiを実FSへ展開して供給する（pyside6-stubs.ts）
+// 公式.pyiを実FSへ展開して供給する（pyside6-stubs.ts）。
+// pygameはPyodide公式wheelに.pyiが含まれないため、同版2.5.7の
+// 公式wheel収録.pyiをpython-shim/pygame-stubs/pygame/へ同梱し、
+// その親（pygame-stubs）をextraPathsへ入れて供給する
 import { AVFS_PYTHON_SHIM_DIR } from '../core/avfs-files-core.js'
 import {
   PYSIDE6_STUBS_DIR,
@@ -40,6 +43,9 @@ import {
 
 /** シム型スタブの実 FS 上のルート（extraPaths の末尾に入れる） */
 const SHIM_STUBS_DIR = AVFS_PYTHON_SHIM_DIR
+
+/** pygame公式型スタブの実 FS 上のルート（pygame/ の親） */
+const PYGAME_STUBS_DIR = `${AVFS_PYTHON_SHIM_DIR}/pygame-stubs`
 
 // スタブ対象モジュールだけを投入する。python-shim 配下には
 // threading / socket 等のシム実装も同居するが、それらを入れると
@@ -73,6 +79,22 @@ async function collectShimStubFiles(): Promise<Record<string, string>> {
       // 未展開・削除済みは飛ばす
     }
   }))
+  // pygame公式.pyiは数が多いため固定リストではなく走査で集める。
+  // 空の.pyを併置しないとstub-only扱いで
+  // reportMissingModuleSource警告がimport行に出る
+  try {
+    for await (const entry of walkZenfs(PYGAME_STUBS_DIR, new Set())) {
+      if (entry.directory || !entry.name.endsWith('.pyi')) continue
+      try {
+        files[entry.path] = await zenfsPromises.readFile(entry.path, 'utf8')
+        files[entry.path.replace(/\.pyi$/, '.py')] = ''
+      } catch {
+        // 読めないファイルは飛ばす
+      }
+    }
+  } catch {
+    // 未展開は飛ばす
+  }
   if (Object.keys(files).length === 0) {
     console.warn(
       'シム型スタブが実FSにありません（avfs-files未展開？）: ' +
@@ -300,6 +322,8 @@ async function startPyright(
         extraPaths: [
           ...workspaceRoots(),
           SITE_PACKAGES_DIR,
+          // pygame.pyシム本体より公式.pyiパッケージを優先する
+          PYGAME_STUBS_DIR,
           SHIM_STUBS_DIR,
           ...(isPySide6NativeEnabled() ? [PYSIDE6_STUBS_DIR] : [])
         ]

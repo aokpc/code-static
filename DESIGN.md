@@ -4528,6 +4528,14 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
 - 制限: mixer 音声未対応（`pygame.init()` は `(2, 2)`）、
   `Surface.convert()` / `convert_alpha()` エラー（代替 `copy()`）、
   OpenGL / fullscreen / grab / IME 未対応、日本語フォント同梱なし
+- 型情報（2026-12-19）: Pyodide 公式 wheel に .pyi が無く Pyright で
+  pygame が未解決だったため、同版 2.5.7 公式 wheel 収録の公式 .pyi
+  50 件を `src/avfs/display/python-shim/pygame-stubs/pygame/` へ
+  同梱（LGPL-2.1+、THIRD_PARTY_NOTICES.md に明記）。公式 .pyi が
+  無い colordict / sysfont は最小スタブを補った。avfs-files zip
+  （1.2.14）で実 FS へ展開し、Pyright 初期投入＋extraPaths
+  （pygame.py シム本体より優先）で供給する。旧版には pygame 自体が
+  無いため対象外
 - 検証: `tests/avfs/python-pygame.test.js`（偽の実 pygame-ce＋
   ブリッジで差し替え面と入力変換を確認）、typecheck /
   check-i18n / build、ヘッドレス Chrome（ローカル dist、実CDN）で
