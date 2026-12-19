@@ -237,8 +237,7 @@ Google Driveと同期できます。`gdrive` 外のファイルは同期され�
 ## Dropbox連携
 
 Dropboxアカウント全体を `workspace/dropbox` へ同期できます
-（対象は固定）。利用にはDropboxアプリのApp keyを
-設定 `browser-ide.dropbox.appKey` へ入れる必要があります。
+（対象は固定）。App keyは埋め込み済みで設定は不要です。
 
 - 接続: 左下のアカウントメニュー「Dropboxにサインイン」、または
   コマンドパレット「Browser IDE: Dropboxに接続」

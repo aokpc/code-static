@@ -468,10 +468,9 @@ Picker選択ファイルだけにアクセスし、Drive全体は読まない）
 ### Dropbox連携
 
 Dropboxアカウント全体（Full Dropbox）を `workspace/dropbox` 配下へ
-展開・同期する（対象は固定、mainのみ。旧版には無い）。利用には
-Dropbox開発者コンソールで「Full Dropbox」アプリを作成し、App keyを
-設定 `browser-ide.dropbox.appKey` へ入れる必要がある（手順は
-DESIGN.md）。接続は左下アカウントメニュー「Dropboxにサインイン」
+展開・同期する（対象は固定、mainのみ。旧版には無い）。App keyは
+埋め込み済みで設定は不要。接続は左下アカウントメニュー
+「Dropboxにサインイン」
 またはコマンド「Browser IDE: Dropboxに接続」。認証はOAuth 2.0
 authorization code + PKCEで、リフレッシュトークンはブラウザ内に
 保存され、切断で削除される。

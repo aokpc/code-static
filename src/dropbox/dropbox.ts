@@ -20,9 +20,9 @@
 // は常時除外で否定でも外せない。
 //
 // 認証はOAuth 2.0 authorization code + PKCE（S256、公開クライアント、
-// app secret不使用）。App keyは設定 browser-ide.dropbox.appKey で
-// 利用者が指定する（Dropbox開発者コンソールで「Full Dropbox」
-// アプリを作成する必要がある）。認証はSWを素通しする専用ページ
+// app secret不使用）。App keyは埋め込み済み（クライアントIDで
+// 秘密情報ではない。Google連携のクライアントID埋め込みと同様。
+// 設定での上書きは無い）。認証はSWを素通しする専用ページ
 // （public/dropbox-auth.html、COOP/COEPなし）で行い、結果を
 // BroadcastChannel（nonce付き）で受け取る（Driveと同じ理由）。
 // token_access_type=offlineのリフレッシュトークンとアクセストークンは
@@ -147,8 +147,12 @@ function config(): vscode.WorkspaceConfiguration {
   return vscode.workspace.getConfiguration('browser-ide.dropbox')
 }
 
+// Dropboxアプリ「code-static」（Scoped access／Full Dropbox）の
+// App key。クライアントIDであり秘密情報ではないため埋め込む
+const DROPBOX_APP_KEY = '7lx9y7jgd9k7k73'
+
 function appKey(): string {
-  return config().get<string>('appKey', '').trim()
+  return DROPBOX_APP_KEY
 }
 
 function tokenValid(): boolean {
@@ -303,7 +307,6 @@ interface AuthPageResult {
 
 function openAuthPage(): Promise<AuthPageResult> {
   const key = appKey()
-  if (!key) return Promise.reject(new Error(t('dropbox.appKeyMissing')))
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
     b.toString(16).padStart(2, '0')
   ).join('')
@@ -360,7 +363,7 @@ async function fetchAccountInfo(): Promise<void> {
 // --- Dropbox API ---
 
 async function refreshAccessToken(): Promise<boolean> {
-  if (!tokenState?.refreshToken || !appKey()) return false
+  if (!tokenState?.refreshToken) return false
   try {
     const response = await fetch('https://api.dropboxapi.com/oauth2/token', {
       method: 'POST',

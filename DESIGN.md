@@ -5513,8 +5513,11 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   `__pycache__` は常時除外で否定でも外せない。空フォルダは
   同期しない
 - 認証: OAuth 2.0 authorization code + PKCE（S256、公開クライアント、
-  app secret不使用）。App keyは設定 `browser-ide.dropbox.appKey`
-  で利用者が指定する。認証専用ページ `public/dropbox-auth.html`
+  app secret不使用）。App keyは埋め込み済み（アプリ名
+  `code-static`、クライアントIDで秘密情報ではない。設定での
+  上書きは無い。旧設定 `browser-ide.dropbox.appKey` は廃止し、
+  残っていても無視される）。認証専用ページ
+  `public/dropbox-auth.html`
   をSW素通し（COOP/COEPなし）で開き、結果はBroadcastChannel
   （nonce付き）で受け取る。スコープは `account_info.read` /
   `files.metadata.read` / `files.metadata.write` /
@@ -5523,7 +5526,8 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   トークンはIndexedDB `browser-ide-secrets`（キー `dropbox-tokens`）
   へ保存し、失効時は自動更新、切断時は失効API＋保存分削除。
   コード・ログ・設定・チャットへトークンを出さない
-- Dropboxアプリ作成手順（利用者作業）:
+- Dropboxアプリ作成手順（埋め込み済みアプリの作成記録。
+  自前アプリへ差し替える場合はコードの定数変更が必要）:
   1. https://www.dropbox.com/developers/apps で「Create app」
   2. 「Scoped access」を選び、アクセス範囲は「Full Dropbox」
      （App Folderではない）。名前は任意（例: code-static）
@@ -5535,7 +5539,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
      `http://localhost:5173/dropbox-auth.html` 等、実際に開くURLと
      完全一致させる）。「Allow public clients (Implicit Grant &
      PKCE)」は有効のまま
-  5. App keyをコピーし、IDE設定 `browser-ide.dropbox.appKey` へ設定
+  5. App keyを `src/dropbox/dropbox.ts` の定数へ埋め込む
   開発ステータスのままで自分のアカウントでは使える。他の利用者へ
   広げる場合は本番申請と利用者上限の確認が要る
 - API制約: 一覧は `files/list_folder`（recursive、limit 2000）＋
@@ -5547,7 +5551,7 @@ Atomics.wait で Worker 内成立）を code-static へ反映した。
   尊重して一度だけ再試行。APIホストは `api.dropboxapi.com` /
   `content.dropboxapi.com` で、CORSでブラウザから直接呼べる前提
   （実アカウント未検証）
-- 制限・未検証: 実アカウント操作はApp keyが無いため未検証
+- 制限・未検証: 実アカウント操作は未検証
   （同期判定は単体テスト、API呼び出し形は公式仕様に基づく）。
   チーム／共有フォルダの名前空間はルート名前空間のみ対象。
   パスの大文字小文字はDropbox側が区別しないため、ローカル側と

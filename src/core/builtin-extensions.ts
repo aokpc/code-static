@@ -1992,11 +1992,6 @@ const dropboxExtension: BuiltinExtension = {
       configuration: {
         title: 'Browser IDE Dropbox',
         properties: {
-          'browser-ide.dropbox.appKey': {
-            type: 'string',
-            default: '',
-            description: t('config.dropboxAppKey')
-          },
           'browser-ide.dropbox.syncIntervalMinutes': {
             type: 'number',
             default: 0,
