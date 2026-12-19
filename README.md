@@ -15,6 +15,7 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
 | 用途 | URL |
 |---|---|
 | 現行版 | https://code-static.pages.dev/ |
+| スマホ版 | https://code-static.pages.dev/mobile |
 | 旧版（SAB無し対応） | https://aokpc.github.io/code-static/ |
 | プレビューホスト | https://code-static-prev-host.pages.dev/ |
 | aptプロキシ | https://code-static-apt-cors.aokpcgithub.workers.dev/ |
@@ -770,6 +771,38 @@ collab / git / preview / deb / node / lsp / workers / i18n。
 `?testhook=1` を付けるか localStorage `code-static.testHook`=`1`
 のときだけ公開される。
 
+### スマホ版（別ページ）
+
+https://code-static.pages.dev/mobile に、スマホの小画面・タッチ操作
+向けの別ページがある。ファイル一覧→単一エディタ→ターミナル→表示の
+下部タブ構成で、タップ対象は44px目安、ソフトウェアキーボード表示時は
+高さに追随し、ターミナルにはCtrl/Esc/Tab/矢印等の修飾キー行がある。
+IDE本体のコマンド「code-static: スマホ版を開く」からも開ける。
+小画面でIDE本体を開くと誘導通知が出る（強制遷移はしない）。
+
+- 同一オリジンのため、ワークスペース（OPFS/IndexedDB）・
+  Drive/Dropbox接続トークンはIDE本体と共有される。ただし
+  Drive/Dropboxの同期操作自体はIDE本体側で行う（スマホ版は
+  接続状態表示のみ）
+- シェルと実行系（Python / Node / C・C++ / ELF / Java / git /
+  apt・dpkg）はIDE本体と同じ部品を使う。エディタの実行ボタンは
+  .py / .js / .c / .cpp / .sh に対応する
+- GUIプログラムは表示タブ相当の表示ビューに出る
+  （タップ=クリック、ドラッグ、長押し=右クリック）
+- 軽量構成: LSP・拡張機能・SCM・デバッグ・シンタックス
+  ハイライトは無く、Pythonの事前起動もしない。実行系Workerは
+  使う時だけ起動する
+- SharedArrayBuffer不可環境では、ファイル閲覧・編集保存だけの
+  縮退動作になる（実行・表示は不可）。iOS Safariは15.2以降で
+  cross-origin isolation成立時のみSABが使える。COOP/COEPは
+  IDE本体と同じService Workerが後付けし、WebKitではCOEP
+  require-corpになる
+- SharedWorker不可環境（iOS 16未満等）では単一タブ方式へ落ちる。
+  その場合、IDE本体とスマホ版を同時に開くと後から開いた側が
+  FSへ接続できない場合がある
+- 旧版（github.io）にはスマホ版は無い（別オリジンでデータ共有
+  できないため）
+
 ## 制約・未検証
 
 - 対象ブラウザは現行のChrome / Edge / Firefox / Safari
@@ -795,6 +828,9 @@ collab / git / preview / deb / node / lsp / workers / i18n。
   後から現れたArduinoファイルでは再起動が要る場合がある
 - デバッガ、tasks.json、Remote SSH / Dev Containers、
   Settings Sync等のVSCode機能はない。LaTeXはハイライトのみ
+- スマホ版の実機（iOS Safari / Android Chrome）での動作、
+  SAB成立可否、長押し選択、ソフトウェアキーボード実挙動、
+  タブメモリ上限での強制終了有無は未検証
 - 未検証範囲: Safari実機でのIDE全体（表示・PySide6/QThread・
   初期ファイル世代移行等の一部）、Google Drive実アカウントでの
   同期対象変更後の操作、pyserial実シリアル機器、

@@ -333,3 +333,11 @@ Service Workerキャッシュでオフラインでも使えます（目安）:
   [ArduinoCore-avr](https://github.com/arduino/ArduinoCore-avr)
 - 共同編集: [Yjs](https://docs.yjs.dev) /
   [y-webrtc](https://github.com/yjs/y-webrtc)
+
+## スマホ版
+
+スマホでは https://code-static.pages.dev/mobile のスマホ版が
+使いやすい場合があります。ファイル閲覧・編集・ターミナル・
+実行・表示に絞った別ページで、ワークスペースはIDE本体と
+共有されます。拡張機能・補完・Drive/Dropbox同期操作は
+IDE本体側の機能です。

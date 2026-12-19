@@ -279,6 +279,15 @@ function serviceWorkerPlugin(): Plugin {
       const referenced = [...indexHtml.matchAll(/(?:src|href)="\.\/([^"]+)"/g)].map(
         (m) => `./${m[1]}`
       )
+      // スマホ版もオフライン起動できるようプリキャッシュへ含める
+      const mobileHtml = fs.readFileSync(
+        path.join(distDir, 'mobile.html'), 'utf8')
+      referenced.push(
+        './mobile.html',
+        ...[...mobileHtml.matchAll(/(?:src|href)="\.\/([^"]+)"/g)].map(
+          (m) => `./${m[1]}`
+        )
+      )
       const core = [
         './',
         './index.html',
@@ -332,7 +341,14 @@ export default defineConfig({
   base: './',
   build: {
     target: 'esnext',
-    chunkSizeWarningLimit: 10000
+    chunkSizeWarningLimit: 10000,
+    rollupOptions: {
+      // IDE本体とスマホ版（mobile.html）の2エントリ
+      input: {
+        main: path.resolve('index.html'),
+        mobile: path.resolve('mobile.html')
+      }
+    }
   },
   worker: {
     format: 'es'

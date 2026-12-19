@@ -114,6 +114,13 @@ let fallbackTimer: ReturnType<typeof setTimeout> | null = null
 let fallbackDirty = false
 let fallbackLastDataUrl: string | null = null
 let attachmentCount = 0
+// スマホ版用: ウィンドウ生成時の通知先（表示ビュー切替）
+let windowMappedHandler: (() => void) | null = null
+export function setDisplayWindowMappedHandler(
+  handler: (() => void) | null
+): void {
+  windowMappedHandler = handler
+}
 
 export function setDisplayEnabled(value: boolean): void {
   enabled = value
@@ -202,7 +209,9 @@ async function ensureCompositor(): Promise<Compositor> {
     })
     comp.onWindowMapped = (surface) => {
       if (!enabled) return
-      openDisplayPanel()
+      // スマホ版（WebviewPanel無し）では表示ビューへの切替を通知する
+      if (api == null && windowMappedHandler != null) windowMappedHandler()
+      else openDisplayPanel()
       comp.raiseSurface(surface)
     }
     // タブが開くまではレンダリングしない（接続だけでは開かない）
@@ -707,4 +716,47 @@ export function displaySamplePixel(
   const ctx = compositor?.ctx
   if (ctx == null) return null
   return [...ctx.getImageData(x, y, 1, 1).data]
+}
+
+/**
+ * スマホ版表示ビュー用: コンポジタを生成して canvas へ直接描く。
+ * WebviewPanel 経路（registerDisplay）とは排他で、スマホ版ページ
+ * からのみ呼ぶ。入力は mobileDisplayInput で送る。
+ */
+export async function attachMobileDisplayCanvas(
+  canvas: HTMLCanvasElement
+): Promise<boolean> {
+  if (!enabled) return false
+  if (typeof SharedArrayBuffer === 'undefined' || !crossOriginIsolated) {
+    return false
+  }
+  const comp = await ensureCompositor()
+  canvas.width = displayWidth
+  canvas.height = displayHeight
+  comp.attachCanvas(canvas)
+  comp.setRenderingEnabled(true)
+  return true
+}
+
+export function detachMobileDisplayCanvas(): void {
+  compositor?.detachCanvas()
+  compositor?.setRenderingEnabled(false)
+}
+
+/** スマホ版表示ビューからのポインタ入力（座標は仮想ディスプレイ座標）。 */
+export function mobileDisplayPointer(
+  kind: 'motion' | 'button' | 'leave',
+  x = 0,
+  y = 0,
+  button = 0,
+  pressed = false
+): void {
+  if (compositor == null) return
+  if (kind === 'motion') compositor.pointerMotion(x, y)
+  else if (kind === 'leave') compositor.pointerLeave()
+  else {
+    compositor.pointerMotion(x, y)
+    compositor.pointerButton(
+      [0x110, 0x112, 0x111][button] ?? 0x110, pressed)
+  }
 }

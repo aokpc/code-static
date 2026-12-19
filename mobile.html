@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>code-static スマホ版</title>
+    <meta name="description" content="code-static スマホ版（ファイル / エディタ / ターミナル / 表示）" />
+    <meta name="theme-color" content="#1e1e1e" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+    <!-- IDE本体と同じSWでCOOP/COEPを後付けする（SAB必須のため） -->
+    <script src="./coi-serviceworker.js"></script>
+    <script type="module" src="./src/mobile/mobile.ts"></script>
+  </head>
+  <body>
+    <div id="app"></div>
+  </body>
+</html>

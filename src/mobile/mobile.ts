@@ -1,0 +1,808 @@
+// スマホ版（別ページ展開、2026-12-19 ユーザー選択 C案）。
+// IDE本体（workbench）とは別に、ファイル一覧→単一エディタ→
+// ターミナル→表示の縦積みUIだけを持つ。FS・シェル・実行系は
+// 本体と同じ部品を共有する（同一オリジンのため OPFS / IndexedDB /
+// Drive・Dropbox トークン / settings.json がそのまま共有される）。
+// 拡張機能・SCM・LSP・デバッグは持たない（制限として明記）。
+//
+// 切り出し方法: initWorkspace()（FS初期化＋seed＋avfs-files展開）、
+// Shell＋dispatchExternalCommand、tools.ts の実行ハンドラ登録、
+// display-tab.ts のスマホ用アタッチ口を再利用する。workbench の
+// initialize は呼ばない。
+import { currentLocale, t } from '../i18n'
+import { cleanLegacyBrowserIdeData } from '../core/legacy-cleanup'
+import { initWorkspace } from '../core/workspace'
+import {
+  REAL_WORKSPACE_DIR,
+  shellFileSystem,
+  zenfsPromises
+} from '../core/vfs'
+import {
+  Shell,
+  dispatchExternalCommand,
+  registerExternalCommand,
+  registerPipelineHandler,
+  setRootfsCommandFinder,
+  setRootfsCommandLister,
+  setRootfsCommandPathFinder,
+  type RunningProcess,
+  type ShellIO
+} from '../shell/shell'
+import {
+  aptCommandHandler,
+  avfsPipelineHandler,
+  clangCommandHandler,
+  dpkgCommandHandler,
+  elfCommandHandler,
+  elfPathHandler,
+  javaCommandHandler,
+  nodeBinHandler,
+  nodeCommandHandler,
+  nodePathHandler,
+  npmCommandHandler,
+  pipCommandHandler,
+  pythonCommandHandler,
+  rootfsPathHandler,
+  setMemoryBudgetMB,
+  setPythonWarmPool,
+  setRuntimePool,
+  wasmCommandHandler
+} from '../shell/tools'
+import { findRootfsCommand, listRootfsCommands } from '../deb/deb'
+import { manCommand } from '../deb/man'
+import { runGitCommand } from '../git/git'
+import { sabSupported } from '../shell/stdin-channel'
+import {
+  attachMobileDisplayCanvas,
+  detachMobileDisplayCanvas,
+  displayResolution,
+  mobileDisplayPointer,
+  setDisplayWindowMappedHandler
+} from '../display/display-tab'
+import './mobile.css'
+
+cleanLegacyBrowserIdeData()
+document.documentElement.lang = currentLocale()
+document.title = t('mobile.title')
+
+type View = 'files' | 'editor' | 'terminal' | 'display'
+
+const app = document.getElementById('app') as HTMLElement
+app.innerHTML = `
+<header id="bar">
+  <span id="bar-title"></span>
+  <span id="bar-status" role="status"></span>
+  <a id="bar-ide" href="./"></a>
+</header>
+<main>
+  <section id="view-files" class="view">
+    <div id="files-head">
+      <button id="files-up" type="button"></button>
+      <span id="files-path"></span>
+      <button id="files-new" type="button">＋</button>
+    </div>
+    <div id="files-sync"></div>
+    <ul id="files-list"></ul>
+  </section>
+  <section id="view-editor" class="view" hidden>
+    <div id="editor-head">
+      <span id="editor-name"></span>
+      <button id="editor-font-dec" type="button" aria-label="A-">A−</button>
+      <button id="editor-font-inc" type="button" aria-label="A+">A＋</button>
+      <button id="editor-save" type="button"></button>
+      <button id="editor-run" type="button"></button>
+    </div>
+    <div id="editor-body">
+      <pre id="editor-lines" aria-hidden="true"></pre>
+      <textarea id="editor-text" spellcheck="false"
+        autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+    </div>
+  </section>
+  <section id="view-terminal" class="view" hidden>
+    <pre id="term-out"></pre>
+    <div id="term-mods">
+      <button type="button" data-mod="ctrl">Ctrl</button>
+      <button type="button" data-mod="esc">Esc</button>
+      <button type="button" data-mod="tab">Tab</button>
+      <button type="button" data-mod="up">↑</button>
+      <button type="button" data-mod="down">↓</button>
+      <button type="button" data-mod="left">←</button>
+      <button type="button" data-mod="right">→</button>
+      <button type="button" data-mod="ctrl-c">^C</button>
+      <button type="button" data-mod="ctrl-d">^D</button>
+    </div>
+    <form id="term-form">
+      <input id="term-input" type="text" enterkeyhint="send"
+        autocapitalize="off" autocomplete="off" autocorrect="off"
+        spellcheck="false" />
+      <button id="term-send" type="submit">⏎</button>
+    </form>
+  </section>
+  <section id="view-display" class="view" hidden>
+    <p id="display-hint"></p>
+    <canvas id="display-canvas" width="640" height="400"></canvas>
+  </section>
+</main>
+<nav id="tabs"></nav>
+<div id="boot" role="status"></div>
+`
+
+const $ = <T extends HTMLElement>(id: string): T =>
+  document.getElementById(id) as T
+
+$('bar-title').textContent = t('mobile.title')
+$('bar-ide').textContent = t('mobile.openIde')
+$('files-up').textContent = `↑ ${t('mobile.parent')}`
+$('editor-save').textContent = t('mobile.save')
+$('editor-run').textContent = `▶ ${t('mobile.run')}`
+$('display-hint').textContent = t('mobile.displayHint')
+$('boot').textContent = t('mobile.loading')
+
+const tabsEl = $('tabs')
+const viewNames: Array<[View, string]> = [
+  ['files', t('mobile.files')],
+  ['editor', t('mobile.editor')],
+  ['terminal', t('mobile.terminal')],
+  ['display', t('mobile.display')]
+]
+let currentView: View = 'files'
+const tabButtons = new Map<View, HTMLButtonElement>()
+for (const [view, label] of viewNames) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.textContent = label
+  button.addEventListener('click', () => showView(view))
+  tabsEl.appendChild(button)
+  tabButtons.set(view, button)
+}
+
+function showView(view: View): void {
+  currentView = view
+  for (const [name] of viewNames) {
+    $(`view-${name}`).hidden = name !== view
+    tabButtons.get(name)?.classList.toggle('active', name === view)
+  }
+  if (view === 'display') void attachDisplay()
+  if (view === 'terminal') $('term-input').focus()
+}
+showView('files')
+
+// ソフトウェアキーボード表示時の高さ追随
+function fitViewport(): void {
+  const vv = window.visualViewport
+  const height = vv != null ? vv.height : window.innerHeight
+  app.style.height = `${height}px`
+}
+window.visualViewport?.addEventListener('resize', fitViewport)
+window.addEventListener('resize', fitViewport)
+fitViewport()
+
+function setStatus(text: string): void {
+  $('bar-status').textContent = text
+}
+
+// --- 外部コマンド登録（builtin-extensions.ts の各拡張 activate と同内容。
+// スマホ版は拡張の有効/無効を持たないため全て常時登録する） ---
+function registerCommands(): void {
+  registerPipelineHandler(avfsPipelineHandler)
+  setRootfsCommandFinder(async (name) => {
+    const path = await findRootfsCommand(name)
+    return path?.replace(/^\/home\/user\/.local\/rootfs/, '') ?? null
+  })
+  setRootfsCommandLister(listRootfsCommands)
+  setRootfsCommandPathFinder(findRootfsCommand)
+  registerExternalCommand({
+    names: ['clang', 'clang++', 'wasm-ld', 'cc', 'c++', 'gcc', 'g++'],
+    helpLines: [t('help.clang'), t('help.wasmLd')],
+    handler: clangCommandHandler
+  })
+  registerExternalCommand({
+    names: ['elf'],
+    helpLines: [t('help.elf')],
+    handler: elfCommandHandler
+  })
+  registerExternalCommand({
+    match: (command) => command.includes('/'),
+    priority: 0,
+    helpLines: [t('help.elfPath')],
+    handler: elfPathHandler
+  })
+  registerExternalCommand({
+    names: ['dpkg'],
+    helpLines: [t('help.dpkg')],
+    handler: dpkgCommandHandler
+  })
+  registerExternalCommand({
+    names: ['man'],
+    helpLines: [t('help.man')],
+    handler: manCommand
+  })
+  registerExternalCommand({
+    names: ['apt', 'apt-get'],
+    helpLines: [t('help.apt')],
+    handler: aptCommandHandler
+  })
+  registerExternalCommand({
+    names: ['python', 'python3'],
+    helpLines: [t('help.python')],
+    handler: pythonCommandHandler
+  })
+  registerExternalCommand({
+    names: ['pip', 'pip3'],
+    helpLines: [t('help.pip')],
+    handler: pipCommandHandler
+  })
+  registerExternalCommand({
+    names: ['node'],
+    helpLines: [t('help.node')],
+    handler: nodeCommandHandler
+  })
+  registerExternalCommand({
+    names: ['npm'],
+    helpLines: [t('help.npm')],
+    handler: npmCommandHandler
+  })
+  registerExternalCommand({
+    match: (command) =>
+      command.includes('/') &&
+      (/\.(js|mjs|cjs)$/.test(command) ||
+        command.includes('node_modules/.bin/')),
+    priority: 1,
+    handler: nodePathHandler
+  })
+  registerExternalCommand({
+    names: ['java', 'javac'],
+    helpLines: [t('help.java')],
+    handler: javaCommandHandler
+  })
+  registerExternalCommand({
+    names: ['git'],
+    helpLines: [t('help.git')],
+    handler: (ctx) => runGitCommand(ctx)
+  })
+  registerExternalCommand({
+    match: (command) => command.includes('/'),
+    priority: -1,
+    helpLines: [t('help.wasm')],
+    handler: wasmCommandHandler
+  })
+  registerExternalCommand({
+    match: (command) => !command.includes('/'),
+    priority: -1,
+    handler: nodeBinHandler
+  })
+  registerExternalCommand({
+    match: (command) => !command.includes('/'),
+    priority: -2,
+    handler: rootfsPathHandler
+  })
+}
+
+// --- ファイル一覧 ---
+let currentDir = REAL_WORKSPACE_DIR
+const parentOf = (path: string): string =>
+  path.slice(0, path.lastIndexOf('/')) || '/'
+const joinPath = (dir: string, name: string): string =>
+  dir === '/' ? `/${name}` : `${dir}/${name}`
+
+async function refreshFiles(): Promise<void> {
+  $('files-path').textContent = currentDir.replace('/home/user', '~')
+  const list = $('files-list')
+  list.innerHTML = ''
+  const entries = await shellFileSystem.list(currentDir).catch(() => [])
+  entries.sort((a, b) =>
+    a.directory === b.directory
+      ? a.name.localeCompare(b.name)
+      : a.directory
+        ? -1
+        : 1
+  )
+  for (const entry of entries) {
+    const li = document.createElement('li')
+    const main = document.createElement('button')
+    main.type = 'button'
+    main.className = 'file-main'
+    main.textContent = `${entry.directory ? '📁' : '📄'} ${entry.name}`
+    main.addEventListener('click', () => {
+      const path = joinPath(currentDir, entry.name)
+      if (entry.directory) {
+        currentDir = path
+        void refreshFiles()
+      } else {
+        void openFile(path)
+      }
+    })
+    const menu = document.createElement('button')
+    menu.type = 'button'
+    menu.className = 'file-menu'
+    menu.textContent = '⋯'
+    menu.setAttribute('aria-label', entry.name)
+    menu.addEventListener('click', () => void fileMenu(entry.name))
+    li.append(main, menu)
+    list.appendChild(li)
+  }
+}
+
+async function fileMenu(name: string): Promise<void> {
+  const path = joinPath(currentDir, name)
+  const action = window.prompt(
+    `${name}\n1: ${t('mobile.rename')}\n2: ${t('mobile.delete')}`,
+    '1'
+  )
+  if (action === '1') {
+    const next = window.prompt(t('mobile.namePrompt'), name)
+    if (next == null || next === '' || next.includes('/')) return
+    await shellFileSystem.move(path, joinPath(currentDir, next))
+    if (editorPath === path) editorPath = joinPath(currentDir, next)
+    updateEditorHead()
+    await refreshFiles()
+  } else if (action === '2') {
+    if (!window.confirm(t('mobile.deleteConfirm', { name }))) return
+    await shellFileSystem.remove(path, true)
+    await refreshFiles()
+  }
+}
+
+$('files-up').addEventListener('click', () => {
+  if (currentDir !== '/home/user') currentDir = parentOf(currentDir)
+  void refreshFiles()
+})
+$('files-new').addEventListener('click', () => {
+  const action = window.prompt(
+    `1: ${t('mobile.newFile')}\n2: ${t('mobile.newFolder')}`,
+    '1'
+  )
+  if (action !== '1' && action !== '2') return
+  const name = window.prompt(t('mobile.namePrompt'), '')
+  if (name == null || name === '' || name.includes('/')) return
+  const path = joinPath(currentDir, name)
+  void (async () => {
+    if (action === '2') await shellFileSystem.mkdir(path, false)
+    else await shellFileSystem.write(path, '', false)
+    await refreshFiles()
+    if (action === '1') await openFile(path)
+  })()
+})
+
+// Drive / Dropbox 接続状態（トークン有無のみ。同期はIDE本体）
+async function refreshSyncStatus(): Promise<void> {
+  const has = (key: string): Promise<boolean> =>
+    new Promise((resolve) => {
+      const req = indexedDB.open('code-static-secrets')
+      req.onerror = () => resolve(false)
+      req.onsuccess = () => {
+        const db = req.result
+        try {
+          const store = db.transaction(db.objectStoreNames[0]).objectStore(
+            db.objectStoreNames[0]
+          )
+          const get = store.get(key)
+          get.onsuccess = () => resolve(get.result != null)
+          get.onerror = () => resolve(false)
+        } catch {
+          resolve(false)
+        }
+      }
+    })
+  const [drive, dropbox] = await Promise.all([
+    has('drive-access-token'),
+    has('dropbox-tokens')
+  ])
+  $('files-sync').textContent = [
+    drive ? t('mobile.driveConnected') : `Drive: ${t('mobile.notConnected')}`,
+    dropbox
+      ? t('mobile.dropboxConnected')
+      : `Dropbox: ${t('mobile.notConnected')}`
+  ].join(' / ')
+}
+
+// --- エディタ ---
+let editorPath: string | null = null
+let editorDirty = false
+const editorText = $<HTMLTextAreaElement>('editor-text')
+const editorLines = $('editor-lines')
+
+function updateEditorHead(): void {
+  $('editor-name').textContent =
+    editorPath == null
+      ? t('mobile.noFile')
+      : `${editorPath.split('/').pop()}${editorDirty ? ' ●' : ''}`
+}
+function updateLines(): void {
+  const count = editorText.value.split('\n').length
+  editorLines.textContent = Array.from(
+    { length: count },
+    (_, i) => String(i + 1)
+  ).join('\n')
+  editorLines.scrollTop = editorText.scrollTop
+}
+editorText.addEventListener('input', () => {
+  editorDirty = true
+  setStatus(t('mobile.unsaved'))
+  updateEditorHead()
+  updateLines()
+})
+editorText.addEventListener('scroll', () => {
+  editorLines.scrollTop = editorText.scrollTop
+})
+editorText.addEventListener('keydown', (event) => {
+  if (event.key === 'Tab') {
+    event.preventDefault()
+    const { selectionStart, selectionEnd, value } = editorText
+    editorText.value =
+      value.slice(0, selectionStart) + '  ' + value.slice(selectionEnd)
+    editorText.selectionStart = editorText.selectionEnd = selectionStart + 2
+    editorText.dispatchEvent(new Event('input'))
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key === 's') {
+    event.preventDefault()
+    void saveFile()
+  }
+})
+
+async function openFile(path: string): Promise<void> {
+  const bytes = new Uint8Array(await zenfsPromises.readFile(path))
+  if (bytes.includes(0)) {
+    setStatus(t('mobile.binary'))
+    return
+  }
+  editorPath = path
+  editorText.value = new TextDecoder().decode(bytes)
+  editorDirty = false
+  updateEditorHead()
+  updateLines()
+  showView('editor')
+}
+
+async function saveFile(): Promise<void> {
+  if (editorPath == null) return
+  await zenfsPromises.writeFile(editorPath, editorText.value)
+  editorDirty = false
+  updateEditorHead()
+  setStatus(t('mobile.saved'))
+}
+$('editor-save').addEventListener('click', () => void saveFile())
+
+let fontSize = 15
+function applyFontSize(): void {
+  editorText.style.fontSize = `${fontSize}px`
+  editorLines.style.fontSize = `${fontSize}px`
+  editorText.style.lineHeight = `${fontSize * 1.5}px`
+  editorLines.style.lineHeight = `${fontSize * 1.5}px`
+}
+$('editor-font-inc').addEventListener('click', () => {
+  fontSize = Math.min(24, fontSize + 1)
+  applyFontSize()
+})
+$('editor-font-dec').addEventListener('click', () => {
+  fontSize = Math.max(11, fontSize - 1)
+  applyFontSize()
+})
+applyFontSize()
+updateEditorHead()
+
+window.addEventListener('beforeunload', (event) => {
+  if (editorDirty) event.preventDefault()
+})
+
+// --- ターミナル ---
+const shell = new Shell(shellFileSystem, dispatchExternalCommand)
+const termOut = $('term-out')
+const termInput = $<HTMLInputElement>('term-input')
+let runningProcess: RunningProcess | null = null
+let shellRunning = false
+let readLineWaiter: ((line: string | null) => void) | null = null
+const history: string[] = []
+let historyIndex = -1
+
+const stripAnsi = (text: string): string =>
+  // eslint-disable-next-line no-control-regex
+  text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '')
+
+function termWrite(text: string): void {
+  termOut.textContent += stripAnsi(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  // 出力が無限に伸びないよう末尾だけ保持する
+  if (termOut.textContent.length > 200_000) {
+    termOut.textContent = termOut.textContent.slice(-100_000)
+  }
+  termOut.scrollTop = termOut.scrollHeight
+}
+
+const shellIo: ShellIO = {
+  write: termWrite,
+  writeErr: termWrite,
+  writeRaw: termWrite,
+  clear: () => {
+    termOut.textContent = ''
+  },
+  attachProcess: (proc) => {
+    runningProcess = proc
+  },
+  readLine: () =>
+    new Promise((resolve) => {
+      readLineWaiter = resolve
+    }),
+  terminalSize: () => ({ cols: 80, rows: 24 })
+}
+
+async function runCommand(line: string): Promise<void> {
+  termWrite(`${shell.promptPlain()}${line}\n`)
+  shellRunning = true
+  try {
+    await shell.exec(line, shellIo)
+  } catch (e) {
+    termWrite(`${e instanceof Error ? e.message : String(e)}\n`)
+  } finally {
+    shellRunning = false
+    runningProcess = null
+    readLineWaiter = null
+    void refreshFiles()
+  }
+}
+
+function submitLine(line: string): void {
+  if (readLineWaiter != null) {
+    const waiter = readLineWaiter
+    readLineWaiter = null
+    termWrite(`${line}\n`)
+    waiter(line)
+    return
+  }
+  if (shellRunning && runningProcess != null) {
+    termWrite(`${line}\n`)
+    runningProcess.writeStdin(`${line}\n`)
+    return
+  }
+  if (shellRunning) return
+  if (line.trim() !== '') {
+    history.push(line)
+    historyIndex = history.length
+  }
+  void runCommand(line)
+}
+
+$('term-form').addEventListener('submit', (event) => {
+  event.preventDefault()
+  const line = termInput.value
+  termInput.value = ''
+  submitLine(line)
+})
+
+let ctrlArmed = false
+$('term-mods').addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement).closest('button')
+  const mod = button?.dataset.mod
+  if (mod == null) return
+  if (mod === 'ctrl') {
+    ctrlArmed = !ctrlArmed
+    button?.classList.toggle('active', ctrlArmed)
+    termInput.focus()
+    return
+  }
+  if (mod === 'ctrl-c') {
+    runningProcess?.interrupt()
+    if (readLineWaiter != null) {
+      readLineWaiter(null)
+      readLineWaiter = null
+    }
+    termWrite('^C\n')
+    return
+  }
+  if (mod === 'ctrl-d') {
+    runningProcess?.closeStdin()
+    if (readLineWaiter != null) {
+      readLineWaiter(null)
+      readLineWaiter = null
+    }
+    return
+  }
+  if (mod === 'esc') {
+    runningProcess?.writeStdin('\x1b')
+    return
+  }
+  if (mod === 'tab') {
+    termInput.setRangeText('\t', termInput.selectionStart ?? 0,
+      termInput.selectionEnd ?? 0, 'end')
+    termInput.focus()
+    return
+  }
+  if (mod === 'up' || mod === 'down') {
+    if (shellRunning) {
+      runningProcess?.writeStdin(mod === 'up' ? '\x1b[A' : '\x1b[B')
+      return
+    }
+    historyIndex =
+      mod === 'up'
+        ? Math.max(0, historyIndex - 1)
+        : Math.min(history.length, historyIndex + 1)
+    termInput.value = history[historyIndex] ?? ''
+    termInput.focus()
+    return
+  }
+  if (mod === 'left' || mod === 'right') {
+    const pos = termInput.selectionStart ?? 0
+    const next = mod === 'left' ? Math.max(0, pos - 1) : pos + 1
+    termInput.setSelectionRange(next, next)
+    termInput.focus()
+  }
+})
+termInput.addEventListener('keydown', (event) => {
+  if (ctrlArmed && event.key.length === 1) {
+    event.preventDefault()
+    ctrlArmed = false
+    document
+      .querySelector('[data-mod="ctrl"]')
+      ?.classList.remove('active')
+    const code = event.key.toUpperCase().charCodeAt(0) - 64
+    if (code > 0 && code < 32) {
+      runningProcess?.writeStdin(String.fromCharCode(code))
+    }
+  }
+})
+
+// 実行ボタン: 保存して拡張子に応じたコマンドをターミナルで実行
+$('editor-run').addEventListener('click', () => {
+  void (async () => {
+    if (editorPath == null) return
+    await saveFile()
+    const path = editorPath
+    const dir = parentOf(path)
+    const name = path.split('/').pop() ?? ''
+    const ext = name.split('.').pop()?.toLowerCase() ?? ''
+    const quoted = `'${path.replace(/'/g, `'\\''`)}'`
+    let command: string | null = null
+    if (ext === 'py') command = `cd '${dir}' && python3 ${quoted}`
+    else if (['js', 'mjs', 'cjs'].includes(ext)) {
+      command = `cd '${dir}' && node ${quoted}`
+    } else if (ext === 'c') {
+      command = `cd '${dir}' && clang ${quoted} -o /tmp/a.out && /tmp/a.out`
+    } else if (['cpp', 'cc', 'cxx'].includes(ext)) {
+      command =
+        `cd '${dir}' && clang++ ${quoted} -o /tmp/a.out && /tmp/a.out`
+    } else if (ext === 'sh') command = `cd '${dir}' && sh ${quoted}`
+    if (command == null) {
+      setStatus(t('mobile.runUnsupported'))
+      return
+    }
+    showView('terminal')
+    submitLine(command)
+  })()
+})
+
+// --- 表示ビュー（タッチ=ポインタ） ---
+const canvas = $<HTMLCanvasElement>('display-canvas')
+let displayAttached = false
+async function attachDisplay(): Promise<void> {
+  if (displayAttached) return
+  displayAttached = await attachMobileDisplayCanvas(canvas)
+}
+setDisplayWindowMappedHandler(() => {
+  if (currentView !== 'display') showView('display')
+  else void attachDisplay()
+})
+
+function canvasPoint(event: PointerEvent): { x: number; y: number } {
+  const rect = canvas.getBoundingClientRect()
+  const { width, height } = displayResolution()
+  return {
+    x: ((event.clientX - rect.left) / rect.width) * width,
+    y: ((event.clientY - rect.top) / rect.height) * height
+  }
+}
+let longPressTimer: ReturnType<typeof setTimeout> | null = null
+let pointerDown = false
+canvas.addEventListener('pointerdown', (event) => {
+  event.preventDefault()
+  canvas.setPointerCapture(event.pointerId)
+  pointerDown = true
+  const { x, y } = canvasPoint(event)
+  mobileDisplayPointer('motion', x, y)
+  // 長押し（500ms静止）= 右クリック。それ以外は左ボタン
+  let longPressed = false
+  longPressTimer = setTimeout(() => {
+    longPressed = true
+    mobileDisplayPointer('button', x, y, 2, true)
+    mobileDisplayPointer('button', x, y, 2, false)
+  }, 500)
+  canvas.dataset.longPressed = ''
+  canvas.onpointerup = (up) => {
+    if (longPressTimer != null) clearTimeout(longPressTimer)
+    pointerDown = false
+    if (!longPressed) {
+      const p = canvasPoint(up)
+      mobileDisplayPointer('button', p.x, p.y, 0, true)
+      mobileDisplayPointer('button', p.x, p.y, 0, false)
+    }
+    canvas.onpointerup = null
+  }
+})
+canvas.addEventListener('pointermove', (event) => {
+  if (!pointerDown) return
+  if (longPressTimer != null) {
+    clearTimeout(longPressTimer)
+    longPressTimer = null
+  }
+  const { x, y } = canvasPoint(event)
+  mobileDisplayPointer('motion', x, y)
+})
+canvas.addEventListener('pointercancel', () => {
+  if (longPressTimer != null) clearTimeout(longPressTimer)
+  pointerDown = false
+  mobileDisplayPointer('leave')
+})
+
+// --- 起動 ---
+async function boot(): Promise<void> {
+  // SABはcross-origin isolation成立時のみ使える（iOS Safari 15.2+。
+  // COOP/COEPはIDE本体と同じSWが後付けし、WebKitではCOEP
+  // require-corpになる）。初回訪問ではSW登録→リロードで隔離が
+  // 成立するため、リロード試行が残っている間は待つ
+  const forceNoSab = new URLSearchParams(location.search).has('nosab')
+  if (!forceNoSab && !sabSupported() && !window.crossOriginIsolated &&
+      window.isSecureContext && 'serviceWorker' in navigator) {
+    let pending = true
+    try {
+      const parsed = JSON.parse(
+        sessionStorage.getItem('code-static-coi-reloaded') ?? 'null'
+      ) as { count?: unknown } | null
+      if (parsed != null && typeof parsed.count === 'number' &&
+          parsed.count >= 3) pending = false
+    } catch { /* 待つ */ }
+    if (pending) {
+      await new Promise((resolve) => setTimeout(resolve, 15000))
+    }
+  }
+  const sabOk = !forceNoSab && sabSupported()
+  // スマホ版は軽量構成: LSP・拡張は無く、Python事前起動もしない
+  // （iOSのタブメモリ上限対策。実行系Workerは使う時だけ起動する）
+  setPythonWarmPool(0)
+  setRuntimePool('python', 1)
+  setRuntimePool('node', 2)
+  setRuntimePool('elf', 1)
+  setRuntimePool('wasi', 2)
+  setRuntimePool('clang', 1)
+  setRuntimePool('java', 1)
+  setMemoryBudgetMB(256)
+  registerCommands()
+  await initWorkspace()
+  await refreshFiles()
+  await refreshSyncStatus()
+  $('boot').hidden = true
+  if (!sabOk) {
+    // SAB不可でもFSデーモン接続（MessagePort）とファイル操作は
+    // 成立するため、閲覧・編集保存だけの縮退で起動する。
+    // 実行系・表示はSAB必須で使えない旨を明示する
+    setStatus(t('mobile.degraded'))
+    $('files-sync').textContent += ` / ${t('mobile.degraded')}`
+  }
+  // ~/.bashrc を実行してからプロンプト相当を表示する
+  const rc = await shellFileSystem
+    .read('/home/user/.bashrc')
+    .catch(() => '')
+  if (rc !== '') {
+    shellRunning = true
+    await shell.exec(rc, shellIo).catch(() => {})
+    shellRunning = false
+  }
+  termWrite(`${shell.promptPlain()}\n`)
+  // 検証用フック（本体の window.__codeStatic と同趣旨）
+  ;(window as unknown as Record<string, unknown>).__codeStaticMobile = {
+    showView,
+    openFile,
+    saveFile,
+    submitLine,
+    refreshFiles,
+    get editorPath() {
+      return editorPath
+    },
+    get currentDir() {
+      return currentDir
+    }
+  }
+}
+
+boot().catch((e) => {
+  $('boot').textContent = t('mobile.bootFailed', {
+    detail: e instanceof Error ? e.message : String(e)
+  })
+})

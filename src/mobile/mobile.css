@@ -1,0 +1,97 @@
+/* スマホ版: タップ対象44px目安、下部タブ、キーボード追随はJS側 */
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; height: 100%; background: #1e1e1e; color: #d4d4d4;
+  font-family: -apple-system, "Segoe UI", "Hiragino Kaku Gothic ProN", sans-serif;
+  overscroll-behavior: none;
+}
+#app { display: flex; flex-direction: column; height: 100dvh; }
+#bar {
+  display: flex; align-items: center; gap: 8px; padding: 0 12px;
+  min-height: 48px; background: #252526; border-bottom: 1px solid #3c3c3c;
+}
+#bar-title { font-weight: 600; white-space: nowrap; }
+#bar-status { flex: 1; font-size: 12px; color: #9d9d9d; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+#bar-ide { color: #4daafc; font-size: 13px; white-space: nowrap;
+  padding: 12px 4px; }
+main { flex: 1; min-height: 0; display: flex; }
+.view { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.view[hidden] { display: none; }
+button {
+  min-height: 44px; min-width: 44px; padding: 0 14px; font-size: 15px;
+  background: #333; color: #d4d4d4; border: 1px solid #454545;
+  border-radius: 6px; touch-action: manipulation;
+}
+button:active { background: #094771; }
+#tabs {
+  display: flex; background: #252526; border-top: 1px solid #3c3c3c;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+#tabs button {
+  flex: 1; min-height: 56px; border: 0; border-radius: 0;
+  background: transparent; font-size: 14px;
+}
+#tabs button.active { background: #094771; color: #fff; }
+#files-head, #editor-head {
+  display: flex; align-items: center; gap: 8px; padding: 8px;
+  border-bottom: 1px solid #3c3c3c;
+}
+#files-path, #editor-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-size: 14px;
+}
+#files-sync { padding: 6px 12px; font-size: 12px; color: #9d9d9d; }
+#files-list { list-style: none; margin: 0; padding: 0; overflow-y: auto;
+  -webkit-overflow-scrolling: touch; }
+#files-list li { display: flex; border-bottom: 1px solid #2d2d2d; }
+#files-list .file-main {
+  flex: 1; min-height: 52px; text-align: left; border: 0; border-radius: 0;
+  background: transparent; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#files-list .file-menu {
+  min-width: 52px; border: 0; border-radius: 0; background: transparent;
+  color: #9d9d9d;
+}
+#editor-body { flex: 1; min-height: 0; display: flex; }
+#editor-lines {
+  margin: 0; padding: 8px 6px; text-align: right; color: #858585;
+  background: #252526; overflow: hidden; user-select: none;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+#editor-text {
+  flex: 1; min-width: 0; padding: 8px; border: 0; outline: none;
+  background: #1e1e1e; color: #d4d4d4; resize: none;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  white-space: pre; overflow: auto; -webkit-overflow-scrolling: touch;
+}
+#term-out {
+  flex: 1; min-height: 0; margin: 0; padding: 8px; overflow: auto;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  font-size: 13px; line-height: 1.45; white-space: pre-wrap;
+  word-break: break-all; -webkit-overflow-scrolling: touch;
+}
+#term-mods { display: flex; gap: 6px; padding: 6px 8px; overflow-x: auto; }
+#term-mods button { min-height: 44px; padding: 0 12px; flex: none; }
+#term-mods button.active { background: #094771; color: #fff; }
+#term-form { display: flex; gap: 8px; padding: 8px; }
+#term-input {
+  flex: 1; min-width: 0; min-height: 48px; padding: 0 12px;
+  font-size: 16px; /* iOSの自動ズーム回避 */
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  background: #252526; color: #d4d4d4;
+  border: 1px solid #454545; border-radius: 6px;
+}
+#display-hint { padding: 8px 12px; margin: 0; font-size: 13px; color: #9d9d9d; }
+#display-canvas {
+  width: 100%; flex: 1; min-height: 0; object-fit: contain;
+  background: #202830; touch-action: none;
+}
+#boot {
+  position: fixed; inset: 0; display: flex; align-items: center;
+  justify-content: center; background: #1e1e1e; padding: 24px;
+  text-align: center; z-index: 10;
+}
+#boot[hidden] { display: none; }
+#boot a { color: #4daafc; }

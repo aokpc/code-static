@@ -5813,3 +5813,45 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   ヘッドレスChromeで実OPFSのチャンク末尾へ余分なバイトを足した
   状態から再起動し、OPFSのまま起動して既存ファイルが読める
   ことを確認
+
+## スマホ版を別ページ展開（2026-12-19）
+
+- 経緯: スマホ小画面ではIDE本体のエディタ幅が164px（390px幅時）
+  しかなく実用困難。調査でA（小画面適応）/B（専用設定）/
+  C（別ページ）を比較し、ユーザーがC案を選択した
+- 入口: /mobile（mobile.html、Vite複数エントリ）。IDE本体の
+  コマンド code-static.openMobile と、小画面（幅600px未満）起動時の
+  誘導通知（強制遷移なし、「今後表示しない」可）から辿れる。
+  スマホ版からIDE本体へのリンクもある
+- 構成: ファイル一覧／単一エディタ（textarea＋行番号）／
+  ターミナル／表示の下部タブ。タップ対象44px目安、
+  visualViewportでキーボード表示時の高さ追随、ターミナル
+  修飾キー行（Ctrl/Esc/Tab/矢印/^C/^D）
+- 切り出し: workbench initializeは呼ばない。initWorkspace()
+  （FS初期化＋seed＋avfs-files展開）、Shell＋
+  dispatchExternalCommand、tools.tsの実行ハンドラ登録
+  （builtin-extensionsの各activateと同内容をスマホ版側で登録。
+  拡張の有効/無効は持たない）、display-tab.tsへ追加した
+  スマホ用アタッチ口（attachMobileDisplayCanvas /
+  mobileDisplayPointer / setDisplayWindowMappedHandler）を再利用。
+  データは同一オリジンでOPFS/IndexedDB/トークンを共有する
+- 軽量構成（iOSタブメモリ上限対策）: LSP・拡張・SCM・デバッグ・
+  ハイライトなし。Python warmPool=0、実行プールとメモリ予算を
+  小さく固定。実行系Workerは使う時だけ起動する。
+  初期ファイル（deb/demos/feature-docs）の自動追加はスマホ版では
+  行わない
+- SAB: COOP/COEPは本体と同じcoi-serviceworkerが後付けする
+  （WebKitはCOEP require-corp、iOSの他ブラウザもWebKitのため
+  同じ）。初回訪問のSW登録→リロード待ちは本体と同じ判定。
+  SAB不可でもFSデーモン接続（MessagePort）とファイル操作は
+  成立するため、閲覧・編集保存のみの縮退で起動し、実行・表示が
+  使えない旨を表示する（?nosab= で縮退を再現可能）
+- SharedWorker不可（iOS 16未満等）は既存の単一タブ方式へ落ちる。
+  OPFSはデーモンWorker内のsync access handle経由が前提で、
+  createWritableには依存しない（既存実装のまま）
+- Drive/Dropboxは接続状態表示のみ（トークン有無）。同期操作は
+  IDE本体。旧版（github.io）は別オリジンのため対象外
+- 検証: ヘッドレスChrome 390x844で起動・ファイル一覧・編集保存・
+  ターミナル実行・Python実行・clangコンパイル実行・表示ビュー
+  アタッチを確認。実機（iOS Safari/Android Chrome）のSAB成立、
+  長押し選択、キーボード実挙動、メモリ上限は未検証

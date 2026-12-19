@@ -199,6 +199,10 @@ const coreExtension: BuiltinExtension = {
           title: t('cmd.displayOpen')
         },
         {
+          command: 'code-static.openMobile',
+          title: t('cmd.openMobile')
+        },
+        {
           command: 'code-static.clearCacheAndReload',
           title: t('cmd.clearCache')
         },
@@ -418,6 +422,9 @@ const coreExtension: BuiltinExtension = {
       // main.tsで起動直後から仕掛けてあり、ここで流し込む）
       ...attachConsoleChannel(api),
       ...registerDisplay(api),
+      api.commands.registerCommand('code-static.openMobile', () => {
+        window.open(new URL('mobile.html', window.location.href), '_blank')
+      }),
       api.commands.registerCommand('code-static.installVsix', () =>
         installVsixCommand(api)
       ),
@@ -464,6 +471,26 @@ const coreExtension: BuiltinExtension = {
         if (action === t('common.reloadNow')) window.location.reload()
       })
     ]
+    // 小画面ではスマホ版への誘導を一度だけ出す（強制遷移はしない）
+    if (
+      window.innerWidth < 600 &&
+      localStorage.getItem('code-static.mobileNoticeDismissed') == null
+    ) {
+      void api.window
+        .showInformationMessage(
+          t('mobile.narrowNotice'),
+          t('mobile.openMobile'),
+          t('mobile.dontShow')
+        )
+        .then((action) => {
+          if (action === t('mobile.openMobile')) {
+            window.open(
+              new URL('mobile.html', window.location.href), '_blank')
+          } else if (action === t('mobile.dontShow')) {
+            localStorage.setItem('code-static.mobileNoticeDismissed', '1')
+          }
+        })
+    }
     // 新実行基盤（async-vfs）の pool / warmPool 等を設定から反映する
     const applyRuntimeEngines = (): void => {
       // 同時実行上限はProcessManager生成時に固定される（変更はリロード後）

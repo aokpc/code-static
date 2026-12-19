@@ -16,6 +16,7 @@ workbench, embedded). Static hosting is all the deployment it needs.
 | Purpose | URL |
 |---|---|
 | Current version | https://code-static.pages.dev/ |
+| Mobile version | https://code-static.pages.dev/mobile |
 | Legacy version (no SAB required) | https://aokpc.github.io/code-static/ |
 | Preview host | https://code-static-prev-host.pages.dev/ |
 | apt proxy | https://code-static-apt-cors.aokpcgithub.workers.dev/ |
@@ -825,6 +826,20 @@ git / preview / deb / node / lsp / workers / i18n; only the entry point
 The verification hook `window.__codeStatic` is not installed normally; it
 is exposed only with `?testhook=1` in the URL or localStorage
 `code-static.testHook`=`1`.
+
+### Mobile version (separate page)
+
+https://code-static.pages.dev/mobile is a separate page for small
+touch screens: files, a single editor, terminal, and display in a
+bottom-tab layout, with 44px touch targets, software-keyboard height
+tracking, and a terminal modifier row (Ctrl/Esc/Tab/arrows).
+It shares the workspace and Drive/Dropbox tokens with the full IDE
+(same origin), and reuses the same shell and runtimes
+(Python / Node / C / ELF / Java / git / apt). Extensions, SCM, LSP,
+debugging, syntax highlighting, and Drive/Dropbox sync operations
+are full-IDE only. Without SharedArrayBuffer it runs degraded
+(file browsing and editing only). There is no mobile version on the
+legacy github.io site (different origin).
 
 ## Limitations and unverified areas
 
