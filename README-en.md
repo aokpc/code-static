@@ -695,7 +695,7 @@ complete).
 | Library | Purpose | License |
 |---|---|---|
 | @codingame/monaco-vscode-api 41.0.0 and other @codingame packages | VSCode workbench, services, default extensions, Japanese pack | MIT |
-| @zenfs/core 3.0.0 / @zenfs/dom 1.4.0 | Virtual FS | MIT |
+| @zenfs/core 3.0.0 / @zenfs/dom 1.4.0 | Virtual FS | LGPL-3.0-or-later |
 | @bjorn3/browser_wasi_shim 0.4.2 | WASI execution | MIT / Apache-2.0 |
 | isomorphic-git 1.45.10 / buffer 6.0.3 | git | MIT |
 | yjs 13.6 / y-webrtc 10.3 | Collaborative editing | MIT |
@@ -727,3 +727,9 @@ The former circuit emulator avr-circuit-emu (which used CircuitJS1)
 is retired and frozen; the emulator is now built into the IDE
 (avr8js MIT, parts view + wiring display). No CircuitJS1-derived code
 is in this repository.
+
+## License
+
+The original code is licensed under the MIT License (`LICENSE`).
+Bundled and fetched third-party components remain under their own
+licenses; see `THIRD_PARTY_NOTICES.md` for the list and obligations.

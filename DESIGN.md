@@ -3722,3 +3722,18 @@ core/progress）の上に乗るため、`src/dropbox/`一式と
   リダイレクトURI
   `https://aokpc.github.io/code-static/dropbox-auth.html`
   追加が必要。追加前は未検証
+
+## ライセンス方針（2026-12-19）
+
+- 自作部分（コード・ドキュメント・アイコン・seed等）はMIT
+  ライセンス。`LICENSE`（Copyright (c) 2026 code-static
+  contributors、個人名は出さない）、package.jsonの
+  `"license": "MIT"`、README日英のライセンス節で表示
+- 第三者部品はMITの対象外。同梱物・実行時取得物の一覧、
+  ライセンス、表示・対応ソースの義務は
+  `THIRD_PARTY_NOTICES.md`に集約する
+- 要注意部品: ZenFS系（LGPL-3.0-or-later、バンドル組み込み）。
+  旧版にはmain側の同一オリジン同梱資産（blink fork/OpenJDK/
+  Tcl・Tk/PySide6/cli-tools deb等）は無い
+- 既知の不足: LGPL部品の対応ソースは同所に置かず上流案内のみ
+- mainと同じ方針を旧版にも適用する
