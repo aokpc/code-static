@@ -66,6 +66,11 @@ import {
 } from '../display/display-tab'
 import { setSyncHost } from '../core/sync-host'
 import type { MobileSyncState } from '../drive/drive'
+import {
+  highlightToHtml,
+  languageForPath,
+  type HighlightLanguage
+} from './highlight-core.js'
 import './mobile.css'
 
 cleanLegacyBrowserIdeData()
@@ -101,9 +106,12 @@ app.innerHTML = `
       <button id="editor-run" type="button"></button>
     </div>
     <div id="editor-body">
-      <pre id="editor-lines" aria-hidden="true"></pre>
-      <textarea id="editor-text" spellcheck="false"
-        autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+      <pre id="editor-lines" aria-hidden="true"><code id="editor-lines-code"></code></pre>
+      <div id="editor-code">
+        <pre id="editor-highlight" aria-hidden="true"><code id="editor-highlight-code"></code></pre>
+        <textarea id="editor-text" spellcheck="false"
+          autocapitalize="off" autocomplete="off" autocorrect="off"></textarea>
+      </div>
     </div>
   </section>
   <section id="view-terminal" class="view" hidden>
@@ -343,7 +351,11 @@ async function fileMenu(name: string): Promise<void> {
     const next = window.prompt(t('mobile.namePrompt'), name)
     if (next == null || next === '' || next.includes('/')) return
     await shellFileSystem.move(path, joinPath(currentDir, next))
-    if (editorPath === path) editorPath = joinPath(currentDir, next)
+    if (editorPath === path) {
+      editorPath = joinPath(currentDir, next)
+      editorLanguage = languageForPath(editorPath)
+      updateHighlight()
+    }
     updateEditorHead()
     await refreshFiles()
   } else if (action === '2') {
@@ -594,8 +606,12 @@ async function initSync(): Promise<void> {
 // --- エディタ ---
 let editorPath: string | null = null
 let editorDirty = false
+let editorLanguage: HighlightLanguage | null = null
 const editorText = $<HTMLTextAreaElement>('editor-text')
 const editorLines = $('editor-lines')
+const editorLinesCode = $('editor-lines-code')
+const editorHighlight = $('editor-highlight')
+const editorHighlightCode = $('editor-highlight-code')
 
 function updateEditorHead(): void {
   $('editor-name').textContent =
@@ -605,20 +621,48 @@ function updateEditorHead(): void {
 }
 function updateLines(): void {
   const count = editorText.value.split('\n').length
-  editorLines.textContent = Array.from(
+  editorLinesCode.textContent = Array.from(
     { length: count },
     (_, i) => String(i + 1)
   ).join('\n')
-  editorLines.scrollTop = editorText.scrollTop
+  syncEditorScroll()
+}
+// ハイライト層と行番号はスクロールバー分のずれが出ないよう、
+// scrollTop 代入ではなく transform で textarea に追随させる
+function syncEditorScroll(): void {
+  editorHighlightCode.style.transform =
+    `translate(${-editorText.scrollLeft}px, ${-editorText.scrollTop}px)`
+  editorLinesCode.style.transform =
+    `translateY(${-editorText.scrollTop}px)`
+}
+function updateHighlight(): void {
+  editorHighlightCode.innerHTML =
+    highlightToHtml(editorText.value, editorLanguage)
+}
+let highlightQueued = false
+function scheduleHighlight(): void {
+  if (highlightQueued) return
+  highlightQueued = true
+  requestAnimationFrame(() => {
+    highlightQueued = false
+    updateHighlight()
+  })
 }
 editorText.addEventListener('input', () => {
   editorDirty = true
   setStatus(t('mobile.unsaved'))
   updateEditorHead()
   updateLines()
+  scheduleHighlight()
 })
-editorText.addEventListener('scroll', () => {
-  editorLines.scrollTop = editorText.scrollTop
+editorText.addEventListener('scroll', syncEditorScroll)
+// IME変換中は背面ハイライトと二重表示にならないよう素の文字を見せる
+editorText.addEventListener('compositionstart', () => {
+  $('editor-body').classList.add('composing')
+})
+editorText.addEventListener('compositionend', () => {
+  $('editor-body').classList.remove('composing')
+  updateHighlight()
 })
 editorText.addEventListener('keydown', (event) => {
   if (event.key === 'Tab') {
@@ -642,10 +686,13 @@ async function openFile(path: string): Promise<void> {
     return
   }
   editorPath = path
+  editorLanguage = languageForPath(path)
   editorText.value = new TextDecoder().decode(bytes)
   editorDirty = false
   updateEditorHead()
   updateLines()
+  updateHighlight()
+  syncEditorScroll()
   showView('editor')
 }
 
@@ -660,10 +707,11 @@ $('editor-save').addEventListener('click', () => void saveFile())
 
 let fontSize = 15
 function applyFontSize(): void {
-  editorText.style.fontSize = `${fontSize}px`
-  editorLines.style.fontSize = `${fontSize}px`
-  editorText.style.lineHeight = `${fontSize * 1.5}px`
-  editorLines.style.lineHeight = `${fontSize * 1.5}px`
+  for (const el of [editorText, editorLines, editorHighlight]) {
+    el.style.fontSize = `${fontSize}px`
+    el.style.lineHeight = `${fontSize * 1.5}px`
+  }
+  syncEditorScroll()
 }
 $('editor-font-inc').addEventListener('click', () => {
   fontSize = Math.min(24, fontSize + 1)
@@ -675,6 +723,8 @@ $('editor-font-dec').addEventListener('click', () => {
 })
 applyFontSize()
 updateEditorHead()
+updateLines()
+updateHighlight()
 
 window.addEventListener('beforeunload', (event) => {
   if (editorDirty) event.preventDefault()
@@ -1000,6 +1050,9 @@ async function boot(): Promise<void> {
     },
     get editorPath() {
       return editorPath
+    },
+    get editorLanguage() {
+      return editorLanguage
     },
     get currentDir() {
       return currentDir

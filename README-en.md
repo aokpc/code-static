@@ -836,8 +836,10 @@ tracking, and a terminal modifier row (Ctrl/Esc/Tab/arrows).
 It shares the workspace and Drive/Dropbox tokens with the full IDE
 (same origin), and reuses the same shell and runtimes
 (Python / Node / C / ELF / Java / git / apt). Extensions, SCM, LSP,
-debugging, syntax highlighting, and Drive/Dropbox sync operations
-are full-IDE only. Without SharedArrayBuffer it runs degraded
+debugging, and Drive/Dropbox sync operations are full-IDE only.
+Syntax highlighting uses a small built-in tokenizer covering
+C/C++, Python, JS/TS, shell, JSON, and HTML/CSS (by extension;
+unknown languages and files over 256 KB are shown plain). Without SharedArrayBuffer it runs degraded
 (file browsing and editing only). There is no mobile version on the
 legacy github.io site (different origin).
 

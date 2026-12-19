@@ -59,13 +59,49 @@ button:active { background: #094771; }
   margin: 0; padding: 8px 6px; text-align: right; color: #858585;
   background: #252526; overflow: hidden; user-select: none;
   font-family: ui-monospace, Menlo, Consolas, monospace;
+  white-space: pre;
+}
+#editor-lines-code, #editor-highlight-code {
+  display: block; font: inherit; white-space: pre;
+}
+/* ハイライト: 透明文字の textarea の背面に色付き pre を重ねる。
+   位置合わせのためフォント・行高・パディング・tab-size・
+   折り返し無効（white-space: pre）を両要素で揃えること。
+   スクロール追随はJS側 transform（スクロールバー分のずれ回避） */
+#editor-code { flex: 1; min-width: 0; position: relative; background: #1e1e1e; }
+#editor-highlight {
+  position: absolute; inset: 0; margin: 0; padding: 8px;
+  overflow: hidden; pointer-events: none; user-select: none;
+  color: #d4d4d4;
+  font-family: ui-monospace, Menlo, Consolas, monospace;
+  white-space: pre; tab-size: 4;
 }
 #editor-text {
-  flex: 1; min-width: 0; padding: 8px; border: 0; outline: none;
-  background: #1e1e1e; color: #d4d4d4; resize: none;
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  padding: 8px; border: 0; outline: none;
+  background: transparent; color: transparent; caret-color: #d4d4d4;
+  resize: none;
   font-family: ui-monospace, Menlo, Consolas, monospace;
   white-space: pre; overflow: auto; -webkit-overflow-scrolling: touch;
+  tab-size: 4;
 }
+#editor-text::selection { background: rgba(38, 79, 120, 0.65); }
+/* IME変換中はハイライトを隠して変換中の文字をそのまま見せる */
+#editor-body.composing #editor-highlight { visibility: hidden; }
+#editor-body.composing #editor-text { color: #d4d4d4; }
+/* トークン色（VSCode Dark+ 相当） */
+.hl-kw { color: #569cd6; }
+.hl-ctrl { color: #c586c0; }
+.hl-str { color: #ce9178; }
+.hl-com { color: #6a9955; font-style: italic; }
+.hl-num { color: #b5cea8; }
+.hl-type { color: #4ec9b0; }
+.hl-fn { color: #dcdcaa; }
+.hl-prop { color: #9cdcfe; }
+.hl-const { color: #4fc1ff; }
+.hl-pre { color: #c586c0; }
+.hl-tag { color: #569cd6; }
+.hl-attr { color: #9cdcfe; }
 #term-out {
   flex: 1; min-height: 0; margin: 0; padding: 8px; overflow: auto;
   font-family: ui-monospace, Menlo, Consolas, monospace;
