@@ -66,6 +66,7 @@ import elfWorkerUrl from '../avfs/workers/elf.worker.js?worker&url'
 import pythonWorkerUrl from '../avfs/workers/python.worker.js?worker&url'
 import clangWorkerUrl from '../avfs/workers/clang.worker.js?worker&url'
 import javaWorkerUrl from '../avfs/workers/java.worker.js?worker&url'
+import emscriptenWorkerUrl from '../avfs/workers/emscripten.worker.js?worker&url'
 
 // --- Java（第6段階） ---
 // 既存 staticode に Java 実行経路は無いため engine 切替ではなく
@@ -632,7 +633,8 @@ export function getAvfsManager(): Promise<ProcessManagerType> {
         elf: elfWorkerUrl,
         python: pythonWorkerUrl,
         clang: clangWorkerUrl,
-        java: javaWorkerUrl
+        java: javaWorkerUrl,
+        emscripten: emscriptenWorkerUrl
       },
       workerFactory: (url: string | URL) =>
         createModuleWorker(url.toString()),

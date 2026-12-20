@@ -47,7 +47,9 @@
   Jupyter Notebookで、セルをそのまま実行できます。
   C/C++（clangd）とPython（Pyright）は診断・補完・hover・
   定義ジャンプが効きます。HTML/CSS/JavaScript/TypeScriptも同様です。
-  LaTeX（.tex）はハイライトのみで、組版はできません
+  LaTeX（.tex）はハイライトのみです。組版は下記の
+  uplatex-wasm .deb を手動導入すると `uplatex` / `dvipdfmx` で
+  できます
 - 拡張機能タブからOpen VSXの拡張機能をインストールできます
   （.vsixファイルからの手動インストールも可。Web拡張に加えNode拡張も
   動作しますが、大型のNode拡張は動作が重く、実質的には使えません）
@@ -86,6 +88,18 @@ glob展開に対応します（関数定義・ヒアドキュメントは未対�
 - .deb / apt: `dpkg -i <file.deb>` で展開して実行可能。
   `apt install <名前>` は自動取得を試み、失敗時は
   packages.debian.orgへのリンクと手動導入案内を表示します
+- uplatex / dvipdfmx（LaTeX組版）: 初期ファイルには含まれません。
+  GitHubリポジトリの `deb-wasm-em/examples/uplatex-wasm/` から
+  `uplatex-wasm_1.0_wasm-em.deb`（約20MB）を手動でダウンロードし、
+  ワークスペースへ持ち込んで（アップロード / ドラッグ＆ドロップ）、
+  エクスプローラで開いて「インストール」するか
+  `dpkg -i ~/workspace/uplatex-wasm_1.0_wasm-em.deb` を実行して
+  ください。導入時に信頼確認（任意JS実行である旨・入手元・
+  コマンド名）が出ます。権限モデルは無くaptと同じフル権限で
+  動くため、入手元を確認して承認してください。導入後は
+  `uplatex main.tex` → `dvipdfmx main.dvi` でPDFが作れます
+  （jsarticle＋原ノ味フォントの最小構成。`\write18` とEPS画像は
+  使えません）。削除は `dpkg -r uplatex-wasm`
 - git: `git init && git add . && git commit -m init`。
   SCMビューでもステージ・コミット・diff確認ができます。
   clone/pushは公共CORSプロキシ経由。

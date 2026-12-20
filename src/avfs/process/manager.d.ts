@@ -1,7 +1,8 @@
 // manager.js の型宣言（最小API）。docs/async-vfs-migration.md §1.4 参照。
 import type { AsyncFsClient, FsGrant } from '../vfs/clients.js'
 
-export type AvfsRuntime = 'node' | 'wasi' | 'elf' | 'python' | 'clang' | 'java'
+export type AvfsRuntime =
+  | 'node' | 'wasi' | 'elf' | 'python' | 'clang' | 'java' | 'emscripten'
 
 export interface ProcessManagerOptions {
   /** VFS デーモン Worker への MessagePort（attach 要求を送る） */

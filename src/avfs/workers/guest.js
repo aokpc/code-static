@@ -42,6 +42,8 @@ export function onInit(handler) {
           return chunk
         },
         readAvailable(length) { return this.read(length) },
+        // 固定バイト列は即時返却できるため VMIN/VTIME 待ちは不要
+        readTimed(length) { return this.read(length) },
         get available() { return stdinBytes.length - stdinOffset },
         get eof() { return stdinOffset >= stdinBytes.length },
         close() {}
@@ -88,6 +90,14 @@ export function onInit(handler) {
           const text = typeof data === 'string'
             ? data : new TextDecoder().decode(data)
           self.postMessage({ type: 'stdout', data: text })
+        },
+        // バイナリ出力（パイプライン段等）は文字列化せずそのまま送る。
+        // ProcessManager 側が Uint8Array として配送する。
+        writeBytes(data) {
+          self.postMessage({
+            type: 'stdout',
+            data: data instanceof Uint8Array ? data : new Uint8Array(data)
+          })
         }
       },
       stderr: {
@@ -95,6 +105,12 @@ export function onInit(handler) {
           const text = typeof data === 'string'
             ? data : new TextDecoder().decode(data)
           self.postMessage({ type: 'stderr', data: text })
+        },
+        writeBytes(data) {
+          self.postMessage({
+            type: 'stderr',
+            data: data instanceof Uint8Array ? data : new Uint8Array(data)
+          })
         }
       },
       exit(code = 0) {

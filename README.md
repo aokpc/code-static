@@ -358,6 +358,20 @@ child_process / worker_threads子にはソケットチャネルが
   rootfsのトップレベルは `/` へ展開され、シェル・エディタからも
   `/usr/bin/...`・`/etc/...` の形で見える。
   `man [節] <名前>` でrootfs内のmanページを表示できる
+- ユーザーwasmコマンド（Architecture `wasm-em` / `wasm32` の.deb）:
+  emscriptenグルーJS＋wasmの組（wasm-em）や純WASI単体.wasm
+  （wasm32）をマニフェスト宣言で名前実行できる。権限モデルは無く
+  aptと同じフル権限で動く（グルーJSは任意コード。WASIは任意JS
+  ではないがFS全体・ネットワーク等のフル権限）ため、
+  インストール時に信頼確認（kindに応じた注意文・入手元・
+  コマンド名）が出る。実例としてuplatex / dvipdfmx入り
+  `uplatex-wasm_1.0_wasm-em.deb`（約20MB、jsarticle＋原ノ味）と
+  小さいWASI実例 `wcount-wasm_1.0_wasm32.deb`（約4KB）を
+  リポジトリの `deb-wasm-em/examples/` に置いてある。
+  初期ファイル配布には含まれないため、GitHubから手動で
+  ダウンロードしてワークスペースへ持ち込み、archiveボタン /
+  `dpkg -i` で導入する。形式・生成方法は
+  [deb-wasm-em/README.md](deb-wasm-em/README.md)
 - `apt install <名前>` はaptプロキシ
   （既定 `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`、
   設定 `code-static.apt.mirrorUrl`）経由で自動取得する
@@ -766,7 +780,10 @@ collab / git / preview / deb / node / lsp / workers / i18n。
 - `public/avfs-files/` / `public/feature-docs/` / `public/pyside6/` /
   `public/tkinter/` … 同一オリジン配布資産（zip・分離パッケージ）
 - `preview-host/` / `apt-proxy-worker/` … Gitサブモジュール
-- `scripts/` … zip生成、カタログ検査、QA補助、アイコン生成
+- `deb-wasm-em/` … ユーザーwasmコマンド（wasm-em / wasm32 .deb）の
+  設計・生成方法と実例（uplatex-wasm / wcount-wasm .deb。
+  GitHubから手動ダウンロード）
+- `scripts/` … zip生成、.deb生成、カタログ検査、QA補助、アイコン生成
 
 検証用フック `window.__codeStatic` は通常設置されず、URLに
 `?testhook=1` を付けるか localStorage `code-static.testHook`=`1`
@@ -881,7 +898,9 @@ Drive/Dropboxの同時同期はロックで止まる。
   clangdのcompile_commands自動生成は起動時点のソース一覧が基準で、
   後から現れたArduinoファイルでは再起動が要る場合がある
 - デバッガ、tasks.json、Remote SSH / Dev Containers、
-  Settings Sync等のVSCode機能はない。LaTeXはハイライトのみ
+  Settings Sync等のVSCode機能はない。LaTeXはハイライトのみで、
+  組版はuplatex-wasm .deb（deb-wasm-em/examples/、手動導入）の
+  uplatex / dvipdfmxで行う（tier1構成のみ）
 - スマホ版の実機（iOS Safari / Android Chrome）での動作、
   SAB成立可否、長押し選択、ソフトウェアキーボード実挙動、
   タブメモリ上限での強制終了有無は未検証

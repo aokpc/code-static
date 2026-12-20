@@ -10,6 +10,17 @@
 // （/home/user/.local/rootfs）へ重ねてインストールする。ELF実行時に
 // rootfsがゲストFSへマウントされ、/usr/bin等がPATHから実行できる
 // （tools.ts / elf.worker.ts参照）。maintainer scriptは実行しない。
+//
+// Architecture wasm-em はemscriptenグルーJS＋wasm、wasm32は
+// 純WASI単体wasmのコマンド入りパッケージ。コマンド宣言はdata.tar内の
+// マニフェスト /usr/share/code-static/packages/<package>.json で行い、
+// 実行系は listWasmPackageManifests / findWasmCommand で読む。
+// 権限モデルは無く aptと同じフル権限で実行されるため、
+// wasm-em / wasm32 またはマニフェストを含む.debのインストール時は
+// 信頼確認を必須とする（下記confirmer。自動インストール導線は無い。
+// 文言はkindで出し分ける: emscripten=任意JS、wasi=任意JSではないが
+// FS全体・ネットワーク等のフル権限）。
+import { FileChangeType } from '@codingame/monaco-vscode-files-service-override'
 import { t } from '../i18n'
 import { isRecord, parseJsonRecord } from '../core/validate'
 import {
@@ -21,7 +32,21 @@ import {
 } from '../core/integrity'
 import type { ExternalContext } from '../shell/shell'
 import { ROOTFS_DIR } from '../shell/tool-protocol'
-import { deletePath, refreshRootfsLinks, writeBytes, zenfsPromises } from '../core/vfs'
+import {
+  notifyChange,
+  refreshRootfsLinks,
+  writeBytes,
+  zenfsPromises
+} from '../core/vfs'
+// マニフェスト解析は実行系（tools.ts）と同一実装を使う
+// （素JSモジュール。型宣言は src/avfs/wasm-commands.d.ts）
+import {
+  guestPathToRealPath,
+  isSupportedDebArchitecture,
+  isWasmDebArchitecture,
+  parseWasmCommandManifest,
+  wasmTrustNoteKinds
+} from '../avfs/wasm-commands.js'
 import { FZSTD_URL, XZ_DECOMPRESS_URL } from '../core/toolchain'
 
 const REGISTRY_PATH = `${ROOTFS_DIR}/.code-static/packages.json`
@@ -33,6 +58,22 @@ const MAX_DATA_TAR_BYTES = MAX_TOTAL_BYTES
 const MAX_CONTROL_TAR_BYTES = 32 * 1024 * 1024
 const MAX_INDEX_GZ_BYTES = 64 * 1024 * 1024
 const MAX_INDEX_BYTES = 256 * 1024 * 1024
+
+/**
+ * 許可するArchitectureは amd64 / all / wasm-em / wasm32
+ * （判定は wasm-commands.js の isSupportedDebArchitecture。
+ * wasm-em=emscriptenグルーJS＋wasm、wasm32=純WASI単体wasm。
+ * allはDebian公式のデータパッケージと混ざるためwasm用途に使わない）。
+ */
+
+/** マニフェスト置き場（rootfs相対。ゲストからは /usr/share/...） */
+const WASM_MANIFEST_DIR_REL = 'usr/share/code-static/packages'
+const WASM_MANIFEST_DIR = `${ROOTFS_DIR}/${WASM_MANIFEST_DIR_REL}`
+// 実行系は置き場の *.json をファイル名を問わず読むため、信頼確認の
+// 対象判定も同じ範囲にする（Debian風の名前でないマニフェストで
+// 確認を迂回させない）
+const WASM_MANIFEST_RE =
+  /^usr\/share\/code-static\/packages\/([^/]+)\.json$/
 
 /**
  * 同梱glibc資産で満たされるため依存不足として警告しないパッケージ。
@@ -374,7 +415,206 @@ export async function listRootfsCommands(): Promise<string[]> {
       // 無いディレクトリは飛ばす
     }
   }
+  // wasmマニフェスト由来のコマンド名も既知として扱う
+  for (const manifest of await listWasmPackageManifests()) {
+    for (const command of manifest.commands) names.add(command.name)
+  }
   return [...names]
+}
+
+// --- wasmコマンドマニフェスト ---
+//
+// 形式（data.tar内 /usr/share/code-static/packages/<package>.json）:
+// {
+//   "commands": [
+//     { "name": "uplatex", "kind": "emscripten",
+//       "entry": "/usr/lib/uplatex-wasm/euptex.js",
+//       "argv0": "/usr/bin/uplatex", "env": { "TEXMFROOT": "..." } },
+//     { "name": "wcount", "kind": "wasi",
+//       "entry": "/usr/bin/wcount.wasm" }],
+//   "readonly": ["/usr/share/texlive", "/usr/share/texmf"]
+// }
+// kindは emscripten（グルーJS＋wasm、Architecture wasm-em）/
+// wasi（単体wasm、Architecture wasm32）。wasiのentry省略時は
+// /usr/bin/<name>。entry・argv0・readonlyはゲスト絶対パス。
+// 権限宣言フィールドは無い（aptと同じフル権限で実行される）。
+
+export type WasmCommandKind = 'emscripten' | 'wasi'
+
+export interface WasmCommandSpec {
+  /** コマンド名（スラッシュなし） */
+  name: string
+  kind: WasmCommandKind
+  /** ゲスト絶対パス（正規化・既定値補完済み）。emscriptenはグルーJS、wasiはwasm実体 */
+  entry: string
+  /** argv[0]（ゲスト絶対パス。正規化・既定値補完済み） */
+  argv0: string
+  /** emscriptenのwasm実体ゲストパス（wasiはnull） */
+  wasm: string | null
+  /** 追加環境変数（シェルenvより優先） */
+  env: Record<string, string>
+}
+
+export interface WasmPackageManifest {
+  /** パッケージ名（マニフェストファイル名のstem） */
+  packageName: string
+  /** レジストリに在ればその版・Architecture（無ければundefined） */
+  version?: string
+  architecture?: string
+  commands: WasmCommandSpec[]
+  /** 読み取り専用として扱うゲスト絶対パス一覧 */
+  readonly: string[]
+  /** マニフェストのゲストパス */
+  manifestPath: string
+}
+
+export interface WasmCommandMatch {
+  packageName: string
+  manifest: WasmPackageManifest
+  command: WasmCommandSpec
+}
+
+/**
+ * マニフェストJSONを検証して正規化する。解析自体は実行系と共通の
+ * parseWasmCommandManifest（wasm-commands.js）に任せ、ここでは
+ * パッケージ名をファイル名のstemに固定して形を合わせるだけ
+ * （マニフェスト内の "package" 宣言で他パッケージを名乗らせない。
+ * 実行系のFS直読みも同じくstemへ上書きする）。
+ */
+function parseWasmManifest(
+  packageName: string,
+  text: string
+): Omit<WasmPackageManifest, 'version' | 'architecture'> | null {
+  const parsed = parseWasmCommandManifest(text, packageName)
+  if (parsed == null) return null
+  return {
+    packageName,
+    commands: parsed.commands.map((command) => ({
+      name: command.name,
+      kind: command.kind,
+      entry: command.entry,
+      argv0: command.argv0,
+      wasm: command.wasm,
+      env: command.env
+    })),
+    readonly: parsed.readonly,
+    manifestPath: `/${WASM_MANIFEST_DIR_REL}/${packageName}.json`
+  }
+}
+
+/**
+ * インストール済みwasmパッケージのマニフェスト一覧。
+ * rootfsのマニフェスト置き場を毎回読む（キャッシュなし）。
+ * 対象は実行系のFS直読みと同じく置き場直下の *.json 全て
+ * （シンボリックリンクのマニフェストも辿る。ディレクトリ等
+ * 読めないものは飛ばす）。
+ */
+export async function listWasmPackageManifests(): Promise<
+  WasmPackageManifest[]
+> {
+  let names: string[]
+  try {
+    names = (await zenfsPromises.readdir(WASM_MANIFEST_DIR)) as string[]
+  } catch {
+    return []
+  }
+  const registry = await readRegistry()
+  const manifests: WasmPackageManifest[] = []
+  for (const fileName of names.sort()) {
+    if (!fileName.endsWith('.json') || fileName === '.json') continue
+    const stem = fileName.slice(0, -'.json'.length)
+    const text = await zenfsPromises
+      .readFile(`${WASM_MANIFEST_DIR}/${fileName}`, 'utf8')
+      .catch(() => null)
+    if (text == null) continue
+    const manifest = parseWasmManifest(stem, String(text))
+    if (manifest == null) continue
+    const installed = registry[stem]
+    manifests.push({
+      ...manifest,
+      ...(installed != null
+        ? { version: installed.version, architecture: installed.architecture }
+        : {})
+    })
+  }
+  return manifests
+}
+
+/**
+ * コマンド名からwasmマニフェスト宣言を探す（無ければnull）。
+ * 同名が複数パッケージにある場合はファイル名順で先勝ち
+ * （実行系 resolveWasmCommand のパッケージ名順と一致）。
+ * 組込み名の上書き禁止は実行系（tools.ts）が担う。
+ */
+export async function findWasmCommand(
+  name: string
+): Promise<WasmCommandMatch | null> {
+  if (name === '' || name.includes('/') || name.includes('\0')) return null
+  for (const manifest of await listWasmPackageManifests()) {
+    const command = manifest.commands.find((c) => c.name === name)
+    if (command != null) {
+      return { packageName: manifest.packageName, manifest, command }
+    }
+  }
+  return null
+}
+
+// --- wasm入り.debの信頼確認 ---
+//
+// 権限モデルは無い（aptと同じフル権限）。emscriptenグルーは
+// 任意JSとしてIDE内で動き、WASI単体wasmも任意JSではないが
+// 共有FS全体・ネットワーク等のフル権限で動くため、
+// Architecture wasm-em / wasm32、またはマニフェストを含む.debは、
+// インストール前に必ず利用者確認を取る（入手元・コマンド名と、
+// kindに応じた注意文を表示。判定は wasmTrustNoteKinds）。dpkg -i /
+// archiveボタン / apt経路はいずれも installDebBytes を通るので、
+// ここ1か所で効く。自動インストール導線は作らない。
+// 確認UIは呼び出し側が登録する（workbenchはモーダル通知、
+// モバイルはwindow.confirm等）。未登録時はwindow.confirmへ
+// フォールバックし、それも無ければインストールを拒否する。
+
+export interface WasmInstallConfirmRequest {
+  packageName: string
+  version: string
+  architecture: string
+  /** 入手元（ファイル名・取得先パス等） */
+  sourceName: string
+  /** マニフェスト宣言コマンド（無ければ空） */
+  commands: { name: string; kind: WasmCommandKind }[]
+  /** 表示用メッセージ（i18n済み） */
+  message: string
+}
+
+export type WasmInstallConfirmer = (
+  request: WasmInstallConfirmRequest
+) => Promise<boolean>
+
+let wasmInstallConfirmer: WasmInstallConfirmer | null = null
+
+/** 信頼確認UIを登録する（nullで解除）。統合側が起動時に配線する。 */
+export function setWasmInstallConfirmer(
+  confirmer: WasmInstallConfirmer | null
+): void {
+  wasmInstallConfirmer = confirmer
+}
+
+async function confirmWasmInstall(
+  request: WasmInstallConfirmRequest
+): Promise<void> {
+  if (wasmInstallConfirmer != null) {
+    if (!(await wasmInstallConfirmer(request))) {
+      throw new Error(t('deb.wasmInstallCancelled', { name: request.packageName }))
+    }
+    return
+  }
+  const confirmFn = (globalThis as { confirm?: unknown }).confirm
+  if (typeof confirmFn === 'function') {
+    if (!(confirmFn as (message: string) => boolean)(request.message)) {
+      throw new Error(t('deb.wasmInstallCancelled', { name: request.packageName }))
+    }
+    return
+  }
+  throw new Error(t('deb.wasmTrustUnavailable', { name: request.packageName }))
 }
 
 // --- インストール / 削除 ---
@@ -455,8 +695,18 @@ function relativeLinkTarget(fromDirRel: string, toRel: string): string {
  * （tar slip対策: 先行エントリや既存パッケージが張ったリンク配下へ
  * 書く場合に、rootfs外へ抜けないことを保証する）。解決できない・
  * 外へ出る場合はnull。
+ *
+ * plannedLinksは同一パッケージ内の先行リンクエントリ
+ * （rootfs相対 -> 解決済みrootfs相対。まだFSへ張っていない分）、
+ * linkCacheはFS上の祖先判定キャッシュ（prefix -> 解決済み先。
+ * リンクでなければnull）。texmf級の大量ファイルで祖先lstatを
+ * ファイル毎に繰り返さないための高速化で、判定自体は従来通り。
  */
-async function resolveWithinRootfs(rel: string): Promise<string | null> {
+async function resolveWithinRootfs(
+  rel: string,
+  plannedLinks: ReadonlyMap<string, string> = new Map(),
+  linkCache: Map<string, string | null> = new Map()
+): Promise<string | null> {
   let current = rel
   for (let hops = 0; hops < 40; hops++) {
     const parts = current.split('/')
@@ -464,18 +714,31 @@ async function resolveWithinRootfs(rel: string): Promise<string | null> {
     let restarted = false
     for (let i = 0; i < parts.length - 1; i++) {
       prefix = prefix === '' ? parts[i] : `${prefix}/${parts[i]}`
-      const lst = await zenfsPromises
-        .lstat(`${ROOTFS_DIR}/${prefix}`)
-        .catch(() => null)
-      if (lst?.isSymbolicLink()) {
-        const target = (await zenfsPromises
-          .readlink(`${ROOTFS_DIR}/${prefix}`)
-          .catch(() => null)) as unknown as string | null
-        if (target == null) return null
-        // ZenFS上のリンクは相対化して張ってあるが、旧版が張った絶対
-        // リンクもあり得る。絶対はrootfs基準として読み替える
-        const resolved = resolveLinkTarget(prefix, target)
-        if (resolved == null) return null
+      let resolved: string | null
+      const planned = plannedLinks.get(prefix)
+      if (planned != null) {
+        resolved = planned
+      } else if (linkCache.has(prefix)) {
+        resolved = linkCache.get(prefix) ?? null
+      } else {
+        const lst = await zenfsPromises
+          .lstat(`${ROOTFS_DIR}/${prefix}`)
+          .catch(() => null)
+        if (lst?.isSymbolicLink()) {
+          const target = (await zenfsPromises
+            .readlink(`${ROOTFS_DIR}/${prefix}`)
+            .catch(() => null)) as unknown as string | null
+          if (target == null) return null
+          // ZenFS上のリンクは相対化して張ってあるが、旧版が張った絶対
+          // リンクもあり得る。絶対はrootfs基準として読み替える
+          resolved = resolveLinkTarget(prefix, target)
+          if (resolved == null) return null
+        } else {
+          resolved = null
+        }
+        linkCache.set(prefix, resolved)
+      }
+      if (resolved != null) {
         const rest = parts.slice(i + 1).join('/')
         current = resolved === '' ? rest : `${resolved}/${rest}`
         if (!isSafeRootfsRel(current)) return null
@@ -486,6 +749,31 @@ async function resolveWithinRootfs(rel: string): Promise<string | null> {
     if (!restarted) return current
   }
   return null
+}
+
+/** 並行実行プール（展開・差分削除用）。失敗したら全体を失敗させる。 */
+async function runParallel<T>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<void>
+): Promise<void> {
+  let index = 0
+  let failure: unknown = null
+  const workers = Array.from(
+    { length: Math.min(concurrency, items.length) },
+    async () => {
+      while (index < items.length && failure == null) {
+        const item = items[index++]
+        try {
+          await fn(item)
+        } catch (e) {
+          failure = e
+        }
+      }
+    }
+  )
+  await Promise.all(workers)
+  if (failure != null) throw failure
 }
 
 /** .debのcontrolだけ読む（同時インストール分の依存判定用） */
@@ -513,6 +801,48 @@ function warnMissingDeps(ctx: ExternalContext, missing: string[]): void {
     ctx.writeErr(`    ${dep}: https://packages.debian.org/stable/${dep}\n`)
   }
   ctx.writeErr(t('deb.missingDepsHint'))
+}
+
+/** rootfs相対パスの祖先ディレクトリ一覧（近い順） */
+function ancestorsOf(rel: string): string[] {
+  const out: string[] = []
+  let dir = rel
+  let slash = dir.lastIndexOf('/')
+  while (slash > 0) {
+    dir = dir.slice(0, slash)
+    out.push(dir)
+    slash = dir.lastIndexOf('/')
+  }
+  return out
+}
+
+/**
+ * 変更通知なしの削除（deletePath相当）。展開・差分削除・パッケージ
+ * 削除ではファイル毎に通知するとエクスプローラ再描画が大量に走る
+ * ため、通知は呼び出し側が親ディレクトリ単位でまとめて出す。
+ * リンクはリンク自体だけ、ディレクトリは再帰削除。
+ */
+async function deletePathQuiet(path: string): Promise<void> {
+  const lst = await zenfsPromises.lstat(path).catch((e: { code?: string }) => {
+    if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null
+    throw e
+  })
+  if (lst == null) return
+  if (lst.isDirectory() && !lst.isSymbolicLink()) {
+    await zenfsPromises.rm(path, { recursive: true, force: true })
+  } else {
+    await zenfsPromises.unlink(path)
+  }
+}
+
+/** 変更通知を親ディレクトリ単位にまとめて出す（rootfs直下はrootfs自体） */
+function notifyParentDirs(rels: Iterable<string>): void {
+  const dirs = new Set<string>()
+  for (const rel of rels) {
+    const slash = rel.lastIndexOf('/')
+    dirs.add(slash > 0 ? `${ROOTFS_DIR}/${rel.slice(0, slash)}` : ROOTFS_DIR)
+  }
+  for (const dir of dirs) notifyChange(dir, FileChangeType.UPDATED)
 }
 
 export async function installDebBytes(
@@ -545,17 +875,14 @@ export async function installDebBytes(
       t('deb.badPackageName', { source: sourceName, name: control.package })
     )
   }
-  if (control.architecture !== 'amd64' && control.architecture !== 'all') {
+  if (!isSupportedDebArchitecture(control.architecture)) {
     throw new Error(
       t('deb.badArch', { name: control.package, arch: control.architecture })
     )
   }
   const dataEntries = await decompressTar(members, 'data', MAX_DATA_TAR_BYTES)
   const registry = await readRegistry()
-  const files: string[] = []
-  const links: Record<string, string> = {}
-  let total = 0
-  const extracted = new Map<string, Uint8Array>()
+  const previous = registry[control.package]
   // 書き込み前に全エントリを検証する（途中で拒否して中途半端な
   // インストール状態を残さない。リンク配下書き込みのtar slip対策）
   interface Planned {
@@ -603,56 +930,381 @@ export async function installDebBytes(
         t('deb.tooManyFiles', { name: control.package, max: MAX_FILES })
       )
   }
+  // 実効パス解決（祖先リンク判定はキャッシュし、同一パッケージ内の
+  // 先行リンクも辿る）と展開サイズ検査を書き込み前に済ませる。
+  // 同一実効パスへの重複エントリは後勝ち（tarの逐次展開と同じ）
+  interface Resolved {
+    effectiveRel: string
+    entry: TarEntry
+    /** ファイル実体（通常ファイル／ハードリンク解決済み） */
+    data?: Uint8Array
+    /** シンボリックリンクの解決済みrootfs相対先 */
+    linkTargetRel?: string
+  }
+  // ハードリンク実体の解決（連鎖・前方参照含む。同一relの重複は後勝ち）
+  const plannedByRel = new Map<string, TarEntry>()
+  for (const { rel, entry } of planned) plannedByRel.set(rel, entry)
+  const hardlinkData = (
+    rel: string,
+    seen: Set<string>
+  ): Uint8Array | undefined => {
+    if (seen.has(rel)) return undefined
+    seen.add(rel)
+    const target = plannedByRel.get(rel)
+    if (target == null || target.type === '2') return undefined
+    if (target.type !== '1') return target.data
+    const next =
+      target.linkname != null ? normalizeEntryPath(target.linkname) : null
+    return next != null && isSafeRootfsRel(next)
+      ? hardlinkData(next, seen)
+      : undefined
+  }
+  const plannedLinks = new Map<string, string>()
+  const linkCache = new Map<string, string | null>()
+  const resolvedByRel = new Map<string, Resolved>()
+  let total = 0
   for (const { rel, entry } of planned) {
     // 祖先リンクを解決した実効パスへ書く（リンク自体は解決しない）
-    const effectiveRel = await resolveWithinRootfs(rel)
+    const effectiveRel = await resolveWithinRootfs(rel, plannedLinks, linkCache)
     if (effectiveRel == null) {
       throw new Error(t('deb.writeUnderLink', { name: control.package, rel }))
     }
-    const dest = `${ROOTFS_DIR}/${effectiveRel}`
     if (entry.type === '2' && entry.linkname != null) {
       const targetRel = resolveLinkTarget(rel, entry.linkname)!
-      await zenfsPromises.mkdir(dest.slice(0, dest.lastIndexOf('/')), {
-        recursive: true
+      plannedLinks.set(effectiveRel, targetRel)
+      resolvedByRel.set(effectiveRel, { effectiveRel, entry, linkTargetRel: targetRel })
+    } else if (entry.type === '1' && entry.linkname != null) {
+      // ハードリンク: 実体をコピーする（実体が無いものは従来通り無視）
+      const targetRel = normalizeEntryPath(entry.linkname)
+      const data =
+        targetRel != null ? hardlinkData(targetRel, new Set()) : undefined
+      if (data == null) continue
+      total += data.length
+      // 先行リンクエントリをファイルで上書きする場合はリンク解決を外す
+      // （以降の配下エントリを旧リンク先へ書かない）
+      plannedLinks.delete(effectiveRel)
+      resolvedByRel.set(effectiveRel, { effectiveRel, entry, data })
+    } else {
+      total += entry.data.length
+      plannedLinks.delete(effectiveRel)
+      resolvedByRel.set(effectiveRel, { effectiveRel, entry, data: entry.data })
+    }
+    if (total > MAX_TOTAL_BYTES) {
+      throw new Error(t('deb.extractedTooLarge', { name: control.package }))
+    }
+  }
+  const resolved = [...resolvedByRel.values()]
+  const files = resolved.filter((r) => r.data != null).map((r) => r.effectiveRel)
+  const links: Record<string, string> = {}
+  for (const r of resolved) {
+    if (r.linkTargetRel != null && r.entry.linkname != null) {
+      links[r.effectiveRel] = r.entry.linkname
+    }
+  }
+  // 祖先がファイル／リンクとして同時に存在する展開は並行書き込みで
+  // 競合する（配下の書き込みと祖先の置換が互いを消し合う）ため、
+  // 書き込み前に拒否する
+  const resolvedRels = new Set(resolved.map((r) => r.effectiveRel))
+  for (const r of resolved) {
+    for (const ancestor of ancestorsOf(r.effectiveRel)) {
+      if (resolvedRels.has(ancestor)) {
+        throw new Error(
+          t('deb.badPath', { name: control.package, path: r.effectiveRel })
+        )
+      }
+    }
+  }
+  const ownedByOthers = new Set<string>()
+  for (const [otherName, other] of Object.entries(registry)) {
+    if (otherName === control.package) continue
+    for (const file of other.files) ownedByOthers.add(file)
+    for (const link of Object.keys(other.links)) ownedByOthers.add(link)
+  }
+  const ownedAncestorDirs = new Set<string>()
+  for (const owned of ownedByOthers) {
+    for (const dir of ancestorsOf(owned)) ownedAncestorDirs.add(dir)
+  }
+  // wasm入り.debの信頼確認（書き込み前）。対象は
+  //  - Architecture wasm-em / wasm32
+  //  - 実効パスがマニフェスト置き場になるエントリを含む
+  //    （祖先シンボリックリンク経由で置き場へ書く場合も含む。
+  //    tar上のパスだけ見ると迂回できる）
+  //  - 既存マニフェストが指すentry/wasm実体（またはその祖先）を
+  //    差し替える（信頼済みパッケージのグルーJS / WASI wasmを
+  //    別.debですり替える迂回防止。自パッケージのマニフェストは更新時に
+  //    差分削除されるため除く）
+  // dpkg -i / archiveボタン / apt経路はいずれもここを通る。
+  {
+    const commands: { name: string; kind: WasmCommandKind }[] = []
+    let needsConfirm = isWasmDebArchitecture(control.architecture)
+    // マニフェスト置き場自体（または祖先）がシンボリックリンクの
+    // 場合、実行系が読む実体はリンク先ディレクトリになる。置き場の
+    // 実効パスを求め、そこへ書かれる *.json も対象にする
+    const probe = await resolveWithinRootfs(
+      `${WASM_MANIFEST_DIR_REL}/.probe`,
+      plannedLinks,
+      linkCache
+    )
+    const effectiveManifestDir =
+      probe != null && probe.endsWith('/.probe')
+        ? probe.slice(0, -'/.probe'.length)
+        : WASM_MANIFEST_DIR_REL
+    const effectiveManifestRe = new RegExp(
+      `^${effectiveManifestDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/([^/]+)\\.json$`
+    )
+    for (const r of resolved) {
+      const match =
+        WASM_MANIFEST_RE.exec(r.effectiveRel) ??
+        effectiveManifestRe.exec(r.effectiveRel)
+      if (match == null) continue
+      needsConfirm = true
+      // マニフェスト実体を読む（通常ファイル／ハードリンクはdata、
+      // シンボリックリンクは同一パッケージ内のリンク先か既存実体）
+      let data = r.data
+      if (data == null && r.linkTargetRel != null) {
+        data =
+          resolvedByRel.get(r.linkTargetRel)?.data ??
+          (await zenfsPromises
+            .readFile(`${ROOTFS_DIR}/${r.linkTargetRel}`)
+            .then((bytes) => new Uint8Array(bytes))
+            .catch(() => undefined))
+      }
+      if (data == null) continue
+      const manifest = parseWasmManifest(
+        match[1],
+        new TextDecoder().decode(data)
+      )
+      if (manifest == null) continue
+      for (const command of manifest.commands) {
+        commands.push({ name: command.name, kind: command.kind })
+      }
+    }
+    // マニフェスト置き場（または祖先）へリンクを張り、既存の
+    // *.json を新たにマニフェストとして露出させる場合も確認対象
+    const redirectsManifestDir = resolved.some(
+      (r) =>
+        r.linkTargetRel != null &&
+        (r.effectiveRel === WASM_MANIFEST_DIR_REL ||
+          WASM_MANIFEST_DIR_REL.startsWith(`${r.effectiveRel}/`))
+    )
+    if (redirectsManifestDir) {
+      const existingNames = await zenfsPromises
+        .readdir(`${ROOTFS_DIR}/${effectiveManifestDir}`)
+        .catch(() => [] as string[])
+      for (const fileName of existingNames as string[]) {
+        if (!fileName.endsWith('.json') || fileName === '.json') continue
+        if (resolvedRels.has(`${effectiveManifestDir}/${fileName}`)) continue
+        needsConfirm = true
+        const text = await zenfsPromises
+          .readFile(`${ROOTFS_DIR}/${effectiveManifestDir}/${fileName}`, 'utf8')
+          .catch(() => null)
+        if (text == null) continue
+        const manifest = parseWasmManifest(
+          fileName.slice(0, -'.json'.length),
+          String(text)
+        )
+        if (manifest == null) continue
+        for (const command of manifest.commands) {
+          commands.push({ name: command.name, kind: command.kind })
+        }
+      }
+    }
+    for (const manifest of await listWasmPackageManifests()) {
+      if (manifest.packageName === control.package) continue
+      for (const command of manifest.commands) {
+        const targets = [command.entry, command.wasm].filter(
+          (path): path is string => path != null
+        )
+        const replaced = targets.some((guestPath) => {
+          const real = guestPathToRealPath(guestPath, ROOTFS_DIR)
+          if (real == null || !real.startsWith(`${ROOTFS_DIR}/`)) return false
+          const rel = real.slice(ROOTFS_DIR.length + 1)
+          return (
+            resolvedRels.has(rel) ||
+            ancestorsOf(rel).some((ancestor) => resolvedRels.has(ancestor))
+          )
+        })
+        if (replaced) {
+          needsConfirm = true
+          commands.push({ name: command.name, kind: command.kind })
+        }
+      }
+    }
+    if (needsConfirm) {
+      const commandList =
+        commands.length > 0
+          ? commands.map((c) => `${c.name} (${c.kind})`).join(', ')
+          : t('deb.wasmNoCommands')
+      // 注意文はkindで出し分ける（emscripten=任意JS、
+      // wasi=任意JSではないがフル権限、判定不能=generic）
+      const notes = wasmTrustNoteKinds(control.architecture, commands)
+        .map((kind) =>
+          kind === 'emscripten'
+            ? t('deb.wasmTrustNoteEmscripten')
+            : kind === 'wasi'
+              ? t('deb.wasmTrustNoteWasi')
+              : t('deb.wasmTrustNoteGeneric'))
+        .join('')
+      await confirmWasmInstall({
+        packageName: control.package,
+        version: control.version,
+        architecture: control.architecture,
+        sourceName,
+        commands,
+        message: t('deb.wasmTrustConfirm', {
+          name: control.package,
+          version: control.version,
+          arch: control.architecture,
+          source: sourceName,
+          commands: commandList,
+          notes
+        })
       })
-      await deletePath(dest)
+    }
+  }
+  // 展開高速化（親ディレクトリ一括作成＋並行16書き込み）と
+  // 下の更新時差分削除は、wasm-em専用ではなくamd64/all含め
+  // dpkg -i / apt install / archiveボタンの共通経路
+  // （installDebBytes）全体の改良として無条件に適用する。
+  // 親ディレクトリを一括で先に作る（ファイル毎のmkdir再帰を避ける。
+  // texmf級630ファイルの逐次展開81〜147秒対策の主部）
+  const parentDirs = new Set<string>()
+  for (const r of resolved) {
+    for (const dir of ancestorsOf(r.effectiveRel)) parentDirs.add(dir)
+  }
+  // 親ディレクトリ位置に既存ファイル等がある場合は書き込み前に拒否
+  // （並行書き込みの途中でENOTDIRになり中途半端に残さない）
+  await runParallel([...parentDirs], 16, async (dir) => {
+    const lst = await zenfsPromises
+      .lstat(`${ROOTFS_DIR}/${dir}`)
+      .catch(() => null)
+    if (lst != null && !lst.isDirectory()) {
+      throw new Error(t('deb.badPath', { name: control.package, path: dir }))
+    }
+  })
+  // 浅い順に階層毎に並行mkdir（再帰mkdirの競合を避ける）
+  const dirsByDepth = new Map<number, string[]>()
+  for (const dir of parentDirs) {
+    const depth = dir.split('/').length
+    const list = dirsByDepth.get(depth) ?? []
+    list.push(dir)
+    dirsByDepth.set(depth, list)
+  }
+  for (const depth of [...dirsByDepth.keys()].sort((a, b) => a - b)) {
+    await runParallel(dirsByDepth.get(depth)!, 16, async (dir) => {
+      await zenfsPromises.mkdir(`${ROOTFS_DIR}/${dir}`).catch((e: unknown) => {
+        if ((e as { code?: string })?.code !== 'EEXIST') throw e
+      })
+    })
+  }
+  // 並行書き込み。既存が通常ファイルなら上書きで足り、削除は
+  // リンク（書き込みがリンク先へ抜ける）／ディレクトリの場合のみ。
+  // ディレクトリ置換で他パッケージ所有ファイルを巻き込まないよう、
+  // 配下に他所有がある場合は拒否する。削除・書き込み自体は通知
+  // なしで行い、通知は後で親ディレクトリ単位にまとめる
+  await runParallel(resolved, 16, async (r) => {
+    const dest = `${ROOTFS_DIR}/${r.effectiveRel}`
+    const existing = await zenfsPromises.lstat(dest).catch(() => null)
+    if (
+      existing != null &&
+      existing.isDirectory() &&
+      !existing.isSymbolicLink() &&
+      ownedAncestorDirs.has(r.effectiveRel)
+    ) {
+      throw new Error(
+        t('deb.badPath', { name: control.package, path: r.effectiveRel })
+      )
+    }
+    if (existing != null && (existing.isSymbolicLink() || existing.isDirectory())) {
+      await deletePathQuiet(dest)
+    }
+    if (r.linkTargetRel != null) {
+      if (existing != null && !existing.isSymbolicLink() && !existing.isDirectory()) {
+        await deletePathQuiet(dest)
+      }
       // ZenFS上はrootfs内に収まる相対リンクとして張る（絶対リンクは
       // IDE側FSのルートを指してしまうため）。レジストリにはゲスト用の
       // 元のリンク先を記録する
-      const dirRel = effectiveRel.split('/').slice(0, -1).join('/')
-      await zenfsPromises.symlink(relativeLinkTarget(dirRel, targetRel), dest)
-      links[effectiveRel] = entry.linkname
-    } else if (entry.type === '1' && entry.linkname != null) {
-      // ハードリンク: 実体をコピーする
-      const targetRel = normalizeEntryPath(entry.linkname)
-      const data = targetRel != null ? extracted.get(targetRel) : undefined
-      if (data == null) continue
-      total += data.length
-      if (total > MAX_TOTAL_BYTES) {
-        throw new Error(t('deb.extractedTooLarge', { name: control.package }))
-      }
-      await deletePath(dest)
-      await writeBytes(dest, data)
-      if (entry.mode != null) {
-        await zenfsPromises.chmod(dest, entry.mode).catch(() => {})
-      }
-      extracted.set(rel, data)
-      files.push(effectiveRel)
-    } else {
-      total += entry.data.length
-      if (total > MAX_TOTAL_BYTES) {
-        throw new Error(t('deb.extractedTooLarge', { name: control.package }))
-      }
-      await deletePath(dest)
-      await writeBytes(dest, entry.data)
-      // tarのmodeを反映する（/usr/bin配下の実行ビット等。
-      // これが無いとps2pdf等のスクリプトが実行不可判定になる）
-      if (entry.mode != null) {
-        await zenfsPromises.chmod(dest, entry.mode).catch(() => {})
-      }
-      extracted.set(rel, entry.data)
-      files.push(effectiveRel)
+      const dirRel = r.effectiveRel.split('/').slice(0, -1).join('/')
+      await zenfsPromises.symlink(relativeLinkTarget(dirRel, r.linkTargetRel), dest)
+      return
     }
+    await zenfsPromises.writeFile(dest, r.data!)
+    // mode反映: 新規は既定0o644以外、既存上書きは現在modeと違う場合
+    // （旧版で実行ビット付きだったファイルが新版で外れる場合も含む）
+    const mode = r.entry.mode
+    if (mode != null) {
+      const currentMode =
+        existing != null &&
+        !existing.isSymbolicLink() &&
+        !existing.isDirectory()
+          ? existing.mode & 0o7777
+          : 0o644
+      if ((mode & 0o7777) !== currentMode) {
+        await zenfsPromises.chmod(dest, mode).catch(() => {})
+      }
+    }
+  })
+  // 変更通知は親ディレクトリ単位にまとめる（ファイル毎の通知は
+  // エクスプローラ再描画を大量に誘発するため）
+  notifyParentDirs(resolved.map((r) => r.effectiveRel))
+  // 更新時差分削除: 旧版にあって新版に無いファイルを消す
+  // （他パッケージ所有は残す。新版ファイルの祖先ディレクトリは消さない）
+  if (previous != null) {
+    const current = new Set([...files, ...Object.keys(links)])
+    const keptAncestors = new Set<string>()
+    for (const kept of current) {
+      for (const dir of ancestorsOf(kept)) keptAncestors.add(dir)
+    }
+    const staleCandidates = [
+      ...previous.files,
+      ...Object.keys(previous.links)
+    ].filter(
+      (rel) =>
+        !current.has(rel) &&
+        !ownedByOthers.has(rel) &&
+        !keptAncestors.has(rel) &&
+        isSafeRootfsRel(rel)
+    )
+    // 祖先が他パッケージ等のシンボリックリンクに置き換わっている
+    // 場合は、リンク先の実体（他所有であり得る）を消さないよう除く
+    const stale: string[] = []
+    const staleLinkCache = new Map<string, string | null>()
+    for (const rel of staleCandidates) {
+      const effective = await resolveWithinRootfs(
+        rel,
+        new Map(),
+        staleLinkCache
+      )
+      if (effective === rel) stale.push(rel)
+    }
+    // 深い順に階層毎に並行削除（祖先ディレクトリの空判定を配下の
+    // 削除後に行うため）
+    const deleted: string[] = []
+    const staleByDepth = new Map<number, string[]>()
+    for (const rel of stale) {
+      const depth = rel.split('/').length
+      const list = staleByDepth.get(depth) ?? []
+      list.push(rel)
+      staleByDepth.set(depth, list)
+    }
+    for (const depth of [...staleByDepth.keys()].sort((a, b) => b - a)) {
+      await runParallel(staleByDepth.get(depth)!, 16, async (rel) => {
+        const dest = `${ROOTFS_DIR}/${rel}`
+        const lst = await zenfsPromises.lstat(dest).catch(() => null)
+        if (lst == null) return
+        if (lst.isDirectory() && !lst.isSymbolicLink()) {
+          // 空でないディレクトリは残す（中身は他パッケージ／利用者のもの）
+          const children = await zenfsPromises
+            .readdir(dest)
+            .catch(() => ['?'])
+          if (children.length > 0) return
+        }
+        await deletePathQuiet(dest)
+        deleted.push(rel)
+      })
+    }
+    notifyParentDirs(deleted)
   }
   registry[control.package] = {
     version: control.version,
@@ -714,14 +1366,49 @@ async function removePackage(
     for (const file of other.files) ownedByOthers.add(file)
     for (const link of Object.keys(other.links)) ownedByOthers.add(link)
   }
-  let removed = 0
-  for (const rel of [...pkg.files, ...Object.keys(pkg.links)]) {
-    if (ownedByOthers.has(rel)) continue
-    // レジストリが改変されていてもrootfs外は消さない
-    if (!isSafeRootfsRel(rel)) continue
-    await deletePath(`${ROOTFS_DIR}/${rel}`)
-    removed++
+  // 削除も展開と同じく並行化する（texmf級の多ファイル削除対策。
+  // wasm-emに限らずamd64/all含めdpkg/apt共通経路）。他パッケージ
+  // 所有・その祖先ディレクトリ・祖先リンク経由の実体は消さない。
+  // 通知は親ディレクトリ単位にまとめる
+  const ownedAncestorDirs = new Set<string>()
+  for (const owned of ownedByOthers) {
+    for (const dir of ancestorsOf(owned)) ownedAncestorDirs.add(dir)
   }
+  const candidates = [...pkg.files, ...Object.keys(pkg.links)].filter(
+    // レジストリが改変されていてもrootfs外は消さない
+    (rel) =>
+      !ownedByOthers.has(rel) &&
+      !ownedAncestorDirs.has(rel) &&
+      isSafeRootfsRel(rel)
+  )
+  const targets: string[] = []
+  const linkCache = new Map<string, string | null>()
+  for (const rel of candidates) {
+    const effective = await resolveWithinRootfs(rel, new Map(), linkCache)
+    if (effective === rel) targets.push(rel)
+  }
+  const targetsByDepth = new Map<number, string[]>()
+  for (const rel of targets) {
+    const depth = rel.split('/').length
+    const list = targetsByDepth.get(depth) ?? []
+    list.push(rel)
+    targetsByDepth.set(depth, list)
+  }
+  for (const depth of [...targetsByDepth.keys()].sort((a, b) => b - a)) {
+    await runParallel(targetsByDepth.get(depth)!, 16, async (rel) => {
+      const dest = `${ROOTFS_DIR}/${rel}`
+      const lst = await zenfsPromises.lstat(dest).catch(() => null)
+      if (lst == null) return
+      if (lst.isDirectory() && !lst.isSymbolicLink()) {
+        // 空でないディレクトリは残す（中身は他パッケージ／利用者のもの）
+        const children = await zenfsPromises.readdir(dest).catch(() => ['?'])
+        if (children.length > 0) return
+      }
+      await deletePathQuiet(dest)
+    })
+  }
+  notifyParentDirs(targets)
+  const removed = targets.length
   delete registry[name]
   await writeRegistry(registry)
   notifyRootfsChanged()

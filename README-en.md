@@ -386,6 +386,22 @@ Java sockets are not supported.
   The rootfs top level is overlaid onto `/`, so the shell and editor also
   see it as `/usr/bin/...`, `/etc/...`, etc.
   `man [section] <name>` shows man pages from the rootfs
+- User wasm commands (.deb files with Architecture `wasm-em` /
+  `wasm32`): an emscripten glue JS + wasm pair (wasm-em) or a pure
+  WASI single .wasm (wasm32) declared by a manifest runs by name.
+  There is no permission model; it runs with the same full
+  privileges as apt packages (the glue JS is arbitrary code; WASI
+  is not arbitrary JS but still has full filesystem / network
+  access), so installation asks for trust confirmation (a note
+  depending on the kind, source, command names). As examples,
+  `uplatex-wasm_1.0_wasm-em.deb` (about 20MB, uplatex / dvipdfmx
+  with jsarticle and HaranoAji fonts) and the tiny WASI example
+  `wcount-wasm_1.0_wasm32.deb` (about 4KB) live in
+  `deb-wasm-em/examples/` in the repository. It is not
+  part of the initial files: download it manually from GitHub, bring
+  it into the workspace, and install it via the archive button or
+  `dpkg -i`. Format and build instructions:
+  [deb-wasm-em/README.md](deb-wasm-em/README.md) (Japanese)
 - `apt install <name>` fetches automatically via the apt proxy
   (default `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`,
   setting `code-static.apt.mirrorUrl`)
@@ -822,7 +838,12 @@ git / preview / deb / node / lsp / workers / i18n; only the entry point
   `public/tkinter/` … same-origin distributed assets (zips, separately
   distributed packages)
 - `preview-host/` / `apt-proxy-worker/` … Git submodules
-- `scripts/` … zip generation, catalog checks, QA helpers, icon generation
+- `deb-wasm-em/` … design and build instructions for user wasm
+  commands (wasm-em / wasm32 .deb) plus examples (the
+  uplatex-wasm / wcount-wasm .deb files, downloaded manually
+  from GitHub)
+- `scripts/` … zip / .deb generation, catalog checks, QA helpers,
+  icon generation
 
 The verification hook `window.__codeStatic` is not installed normally; it
 is exposed only with `?testhook=1` in the URL or localStorage
@@ -925,7 +946,9 @@ is blocked by a lock.
   compile_commands generation is based on the source list at startup, so
   Arduino files appearing later may require a restart
 - No debugger, tasks.json, Remote SSH / Dev Containers, Settings Sync, or
-  similar VSCode features. LaTeX is highlighting only
+  similar VSCode features. LaTeX is highlighting only; typesetting
+  uses uplatex / dvipdfmx from the manually installed uplatex-wasm
+  .deb (deb-wasm-em/examples/, tier1 configuration only)
 - Unverified areas: the whole IDE on real Safari hardware (parts of
   display, PySide6/QThread, initial-files generation migration, etc.),
   operations after changing the sync scope with a real Google Drive

@@ -158,6 +158,8 @@ export class PoolLimiter {
       node: 8, wasi: 8, elf: 4, python: computePythonLimit(), clang: 2,
       // Java は1プロセス約464MB級のため既定1（設定 pool.java）
       java: 1,
+      // emscripten グルー形式ユーザー wasm コマンド（wasi と同格）
+      emscripten: 8,
       ...limits
     }
     this.#memoryBudgets = { python: 512 * MB, ...memoryBudgets }
@@ -281,7 +283,7 @@ export class PoolLimiter {
 
 const DEFAULT_ESTIMATED_MEMORY = {
   python: 64 * MB, clang: 256 * MB, elf: 64 * MB, node: 32 * MB, wasi: 32 * MB,
-  java: 464 * MB
+  java: 464 * MB, emscripten: 32 * MB
 }
 
 /**
@@ -541,12 +543,14 @@ export class ProcessManager {
    *   memfd 動的登録用 MessagePort（移行第5段階）。
    *   コンポジタ側への attach は呼び出し側が行う。
    * - net: SAB localhost TCP/UDP チャネルを発行するか。既定は
-   *   wasi / elf / node / python で有効、false で無効。ゲスト側は
+   *   wasi / elf / node / python / emscripten で有効、false で無効。
+   *   ゲスト側は
    *   init の netSab / netSlots から NetClient を作る
    *   （src/avfs/net/sockets.js）。127.0.0.1 のみ。
    * - session=true はセッション固定（再利用プールへ戻さない）。
    * - spawn: exec / posix_spawn 委譲チャネルを発行するか。既定は
-   *   wasi / elf / node / python で有効、false で無効。ゲスト側は
+   *   wasi / elf / node / python / emscripten で有効、false で無効。
+   *   ゲスト側は
    *   init の spawnSab / spawnPipes から SpawnClient を作る
    *   （src/process/spawn.js）。委譲した子は親終了時に kill される。
    * - onWorkerMessage(msg, reply, pid): stdout/stderr/exit/termios/
@@ -579,7 +583,7 @@ export class ProcessManager {
     const stdinWriter = new StdinWriter(stdinSab)
     // exec / posix_spawn 委譲チャネル（SAB 同期 RPC + pipe リング群）
     const spawnEnabled = spec.spawn ??
-      ['wasi', 'elf', 'node', 'python'].includes(spec.runtime)
+      ['wasi', 'elf', 'node', 'python', 'emscripten'].includes(spec.runtime)
     const delegated = spawnEnabled
       ? this.#createDelegatedChannel(spec, stdinSab)
       : null
@@ -587,7 +591,7 @@ export class ProcessManager {
     // SAB localhost TCP/UDP（src/avfs/net/sockets.js）。全プロセスで
     // 1つの SocketRegistry（= 1つの localhost 名前空間）を共有する。
     const netEnabled = spec.net ??
-      ['wasi', 'elf', 'node', 'python'].includes(spec.runtime)
+      ['wasi', 'elf', 'node', 'python', 'emscripten'].includes(spec.runtime)
     const netChannel = netEnabled ? createNetChannel() : null
     let stopNetChannel = null
     const channel = new MessageChannel()

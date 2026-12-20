@@ -41,7 +41,10 @@ import {
   dpkgCommandHandler,
   elfCommandHandler,
   elfPathHandler,
+  findWasmCommand,
   javaCommandHandler,
+  listWasmCommandNames,
+  manifestCommandHandler,
   nodeBinHandler,
   nodeCommandHandler,
   nodePathHandler,
@@ -54,7 +57,11 @@ import {
   setRuntimePool,
   wasmCommandHandler
 } from '../shell/tools'
-import { findRootfsCommand, listRootfsCommands } from '../deb/deb'
+import {
+  findRootfsCommand,
+  listRootfsCommands,
+  setWasmInstallConfirmer
+} from '../deb/deb'
 import { manCommand } from '../deb/man'
 import { runGitCommand } from '../git/git'
 import { sabSupported } from '../shell/stdin-channel'
@@ -246,11 +253,21 @@ function setStatus(text: string): void {
 // スマホ版は拡張の有効/無効を持たないため全て常時登録する） ---
 function registerCommands(): void {
   registerPipelineHandler(avfsPipelineHandler)
+  // wasm入り.deb（Architecture wasm-em / マニフェスト同梱）の
+  // 信頼確認。dpkg -i / apt経路はいずれもinstallDebBytesを通る
+  setWasmInstallConfirmer(async (request) => window.confirm(request.message))
   setRootfsCommandFinder(async (name) => {
+    const wasmCommand = await findWasmCommand(name)
+    if (wasmCommand != null) return wasmCommand.argv0
     const path = await findRootfsCommand(name)
     return path?.replace(/^\/home\/user\/.local\/rootfs/, '') ?? null
   })
-  setRootfsCommandLister(listRootfsCommands)
+  setRootfsCommandLister(async () => [
+    ...new Set([
+      ...(await listRootfsCommands()),
+      ...(await listWasmCommandNames())
+    ])
+  ])
   setRootfsCommandPathFinder(findRootfsCommand)
   registerExternalCommand({
     names: ['clang', 'clang++', 'wasm-ld', 'cc', 'c++', 'gcc', 'g++'],
@@ -335,6 +352,12 @@ function registerCommands(): void {
   registerExternalCommand({
     match: (command) => !command.includes('/'),
     priority: -2,
+    helpLines: [t('help.wasmCommand')],
+    handler: manifestCommandHandler
+  })
+  registerExternalCommand({
+    match: (command) => !command.includes('/'),
+    priority: -3,
     handler: rootfsPathHandler
   })
 }
@@ -1459,6 +1482,7 @@ async function boot(): Promise<void> {
   setRuntimePool('node', 2)
   setRuntimePool('elf', 1)
   setRuntimePool('wasi', 2)
+  setRuntimePool('emscripten', 2)
   setRuntimePool('clang', 1)
   setRuntimePool('java', 1)
   setMemoryBudgetMB(256)

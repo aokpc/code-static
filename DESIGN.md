@@ -6116,3 +6116,81 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   プロファイルへは再配布されない）
 - サーボ部品はシミュレータでPWMパルス幅から角度を算出して表示する
   既存実装（`servoAngleFromPulseUs`）で動く
+
+## ユーザーwasmコマンド（wasm-em / wasm32 .deb）とuplatex-wasm（2026-12-20/21）
+
+設計・形式・生成方法の正本は
+[deb-wasm-em/README.md](deb-wasm-em/README.md)。ここには決定と
+実測だけを記録する。
+
+- 形式: .deb容器、Architecture `wasm-em`（emscripten）/
+  `wasm32`（純WASI、2026-12-21追加）、マニフェスト
+  `/usr/share/code-static/packages/<package>.json`、グルーJS＋wasm組は
+  `/usr/bin/<name>.js`＋`.wasm`（名前はマニフェストname、argv0は
+  拡張子なし）。直接パス実行なし、名前実行のみ（組込み＞wasm＞
+  rootfs ELF）。FS橋渡しはSAB同期RPC＋emscriptenカスタムFS
+  バックエンド（OPFS同期ハンドル直接渡しは採らない。実体が
+  デーモン所有チャンク化OPFSで排他・二重管理になるため）
+- 権限モデルは無し（ユーザー決定）。マニフェストに権限宣言
+  フィールドは入れず、aptと同じフル権限で動く。ただし
+  インストール時の信頼確認（kindに応じた注意文・入手元・
+  コマンド名を表示して承認）は入れる。wasm32は任意JSではないが
+  FS全体・ネットワーク等のフル権限である旨を表示する
+- 実例uplatex-wasm 1.0: euptex/dvipdfmx wasm＋tier1 texmf
+  （jsarticle＋原ノ味、事前生成uplatex.fmt含む）。641ファイル、
+  展開30,984,773バイト、.deb 20,960,720バイト（19.99MiB）、
+  SHA-256 `c81cbb55a231c13f40c26351f9135f094622c8878c135ec56965e2f5592fb4f7`。
+  生成は `scripts/build-uplatex-wasm-deb.py`（再現可能:
+  mtime固定＋SOURCE_DATE_EPOCH、同一入力で同一SHA-256を確認）。
+  shell_escape無効・mktex*無効・dvipdfmx.cfgのEPS→gs無効を
+  バンドル生成側で実施。ライセンス文はdeb内
+  `usr/share/doc/uplatex-wasm/licenses/` に一式同梱
+  （原ノ味OFL 1.1、CMap Adobe BSD-3、euptex/ptexenc/jsclasses/
+  platex base BSD-3、dvipdfmx GPL-2、kpathsea LGPL、
+  Emscripten/musl等）。THIRD_PARTY_NOTICES.mdにも追記
+- グルーは `-sEXPORTED_RUNTIME_METHODS=FS,callMain,ENV` が必須。
+  初版はENV未exportでマニフェストenv（TEXMFCNF等）が届かず
+  警告が出た（組版自体はコンパイル時既定パスで成立）。
+  再リンクして解消（グルー各+18バイト、wasm不変）。
+  Node検証でjsarticle 1ページ uplatex→dvipdfmx→PDF
+  22,023バイトを確認
+- 配布（ユーザー決定）: 初期ファイルには入れず、リポジトリ内
+  `deb-wasm-em/examples/uplatex-wasm/` に置き、GitHubから手動
+  ダウンロードしてarchiveボタン / `dpkg -i` で導入する。
+  約20MBを全利用者・完了済みプロファイルへ世代配布するには
+  重く、任意JSのため明示取得が前提。public/に置くとpages.devへも
+  配信されるため置かない。git容量は版ごとに約20MBのblobが
+  履歴に残るが、既存のopenjdk21（約64MB）/pyside6（約84MB）と
+  同種で許容。分割は手動DLの再結合を強いるため不採用、LFSも
+  不採用。更新頻度が上がればReleaseアセットへ移しexamplesには
+  README＋リンクを残す
+- フェーズ2（未実装、設計はdeb-wasm-em/README.md）:
+  `wasm install/list/remove`、zip補助形式（.deb経路へ寄せる）、
+  展開高速化。apt list/apt経路は結論として可能で改修は小:
+  自前リポジトリ（Release＋binary-wasm-em/Packages.gz＋pool）を
+  配信し、索引取得の複数ソース化＋`apt list`利用可能一覧追加で
+  `apt update/list/install` に乗る。照合・信頼確認は既存流用。
+  ただし同一オリジン配信にするとpublic/配置＝pages.dev配信に
+  なる点は手動DL決定とは別判断
+- seed READMEへ導入手順を追記し、avfs-filesは1.2.19へ再生成
+  （pin更新済み、テスト通過）
+- wasm32（純WASI）経路（2026-12-21、ユーザー指示）:
+  Architecture `wasm32` を許可し、マニフェスト kind `wasi` の
+  単体.wasmを既存WASI runtime（`./prog.wasm`と同じ）で名前実行
+  する。entry省略時の既定は `/usr/bin/<name>`、明示で
+  `/usr/bin/<name>.wasm` 等も可。名前解決は組込み＞ユーザーwasm＞
+  rootfs ELFのまま、直接パス実行は従来の `./prog.wasm` のみ
+  （rootfs binに置かれただけのwasmは名前実行しない）。共有FS
+  （preopen cwd＋`/`）・stdin/stdout/stderr・引数・env・cwd・
+  終了コード・パイプライン段組みは通常プロセスと同じ経路。
+  信頼確認はwasm-emと同様に入れ、文言はkindで出し分ける
+  （判定は wasm-commands.js の wasmTrustNoteKinds）。
+  `readonly` はemscripten読みキャッシュ専用でwasiでは無効。
+  実例wcount-wasm 1.0（wc風、libc無しfreestanding C、
+  preview1直接import、wasm 7,560バイト、.deb 4,422バイト、
+  SHA-256 `a4cd3d949cdf9343e33348e402920441cd5267c57f0c5f62c4cb6adbe2967a2e`）を
+  `deb-wasm-em/examples/wcount-wasm/` に生成スクリプト
+  （build.py、python3＋clangのみ・再現ビルド）付きで置いた。
+  単体テスト tests/avfs/wasm-commands.test.js でArchitecture
+  許可・信頼確認判定・マニフェスト既定値・実例.deb中身と
+  WASI runtime実行を検証。ブラウザ実検証は後段QA

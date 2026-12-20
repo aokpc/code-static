@@ -230,7 +230,9 @@ function filetypeOfKind(kind) {
  * @param {string[]} [options.args] argv（args[0] がプログラム名）
  * @param {Record<string,string>|string[]|Map<string,string>} [options.env]
  * @param {string} [options.cwd] 作業ディレクトリ。preopenPath 未指定時は
- *   これを preopen（fd 3）として見せる（wasi-libc の初期 cwd になる）。
+ *   これを preopen（fd 3）として見せる。wasi-libc の初期 cwd は
+ *   '/' のままなので、相対パスを cwd 基準で使いたいコマンドは
+ *   PWD 環境変数へ chdir する初期化を入れること（zip-wasi 実例参照）。
  * @param {string} [options.preopenPath] preopen するパス。既定は cwd ?? '/'。
  *   '/' 全体を見せたい場合は明示的に '/' を渡す。
  * @param {{read(length:number):Uint8Array}} [options.stdin]

@@ -123,7 +123,12 @@ import {
   applyLightweightPresetCommand,
   restoreLightweightPresetCommand
 } from './lightweight'
-import { findRootfsCommand, listRootfsCommands, setAptMirrorUrl } from '../deb/deb'
+import {
+  findRootfsCommand,
+  listRootfsCommands,
+  setAptMirrorUrl,
+  setWasmInstallConfirmer
+} from '../deb/deb'
 import { manCommand } from '../deb/man'
 import {
   aptCommandHandler,
@@ -132,7 +137,10 @@ import {
   dpkgCommandHandler,
   elfCommandHandler,
   elfPathHandler,
+  findWasmCommand,
   javaCommandHandler,
+  listWasmCommandNames,
+  manifestCommandHandler,
   nodeBinHandler,
   nodeCommandHandler,
   nodePathHandler,
@@ -346,6 +354,13 @@ const coreExtension: BuiltinExtension = {
             description:
               t('config.runtimePoolWasi')
           },
+          'code-static.runtime.pool.emscripten': {
+            type: 'number',
+            default: 8,
+            minimum: 1,
+            description:
+              t('config.runtimePoolEmscripten')
+          },
           'code-static.runtime.fs.backend': {
             type: 'string',
             enum: ['opfs', 'indexeddb'],
@@ -435,7 +450,21 @@ const coreExtension: BuiltinExtension = {
           })
       }
     }
+    // wasm入り.deb（Architecture wasm-em / マニフェスト同梱）の
+    // 信頼確認。VSIX同様のモーダルで、入手元・追加コマンド・
+    // 任意JSである旨（request.messageにi18n済みで含まれる）を出す。
+    // dpkg -i / archiveボタン / apt経路はいずれもinstallDebBytesを
+    // 通るため、ここ1か所の登録で全経路に効く
+    setWasmInstallConfirmer(async (request) => {
+      const choice = await api.window.showWarningMessage(
+        request.message,
+        { modal: true },
+        t('vsix.install')
+      )
+      return choice === t('vsix.install')
+    })
     const disposables: vscode.Disposable[] = [
+      { dispose: () => setWasmInstallConfirmer(null) },
       // console・全エラーの出力チャンネル「console」（捕捉自体は
       // main.tsで起動直後から仕掛けてあり、ここで流し込む）
       ...attachConsoleChannel(api),
@@ -531,6 +560,7 @@ const coreExtension: BuiltinExtension = {
       setRuntimePool('elf', pool.get<number>('elf', 4))
       setRuntimePool('node', pool.get<number>('node', 8))
       setRuntimePool('wasi', pool.get<number>('wasi', 8))
+      setRuntimePool('emscripten', pool.get<number>('emscripten', 8))
       setRuntimePool('clang', pool.get<number>('clang', 2))
       // python は 0 = 動的上限（コア数・メモリから 2〜6）
       setRuntimePool('python', pool.get<number>('python', 0))
@@ -800,13 +830,21 @@ const elfExtension: BuiltinExtension = {
       )
     }
     applyMirror()
-    // which用: rootfsのbinをゲストパス（/usr/bin/...）で返す
+    // which用: ユーザーwasm（マニフェスト）を先に、次にrootfsのbinを
+    // ゲストパス（/usr/bin/...）で返す
     setRootfsCommandFinder(async (name) => {
+      const wasmCommand = await findWasmCommand(name)
+      if (wasmCommand != null) return wasmCommand.argv0
       const path = await findRootfsCommand(name)
       return path?.replace(/^\/home\/user\/.local\/rootfs/, '') ?? null
     })
-    // 入力行ハイライト用: rootfsのbinにあるコマンド名一覧
-    setRootfsCommandLister(listRootfsCommands)
+    // 入力行ハイライト用: rootfsのbin + マニフェスト由来のコマンド名一覧
+    setRootfsCommandLister(async () => [
+      ...new Set([
+        ...(await listRootfsCommands()),
+        ...(await listWasmCommandNames())
+      ])
+    ])
     // shebangスクリプト（ps2pdf等）実行用: rootfsコマンドの実FSパス
     setRootfsCommandPathFinder(findRootfsCommand)
     return [
@@ -853,9 +891,17 @@ const elfExtension: BuiltinExtension = {
         handler: aptCommandHandler
       }),
       registerExternalCommand({
-        // rootfsの/usr/bin等にあるコマンドのPATH解決（他に担当が無い場合のみ）
+        // ユーザーwasmコマンド（マニフェスト）。組込み・node binより後、
+        // rootfs PATH解決より先
         match: (command) => !command.includes('/'),
         priority: -2,
+        helpLines: [t('help.wasmCommand')],
+        handler: manifestCommandHandler
+      }),
+      registerExternalCommand({
+        // rootfsの/usr/bin等にあるコマンドのPATH解決（他に担当が無い場合のみ）
+        match: (command) => !command.includes('/'),
+        priority: -3,
         handler: rootfsPathHandler
       }),
     ]

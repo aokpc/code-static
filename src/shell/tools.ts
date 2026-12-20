@@ -59,6 +59,16 @@ import {
   createSyncChannel,
   StdinWriter as AvfsStdinWriter
 } from '../avfs/vfs/protocol.js'
+// 素JSモジュール。型宣言は src/avfs/wasm-commands.d.ts
+import {
+  WASM_COMMAND_MANIFEST_DIR,
+  guestPathToRealPath,
+  listWasmCommandNames as listManifestCommandNames,
+  parseWasmCommandManifest,
+  resolveWasmCommand,
+  type WasmCommand,
+  type WasmCommandManifest
+} from '../avfs/wasm-commands.js'
 
 export {
   setJavaEnabled,
@@ -106,7 +116,7 @@ export function getToolWorkerStates(): Record<string, string> {
   const manager = peekAvfsManager()
   if (manager == null) return { avfs: 'stopped' }
   const states: Record<string, string> = {}
-  for (const runtime of ['node', 'wasi', 'elf', 'python', 'clang', 'java'] as const) {
+  for (const runtime of ['node', 'wasi', 'elf', 'python', 'clang', 'java', 'emscripten'] as const) {
     const stats = manager.stats(runtime)
     const parts: string[] = []
     if (stats.running > 0) parts.push(`running(${stats.running})`)
@@ -773,6 +783,223 @@ async function runAvfsWasi(
   })
 }
 
+// --- ユーザー wasm コマンド（マニフェスト付きパッケージ） ---
+//
+// Architecture: wasm-em（emscripten グルー JS ＋ wasm）/
+// wasm32（純 WASI 単体 wasm）のパッケージが
+// /usr/share/code-static/packages/<package>.json へ置くマニフェスト
+// （形式は src/avfs/wasm-commands.js）で名前実行できるようにする。
+// wasi kind は既存 wasi runtime（./prog.wasm 直接実行と同じ）へ
+// 回し、共有 FS・stdin/stdout/stderr・引数・env・cwd・終了コード・
+// パイプライン段組みは通常プロセスと同じ経路を使う。名前実行は
+// マニフェスト経由のみで、rootfs bin に置かれただけの単体 wasm は
+// 名前では実行しない（直接パス実行 ./prog.wasm は従来どおり）。
+// 名前解決の優先順位は 組込み > ユーザー wasm（マニフェスト） >
+// rootfs ELF。組込み名はマニフェストで上書きさせない
+// （BUILTIN_COMMAND_NAMES で常に除外。拡張無効時も同じ）。
+//
+// マニフェスト一覧の取得は setRootfsCommandLister と同じ注入方式:
+// setWasmCommandManifestLister で差し替え可能にし、未注入時は
+// rootfs 実体パス配下の JSON を直接読む既定実装を使う。
+// deb 側にも一覧 API（listWasmPackageManifests）があるが、解析は
+// どちらも parseWasmCommandManifest 共通で、対象ファイル・
+// パッケージ名の扱いも揃えてある。実行系は既定の FS 直読みを使い、
+// 注入点は将来用に残す。
+// 注入関数の形: () => Promise<WasmCommandManifest[]>
+// （parseWasmCommandManifest 済みの正規化済みマニフェスト群）。
+
+const BUILTIN_COMMAND_NAMES = new Set([
+  // シェル組み込み（shell.ts BUILTIN_COMMANDS と同じ）
+  'help', 'echo', 'printf', 'pwd', 'whoami', 'date', 'true', 'false',
+  'clear', 'env', 'export', 'ls', 'cat', 'grep', 'wc', 'head', 'tail',
+  'cd', 'mkdir', 'touch', 'rm', 'cp', 'mv', 'ln', 'tree', 'alias',
+  'unalias', 'source', '.', 'bash', 'sh', 'exit', 'which', 'chmod',
+  'test', '[', 'exec', 'dirname', 'basename', 'shift', 'break',
+  'continue', 'jobs', 'fg', 'bg', 'wait', 'kill',
+  // 内蔵実行系・内蔵外部コマンド
+  'clang', 'clang++', 'wasm-ld', 'cc', 'c++', 'gcc', 'g++',
+  'elf', 'dpkg', 'apt', 'apt-get', 'man',
+  'python', 'python3', 'pip', 'pip3', 'node', 'npm',
+  'java', 'javac', 'git', 'arduino'
+])
+
+export type WasmCommandManifestLister =
+  () => Promise<WasmCommandManifest[]>
+
+let wasmCommandManifestLister: WasmCommandManifestLister | null = null
+
+/** マニフェスト一覧の取得元を注入する（null で既定の FS 直読みへ戻す）。 */
+export function setWasmCommandManifestLister(
+  lister: WasmCommandManifestLister | null
+): void {
+  wasmCommandManifestLister = lister
+  manifestCache = null
+}
+
+/** 既定取得: rootfs 実体のマニフェスト置き場の JSON を全部読む。 */
+async function readWasmCommandManifestsFromFs():
+Promise<WasmCommandManifest[]> {
+  const dir = guestPathToRealPath(WASM_COMMAND_MANIFEST_DIR, ROOTFS_DIR)
+  if (dir == null) return []
+  let names: string[]
+  try {
+    names = (await zenfsPromises.readdir(dir)) as string[]
+  } catch {
+    return []
+  }
+  const manifests: WasmCommandManifest[] = []
+  for (const name of names.sort()) {
+    if (!name.endsWith('.json') || name === '.json') continue
+    try {
+      const text = await zenfsPromises.readFile(`${dir}/${name}`, 'utf8')
+      const stem = name.slice(0, -'.json'.length)
+      const manifest = parseWasmCommandManifest(String(text), stem)
+      if (manifest != null) {
+        // パッケージ名はファイル名のstemに固定する（マニフェスト内の
+        // "package" 宣言で他パッケージを名乗らせない。deb側の
+        // listWasmPackageManifests と同じ扱い）
+        manifest.package = stem
+        for (const command of manifest.commands) command.package = stem
+        manifests.push(manifest)
+      }
+    } catch {
+      // 読めない・壊れたマニフェストは飛ばす（他パッケージを止めない）
+    }
+  }
+  return manifests
+}
+
+// 実行・ハイライト・which から短時間に何度も引かれるため、
+// ごく短い TTL で束ねる（dpkg 導入直後の反映をほぼ遅らせない）。
+let manifestCache: {
+  at: number
+  promise: Promise<WasmCommandManifest[]>
+} | null = null
+
+async function listWasmCommandManifests():
+Promise<WasmCommandManifest[]> {
+  const now = Date.now()
+  if (manifestCache != null && now - manifestCache.at < 250) {
+    return manifestCache.promise
+  }
+  const promise = (wasmCommandManifestLister ??
+    readWasmCommandManifestsFromFs)().catch(() => [])
+  manifestCache = { at: now, promise }
+  return promise
+}
+
+/** マニフェスト由来のコマンド名一覧（ハイライト用。組込み名は除く）。 */
+export async function listWasmCommandNames(): Promise<string[]> {
+  return listManifestCommandNames(
+    await listWasmCommandManifests(), BUILTIN_COMMAND_NAMES)
+}
+
+/** 名前からマニフェストコマンドを解決する（which / 実行用）。 */
+export async function findWasmCommand(
+  name: string
+): Promise<WasmCommand | null> {
+  return resolveWasmCommand(
+    await listWasmCommandManifests(), name, BUILTIN_COMMAND_NAMES)
+}
+
+interface ManifestStageInput {
+  args: string[]
+  cwd: string
+  env: Record<string, string>
+  stdin: ExternalContext['stdin']
+  terminalSize?: ExternalContext['terminalSize']
+  stdinIsTerminal?: boolean
+  stdoutIsTerminal?: boolean
+  stderrIsTerminal?: boolean
+}
+
+/**
+ * マニフェストコマンド 1 件分の avfs spec を作る。
+ * env はシェル env + マニフェスト env（マニフェスト優先）。
+ * entry 実体が無い・wasm でない場合は null（単独実行側で
+ * エラー表示させるため、パイプライン段組みでは対象外にする）。
+ */
+async function buildManifestCommandSpec(
+  input: ManifestStageInput,
+  command: WasmCommand
+): Promise<SpawnSpec | null> {
+  const base = avfsBaseSpec(input)
+  const env = {
+    ...base.env,
+    HOME: base.env?.HOME ?? HOME_DIR,
+    ...command.env,
+    PWD: base.cwd ?? '/'
+  }
+  if (command.kind === 'emscripten') {
+    const realEntry = guestPathToRealPath(command.entry, ROOTFS_DIR)
+    const stat = realEntry == null
+      ? null
+      : await zenfsPromises.stat(realEntry).catch(() => null)
+    if (stat == null || !stat.isFile()) return null
+    return {
+      runtime: 'emscripten',
+      // argv は argv0 を除いた引数列（callMain(args) 用）。
+      // argv0 は options 経由で thisProgram になる
+      argv: input.args,
+      ...base,
+      env,
+      // 権限モデルは無い（aptと同じフル権限）。net / spawn チャネルも
+      // 他ランタイムと同じく発行する
+      net: true,
+      spawn: true,
+      protectedPaths: [command.entry, ...(realEntry != null ? [realEntry] : [])],
+      options: {
+        entry: command.entry,
+        argv0: command.argv0,
+        wasm: command.wasm,
+        readonly: command.readonly,
+        package: command.package,
+        name: command.name
+      }
+    }
+  }
+  // kind: wasi は既存 wasi runtime で実行する
+  const realEntry = guestPathToRealPath(command.entry, ROOTFS_DIR)
+  if (realEntry == null) return null
+  const wasm = await zenfsPromises
+    .readFile(realEntry)
+    .then((data) => new Uint8Array(data))
+    .catch(() => null)
+  if (wasm == null || wasm.length < 4 ||
+      wasm[0] !== 0x00 || wasm[1] !== 0x61 ||
+      wasm[2] !== 0x73 || wasm[3] !== 0x6d) {
+    return null
+  }
+  return {
+    runtime: 'wasi',
+    wasmBytes: wasm,
+    argv: [command.argv0, ...input.args],
+    ...base,
+    env,
+    net: true,
+    spawn: true,
+    protectedPaths: [command.entry, realEntry]
+  }
+}
+
+/** マニフェストコマンドの単独実行。担当外なら null。 */
+async function runManifestCommand(
+  ctx: ExternalContext
+): Promise<number | null> {
+  if (ctx.command.includes('/')) return null
+  const command = await findWasmCommand(ctx.command)
+  if (command == null) return null
+  const spec = await buildManifestCommandSpec(ctx, command)
+  if (spec == null) {
+    ctx.writeErr(t('tools.wasmCommandEntryMissing', {
+      command: ctx.command,
+      entry: command.entry
+    }))
+    return 127
+  }
+  return runAvfsSpec(ctx, spec)
+}
+
 /**
  * 新基盤（async-vfs）でNodeを実行する。
  * REPL（引数なし）/ -e / -p / -v / -h / スクリプト（CJS/ESM/TS）/
@@ -1305,6 +1532,24 @@ async function buildAvfsStageSpec(
       normalizeWorkspaceAlias(path)
     )
   }
+  // node_modules/.bin の名前実行はマニフェスト・rootfs解決より優先
+  // （単独実行の priority -1 と同じ順序）。段組みでは扱わず
+  // 逐次実行へ戻す
+  if (!command.includes('/')) {
+    const binStat = await zenfsPromises
+      .stat(`${stage.cwd}/node_modules/.bin/${command}`)
+      .catch(() => null)
+    if (binStat?.isFile()) return null
+  }
+  // ユーザー wasm コマンド（マニフェスト）。組込みより後、
+  // rootfs ELF より先。entry 不備時は null で逐次実行側の
+  // エラー表示へ回す
+  if (!command.includes('/')) {
+    const manifestCommand = await findWasmCommand(command)
+    if (manifestCommand != null) {
+      return buildManifestCommandSpec(input, manifestCommand)
+    }
+  }
   // パス指定（./prog / /usr/bin/sl）: ELF / wasm を判定する
   let path: string | null = null
   if (command.includes('/')) {
@@ -1328,18 +1573,23 @@ async function buildAvfsStageSpec(
       : normalizeWorkspaceAlias(path)
     return buildAvfsElfSpec(input, data, guestPath, normalizeWorkspaceAlias(path))
   }
+  // wasm実体の直接実行はパス指定のみ。名前実行はマニフェスト経由
+  // のみに限る（rootfs binへ置かれただけのwasmを名前で実行させない）
   if (
+    command.includes('/') &&
     data.length >= 4 &&
     data[0] === 0x00 &&
     data[1] === 0x61 &&
     data[2] === 0x73 &&
     data[3] === 0x6d
   ) {
+    const base = avfsBaseSpec(input)
     return {
       runtime: 'wasi',
       wasmBytes: data,
       argv: [command, ...args],
-      ...avfsBaseSpec(input)
+      ...base,
+      env: { ...base.env, PWD: base.cwd ?? '/' }
     }
   }
   return null
@@ -1796,10 +2046,18 @@ export const rootfsPathHandler = async (
 ): Promise<number | null> => {
   const path = await findRootfsCommand(ctx.command)
   if (path == null) return null
-  // ELFでないもの（ps2pdf等のshebangスクリプト）はnullを返し、
-  // シェルの名前解決スクリプト実行へ回す（126で止めない）
+  // ELFでないもの（ps2pdf等のshebangスクリプト、wasm単独ファイル）は
+  // nullを返し、シェルの名前解決スクリプト実行へ回す（126で止めない）。
+  // wasmの名前実行はマニフェスト経由のみ（manifestCommandHandler）
   return runElf(ctx, ctx.command, ctx.args, false, path)
 }
+/**
+ * ユーザー wasm コマンド（マニフェスト付きパッケージ）の名前実行。
+ * 組込み（priority 0）・node_modules/.bin（-1）より後、
+ * rootfs PATH 解決（-3）より先に登録する（-2）。
+ */
+export const manifestCommandHandler = (ctx: ExternalContext) =>
+  runManifestCommand(ctx)
 export const pythonCommandHandler = (ctx: ExternalContext) => runPython(ctx)
 
 async function runNode(

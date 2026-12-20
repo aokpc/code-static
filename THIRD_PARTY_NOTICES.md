@@ -35,6 +35,7 @@ MIT ライセンスの対象には含まれません。再配布する場合は�
 | Noto Sans CJK JP / Noto Sans Mono CJK JP サブセット（tkinter 資産・PySide6 wheel 内） | SIL Open Font License 1.1 | `fonts/LICENSE-OFL.txt`（zip 内）/ wheel 内 `PySide6/fonts/LICENSE-OFL.txt` に全文。フォント名の Reserved Font Name 条件に注意 |
 | PySide6 6.12.1 + Qt 6.12.1（`public/pyside6/`、任意有効化・分離配布） | GPL-3.0-only（Qt for WebAssembly は商用または GPLv3 のみのため GPLv3 を選択。LGPL ではない） | 同ディレクトリに `LICENSE` 全文と `NOTICE.md`（著作権表示・第三者部品一覧）、`corresponding-source/` に対応ソース（分割 tar.xz）を同所配置済み。IDE 本体とは別モジュールとして遅延ロードされ、既定では無効 |
 | code-static-cli-tools deb（`public/cli-tools/`、Debian 13 由来） | 各パッケージのライセンス（nano/tar/make/findutils 等 GPL 系、vim 系、zip/unzip、libncurses/libtinfo/libpcre2/libselinux/libacl/libbz2 等） | deb 内 `usr/share/doc/<パッケージ>/copyright` に各 copyright を保持。出所は `public/cli-tools/README.md`。GPL 部品の対応ソースは Debian ソースパッケージから入手可能だが、本リポジトリ内には置いていない |
+| uplatex-wasm deb（`deb-wasm-em/examples/uplatex-wasm/`、GitHubから手動ダウンロード。pages.dev配信・初期ファイル配布には含めない） | euptex / ptexenc / jsclasses / platex base / Adobe CMap: BSD-3-Clause、dvipdfmx: GPL-2、kpathsea: LGPL-2.1-or-later、原ノ味フォント: SIL OFL 1.1、libpng / zlib / libpaper / libmd5: 各条文、Emscripten ランタイム: MIT / UIUC、musl libc: MIT、texmf-dist（TeX Live 2023 tier1部分）: 各パッケージ条文 | deb 内 `usr/share/doc/uplatex-wasm/copyright` と `licenses/` に条文一式を同梱。出所・生成方法は `deb-wasm-em/README.md`。GPL/LGPL 部品（dvipdfmx / kpathsea）の対応ソースは TeX Live 2023 ソース（branch2023）から入手可能だが、本リポジトリ内には置いていない |
 | demos zip（`public/demos/`） | 自作（MIT）。同梱 ELF バイナリ（elf-tcp 等）は自作 C ソースからのビルドで、ソースも同梱 | |
 | feature-docs zip / avfs-files zip | 自作（MIT）。ただし avfs-files zip 内の pygame 型スタブ（`python-shim/pygame-stubs/pygame/*.pyi`）は pygame-ce 公式スタブで LGPL-2.1+ | seed README・サンプル・shim・guest スタブ等。pygame 型スタブは同版 2.5.7 公式 wheel 収録分をそのまま同梱（colordict/sysfont の最小スタブのみ自作） |
 | coi-serviceworker 方式（`public/coi-serviceworker.js`） | MIT（方式の参照元 https://github.com/gzuidhof/coi-serviceworker 。実装は自作で PWA キャッシュ等を含む） | ファイル冒頭に出所を明記 |
@@ -72,8 +73,9 @@ MIT ライセンスの対象には含まれません。再配布する場合は�
 ## 既知の不足・注意
 
 - GPL/LGPL 部品（同梱 glibc、OpenJDK、cli-tools deb 内 GPL 部品、
-  ZenFS 等の LGPL npm 依存）について、対応ソースは上流
-  （Debian ソースパッケージ、OpenJDK、ZenFS リポジトリ等）から
+  uplatex-wasm deb 内 dvipdfmx / kpathsea、ZenFS 等の LGPL npm
+  依存）について、対応ソースは上流
+  （Debian ソースパッケージ、OpenJDK、TeX Live、ZenFS リポジトリ等）から
   入手可能である旨の案内はあるが、本リポジトリ／配信サイト内に
   対応ソース自体は置いていない（PySide6 のみ対応ソースを同所配置）。
   厳密な GPL/LGPL 遵守（対応ソースの同所提供、差し替え可能性の確保）
