@@ -6140,6 +6140,23 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   （jsarticle＋原ノ味、事前生成uplatex.fmt含む）。641ファイル、
   展開30,984,773バイト、.deb 20,960,720バイト（19.99MiB）、
   SHA-256 `c81cbb55a231c13f40c26351f9135f094622c8878c135ec56965e2f5592fb4f7`。
+- 実例uplatex-wasm 1.1（2026-12-21、texmf不足への対応）:
+  tier1の上に標準パッケージ群（jlreq、hyperref+pxjahyper、
+  otf deluxe、tikz/tcolorbox、geometry、booktabs、enumitem、
+  xcolor、listings、siunitx等と依存閉包。tex/latex 8→80
+  ディレクトリ）を重ねた。2,337ファイル、展開65,276,560バイト、
+  .deb 30,949,054バイト（29.52MiB）、
+  SHA-256 `4857c133f02456ed4b96f9ef61b8b2fed123f85d909a54d2b502a06a3341eceb`。
+  日本語フォントは原ノ味2書体へ代替（otf Light/Bold/Heavy→
+  Regular/Medium）、Latin Modern type1部分収録（不足サイズは
+  近傍pfbスケール）、jlreq字取りVF・bxjscls・biblatex・mintedは
+  除外。サイズ上限は25→30MiBへ引き上げ（xzなら約22MiB実測だが
+  インストール時CDN取得を避けるgzip判断を維持）。
+  不足分は~/texmf（TEXMFHOME、ls-R不要）か.tex同フォルダで
+  利用者が追加可能（wasm実行で確認）。検証: jlreq/jsarticle/
+  縦書き/指定12パッケージ全入り文書をネイティブとwasm
+  （Node直接実行）でuplatex→dvipdfmx→PDF確認。
+  ヘッドレスChrome実IDEでの導入・組版は未検証
   生成は `scripts/build-uplatex-wasm-deb.py`（再現可能:
   mtime固定＋SOURCE_DATE_EPOCH、同一入力で同一SHA-256を確認）。
   shell_escape無効・mktex*無効・dvipdfmx.cfgのEPS→gs無効を

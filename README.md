@@ -365,7 +365,7 @@ child_process / worker_threads子にはソケットチャネルが
   ではないがFS全体・ネットワーク等のフル権限）ため、
   インストール時に信頼確認（kindに応じた注意文・入手元・
   コマンド名）が出る。実例としてuplatex / dvipdfmx入り
-  `uplatex-wasm_1.0_wasm-em.deb`（約20MB、jsarticle＋原ノ味）と
+  `uplatex-wasm_1.1_wasm-em.deb`（約30MB、jsarticle / jlreq＋hyperref / otf / tikz 等＋原ノ味）と
   小さいWASI実例 `wcount-wasm_1.0_wasm32.deb`（約4KB）を
   リポジトリの `deb-wasm-em/examples/` に置いてある。
   初期ファイル配布には含まれないため、GitHubから手動で
@@ -900,7 +900,7 @@ Drive/Dropboxの同時同期はロックで止まる。
 - デバッガ、tasks.json、Remote SSH / Dev Containers、
   Settings Sync等のVSCode機能はない。LaTeXはハイライトのみで、
   組版はuplatex-wasm .deb（deb-wasm-em/examples/、手動導入）の
-  uplatex / dvipdfmxで行う（tier1構成のみ）
+  uplatex / dvipdfmxで行う（標準パッケージ群収録、詳細は deb-wasm-em/examples/uplatex-wasm/README.md）
 - スマホ版の実機（iOS Safari / Android Chrome）での動作、
   SAB成立可否、長押し選択、ソフトウェアキーボード実挙動、
   タブメモリ上限での強制終了有無は未検証

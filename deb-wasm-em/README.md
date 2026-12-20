@@ -364,6 +364,22 @@ preview1 のみ）と、既存 WASI runtime での実行（相対/絶対
 
 - tier1 texmf バンドル（jsarticle＋原ノ味 2 書体、TeX Live 2023
   由来、事前生成 `uplatex.fmt` 含む）
+- texmf拡張の取得元（v1.1〜）: `../uplatex-spike/stage`
+  （latex-recommended / lang-japanese 等の展開ツリー）と
+  `../uplatex-texmf-expand/stage-extra`（Ubuntu 24.04 universe の
+  texlive-latex-extra / texlive-pictures / texlive-science /
+  lmodern を `dpkg-deb -x` したツリー。元 deb は同
+  `../uplatex-texmf-expand/debs/`）。追加一覧は生成スクリプトの
+  `EXPAND_*` 定数。jlreq / hyperref+pxjahyper / otf deluxe /
+  tikz・tcolorbox 等の標準パッケージ群と依存閉包を tier1 の上に
+  重ね、ls-R 再生成と dvipdfmx フォントマップ追記を行う。
+  日本語フォントは原ノ味 2 書体へ代替（otf の Light/Bold/Heavy
+  は Regular/Medium へマップ）、Latin Modern type1 は部分収録
+  （不足サイズは近傍 pfb をスケール）。収録・除外の詳細は
+  [examples/uplatex-wasm/README.md](examples/uplatex-wasm/README.md)。
+  サイズ上限は 30MiB（v1.0 の 25MiB から引き上げ。xz なら
+  約 22MiB の実測があるが、インストール時の CDN 取得を避ける
+  gzip 判断を維持）
 - euptex / dvipdfmx の wasm 生成物。TeX Live 2023 ソースを
   ネイティブビルドで生成 C ソース（euptex0.c 等）まで作り、
   emcc でコンパイル・リンクする（ソースパッチなし。
@@ -375,7 +391,7 @@ preview1 のみ）と、既存 WASI runtime での実行（相対/絶対
 
 ```sh
 python3 scripts/build-uplatex-wasm-deb.py
-# -> deb-wasm-em/examples/uplatex-wasm/uplatex-wasm_1.0_wasm-em.deb
+# -> deb-wasm-em/examples/uplatex-wasm/uplatex-wasm_1.1_wasm-em.deb
 ```
 
 スクリプト側の変更: texmf.cnf で `shell_escape = f`
@@ -386,6 +402,11 @@ TEXMF* 一式を入れる。同一入力からは同一 SHA-256 になる
 変わり得る）。生成後は
 [examples/uplatex-wasm/README.md](examples/uplatex-wasm/README.md)
 のサイズ・SHA-256 を更新すること。
+
+不足パッケージは利用者が自分で追加できる: `.tex` と同じ
+フォルダに置くか、`~/texmf`（TEXMFHOME、マニフェスト env で
+`/home/user/texmf`）配下へ TDS 形式で置く（`ls-R` 不要。
+wasm 実行で確認済み）。手順は examples の README 参照。
 
 ## フェーズ2設計（未実装）
 

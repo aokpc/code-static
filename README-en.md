@@ -394,7 +394,7 @@ Java sockets are not supported.
   is not arbitrary JS but still has full filesystem / network
   access), so installation asks for trust confirmation (a note
   depending on the kind, source, command names). As examples,
-  `uplatex-wasm_1.0_wasm-em.deb` (about 20MB, uplatex / dvipdfmx
+  `uplatex-wasm_1.1_wasm-em.deb` (about 30MB, uplatex / dvipdfmx
   with jsarticle and HaranoAji fonts) and the tiny WASI example
   `wcount-wasm_1.0_wasm32.deb` (about 4KB) live in
   `deb-wasm-em/examples/` in the repository. It is not
@@ -948,7 +948,7 @@ is blocked by a lock.
 - No debugger, tasks.json, Remote SSH / Dev Containers, Settings Sync, or
   similar VSCode features. LaTeX is highlighting only; typesetting
   uses uplatex / dvipdfmx from the manually installed uplatex-wasm
-  .deb (deb-wasm-em/examples/, tier1 configuration only)
+  .deb (deb-wasm-em/examples/, standard package set included)
 - Unverified areas: the whole IDE on real Safari hardware (parts of
   display, PySide6/QThread, initial-files generation migration, etc.),
   operations after changing the sync scope with a real Google Drive

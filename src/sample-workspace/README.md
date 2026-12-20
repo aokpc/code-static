@@ -90,15 +90,15 @@ glob展開に対応します（関数定義・ヒアドキュメントは未対�
   packages.debian.orgへのリンクと手動導入案内を表示します
 - uplatex / dvipdfmx（LaTeX組版）: 初期ファイルには含まれません。
   GitHubリポジトリの `deb-wasm-em/examples/uplatex-wasm/` から
-  `uplatex-wasm_1.0_wasm-em.deb`（約20MB）を手動でダウンロードし、
+  `uplatex-wasm_1.1_wasm-em.deb`（約30MB）を手動でダウンロードし、
   ワークスペースへ持ち込んで（アップロード / ドラッグ＆ドロップ）、
   エクスプローラで開いて「インストール」するか
-  `dpkg -i ~/workspace/uplatex-wasm_1.0_wasm-em.deb` を実行して
+  `dpkg -i ~/workspace/uplatex-wasm_1.1_wasm-em.deb` を実行して
   ください。導入時に信頼確認（任意JS実行である旨・入手元・
   コマンド名）が出ます。権限モデルは無くaptと同じフル権限で
   動くため、入手元を確認して承認してください。導入後は
   `uplatex main.tex` → `dvipdfmx main.dvi` でPDFが作れます
-  （jsarticle＋原ノ味フォントの最小構成。`\write18` とEPS画像は
+  （jsarticle / jlreq、hyperref、otf、tikz等の標準パッケージ群＋原ノ味フォント。`\write18` とEPS画像は
   使えません）。削除は `dpkg -r uplatex-wasm`
 - git: `git init && git add . && git commit -m init`。
   SCMビューでもステージ・コミット・diff確認ができます。
