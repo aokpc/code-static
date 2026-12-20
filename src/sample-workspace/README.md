@@ -99,7 +99,10 @@ glob展開に対応します（関数定義・ヒアドキュメントは未対�
   動くため、入手元を確認して承認してください。導入後は
   `uplatex main.tex` → `dvipdfmx main.dvi` でPDFが作れます
   （jsarticle / jlreq、hyperref、otf、tikz等の標準パッケージ群＋原ノ味フォント。`\write18` とEPS画像は
-  使えません）。削除は `dpkg -r uplatex-wasm`
+  使えません）。削除は `dpkg -r uplatex-wasm`。
+  不足パッケージ（import / mdframed / pdfpages等）は追加
+  パッケージ `deb-wasm-em/examples/uplatex-wasm-texmf-extra/` の
+  .debを本体の後に導入してください（信頼確認なし）
 - git: `git init && git add . && git commit -m init`。
   SCMビューでもステージ・コミット・diff確認ができます。
   clone/pushは公共CORSプロキシ経由。

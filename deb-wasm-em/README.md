@@ -408,6 +408,66 @@ TEXMF* 一式を入れる。同一入力からは同一 SHA-256 になる
 `/home/user/texmf`）配下へ TDS 形式で置く（`ls-R` 不要。
 wasm 実行で確認済み）。手順は examples の README 参照。
 
+## 追加 texmf パッケージ（uplatex-wasm-texmf-extra）
+
+不足パッケージの追加は、本体 uplatex-wasm へ取り込まず、
+コマンドを含まないファイル展開のみの追加 .deb
+（`uplatex-wasm-texmf-extra`、Architecture `all`）へ累積して
+版を上げる（2026-12-21 決定。本体 1.1 に取り込んだ
+titlesec / otf / xcolor / float / here / wrapfig / amssymb /
+ascmac / fancybox / tikz / tcolorbox / varwidth 等の標準群は
+本体に残し、分離し直さない。分離すると本体約 30MB の
+再ダウンロードと再導入を利用者全員に強いる割に、本体は
+数 MB しか軽くならないため）。
+
+方式比較（本体取り込み vs 追加 .deb）:
+
+- 本体サイズ・更新コスト: 取り込みは追加のたびに約 30MB の
+  .deb を再生成し、利用者は全体を再ダウンロード・再導入する。
+  追加 .deb は不足分だけ（v1.0 は 81KiB）で済む
+- 所有権・差分削除: 追加側の配置先を TEXMFLOCAL
+  （`/usr/local/share/texmf`）とし本体 texmf
+  （`/usr/share/texlive` 等）と重ねないため、本体更新の
+  差分削除で追加分は消えず、追加側のアンインストールでも
+  本体は壊れない。同一ファイルの上書き競合も起きない
+  （dpkg は他パッケージ所有ファイルの上書き自体は止めない
+  ため、配置先を分けることが競合回避の実体）
+- ls-R: TEXMFLOCAL は texmf.cnf で `!!` 指定のため `ls-R` が
+  必須。追加 .deb がツリー直下に `ls-R` を同梱する。
+  `ls-R` の所有者を1パッケージに限るため、追加分は
+  パッケージを分けず本パッケージへ累積する（複数パッケージが
+  同じ `ls-R` を所有すると、後入れが先入れ分を上書きし、
+  削除で他方の索引まで消える）
+- 信頼確認: wasm・グルー JS・マニフェストを含まない
+  Architecture `all` の .deb は信頼確認の対象外
+  （対象は wasm-em / wasm32、マニフェスト同梱、既存コマンド
+  実体の差し替えのみ）
+- Depends: `Depends: uplatex-wasm` を書けるが、IDE の dpkg は
+  依存不足を警告するのみで自動取得・導入順序の強制はしない。
+  本体を先に入れること
+- 検索順: TEXMFLOCAL は TEXMFDIST より先に検索されるため、
+  同名ファイルは追加側が本体を上書きする（本体の不足補完に
+  使える反面、意図しない上書きに注意）
+- 読みキャッシュ: 本体マニフェストの readonly 宣言は
+  `/usr/local/share/texmf` を含まないため、追加分は毎回
+  ディスク検索になる。ファイル数が少ないうちは影響小。
+  大きくなったら本体更新時に readonly へ足す
+
+生成は
+[`scripts/build-uplatex-texmf-extra-deb.py`](../scripts/build-uplatex-texmf-extra-deb.py)、
+配布は
+[examples/uplatex-wasm-texmf-extra](examples/uplatex-wasm-texmf-extra)
+から手動ダウンロード（本体と同じ形）。不足パッケージを
+追加する手順は、生成スクリプトの `CONTENTS` へ取得元と
+texmf-dist 相対パスを足し、版を上げて再生成し、examples の
+README のサイズ・SHA-256 を更新すること。本体に既にある
+依存は入れない（重複と上書きを避ける）。
+
+v1.0 収録: import、mdframed、pdfpages と依存閉包
+（zref、eso-pic、pdflscape、count1to、pax）。本体
+`color.sty` が読み込むのに本体に無い `mathcolor.ltx` も補う
+（mdframed 経由で color を読むと不足していた）。
+
 ## フェーズ2設計（未実装）
 
 - `wasm install <path|URL>` / `wasm list` / `wasm remove`:

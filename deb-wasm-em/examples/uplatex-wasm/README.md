@@ -67,8 +67,15 @@ glossaries 等。不足分は下記の方法で自分で追加できる。
 
 ## 不足パッケージの追加方法
 
-texmf 本体（`/usr/share/texlive` 等）は読み取り専用として
-扱われるため、追加は次のどちらかで行う:
+配布側で用意した追加分は、追加パッケージ
+[../uplatex-wasm-texmf-extra](../uplatex-wasm-texmf-extra)
+（import / mdframed / pdfpages 等、ファイル展開のみの .deb）を
+本体の後に導入する。今後の不足追加も本体へは取り込まず、
+追加パッケージ側へ累積する方針。
+
+自分で足す場合は次のどちらかで行う
+（texmf 本体 `/usr/share/texlive` 等は読み取り専用として
+扱われるため）:
 
 1. `.tex` と同じフォルダに `.sty` 等を置く（カレント
    ディレクトリは検索対象）

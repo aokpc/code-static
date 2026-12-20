@@ -400,7 +400,10 @@ Java sockets are not supported.
   `deb-wasm-em/examples/` in the repository. It is not
   part of the initial files: download it manually from GitHub, bring
   it into the workspace, and install it via the archive button or
-  `dpkg -i`. Format and build instructions:
+  `dpkg -i`. Additional LaTeX packages go into a separate
+  file-only package `uplatex-wasm-texmf-extra` (import /
+  mdframed / pdfpages etc.), not into the main package.
+  Format and build instructions:
   [deb-wasm-em/README.md](deb-wasm-em/README.md) (Japanese)
 - `apt install <name>` fetches automatically via the apt proxy
   (default `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`,

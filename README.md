@@ -370,7 +370,10 @@ child_process / worker_threads子にはソケットチャネルが
   リポジトリの `deb-wasm-em/examples/` に置いてある。
   初期ファイル配布には含まれないため、GitHubから手動で
   ダウンロードしてワークスペースへ持ち込み、archiveボタン /
-  `dpkg -i` で導入する。形式・生成方法は
+  `dpkg -i` で導入する。不足LaTeXパッケージの追加は本体へ
+  取り込まず、追加パッケージ `uplatex-wasm-texmf-extra`
+  （import / mdframed / pdfpages等、ファイル展開のみ）へ
+  累積する。形式・生成方法は
   [deb-wasm-em/README.md](deb-wasm-em/README.md)
 - `apt install <名前>` はaptプロキシ
   （既定 `https://code-static-apt-cors.aokpcgithub.workers.dev/deb.debian.org/debian`、

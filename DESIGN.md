@@ -6211,3 +6211,25 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   単体テスト tests/avfs/wasm-commands.test.js でArchitecture
   許可・信頼確認判定・マニフェスト既定値・実例.deb中身と
   WASI runtime実行を検証。ブラウザ実検証は後段QA
+- 追加texmfパッケージ（2026-12-21、ユーザー提案）: 不足
+  パッケージの追加は本体uplatex-wasmへ取り込まず、コマンドを
+  含まないファイル展開のみの追加.deb
+  `uplatex-wasm-texmf-extra`（Architecture `all`、
+  Depends: uplatex-wasm）へ累積して版を上げる。本体1.1入り
+  標準群（指定12件含む）は分離し直さない（本体再DL・再導入を
+  全員に強いる割に数MBしか軽くならない）。配置先は
+  TEXMFLOCAL（`/usr/local/share/texmf`、ls-R同梱）で本体
+  texmfと所有を重ねないため、本体更新の差分削除で消えず、
+  追加側削除でも本体は壊れない。ls-R所有者を1パッケージに
+  限るため追加分は分けず累積する。wasm・マニフェストを
+  含まないため信頼確認は出ない。Dependsは警告のみで
+  自動取得・順序強制はしない。v1.0はimport/mdframed/pdfpages
+  と依存閉包（zref/eso-pic/pdflscape/count1to/pax）＋本体
+  color.styが読むのに本体に無いmathcolor.ltx、46ファイル、
+  .deb 82,924バイト、SHA-256
+  `24be026895333c854dc2e886c715d82ea1406e1d6f3ba4fe72c874e0d08e65ab`。
+  生成は `scripts/build-uplatex-texmf-extra-deb.py`、配布は
+  `deb-wasm-em/examples/uplatex-wasm-texmf-extra/` から手動DL。
+  pdfpages/graphicxのPDF取り込みは.xbb事前用意が必要
+  （shell_escape無効・extractbb未収録）。方式比較の詳細は
+  deb-wasm-em/README.md「追加 texmf パッケージ」
