@@ -104,6 +104,7 @@ import {
   WORKSPACE_FILE,
   initWorkspace
 } from './workspace'
+import { openWorkspaceInPlace } from './workspace-open'
 
 // --- Workers ---
 // ?worker importでViteにバンドルさせる（new URL方式だと小さい再exportファイルが
@@ -394,10 +395,10 @@ export const constructOptions: IWorkbenchConstructionOptions = {
   } as unknown as IWorkbenchConstructionOptions['productConfiguration'],
   workspaceProvider: {
     trusted: true,
-    async open() {
-      window.location.reload()
-      return true
-    },
+    // フォルダ/ワークスペース/新規ウィンドウ要求は再読み込みせず
+    // 現在のウィンドウで処理する（ターミナルのワークスペース外
+    // ディレクトリリンクもここへ届く。workspace-open.ts参照）
+    open: openWorkspaceInPlace,
     workspace: {
       workspaceUri: WORKSPACE_FILE
     }
