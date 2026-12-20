@@ -1,0 +1,1 @@
+{"author":"code-static","connections":[["uno:9","servo1:PWM","orange",[]],["uno:5V","servo1:V+","red",[]],["uno:GND.1","servo1:GND","black",[]]],"dependencies":{},"editor":"wokwi","parts":[{"attrs":{},"id":"uno","left":20,"top":20,"type":"wokwi-arduino-uno"},{"attrs":{},"id":"servo1","left":420,"top":20,"type":"wokwi-servo"}],"version":1}

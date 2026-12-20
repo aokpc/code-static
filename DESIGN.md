@@ -6094,3 +6094,25 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   方で上書きされる点で、READMEに制限として明記した。
   SharedWorker不可環境（iOS 16未満等）では単一タブ方式へ落ち、
   後から開いた側がFSへ接続できない場合がある点も従来どおり
+
+## サーボスライダー複合デモ（2026-12-20）
+
+- `demos/composite/servo_slider/` に、Arduinoスケッチ
+  （`servo_slider.ino`、Servoライブラリで9番ピン、シリアル9600bpsで
+  角度0〜180を受け取り `ANGLE <角度>` 返答、起動時 `READY <角度>`）、
+  `diagram.json`（Uno＋`wokwi-servo`、9→PWM / 5V→V+ / GND.1→GND）、
+  Python tkinterアプリ（`servo_slider.py`、スライダー0〜180、接続状態と
+  Arduino返答の角度表示）を追加した
+- Pythonの接続先は既定sim（`arduinosim://`）。`--real`（ポート選択
+  ピッカー）／`--port webserial:<番号>`／ウィンドウ上部の
+  sim・実Arduino切り替えで実機へ切り替えられる。実機は開いた直後の
+  リセット完了（`READY` 受信）を待ってから角度を送る。simは即送る
+- 動作確認用に `--auto 30,150,90`（スライダー自動移動、返答一致で
+  `DEMO_OK` を出して終了）を付けた
+- demos zipは1.1.0へ上げ、初期ファイル世代3として配布する。
+  完了済みプロファイルにも新しいdemos zipが一度届く（旧1.0.0 zipは
+  削除されず残る）。seed READMEのファイル名変更に伴いavfs-filesは
+  1.2.18へ再生成。feature-docs zipは同名で再生成（完了済み
+  プロファイルへは再配布されない）
+- サーボ部品はシミュレータでPWMパルス幅から角度を算出して表示する
+  既存実装（`servoAngleFromPulseUs`）で動く

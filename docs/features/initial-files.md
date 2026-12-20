@@ -9,7 +9,7 @@
 | ファイル | 内容 | 使い方 |
 |---|---|---|
 | `code-static-cli-tools_1.1+debian13_amd64.deb`（3,090,406 B） | nano / find / tar / zip / unzip / vi / vim / make 入り単一deb | `dpkg -i ~/workspace/code-static-cli-tools_1.1+debian13_amd64.deb` |
-| `code-static-demos-1.0.0.zip`（1,048,229 B） | 追加実装機能のデモプログラム群 | deb導入後に `unzip ~/workspace/code-static-demos-1.0.0.zip -d ~/workspace/demos` |
+| `code-static-demos-1.1.0.zip`（1,052,838 B） | 追加実装機能のデモプログラム群 | deb導入後に `unzip ~/workspace/code-static-demos-1.1.0.zip -d ~/workspace/demos` |
 | `code-static-feature-docs-1.0.0.zip`（38,626 B） | 本ドキュメント集 | deb導入後に `unzip ~/workspace/code-static-feature-docs-1.0.0.zip -d ~/workspace/feature-docs` |
 
 - 既存ファイルは上書きされません。不足分だけ取得されます
@@ -19,9 +19,10 @@
   ボタン、または次回起動で不足分だけ再試行されます
 - 専用設定はありません（無効化設定は廃止済み）
 
-後から追加されたファイル（feature-docs zip）は、既に完了済みの
-プロファイルにも一度だけ届きます。その際、削除済みのdeb /
-demos zip が再追加されることはありません。
+後から追加・更新されたファイル（feature-docs zip、世代3の
+demos zip 1.1.0）は、既に完了済みのプロファイルにも一度だけ
+届きます。その際、削除済みの旧世代ファイルが再追加されることは
+ありません。
 
 ## code-staticでの実装方法
 

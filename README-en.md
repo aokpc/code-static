@@ -149,7 +149,7 @@ notification, the following three files are added directly under
 
 - `code-static-cli-tools_1.1+debian13_amd64.deb`
   (nano / find / tar / zip / unzip / vi / vim / make, about 3.1MB)
-- `code-static-demos-1.0.0.zip` (demos of the added features, about 1.0MB)
+- `code-static-demos-1.1.0.zip` (demos of the added features, about 1.0MB)
 - `code-static-feature-docs-1.0.0.zip`
   (the markdown set from [docs/features/](docs/features/README.md))
 
@@ -157,7 +157,7 @@ Install steps (order matters, since `unzip` itself comes from the deb):
 
 ```sh
 dpkg -i ~/workspace/code-static-cli-tools_1.1+debian13_amd64.deb
-unzip ~/workspace/code-static-demos-1.0.0.zip -d ~/workspace/demos
+unzip ~/workspace/code-static-demos-1.1.0.zip -d ~/workspace/demos
 unzip ~/workspace/code-static-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
 ```
 

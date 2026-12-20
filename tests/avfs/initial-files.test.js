@@ -13,15 +13,15 @@ test('initial files: 追加ファイルはdebとdemos zipとfeature-docs zip', (
     INITIAL_FILES.map((file) => file.fileName),
     [
       'code-static-cli-tools_1.1+debian13_amd64.deb',
-      'code-static-demos-1.0.0.zip',
+      'code-static-demos-1.1.0.zip',
       'code-static-feature-docs-1.0.0.zip'
     ]
   )
   assert.deepEqual(
     INITIAL_FILES.map((file) => file.since),
-    [1, 1, 2]
+    [1, 3, 2]
   )
-  assert.equal(INITIAL_FILES_VERSION, 2)
+  assert.equal(INITIAL_FILES_VERSION, 3)
 })
 
 test('initial files: 新規プロファイルは全件、既存ファイルは除く', () => {
@@ -55,15 +55,23 @@ test('initial files: 世代1完了済みには新しい世代だけ届く', () =
       completedVersion: 1,
       existingFileNames: []
     }).map((file) => file.fileName),
-    ['code-static-feature-docs-1.0.0.zip']
+    ['code-static-demos-1.1.0.zip', 'code-static-feature-docs-1.0.0.zip']
+  )
+  // 世代2完了済みには新しいdemos zipだけ届く
+  assert.deepEqual(
+    initialFilesToDownload({
+      completedVersion: 2,
+      existingFileNames: []
+    }).map((file) => file.fileName),
+    ['code-static-demos-1.1.0.zip']
   )
   // docs zip が既にあれば何もしない（完了マーカー更新のみ）
   assert.deepEqual(
     initialFilesToDownload({
       completedVersion: 1,
       existingFileNames: ['code-static-feature-docs-1.0.0.zip']
-    }),
-    []
+    }).map((file) => file.fileName),
+    ['code-static-demos-1.1.0.zip']
   )
   // 最新世代完了後は取得しない
   assert.deepEqual(

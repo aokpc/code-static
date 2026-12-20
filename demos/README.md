@@ -1,7 +1,7 @@
 # デモプログラム群
 
 追加実装機能を個別にテストできるデモです。初回起動時に
-`~/workspace/code-static-demos-1.0.0.zip` が追加されます。CLIツールdebを
+`~/workspace/code-static-demos-1.1.0.zip` が追加されます。CLIツールdebを
 `dpkg -i` で導入した後、`unzip` で `~/workspace/demos` へ展開してください。
 
 ## 個別デモ
@@ -72,6 +72,33 @@ node composite/tcp_cli/node_tcp.js connect 40001 hello
 clang composite/tcp_cli/c_tcp.c /usr/share/avfs-guest/socket.c -o /tmp/ctcp && /tmp/ctcp listen 40001
 ./composite/tcp_cli/elf-tcp connect 40001 hello
 ```
+
+### サーボスライダー（Arduinoシミュレータ／実機 + tkinter）
+
+tkinterのスライダー（0〜180）を動かすと、シリアルで角度を送って
+Arduinoのサーボ（9番ピン）を動かします。Arduinoからの
+`ANGLE <角度>` 返答を現在の角度として表示します。
+
+sim（既定）: `composite/servo_slider/servo_slider.ino` を開いて
+Arduinoエミュレータで実行してから（`diagram.json` のUno＋サーボが
+使われます）、別のシェルで実行してください。
+
+```sh
+python composite/servo_slider/servo_slider.py
+```
+
+実Arduino: スケッチを実機へ書き込み、サーボの信号線を9番ピン、
+電源を5V、GNDをGNDへつないでから実行します。ポート選択
+ピッカーが出ます（許可済みポートは `--port webserial:0` 等でも
+開けます）。ウィンドウ上部の sim／実Arduino 切り替えでも
+接続先を変更できます。
+
+```sh
+python composite/servo_slider/servo_slider.py --real
+```
+
+動作確認用に `--auto 30,150,90` を付けると、スライダーを自動で
+動かし、返答が一致したら `DEMO_OK` を出して終了します。
 
 ## 制限
 

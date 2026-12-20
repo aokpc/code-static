@@ -11,7 +11,7 @@
 1. 初回起動時に「追加ファイルをダウンロードしています」の通知が出て、
    次の3ファイルが `~/workspace` へ追加されます。
    - `code-static-cli-tools_1.1+debian13_amd64.deb`
-   - `code-static-demos-1.0.0.zip`
+   - `code-static-demos-1.1.0.zip`
    - `code-static-feature-docs-1.0.0.zip`
 2. まずターミナルでdebを導入します。`unzip` 自体がこのdebに
    入っているため、この順序が必要です。
@@ -28,7 +28,7 @@
    あります。
 
    ```sh
-   unzip ~/workspace/code-static-demos-1.0.0.zip -d ~/workspace/demos
+   unzip ~/workspace/code-static-demos-1.1.0.zip -d ~/workspace/demos
    ```
 
 4. 機能ドキュメント（tkinter / PySide6 / pygame / cv2_imshow /

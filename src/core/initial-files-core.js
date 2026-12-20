@@ -21,19 +21,21 @@ export const INITIAL_FILES = [
     since: 1
   },
   {
-    assetPath: 'demos/code-static-demos-1.0.0.zip',
-    fileName: 'code-static-demos-1.0.0.zip',
-    bytes: 1_048_218,
+    assetPath: 'demos/code-static-demos-1.1.0.zip',
+    fileName: 'code-static-demos-1.1.0.zip',
+    bytes: 1_052_838,
     sha256:
-      '55eec2588e283998a42ad2c6bf319c1260da617ffc6b0430b1a95f6225b8b5c7',
-    since: 1
+      'a4c6a7e4db8832c4619f8928a4dd957b731f2121c7616f9ab1986534a5974cd2',
+    // 世代3: サーボスライダー複合デモ追加。完了済みプロファイルにも
+    // 新しいdemos zipが一度届く
+    since: 3
   },
   {
     assetPath: 'feature-docs/code-static-feature-docs-1.0.0.zip',
     fileName: 'code-static-feature-docs-1.0.0.zip',
-    bytes: 40_160,
+    bytes: 40_178,
     sha256:
-      '15d9b060e4c7afc370f0eef4dc24d58133143774f14c82e22c1faf16da5691f7',
+      'f4a3cfe04d41b239090f29186291fbc7ca605bd0cd40a688fcf1c4b4842201df',
     since: 2
   }
 ]

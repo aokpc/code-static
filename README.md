@@ -136,7 +136,7 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
 
 - `code-static-cli-tools_1.1+debian13_amd64.deb`
   （nano / find / tar / zip / unzip / vi / vim / make入り、約3.1MB）
-- `code-static-demos-1.0.0.zip`（追加実装機能のデモ集、約1.0MB）
+- `code-static-demos-1.1.0.zip`（追加実装機能のデモ集、約1.0MB）
 - `code-static-feature-docs-1.0.0.zip`
   （[docs/features/](docs/features/README.md) のmd集）
 
@@ -144,7 +144,7 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
 
 ```sh
 dpkg -i ~/workspace/code-static-cli-tools_1.1+debian13_amd64.deb
-unzip ~/workspace/code-static-demos-1.0.0.zip -d ~/workspace/demos
+unzip ~/workspace/code-static-demos-1.1.0.zip -d ~/workspace/demos
 unzip ~/workspace/code-static-feature-docs-1.0.0.zip -d ~/workspace/feature-docs
 ```
 
