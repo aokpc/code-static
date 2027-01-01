@@ -52,6 +52,8 @@ import {
   PYSIDE6_MANIFEST_SHA256,
   TKINTER_ASSET_DIR,
   TKINTER_ASSETS,
+  TYPESHD_ZIP_PATH,
+  TYPESHD_ZIP_SHA256
 } from './toolchain'
 import { isRecord } from './validate'
 import {
@@ -258,13 +260,19 @@ async function collectAppTargets(signal: AbortSignal): Promise<Collected> {
     `${PYSIDE6_ASSET_DIR}manifest.json`,
     PYSIDE6_MANIFEST_SHA256
   )
+  shaByPath.set(TYPESHD_ZIP_PATH, TYPESHD_ZIP_SHA256)
 
   const wheel = await resolvePySide6Wheel(signal)
   const targets: OfflineTarget[] = manifest.files.map((file) => {
     const isWheel = wheel != null && file.path === wheel.path
     return {
       url: new URL(file.path, document.baseURI).href,
-      category: isWheel ? 'pyside6' : 'app',
+      // typeshed zipはアプリ資産だがPyrightカテゴリで数える
+      category: isWheel
+        ? 'pyside6'
+        : file.path === TYPESHD_ZIP_PATH
+          ? 'pyright'
+          : 'app',
       label: file.path,
       bytes: file.bytes,
       sha256: isWheel ? wheel.sha256 : shaByPath.get(file.path),

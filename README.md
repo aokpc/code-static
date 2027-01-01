@@ -607,7 +607,7 @@ gitトークン・キャッシュ・Service Worker登録等を項目ごとに、
 オフライン起動に必要な資産は、コマンドパレット
 「code-static: オフライン起動用キャッシュを一括ダウンロード」で
 まとめて取得できる。対象はアプリ本体の全資産、clang / clangd、
-Pyodide（pygame-ce・micropip含む）、Pyright、Arduino
+Pyodide（pygame-ce・micropip含む）、Pyright（typeshedスタブ含む）、Arduino
 （avr-gcc資産・ヘッダ・example）、pdf.jsとその副資産、
 xz / fzstd / avr8js / wokwi、Java、tkinter、PySide6 wheel、
 blink-fork、初回追加ファイル、インストール済みギャラリー
@@ -620,8 +620,7 @@ Web拡張、プレビューホストで、合計300〜400MB。実行前に
 
 一括取得しても、pip / npm / aptの新規インストール、git・
 Drive・Dropbox・共同編集、Pyodideの任意パッケージ取得、
-プレビュー対象サイトの外部資源、typeshedスタブへの定義ジャンプは
-オフラインでは使えない（Pyrightの解析自体は同梱スタブで動く）。
+プレビュー対象サイトの外部資源はオフラインでは使えない。
 アプリ更新後はシェル分の再取得が必要になる。永続化が無効な
 環境では、容量が逼迫したときにブラウザがキャッシュを消す
 ことがある。

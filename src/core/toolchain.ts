@@ -60,6 +60,19 @@ export const PYRIGHT_VERSION = '1.40.2'
 export const PYRIGHT_WORKER_URL = `https://cdn.jsdelivr.net/npm/browser-basedpyright@${PYRIGHT_VERSION}/dist/pyright.worker.js`
 export const TYPESHD_BASE_URL = `https://cdn.jsdelivr.net/npm/basedpyright@${PYRIGHT_VERSION}/dist/typeshed-fallback/`
 export const TYPESHD_LISTING_URL = `https://data.jsdelivr.com/v1/packages/npm/basedpyright@${PYRIGHT_VERSION}?structure=flat`
+/**
+ * typeshedスタブ全体（5,410ファイル・展開後13.5MB）を束ねた
+ * 同一オリジンzip（public/typeshed/<版>/、生成は
+ * scripts/build-typeshed-zip.py）。定義ジャンプ用スタブ供給
+ * （builtin-files.ts）はこれを1ファイルで取得し、オフライン
+ * 一括ダウンロードでもPyrightカテゴリとして温める。取得・照合に
+ * 失敗した場合はCDNのファイル単位取得へフォールバックする。
+ * バージョンを上げるときはzip再生成とこのpin更新をセットで行う。
+ */
+export const TYPESHD_ZIP_PATH = `typeshed/${PYRIGHT_VERSION}/typeshed-fallback.zip`
+export const TYPESHD_ZIP_BYTES = 4_137_831
+export const TYPESHD_ZIP_SHA256 =
+  '20b06ee109bce2597c230ea98a35578f31f3aa9f03e54c75d87b24fdd2622195'
 
 /** clangd wasm（public/lsp/clangd.worker.js へは clangd.ts 経由で渡る）。 */
 export const CLANGD_BASE_URL =
@@ -229,8 +242,9 @@ export const ARDUINO_LIQUIDCRYSTAL_EXAMPLES_BASE =
 
 /**
  * オフライン一括ダウンロードの固定対象（CDN側）。
- * 動的列挙分（typeshed・pdf.js副資産・Arduino資産・Pyodideパッケージ・
- * Arduino example）と同一オリジン分（offline-manifest.json）は
+ * 動的列挙分（pdf.js副資産・Arduino資産・Pyodideパッケージ・
+ * Arduino example）と同一オリジン分（offline-manifest.json、
+ * typeshed zip含む）は
  * src/core/offline-cache.ts が組み立てる。カテゴリIDの表示名も同所。
  * bytes が分かるものだけ容量見込みに含める。
  */
@@ -259,8 +273,8 @@ export const OFFLINE_FIXED_TARGETS: readonly OfflineTarget[] = [
     ...(name === 'pyodide.mjs' ? { sha256: PYODIDE_MJS_SHA256 } : {})
   })),
   { url: PYRIGHT_WORKER_URL, category: 'pyright', label: 'pyright.worker.js' },
-  // typeshed一覧自体もキャッシュし、オフラインでも索引を引けるようにする
-  { url: TYPESHD_LISTING_URL, category: 'pyright', label: 'typeshed index' },
+  // typeshedは同一オリジンzip（offline-manifest経由、offline-cache.tsで
+  // pyrightカテゴリへ寄せる）で一括取得する
   { url: PDFJS_MODULE_URL, category: 'pdf', label: 'pdf.min.mjs' },
   { url: PDFJS_WORKER_URL, category: 'pdf', label: 'pdf.worker.min.mjs' },
   { url: PDFJS_LISTING_URL, category: 'pdf', label: 'pdf.js index' },

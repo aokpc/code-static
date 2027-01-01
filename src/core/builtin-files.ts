@@ -6,21 +6,32 @@
 // VSCode FSプロバイダ（vfs.ts）から読み取り専用で供給する。
 // - sysroot: YoWASP clangのllvm-resources.tar（clangdと共有、SWキャッシュ対象）
 //   を取得し、include/ 配下をtar内のオフセットで索引化する（展開して保持しない）
-// - typeshed: basedpyright npmパッケージの dist/typeshed-fallback/ を
-//   jsDelivrからファイル単位で取得する（worker同梱スタブと同一バージョン）。
-//   一覧はjsDelivrのdata APIで1回だけ取得する
+// - typeshed: basedpyright npmパッケージの dist/typeshed-fallback/ 全体を
+//   束ねた同一オリジンzip（worker同梱スタブと同一バージョン、約4.1MB）を
+//   取得し、zip内オフセットで索引化する（展開して保持しない）。
+//   オフライン一括ダウンロードの対象でもある。zip取得・照合に失敗した
+//   場合はjsDelivrからファイル単位取得へフォールバックする
+//   （一覧はdata APIで1回だけ取得）
 // どちらもワークスペースには書かず、メモリキャッシュのみ。
 
 import { t } from '../i18n'
 import { ARDUINO_CDN_BASE, fetchArduinoManifest } from '../arduino/arduino-assets'
+import { sha256Hex } from './integrity'
 import { ByteLruCache } from './lru-cache'
 import { fetchWithTimeout } from './net'
+import {
+  inflateTypeshedEntry,
+  parseTypeshedZipIndex,
+  type TypeshedZipEntry
+} from './typeshed-zip-core.js'
 
 export { SYSROOT_TAR_URL } from './toolchain'
 import {
   SYSROOT_TAR_URL,
   TYPESHD_BASE_URL,
-  TYPESHD_LISTING_URL
+  TYPESHD_LISTING_URL,
+  TYPESHD_ZIP_PATH,
+  TYPESHD_ZIP_SHA256
 } from './toolchain'
 
 export function isBuiltinPath(path: string): boolean {
@@ -225,50 +236,120 @@ function sysrootTarPath(path: string): string | null {
 
 // --- typeshed（basedpyright dist/typeshed-fallback/） ---
 
-interface TypeshedIndex {
-  files: Map<string, number> // 'stdlib/...' -> size
-  dirs: Set<string>
-}
+type TypeshedIndex =
+  | {
+      kind: 'zip'
+      files: Map<string, TypeshedZipEntry> // 'stdlib/...' -> zip entry
+      dirs: Set<string>
+      /** zip全体（約4.1MB）。sysroot tar同様アイドル時に解放する。 */
+      data: Uint8Array | null
+    }
+  | {
+      kind: 'cdn'
+      files: Map<string, number> // 'stdlib/...' -> size
+      dirs: Set<string>
+    }
 
 let typeshedPromise: Promise<TypeshedIndex> | null = null
 /** 開いたスタブの内容キャッシュ（LRU、上限つき。無制限に溜めない）。 */
 const typeshedContentCache = new ByteLruCache(8 * 1024 * 1024)
 
+const TYPESHED_IDLE_RELEASE_MS = 60_000
+let typeshedReleaseTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleTypeshedRelease(
+  index: Extract<TypeshedIndex, { kind: 'zip' }>
+): void {
+  if (typeshedReleaseTimer != null) clearTimeout(typeshedReleaseTimer)
+  typeshedReleaseTimer = setTimeout(() => {
+    typeshedReleaseTimer = null
+    index.data = null
+  }, TYPESHED_IDLE_RELEASE_MS)
+}
+
+async function fetchTypeshedZip(): Promise<Uint8Array> {
+  const url = new URL(TYPESHD_ZIP_PATH, document.baseURI).href
+  const response = await fetchWithTimeout(url, {}, 60_000)
+  if (!response.ok) {
+    throw new Error(t('builtinFiles.typeshedFailed', { status: response.status }))
+  }
+  const data = new Uint8Array(await response.arrayBuffer())
+  if ((await sha256Hex(data)) !== TYPESHD_ZIP_SHA256) {
+    throw new Error(t('builtinFiles.typeshedFailed', { status: response.status }))
+  }
+  return data
+}
+
+async function loadTypeshedZipIndex(): Promise<TypeshedIndex> {
+  const data = await fetchTypeshedZip()
+  const { files, dirs } = parseTypeshedZipIndex(data)
+  if (files.size === 0) throw new Error(t('builtinFiles.typeshedEmpty'))
+  const index: Extract<TypeshedIndex, { kind: 'zip' }> = {
+    kind: 'zip',
+    files,
+    dirs,
+    data
+  }
+  scheduleTypeshedRelease(index)
+  return index
+}
+
+let typeshedZipFetchPromise: Promise<Uint8Array> | null = null
+
+/** zip本体が解放済みなら再取得する（SWキャッシュ命中でネットワークは使わない）。 */
+async function typeshedZipData(
+  index: Extract<TypeshedIndex, { kind: 'zip' }>
+): Promise<Uint8Array> {
+  if (index.data == null) {
+    typeshedZipFetchPromise ??= fetchTypeshedZip().finally(() => {
+      typeshedZipFetchPromise = null
+    })
+    index.data = await typeshedZipFetchPromise
+  }
+  scheduleTypeshedRelease(index)
+  return index.data
+}
+
+async function loadTypeshedCdnIndex(): Promise<TypeshedIndex> {
+  const response = await fetchWithTimeout(TYPESHD_LISTING_URL)
+  if (!response.ok) {
+    throw new Error(t('builtinFiles.typeshedFailed', { status: response.status }))
+  }
+  const listing: unknown = await response.json()
+  const rawFiles =
+    listing != null &&
+    typeof listing === 'object' &&
+    Array.isArray((listing as { files?: unknown }).files)
+      ? ((listing as { files: unknown[] }).files)
+      : []
+  const files = new Map<string, number>()
+  const dirs = new Set<string>([''])
+  const prefix = '/dist/typeshed-fallback/'
+  for (const rawEntry of rawFiles) {
+    if (rawEntry == null || typeof rawEntry !== 'object') continue
+    const entry = rawEntry as { name?: unknown; size?: unknown }
+    if (typeof entry.name !== 'string') continue
+    if (!entry.name.startsWith(prefix)) continue
+    const rel = entry.name.slice(prefix.length)
+    files.set(rel, typeof entry.size === 'number' ? entry.size : 0)
+    let dir = rel.slice(0, rel.lastIndexOf('/'))
+    while (dir !== '') {
+      dirs.add(dir)
+      dir = dir.slice(0, dir.lastIndexOf('/'))
+    }
+  }
+  if (files.size === 0) throw new Error(t('builtinFiles.typeshedEmpty'))
+  return { kind: 'cdn', files, dirs }
+}
+
 async function loadTypeshedIndex(): Promise<TypeshedIndex> {
-  typeshedPromise ??= (async () => {
-    const response = await fetchWithTimeout(TYPESHD_LISTING_URL)
-    if (!response.ok) {
-      throw new Error(t('builtinFiles.typeshedFailed', { status: response.status }))
-    }
-    const listing: unknown = await response.json()
-    const rawFiles =
-      listing != null &&
-      typeof listing === 'object' &&
-      Array.isArray((listing as { files?: unknown }).files)
-        ? ((listing as { files: unknown[] }).files)
-        : []
-    const files = new Map<string, number>()
-    const dirs = new Set<string>([''])
-    const prefix = '/dist/typeshed-fallback/'
-    for (const rawEntry of rawFiles) {
-      if (rawEntry == null || typeof rawEntry !== 'object') continue
-      const entry = rawEntry as { name?: unknown; size?: unknown }
-      if (typeof entry.name !== 'string') continue
-      if (!entry.name.startsWith(prefix)) continue
-      const rel = entry.name.slice(prefix.length)
-      files.set(rel, typeof entry.size === 'number' ? entry.size : 0)
-      let dir = rel.slice(0, rel.lastIndexOf('/'))
-      while (dir !== '') {
-        dirs.add(dir)
-        dir = dir.slice(0, dir.lastIndexOf('/'))
-      }
-    }
-    if (files.size === 0) throw new Error(t('builtinFiles.typeshedEmpty'))
-    return { files, dirs }
-  })().catch((error) => {
-    typeshedPromise = null
-    throw error
-  })
+  typeshedPromise ??= loadTypeshedZipIndex()
+    .catch(() => loadTypeshedCdnIndex())
+    .catch((error) => {
+      // 失敗時は次回アクセスで再試行できるようにする
+      typeshedPromise = null
+      throw error
+    })
   return typeshedPromise
 }
 
@@ -306,8 +387,13 @@ export async function statBuiltin(path: string): Promise<BuiltinStat> {
   if (rel != null) {
     if (rel === '') return { directory: true, size: 0 }
     const index = await loadTypeshedIndex()
-    const size = index.files.get(rel)
-    if (size != null) return { directory: false, size }
+    const entry = index.files.get(rel)
+    if (entry != null) {
+      return {
+        directory: false,
+        size: typeof entry === 'number' ? entry : entry.size
+      }
+    }
     if (index.dirs.has(rel)) return { directory: true, size: 0 }
     throw notFound(path)
   }
@@ -410,9 +496,17 @@ export async function readBuiltinFile(path: string): Promise<Uint8Array> {
     if (cached != null) return cached
     const index = await loadTypeshedIndex()
     if (!index.files.has(rel)) throw notFound(path)
-    const response = await fetchWithTimeout(TYPESHD_BASE_URL + rel)
-    if (!response.ok) throw notFound(path)
-    const data = new Uint8Array(await response.arrayBuffer())
+    let data: Uint8Array
+    if (index.kind === 'zip') {
+      data = await inflateTypeshedEntry(
+        await typeshedZipData(index),
+        index.files.get(rel)!
+      )
+    } else {
+      const response = await fetchWithTimeout(TYPESHD_BASE_URL + rel)
+      if (!response.ok) throw notFound(path)
+      data = new Uint8Array(await response.arrayBuffer())
+    }
     typeshedContentCache.set(rel, data)
     return data
   }

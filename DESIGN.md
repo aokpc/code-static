@@ -647,8 +647,13 @@ git操作のnotifyChange、/mnt外部変更ポーリングをすべて含む）�
   書き込み系はNoPermissions）で供給する。sysrootはclangdと共有する
   llvm-resources.tarを遅延取得し、include/配下をtar内オフセットで
   索引化（展開して保持しない）。typeshedはbasedpyright npmパッケージ
-  （worker同梱スタブと同一バージョン）のdist/typeshed-fallback/を
-  jsDelivrからファイル単位で遅延取得し、一覧はdata APIで1回だけ取る。
+  （worker同梱スタブと同一バージョン）のdist/typeshed-fallback/全体を
+  束ねた同一オリジンzip（public/typeshed/<版>/、5,410ファイル・
+  展開後13.5MB・zip約4.1MB、生成はscripts/build-typeshed-zip.py、
+  SHA-256 pin照合）を遅延取得し、zip内オフセットで索引化する
+  （2027-01-02、オフライン一括取得対象化のため。従来はjsDelivrから
+  ファイル単位取得で、一覧はdata API）。zip取得・照合に失敗した
+  場合は従来のCDNファイル単位取得へフォールバックする。
   どちらもSWのツールチェーンキャッシュ対象で、ワークスペースには書かない。
   builtinファイル内でも担当サーバの言語機能を有効にし、include_next先等への
   さらなる定義ジャンプを辿れるようにした。builtinの診断は表示しない。
@@ -6261,9 +6266,12 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   （cli-tools/demos/feature-docs）、インストール済みギャラリー
   Web拡張、プレビューホスト。合計300〜400MB。
   pdf.js副資産はjsDelivrの索引で列挙し、Arduinoは
-  資産manifestで列挙する。typeshedスタブ（5411ファイル）は
-  定義ジャンプ専用で件数が支配的なため一括対象から外した
-  （Pyright解析は同梱スタブでオフラインでも動く）。1カテゴリの列挙失敗で全体を止めず、
+  資産manifestで列挙する。typeshedスタブ（5,410ファイル）は
+  当初、件数が支配的なため一括対象から外したが、全体を束ねた
+  同一オリジンzip（約4.1MB、public/typeshed/<版>/）を置く形に
+  変えてPyrightカテゴリで含めた（2027-01-02）。定義ジャンプ先
+  スタブの供給も同じzipを読むため、オフラインでも開ける。
+  1カテゴリの列挙失敗で全体を止めず、
   エラーとして集計・表示する
 - 差分取得: 取得済みは再取得しない。SHA-256定義のある対象は
   キャッシュ内容を照合し、不一致なら捨てて取り直す。

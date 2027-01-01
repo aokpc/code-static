@@ -656,7 +656,7 @@ item by item or all at once.
 The assets needed to start offline can be fetched in bulk from the
 command palette: "code-static: Download Offline Cache".
 It covers all app assets, clang / clangd, Pyodide (including
-pygame-ce and micropip), Pyright, Arduino (avr-gcc
+pygame-ce and micropip), Pyright (including the typeshed stubs), Arduino (avr-gcc
 assets, headers, examples), pdf.js and its auxiliary assets,
 xz / fzstd / avr8js / wokwi, Java, tkinter, the PySide6 wheel,
 blink-fork, the initial extra files, installed gallery Web
