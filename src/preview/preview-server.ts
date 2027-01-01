@@ -425,7 +425,10 @@ function waitControllerReady(
   })
 }
 
-async function connectHost(hostUrl: string): Promise<HostChannel> {
+async function connectHost(
+  hostUrl: string,
+  timeoutMs = 5000
+): Promise<HostChannel> {
   const origin = new URL(hostUrl).origin
   // 隠しiframeで接続する。ホストのSWが登録済みならコントローラページに
   // COEPヘッダが付くため、IDEのCOEP下でも読み込める。
@@ -434,12 +437,14 @@ async function connectHost(hostUrl: string): Promise<HostChannel> {
   // IDEはCOOP: same-originのため、ポップアップ経由のpostMessageは使えない。
   const iframe = document.createElement('iframe')
   iframe.style.display = 'none'
-  // SWが後付けしたCOEPヘッダはクロスオリジンiframe埋め込み判定に使われないため、
-  // credentialless属性で埋め込む（IDEのCOEP下で別オリジンを表示する正規の方法）
-  iframe.setAttribute('credentialless', '')
+  // credentialless属性は付けない。付けるとストレージパーティションが
+  // トップレベル文書の寿命で切れ、IDE再読み込み後にホストSW登録と
+  // precacheが見えなくなりオフラインで接続できない（2027-01-01実測）。
+  // ホストはCOEP: require-corp + CORP: cross-originを実ヘッダ（初回）と
+  // SW合成ヘッダ（登録後）の両方で返すため、属性なしでも埋め込める
   iframe.src = `${hostUrl}index.html`
   document.body.appendChild(iframe)
-  if (await waitControllerReady(origin, 5000, () => iframe.contentWindow)) {
+  if (await waitControllerReady(origin, timeoutMs, () => iframe.contentWindow)) {
     return { target: iframe.contentWindow as Window, origin, ready: Promise.resolve(), iframe }
   }
   iframe.remove()
@@ -470,6 +475,88 @@ function hostChannel(hostUrl: string): HostChannel {
   )
   hostChannels.set(hostUrl, channel)
   return channel
+}
+
+/** {@link warmPreviewHost} の結果。例外は投げず必ずこれで返す。 */
+export interface PreviewHostWarmResult {
+  /**
+   * warmed: コントローラがreadyを返した（ホストSW登録＋コントローラ
+   * 資産precache試行完了。オフラインで隠しiframeを開ける状態）。
+   * skipped: hostUrlが空（同一オリジン版）で何もしなかった。
+   * failed: 接続できなかった（reasonに理由）。
+   */
+  status: 'warmed' | 'skipped' | 'failed'
+  /** 対象ホストURL（skipped時と設定不正時は空文字）。 */
+  hostUrl: string
+  /** failed時の理由（表示用メッセージ）。 */
+  reason?: string
+}
+
+const warmingHosts = new Map<string, Promise<PreviewHostWarmResult>>()
+
+/**
+ * プレビューホストをオフライン用に温める（「オフライン起動用に
+ * 一括ダウンロード」から呼ぶ想定）。
+ *
+ * オンライン時に、通常のプレビュー同期と同じ隠しiframeで
+ * ホストのコントローラを開き、
+ * preview-controller-readyを待って閉じる。これによりホストSWが
+ * 登録され、コントローラ資産がIDE埋め込み文脈のパーティションへ
+ * precacheされる（別オリジンのキャッシュはIDE側から直接シード
+ * できないため、ホスト自身にキャッシュさせるのが唯一の経路。
+ * トップレベルでホストを開いても分離パーティションは温まらない）。
+ * コントローラはSWのactivate完了後にreadyを送るため、ready受信は
+ * precache試行完了を意味する（個別資産の失敗はホスト側で
+ * runtimeキャッシュにより自己修復する）。
+ *
+ * hostUrlが空（同一オリジン版）の場合は何もせずskippedを返す。
+ * 失敗しても例外は投げず、failedと理由を返す（呼び出し側の一括
+ * ダウンロード全体を落とさないため）。同一ホストへの並行呼び出しは
+ * 1回の接続にまとめる。
+ */
+export function warmPreviewHost(
+  api: typeof vscode = vscode,
+  timeoutMs = 15000
+): Promise<PreviewHostWarmResult> {
+  let hostUrl: string
+  try {
+    hostUrl = hostUrlSetting(api)
+  } catch (e) {
+    return Promise.resolve({
+      status: 'failed',
+      hostUrl: '',
+      reason: e instanceof Error ? e.message : String(e)
+    })
+  }
+  if (!hostUrl) {
+    return Promise.resolve({ status: 'skipped', hostUrl: '' })
+  }
+  const existing = warmingHosts.get(hostUrl)
+  if (existing) return existing
+  const promise = (async (): Promise<PreviewHostWarmResult> => {
+    let channel: HostChannel | undefined
+    try {
+      // 既存セッション用チャネル（hostChannels）とは独立に接続する。
+      // 温め専用iframeを閉じても配信中セッションに影響せず、既に
+      // 接続済みでも再読み込みでSW更新・資産再検証が走る
+      channel = await connectHost(hostUrl, timeoutMs)
+      return { status: 'warmed', hostUrl }
+    } catch (e) {
+      return {
+        status: 'failed',
+        hostUrl,
+        reason: e instanceof Error ? e.message : String(e)
+      }
+    } finally {
+      channel?.iframe?.remove()
+    }
+  })().finally(() => {
+    if (warmingHosts.get(hostUrl) === promise) {
+      warmingHosts.delete(hostUrl)
+    }
+  })
+  warmingHosts.set(hostUrl, promise)
+  return promise
 }
 
 let hostSendSeq = 0
@@ -741,7 +828,7 @@ async function prepareExternal(
       iframeOnly: info.mode === 'same' && !info.scriptsAllowed
     }
   }
-  // credentialless iframe経由の同期は分離パーティションに入りトップレベル
+  // iframe経由の同期はIDE埋め込み文脈のパーティションに入りトップレベル
   // 表示から見えないため、ファイル群をURLフラグメントでホストへ渡して
   // 取り込ませる。大きすぎる場合は同一オリジン版のURLを返す。
   // ホスト側は第三者リンクによる無認証配置を防ぐため、referrerの

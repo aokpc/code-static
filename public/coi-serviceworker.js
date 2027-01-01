@@ -18,6 +18,13 @@
       - CDNツールチェーン（バージョン固定URLのみ）: 別キャッシュに cache-first で
         保持し、アプリ更新では消さない。固定バージョンを変えたら
         TOOLCHAIN_PREFIXES を更新すること（activate時に範囲外エントリを掃除する）。
+      - ギャラリー（Open VSX）Web拡張資源
+        （open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/...）:
+        専用キャッシュに cache-first で保持し、アプリ更新では消さない。
+        URLにバージョンが入るため陳腐化しない。activate時に
+        インストール記録・記録バックアップに無い拡張／バージョンの
+        エントリを掃除する（記録が読めない場合は何も消さない）。
+        一括取得は src/core/gallery-offline.ts。
    __CODE_STATIC_BUILD_VERSION__ / __CODE_STATIC_PRECACHE__ /
    __CODE_STATIC_TOOLCHAIN__ / __CODE_STATIC_MIME__ は vite.config.ts の
    プラグインがビルド時（dev時は配信時）に差し替える。ツールチェーンURLと
@@ -40,6 +47,8 @@ const PRECACHE_URLS =
   typeof __CODE_STATIC_PRECACHE__ !== 'undefined' ? __CODE_STATIC_PRECACHE__ : []
 const APP_CACHE = 'code-static-app-' + BUILD_VERSION
 const TOOLCHAIN_CACHE = 'code-static-toolchain-v1'
+// src/core/gallery-offline-core.js の GALLERY_EXTENSION_CACHE と一致させること
+const GALLERY_CACHE = 'code-static-gallery-extensions-v1'
 // src/core/toolchain.ts の TOOLCHAIN_CACHE_PREFIXES を注入（単一定義）
 const TOOLCHAIN_PREFIXES =
   typeof __CODE_STATIC_TOOLCHAIN__ !== 'undefined'
@@ -139,6 +148,14 @@ if (typeof window === 'undefined') {
           }
         } catch (e) {
           console.warn('toolchain cache prune failed', e)
+        }
+        // ギャラリー拡張キャッシュから、インストール記録・記録
+        // バックアップに無い拡張／旧バージョンのエントリを掃除する
+        // （記録が読めない場合は何も消さない。pruneGalleryCache参照）
+        try {
+          await pruneGalleryCache()
+        } catch (e) {
+          console.warn('gallery cache prune failed', e)
         }
         await swSelf.clients.claim()
         // 旧ページコード救済: 旧SW制御下で読み込まれた文書はCOEPヘッダが
@@ -281,7 +298,9 @@ if (typeof window === 'undefined') {
   // キャッシュ済みレスポンスが正常（200）か。過去の不具合や手動操作で
   // 非200が混入していたら捨ててネットワークへ行く（掴み続けない）
   async function validCached(cache, request) {
-    const cached = await cache.match(request)
+    // Vary（CDNのAccept-Encoding等）で照合が外れるとオフラインで
+    // 取得済み資産が引けないため、URL一致で引く
+    const cached = await cache.match(request, { ignoreVary: true })
     if (!cached) return null
     if (cached.status !== 200) {
       await cache.delete(request).catch(() => {})
@@ -446,6 +465,235 @@ if (typeof window === 'undefined') {
         (isAppDocument ? await validCached(cache, './index.html') : null)
       if (cached) return withCoiHeaders(cached, request)
       throw e
+    }
+  }
+
+  // ---- ギャラリー（Open VSX）Web拡張資源 ----
+  // 拡張ホスト（同一オリジンiframe内のWorker）・ワークベンチ本体からの
+  // 取得はこのSWを通る。Webview内側iframeからの取得はWebview用SW
+  // （スコープ/assets/）が処理し、そちらは別キャッシュ
+  // （code-static-gallery-webview-v1、vsix-webview-sw-patch.js）。
+  // 保存規約は src/core/gallery-offline.ts の一括取得と共通:
+  // キーはURL文字列、Vary・Content-Encoding・Content-Lengthを落とし、
+  // 既知の拡張子はMIME表でContent-Typeを付け直す（実サーバは.jsでも
+  // text/plain + nosniffを返すため）
+  async function galleryCacheFirst(request) {
+    const cache = await caches.open(GALLERY_CACHE)
+    // cache: 'reload' / 'no-store' は明示的な再取得要求（cacheFirstと同じ）
+    const bypassCache =
+      request.cache === 'reload' || request.cache === 'no-store'
+    if (!bypassCache) {
+      const cached = await cache.match(request.url).catch(() => undefined)
+      if (cached && cached.status === 200) {
+        return withCoiHeaders(cached, request)
+      }
+      if (cached) await cache.delete(request.url).catch(() => {})
+    }
+    // no-cors要求（拡張機能ビューのアイコン等）もCORSで取り直して
+    // 保存できる形にする。実サーバは Access-Control-Allow-Origin: *
+    // を返す。一時障害（5xx・ネットワークエラー）はツールチェーン
+    // 取得と同様に短く再試行する
+    let response
+    for (let attempt = 0; ; attempt++) {
+      try {
+        response = await fetch(request.url, {
+          mode: 'cors',
+          credentials: 'omit',
+          cache: attempt === 0 ? 'default' : 'reload'
+        })
+      } catch (e) {
+        if (attempt >= 2) throw e
+        await new Promise((r) => setTimeout(r, 500 * 3 ** attempt))
+        continue
+      }
+      if (response.status < 500 || attempt >= 2) break
+      await response.body?.cancel().catch(() => {})
+      await new Promise((r) => setTimeout(r, 500 * 3 ** attempt))
+    }
+    if (response.status !== 200) {
+      // 非200は保存しない。既存エントリも消さない: バージョン固定URLの
+      // 資源は不変のはずで、404等は一時的な不整合の可能性があるため、
+      // オフライン用に保持した複製を優先する
+      return withCoiHeaders(response, request)
+    }
+    const headers = new Headers(response.headers)
+    const ext =
+      new URL(request.url).pathname.split('.').pop()?.toLowerCase() ?? ''
+    // PREVIEW_MIMEはプレビュー配信節で定義（単一定義の注入）。呼び出しは
+    // スクリプト評価後なので参照できる
+    if (PREVIEW_MIME[ext]) headers.set('Content-Type', PREVIEW_MIME[ext])
+    headers.delete('Vary')
+    headers.delete('Content-Encoding')
+    headers.delete('Content-Length')
+    const stored = new Response(response.body, {
+      status: 200,
+      statusText: response.statusText,
+      headers
+    })
+    await cache.put(request.url, stored.clone()).catch(() => {})
+    return withCoiHeaders(stored, request)
+  }
+
+  // IndexedDBを読み取り専用に開く。DBが無い状態でopenすると空のDBが
+  // 作られ、後から本体側がストアを作れなくなる恐れがあるため、
+  // 存在確認を先に行い、upgradeが走ったら中断する
+  // （vsix-webview-sw-patch.jsと同じ方式）。
+  // 戻り値: {keys, values} / {absent: true}（DB不在が確定） /
+  // null（存在するが読めない、または不在か判定できない）
+  async function idbReadAll(dbName, storeName) {
+    try {
+      if (indexedDB.databases) {
+        const dbs = await indexedDB.databases().catch(() => null)
+        if (dbs && !dbs.some((d) => d.name === dbName)) {
+          return { absent: true }
+        }
+      }
+      const db = await new Promise((resolve) => {
+        const req = indexedDB.open(dbName)
+        req.onupgradeneeded = (e) => {
+          /** @type {IDBOpenDBRequest} */ (e.target).transaction?.abort()
+        }
+        req.onsuccess = () => resolve(req.result)
+        req.onerror = () => resolve(null)
+        req.onblocked = () => resolve(null)
+      })
+      if (db == null) return null
+      try {
+        if (!db.objectStoreNames.contains(storeName)) return null
+        return await new Promise((resolve) => {
+          const store = db.transaction(storeName, 'readonly').objectStore(storeName)
+          const keysRequest = store.getAllKeys()
+          const valuesRequest = store.getAll()
+          valuesRequest.onsuccess = () =>
+            resolve({ keys: keysRequest.result, values: valuesRequest.result })
+          valuesRequest.onerror = () => resolve(null)
+        })
+      } finally {
+        db.close()
+      }
+    } catch (e) {
+      return null
+    }
+  }
+
+  function decodeStoredText(value) {
+    if (typeof value === 'string') return value
+    if (value instanceof Uint8Array) return new TextDecoder().decode(value)
+    if (value instanceof ArrayBuffer) return new TextDecoder().decode(value)
+    if (value != null && typeof value === 'object') {
+      return new TextDecoder().decode(
+        new Uint8Array(Object.values(value))
+      )
+    }
+    return ''
+  }
+
+  // 保持すべきギャラリー資源URLの接頭辞（小文字化済み）を集める。
+  // 記録（extensions.json）と記録バックアップの両方が読めない場合は
+  // nullを返し、呼び出し側は何も消さない（fail-open）。
+  // 記録だけ消えてバックアップが残る復旧待ち状態では、バックアップ分を
+  // 保持する。バックアップが読めない（DB破損等）場合も何も消さない
+  async function galleryKeepPrefixes() {
+    const prefixes = new Set()
+    const addPrefix = (publisher, name, version) => {
+      if (!publisher || !name) return
+      const base =
+        'https://open-vsx.org/vscode/unpkg/' + publisher + '/' + name + '/'
+      // version不明時はその拡張の全バージョンを保持する
+      prefixes.add((version ? base + version + '/' : base).toLowerCase())
+    }
+    const addEntry = (id, version, location) => {
+      if (typeof location === 'string' && location !== '') {
+        let url = null
+        try {
+          url = new URL(location)
+        } catch (e) {
+          /* 不正なlocationはID分割へ落とす */
+        }
+        if (url != null) {
+          const segments = url.pathname.split('/').filter((s) => s !== '')
+          if (
+            url.origin === 'https://open-vsx.org' &&
+            segments[0] === 'vscode' &&
+            segments[1] === 'unpkg'
+          ) {
+            addPrefix(segments[2], segments[3], segments[4])
+          }
+          // ギャラリー以外のlocation（vsix-files等）は保持対象にしない
+          return
+        }
+      }
+      if (typeof id === 'string') {
+        const dot = id.indexOf('.')
+        if (dot > 0) {
+          addPrefix(
+            id.slice(0, dot),
+            id.slice(dot + 1),
+            typeof version === 'string' && version !== '(不明)'
+              ? version
+              : null
+          )
+        }
+      }
+    }
+    // 記録バックアップ（code-static-gallery-backup、extension-backup.ts）
+    const backupData = await idbReadAll('code-static-gallery-backup', 'extensions')
+    // バックアップDBが存在するのに読めない場合は、記録から消えた
+    // 拡張（復旧待ち）の分まで消しかねないため何も消さない。
+    // DB不在が確定した場合のみ「バックアップ無し」として扱う
+    if (backupData == null) return null
+    const backups = backupData.absent
+      ? []
+      : backupData.values.filter((v) => v != null && typeof v === 'object')
+    // インストール記録（vscode-userdata:/User/extensions.json）
+    let records = null
+    const userData = await idbReadAll('vscode-web-db', 'vscode-userdata-store')
+    if (userData != null && !userData.absent) {
+      const parsed = []
+      let found = false
+      for (let i = 0; i < userData.keys.length; i++) {
+        if (!String(userData.keys[i]).endsWith('/extensions.json')) continue
+        found = true
+        try {
+          const entries = JSON.parse(decodeStoredText(userData.values[i]))
+          if (Array.isArray(entries)) parsed.push(...entries)
+        } catch (e) {
+          /* 壊れた記録は無視する（バックアップ側で保持される） */
+        }
+      }
+      if (found) records = parsed
+    }
+    if (records == null && backups.length === 0) {
+      return null
+    }
+    for (const entry of records ?? []) {
+      const loc = entry?.location
+      const location =
+        loc != null && typeof loc === 'object' && loc.scheme != null
+          ? loc.scheme + '://' + (loc.authority ?? '') + (loc.path ?? '')
+          : null
+      addEntry(entry?.identifier?.id, entry?.version, location)
+    }
+    for (const entry of backups) {
+      addEntry(entry.id, entry.version, entry.location)
+    }
+    return prefixes
+  }
+
+  // アンインストール済み・旧バージョンのギャラリー資源を掃除する。
+  // activate時（アプリ更新時）のみ実行し、通常起動では触らない
+  async function pruneGalleryCache() {
+    const cache = await caches.open(GALLERY_CACHE)
+    const requests = await cache.keys()
+    if (requests.length === 0) return
+    const keep = await galleryKeepPrefixes()
+    if (keep == null) return
+    const prefixes = [...keep]
+    for (const request of requests) {
+      const url = request.url.toLowerCase()
+      if (!url.startsWith('https://open-vsx.org/vscode/unpkg/')) continue
+      if (prefixes.some((prefix) => url.startsWith(prefix))) continue
+      await cache.delete(request.url).catch(() => {})
     }
   }
 
@@ -1229,6 +1477,19 @@ if (typeof window === 'undefined') {
       } else {
         safeRespond(event, staleWhileRevalidate(request, event), request)
       }
+      return
+    }
+    // ギャラリーWeb拡張資源（open-vsx unpkg配下のみ）は専用キャッシュへ
+    // cache-firstで保存・配信する。no-cors要求（アイコン等）も含め、
+    // 下のrequire-corp救済より先に処理する（救済経路はキャッシュしない
+    // ため、Safariで毎回取り直しになる）。非GET・Range・navigate・
+    // only-if-cachedは上で除外済み。ギャラリー検索APIやVSIX取得
+    // （/vscode/gallery・/api配下）は対象外で従来どおり素通しする
+    if (
+      url.origin === 'https://open-vsx.org' &&
+      url.pathname.startsWith('/vscode/unpkg/')
+    ) {
+      safeRespond(event, galleryCacheFirst(request), request)
       return
     }
     if (

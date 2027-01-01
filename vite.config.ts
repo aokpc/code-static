@@ -4,6 +4,10 @@ import * as path from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import { MIME_TABLE } from './src/core/mime'
 import { buildVsixFilesWebviewPatch } from './src/core/vsix-webview-sw-patch.js'
+import {
+  buildOfflineManifest,
+  OFFLINE_MANIFEST_FILE
+} from './src/core/offline-cache-core.js'
 import { TOOLCHAIN_CACHE_PREFIXES } from './src/core/toolchain'
 
 const pkg = JSON.parse(
@@ -89,6 +93,15 @@ function serviceWorkerPlugin(): Plugin {
     // 配信時に差し替える（プリキャッシュはdevでは行わない）
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
+        // offline-manifest.json はビルド成果物一覧のためdevでは生成しない。
+        // SPAフォールバックでindex.htmlが返ると一括取得コマンドが
+        // 「不正なマニフェスト」と誤認するため、明示的に404を返す
+        if (req.url != null && req.url.startsWith(`/${OFFLINE_MANIFEST_FILE}`)) {
+          res.statusCode = 404
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+          res.end('offline manifest is only generated in production builds')
+          return
+        }
         if (req.url == null || !req.url.startsWith('/coi-serviceworker.js')) {
           next()
           return
@@ -264,6 +277,7 @@ function serviceWorkerPlugin(): Plugin {
       }
       walk(distDir)
       const hash = createHash('sha256')
+      const fileBytes = new Map<string, number>()
       for (const file of files.sort()) {
         hash.update(file)
         // 全ファイルの内容を混ぜる。名前+サイズだけだと、ハッシュ無し
@@ -271,7 +285,9 @@ function serviceWorkerPlugin(): Plugin {
         // 同サイズ変更で世代が変わらず、アプリキャッシュ名も切り替わらず
         // 古い内容を掴み続ける。dist約52MBのハッシュは1秒未満。
         // SWはプレースホルダ未差し替えの時点で読むため自己参照にならない
-        hash.update(fs.readFileSync(path.join(distDir, file)))
+        const content = fs.readFileSync(path.join(distDir, file))
+        fileBytes.set(file, content.length)
+        hash.update(content)
       }
       const version = hash.digest('hex').slice(0, 12)
 
@@ -333,6 +349,30 @@ function serviceWorkerPlugin(): Plugin {
       fs.writeFileSync(swPath, sw)
       console.log(
         `service worker: version=${version} precache=${precache.length} files`
+      )
+
+      // オフライン一括ダウンロード用の同一オリジン資産一覧。
+      // 除外（SW自体・素通しページ・PySide6対応ソース等）は
+      // offline-cache-core.js の単一定義に従う。マニフェスト自体は
+      // 一覧に含めず、ビルドバージョンのハッシュ計算後に書くため
+      // 自己参照にもならない（distはビルドごとに空になる）
+      const offlineManifest = buildOfflineManifest(
+        version,
+        files.map((file) => ({
+          path: file.split(path.sep).join('/'),
+          bytes: fileBytes.get(file) ?? 0
+        }))
+      )
+      fs.writeFileSync(
+        path.join(distDir, OFFLINE_MANIFEST_FILE),
+        JSON.stringify(offlineManifest)
+      )
+      const offlineBytes = offlineManifest.files.reduce(
+        (sum, file) => sum + file.bytes,
+        0
+      )
+      console.log(
+        `offline manifest: ${offlineManifest.files.length} files, ${offlineBytes} bytes`
       )
     }
   }

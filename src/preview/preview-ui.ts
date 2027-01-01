@@ -116,9 +116,9 @@ function previewTabHtml(
   <button type="button" id="code-static-preview-open-settings">${escapeHtml(t('preview.openSettings'))}</button>
 </div>`
     : ''
-  // 別オリジンホストはcredentialless属性で埋め込む（IDEのCOEP下で
-  // クロスオリジンiframeを表示する正規の方法）
-  const credentialless = session.mode === 'host' ? ' credentialless' : ''
+  // credentialless属性は付けない（付けるとパーティションがIDE再読み込みで
+  // 切れ、同期済みセッションキャッシュとホストSWが見えなくなる。
+  // preview-server.ts connectHostのコメント参照）
   return `<!DOCTYPE html>
 <html lang="${currentLocale()}">
 <head>
@@ -146,7 +146,7 @@ function previewTabHtml(
   <button type="button" id="code-static-preview-external">${escapeHtml(t('common.openInNewTab'))}</button>
 </header>
 ${banner}
-<iframe id="code-static-preview-iframe"${credentialless} src="${escapeHtml(displayUrl)}"></iframe>
+<iframe id="code-static-preview-iframe" src="${escapeHtml(displayUrl)}"></iframe>
 <script type="module">${previewTabScript}</script>
 </body>
 </html>`

@@ -19,6 +19,7 @@ import {
   selectArduinoHeaders,
   type ArduinoManifest as Manifest
 } from '../arduino/arduino-assets'
+import type { ARDUINO_TOOLS } from '../core/toolchain'
 
 export interface ArduinoCompileRequest {
   type: 'compile'
@@ -125,8 +126,12 @@ function withTimeout<T>(
   ])
 }
 
-/** ツールJS（.mjs）のSHA-256。wasm資産はlocateFile経由で対象外。 */
-const TOOL_SHA256: Record<string, string> = {
+/**
+ * ツールJS（.mjs）のSHA-256。wasm資産はlocateFile経由で対象外。
+ * ツール名の単一定義は toolchain.ts の ARDUINO_TOOLS
+ * （オフライン一括取得の対象と揃えるため型で縛る）。
+ */
+const TOOL_SHA256: Record<(typeof ARDUINO_TOOLS)[number], string> = {
   cc1plus: 'b33f286338e5774ed705f321d05556a533bf8b43dd8f832144905b2bce08e2d7',
   'avr-as': 'f87023c95bb4fb900a8787eadf8058b657fbc8117aa212e1faf629e20ed5a38b',
   'avr-ld': 'f7e7434ee053a8b86349e20b828cbc96e5b7dde7596ea992d775b70881dc1229',
@@ -207,7 +212,7 @@ async function runTool(
   stderr: string[],
   log: LogFn = () => {}
 ): Promise<Uint8Array> {
-  const expected = TOOL_SHA256[tool]
+  const expected = TOOL_SHA256[tool as (typeof ARDUINO_TOOLS)[number]]
   if (expected == null) throw new Error(t('worker.arduino.unsupportedTool', { tool }))
   const toolStarted = performance.now()
   log(t('worker.arduino.logToolFetch', { tool, url: `${CDN_BASE}tools/${tool}.mjs` }))

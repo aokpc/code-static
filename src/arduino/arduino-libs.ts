@@ -2,7 +2,10 @@
 //
 // 公式索引 https://downloads.arduino.cc/libraries/library_index.json.gz
 // （Access-Control-Allow-Origin: * でブラウザ取得可能、約5.5MB）を
-// 遅延取得し、Cache Storageに24時間キャッシュする。インストール先は
+// 遅延取得し、Cache Storageに24時間キャッシュする。TTL切れでも
+// ネットワーク取得に失敗した場合は期限切れキャッシュで続行する
+// （オフラインでも索引検索・インストール済み判定を使えるように）。
+// インストール先は
 // ZenFS永続領域 /home/user/.local/arduino/libraries/<名前>。
 // 依存ライブラリ（dependencies）も解決して入れる。
 import { t } from '../i18n'
@@ -77,14 +80,21 @@ async function fetchWithRetry(url: string): Promise<Response> {
 }
 
 async function fetchIndexBytes(): Promise<Uint8Array> {
-  // Cache Storageに取得時刻付きで保持し、TTL内は再取得しない
+  // Cache Storageに取得時刻付きで保持し、TTL内は再取得しない。
+  // TTL切れのキャッシュも、ネットワーク取得失敗時のフォールバック用に
+  // 保持しておく（捨てるとオフラインで索引が一切使えなくなる）
+  let staleBytes: Uint8Array | null = null
   try {
     const cache = await caches.open(INDEX_CACHE)
     const cached = await cache.match(INDEX_URL)
     if (cached) {
       const fetchedAt = Number(cached.headers.get('x-fetched-at') || 0)
-      if (Date.now() - fetchedAt < INDEX_TTL_MS) {
-        return new Uint8Array(await cached.arrayBuffer())
+      const cachedBytes = new Uint8Array(await cached.arrayBuffer())
+      if (cachedBytes.length > 0) {
+        if (Date.now() - fetchedAt < INDEX_TTL_MS) {
+          return cachedBytes
+        }
+        staleBytes = cachedBytes
       }
     }
   } catch {
@@ -92,17 +102,30 @@ async function fetchIndexBytes(): Promise<Uint8Array> {
   }
   let bytes: Uint8Array
   try {
-    bytes = await fetchBytesCapped(INDEX_URL, 32 * 1024 * 1024, t('arduino.lib.indexLabel'))
-  } catch {
-    // リトライ付き取得へフォールバック（上限は同じ）
-    const response = await fetchWithRetry(INDEX_URL)
-    if (!response.ok) {
-      throw new Error(t('arduino.lib.indexHttp', { status: response.status }))
+    try {
+      bytes = await fetchBytesCapped(INDEX_URL, 32 * 1024 * 1024, t('arduino.lib.indexLabel'))
+    } catch {
+      // リトライ付き取得へフォールバック（上限は同じ）
+      const response = await fetchWithRetry(INDEX_URL)
+      if (!response.ok) {
+        throw new Error(t('arduino.lib.indexHttp', { status: response.status }))
+      }
+      bytes = new Uint8Array(await response.arrayBuffer())
+      if (bytes.length > 32 * 1024 * 1024) {
+        throw new Error(t('arduino.lib.indexTooLarge'))
+      }
     }
-    bytes = new Uint8Array(await response.arrayBuffer())
-    if (bytes.length > 32 * 1024 * 1024) {
-      throw new Error(t('arduino.lib.indexTooLarge'))
+  } catch (error) {
+    // オフライン等で取得できない場合は期限切れキャッシュで続行する。
+    // 取得時刻は更新しないため、次回呼び出しで再度ネットワークを試す
+    if (staleBytes) {
+      console.warn(
+        'Arduinoライブラリ索引の取得に失敗したため期限切れキャッシュを使用:',
+        error
+      )
+      return staleBytes
     }
+    throw error
   }
   try {
     const cache = await caches.open(INDEX_CACHE)

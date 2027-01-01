@@ -279,6 +279,24 @@ export async function extractZip(
   return files
 }
 
+export interface ZipEntryInfo {
+  name: string
+  uncompressedSize: number
+}
+
+/**
+ * zip内ファイルの一覧だけを返す（展開しない）。
+ * ギャラリー拡張のファイル列挙（gallery-offline.ts）用。
+ */
+export function listZipEntries(bytes: Uint8Array): ZipEntryInfo[] {
+  return parseZipEntries(bytes)
+    .filter((entry) => !entry.name.endsWith('/'))
+    .map((entry) => ({
+      name: entry.name,
+      uncompressedSize: entry.uncompressedSize
+    }))
+}
+
 // --- 検証と登録 ---
 
 

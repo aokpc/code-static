@@ -27,7 +27,7 @@ import type { LspServerDefinition, StartedServer } from './bridge'
 import { collectWorkspaceFiles, readWorkspaceFile } from './files'
 import { sharedMemoryProbe } from '../shell/stdin-channel'
 import { createClassicWorker } from '../core/worker-blob'
-import { CLANGD_BASE_URL } from '../core/toolchain'
+import { CLANGD_BASE_URL, CLANGD_WASM_URL } from '../core/toolchain'
 import { GUEST_STUB_FILES } from '../core/avfs-files-core.js'
 import { zenfsPromises } from '../core/vfs'
 
@@ -142,7 +142,7 @@ function argumentsFor(file: string, arduino: boolean): string[] {
 let clangdModulePromise: Promise<WebAssembly.Module | null> | null = null
 function ensureClangdModule(): Promise<WebAssembly.Module | null> {
   clangdModulePromise ??= (async () => {
-    const url = `${CLANGD_BASE_URL}/clangd.wasm`
+    const url = CLANGD_WASM_URL
     try {
       return await WebAssembly.compileStreaming(fetch(url))
     } catch {

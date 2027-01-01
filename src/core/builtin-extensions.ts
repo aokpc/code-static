@@ -113,6 +113,7 @@ import {
   stopSerialMonitor
 } from '../arduino/arduino'
 import { clearCacheAndReloadCommand, openRecoveryPageCommand } from './cache'
+import { downloadOfflineCacheCommand } from './offline-cache'
 import {
   homeBackendInfo,
   refreshHomeBackendInfo,
@@ -222,6 +223,10 @@ const coreExtension: BuiltinExtension = {
         {
           command: 'code-static.clearCacheAndReload',
           title: t('cmd.clearCache')
+        },
+        {
+          command: 'code-static.downloadOfflineCache',
+          title: t('cmd.downloadOfflineCache')
         },
         {
           command: 'code-static.openRecoveryPage',
@@ -488,6 +493,9 @@ const coreExtension: BuiltinExtension = {
       ),
       api.commands.registerCommand('code-static.clearCacheAndReload', () =>
         clearCacheAndReloadCommand()
+      ),
+      api.commands.registerCommand('code-static.downloadOfflineCache', () =>
+        downloadOfflineCacheCommand()
       ),
       api.commands.registerCommand('code-static.openRecoveryPage', () =>
         openRecoveryPageCommand()

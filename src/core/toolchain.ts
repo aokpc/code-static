@@ -8,6 +8,7 @@
 // TOOLCHAIN_CACHE_PREFIXES をビルド時に注入する。
 // バージョンを上げるときはこのファイルだけを変更する
 // （SHA-256照合値を持つ資産は integrity 照合側のハッシュも更新が必要）。
+import type { OfflineTarget } from './offline-cache-core.js'
 
 /** YoWASP clang（llvm.core.wasm / sysroot tar）。 */
 export const CLANG_CDN_BASE =
@@ -31,6 +32,28 @@ export const PYODIDE_CDN_BASE = `https://cdn.jsdelivr.net/pyodide/v${PYODIDE_VER
 /** pyodide.mjs の SHA-256。 */
 export const PYODIDE_MJS_SHA256 =
   '1bb8cc14f9405aaa7cd4e00c12edd0a8539de9cc026618d6ee5a9663f367dc70'
+/**
+ * loadPyodide が indexURL から取得する固定名ファイル。
+ * pyodide.js（classic script版）は使わないため含めない。
+ */
+export const PYODIDE_CORE_FILES: readonly string[] = [
+  'pyodide.mjs',
+  'pyodide.asm.mjs',
+  'pyodide.asm.wasm',
+  'python_stdlib.zip',
+  'pyodide-lock.json'
+]
+export const PYODIDE_LOCK_URL = `${PYODIDE_CDN_BASE}pyodide-lock.json`
+/**
+ * オフライン一括取得で lock から解決して含めるパッケージ。
+ * pygame-ce は import 検知で先行取得、micropip は pip で使う。
+ * それ以外のパッケージは import 時に都度取得する（容量が大きいため
+ * 一括対象にしない）。
+ */
+export const PYODIDE_OFFLINE_PACKAGES: readonly string[] = [
+  'pygame-ce',
+  'micropip'
+]
 
 /** basedpyright（LSP Worker と typeshed スタブ供給で同一バージョン）。 */
 export const PYRIGHT_VERSION = '1.40.2'
@@ -41,6 +64,8 @@ export const TYPESHD_LISTING_URL = `https://data.jsdelivr.com/v1/packages/npm/ba
 /** clangd wasm（public/lsp/clangd.worker.js へは clangd.ts 経由で渡る）。 */
 export const CLANGD_BASE_URL =
   'https://unpkg.com/@decompme/clangd-wasm-core-small@23.1.5/dist'
+export const CLANGD_JS_URL = `${CLANGD_BASE_URL}/clangd.js`
+export const CLANGD_WASM_URL = `${CLANGD_BASE_URL}/clangd.wasm`
 
 /**
  * Java（移行第6段階）: emscripten-forge openjdk21 21.0.10 build1 の
@@ -157,6 +182,16 @@ export const FZSTD_URL = 'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/esm/index.mjs
 /** Arduino（avr-gcc wasm + Arduino core資産）。 */
 export const ARDUINO_CDN_BASE =
   'https://cdn.jsdelivr.net/npm/@horang-corp/avr-gcc-wasm@0.2.0/'
+/**
+ * コンパイルWorkerが駆動するツール（tools/<name>.mjs + .wasm）。
+ * SHA-256照合値は src/workers/arduino.worker.ts の TOOL_SHA256。
+ */
+export const ARDUINO_TOOLS = [
+  'cc1plus',
+  'avr-as',
+  'avr-ld',
+  'avr-objcopy'
+] as const
 
 /** Arduinoエミュレーター（avr8js、MIT。実行時に遅延取得）。 */
 export const AVR8JS_VERSION = '0.21.1'
@@ -169,6 +204,8 @@ export const PDFJS_VERSION = '6.5.438'
 export const PDFJS_CDN_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/`
 export const PDFJS_MODULE_URL = `${PDFJS_CDN_BASE}build/pdf.min.mjs`
 export const PDFJS_WORKER_URL = `${PDFJS_CDN_BASE}build/pdf.worker.min.mjs`
+/** cmaps / standard_fonts / wasm の列挙用（jsDelivr data API）。 */
+export const PDFJS_LISTING_URL = `https://data.jsdelivr.com/v1/packages/npm/pdfjs-dist@${PDFJS_VERSION}?structure=flat`
 
 /** diagram.jsonエディターの部品画像（@wokwi/elements。開いた時に遅延取得）。 */
 export const WOKWI_ELEMENTS_VERSION = '1.9.2'
@@ -177,7 +214,10 @@ export const WOKWI_ELEMENTS_CDN_BASE =
 export const WOKWI_ELEMENTS_BUNDLE_URL =
   `${WOKWI_ELEMENTS_CDN_BASE}dist/wokwi-elements.bundle.min.js`
 
-/** Arduino example 取得元（SWキャッシュ対象外。都度取得する）。 */
+/**
+ * Arduino example 取得元。タグ固定URLのためSWツールチェーン
+ * キャッシュ対象に含める（オフライン一括取得でも温める）。
+ */
 export const ARDUINO_EXAMPLES_BASE =
   'https://cdn.jsdelivr.net/gh/arduino/arduino-examples@1.10.2/examples'
 export const ARDUINO_CORE_LIBRARIES_BASE =
@@ -186,6 +226,65 @@ export const ARDUINO_SERVO_EXAMPLES_BASE =
   'https://cdn.jsdelivr.net/gh/arduino-libraries/Servo@1.2.2/examples'
 export const ARDUINO_LIQUIDCRYSTAL_EXAMPLES_BASE =
   'https://cdn.jsdelivr.net/gh/arduino-libraries/LiquidCrystal@1.0.7/examples'
+
+/**
+ * オフライン一括ダウンロードの固定対象（CDN側）。
+ * 動的列挙分（typeshed・pdf.js副資産・Arduino資産・Pyodideパッケージ・
+ * Arduino example）と同一オリジン分（offline-manifest.json）は
+ * src/core/offline-cache.ts が組み立てる。カテゴリIDの表示名も同所。
+ * bytes が分かるものだけ容量見込みに含める。
+ */
+export const OFFLINE_FIXED_TARGETS: readonly OfflineTarget[] = [
+  {
+    url: CLANG_CORE_WASM_URL,
+    category: 'clang',
+    label: 'llvm.core.wasm',
+    bytes: 74_467_624,
+    sha256: CLANG_CORE_WASM_SHA256
+  },
+  {
+    url: SYSROOT_TAR_URL,
+    category: 'clang',
+    label: 'llvm-resources.tar',
+    bytes: 29_634_560,
+    sha256: SYSROOT_TAR_SHA256
+  },
+  { url: CLANGD_JS_URL, category: 'clangd', label: 'clangd.js' },
+  // clangd.wasm は約61.6MB（正確なbytesは未固定のため容量見込み外）
+  { url: CLANGD_WASM_URL, category: 'clangd', label: 'clangd.wasm' },
+  ...PYODIDE_CORE_FILES.map((name) => ({
+    url: `${PYODIDE_CDN_BASE}${name}`,
+    category: 'python',
+    label: name,
+    ...(name === 'pyodide.mjs' ? { sha256: PYODIDE_MJS_SHA256 } : {})
+  })),
+  { url: PYRIGHT_WORKER_URL, category: 'pyright', label: 'pyright.worker.js' },
+  // typeshed一覧自体もキャッシュし、オフラインでも索引を引けるようにする
+  { url: TYPESHD_LISTING_URL, category: 'pyright', label: 'typeshed index' },
+  { url: PDFJS_MODULE_URL, category: 'pdf', label: 'pdf.min.mjs' },
+  { url: PDFJS_WORKER_URL, category: 'pdf', label: 'pdf.worker.min.mjs' },
+  { url: PDFJS_LISTING_URL, category: 'pdf', label: 'pdf.js index' },
+  ...ARDUINO_TOOLS.flatMap((tool) => [
+    {
+      url: `${ARDUINO_CDN_BASE}tools/${tool}.mjs`,
+      category: 'arduino',
+      label: `${tool}.mjs`
+    },
+    {
+      url: `${ARDUINO_CDN_BASE}tools/${tool}.wasm`,
+      category: 'arduino',
+      label: `${tool}.wasm`
+    }
+  ]),
+  { url: XZ_DECOMPRESS_URL, category: 'misc', label: 'xz-decompress' },
+  { url: FZSTD_URL, category: 'misc', label: 'fzstd' },
+  { url: AVR8JS_BUNDLE_URL, category: 'misc', label: 'avr8js' },
+  {
+    url: WOKWI_ELEMENTS_BUNDLE_URL,
+    category: 'misc',
+    label: 'wokwi-elements'
+  }
+]
 
 /**
  * SWツールチェーンキャッシュ（cache-first・アプリ更新で消さない）の対象。
@@ -208,5 +307,11 @@ export const TOOLCHAIN_CACHE_PREFIXES: readonly string[] = [
   ARDUINO_CDN_BASE,
   AVR8JS_CDN_BASE,
   PDFJS_CDN_BASE,
-  WOKWI_ELEMENTS_CDN_BASE
+  `https://data.jsdelivr.com/v1/packages/npm/pdfjs-dist@${PDFJS_VERSION}`,
+  WOKWI_ELEMENTS_CDN_BASE,
+  // Arduino example（タグ固定。末尾スラッシュまで含めて前方一致させる）
+  `${ARDUINO_EXAMPLES_BASE}/`,
+  `${ARDUINO_CORE_LIBRARIES_BASE}/`,
+  `${ARDUINO_SERVO_EXAMPLES_BASE}/`,
+  `${ARDUINO_LIQUIDCRYSTAL_EXAMPLES_BASE}/`
 ]

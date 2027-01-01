@@ -76,9 +76,13 @@ async function download(file: InitialFile): Promise<void> {
   await writeBytesIfAbsent(`${REAL_WORKSPACE_DIR}/${file.fileName}`, bytes)
 }
 
-async function ensureInitialFilesInner(): Promise<void> {
+/**
+ * まだワークスペースへ配置されていない追加ファイル一覧。
+ * オフライン一括取得の事前表示・完了確認で使う。
+ */
+export async function initialFilesPending(): Promise<InitialFile[]> {
   const done = completedVersion()
-  if (done >= INITIAL_FILES_VERSION) return
+  if (done >= INITIAL_FILES_VERSION) return []
   const existingFileNames: string[] = []
   for (const file of INITIAL_FILES) {
     if (file.since <= done) continue
@@ -86,10 +90,15 @@ async function ensureInitialFilesInner(): Promise<void> {
       existingFileNames.push(file.fileName)
     }
   }
-  const missing = initialFilesToDownload({
+  return initialFilesToDownload({
     completedVersion: done,
     existingFileNames
   })
+}
+
+async function ensureInitialFilesInner(): Promise<void> {
+  if (completedVersion() >= INITIAL_FILES_VERSION) return
+  const missing = await initialFilesPending()
   if (missing.length === 0) {
     markCompleted()
     return

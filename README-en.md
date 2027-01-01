@@ -101,6 +101,9 @@ is deleted on startup. Files in the workspace are not deleted.
   ipywidgets, debugging, and non-Python kernels are not supported
 - Lightweight settings preset, debug info display, clear-all-caches
   command, PWA install support
+- Bulk download of the offline cache (command palette:
+  "code-static: Download Offline Cache".
+  See "Cache, offline, memory, CPU")
 
 ### Filesystem
 
@@ -643,12 +646,34 @@ CDN fetches retry automatically, and fetched JS is verified against a
 known SHA-256 before execution.
 If a hashed asset 404 etc. is detected, a self-heal cleans the cache and
 auto-reloads once; for manual recovery there is also
-"code-static: Delete All Caches and Reload"
+"code-static: Clear All Caches and Reload"
 (OPFS/IndexedDB data such as the workspace is not deleted).
 If the IDE itself will not start, the recovery page `recovery.html`,
 which bypasses the Service Worker, can delete the workspace, settings,
 extensions, git tokens, caches, Service Worker registration, etc.
 item by item or all at once.
+
+The assets needed to start offline can be fetched in bulk from the
+command palette: "code-static: Download Offline Cache".
+It covers all app assets, clang / clangd, Pyodide (including
+pygame-ce and micropip), Pyright, Arduino (avr-gcc
+assets, headers, examples), pdf.js and its auxiliary assets,
+xz / fzstd / avr8js / wokwi, Java, tkinter, the PySide6 wheel,
+blink-fork, the initial extra files, installed gallery Web
+extensions, and the preview host — about 300-400MB in total.
+Before running, it shows per-category fetched/missing counts and
+sizes, free space, and persistence state for confirmation.
+Already-fetched assets are not fetched again, so it also serves as
+a status check. Progress and cancellation are supported, and on
+completion it shows a breakdown and any failures. Deletion is done
+with the existing "code-static: Clear All Caches and Reload".
+
+Even after a bulk download, new pip / npm / apt installs, git,
+Drive, Dropbox, collaborative editing, arbitrary Pyodide package
+fetches, and external resources of previewed sites do not work
+offline. After an app update, the shell portion must be fetched
+again. Where persistence is not granted, the browser may evict
+the cache under storage pressure.
 
 Rough first-download sizes (gzip): app itself about 3.6MB,
 HTML/CSS/JS/TS language assets about 5MB, clang about 30MB (about 104MB
