@@ -23,15 +23,17 @@ export const OFFLINE_MANIFEST_FILE = 'offline-manifest.json'
 // - coi-serviceworker.js: SW自体。ブラウザが更新確認で取得する
 // - _headers: Cloudflare Pages設定。配信されない
 // - offline-manifest.json: 自分自身
-// - recovery / drive-auth / dropbox-auth / privacy: SW素通しページ。
+// - drive-auth / dropbox-auth / privacy: SW素通しページ。
 //   キャッシュへ入れてもSWが横取りしないため意味が無い
 // - corresponding-source/: PySide6対応ソース（約74MB）。
 //   オフライン起動には不要で容量が大きい
+// recovery.htmlは除外しない: SWがnetwork-first＋OPFS/Cache
+// フォールバックで配信するため、明示保存（OPFS）に入れておかないと
+// Cache Storage消去後にオフラインで復旧ページ自体が開けなくなる
 const EXCLUDED_PATHS = new Set([
   'coi-serviceworker.js',
   '_headers',
   OFFLINE_MANIFEST_FILE,
-  'recovery.html',
   'drive-auth.html',
   'dropbox-auth.html',
   'privacy.html'

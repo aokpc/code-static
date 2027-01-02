@@ -179,19 +179,41 @@ if (typeof window === 'undefined') {
   }
 
   // メモリ索引で引く（同期）。クエリ付きURLは動的応答の可能性がある
-  // ため対象外（保存キーはクエリ無しURLと一致させる前提）
+  // ため対象外（保存キーはクエリ無しURLと一致させる前提）。
+  // 例外: マニフェスト既知の同一オリジン静的資産はクエリ付きでも引く
+  // （拡張ホストiframeの ?vscode-coi=... 等。クエリで本文は変わらず、
+  // 陳腐判定もマニフェストハッシュで効くため動的応答を掴まない）
   function opfsLookup(url) {
-    if (opfsEntries == null || opfsSuffix == null || url.search) return null
+    if (opfsEntries == null || opfsSuffix == null) return null
     let key = null
     let rel = null
     if (url.origin === swSelf.location.origin) {
       rel = relPathOf(url)
       if (rel == null) return null
       if (rel === '') rel = 'index.html'
+      if (
+        url.search &&
+        !MANIFEST_HASHES[rel] &&
+        !MANIFEST_HASHES[rel + '.html']
+      ) {
+        return null
+      }
       key = opfsEntries.has('app/' + rel)
         ? 'app/' + rel
         : (opfsSuffix.get(rel) ?? null)
+      if (key == null && !rel.split('/').pop().includes('.')) {
+        // クリーンURL（.html除去）で要求されるHTML資産
+        // （webview SWが拡張ホストiframe等をこの形で取得する）。
+        // 索引キーは.html付きのため、付けて引き直す。
+        // relも.html付きに揃えないと陳腐判定で外されてしまう
+        const htmlRel = rel + '.html'
+        if (opfsEntries.has('app/' + htmlRel)) {
+          key = 'app/' + htmlRel
+          rel = htmlRel
+        }
+      }
     } else {
+      if (url.search) return null
       key = opfsEntries.has('toolchain/' + url.href)
         ? 'toolchain/' + url.href
         : (opfsSuffix.get(url.href) ?? null)
@@ -320,6 +342,10 @@ if (typeof window === 'undefined') {
       } else {
         urls.add(new URL(rest, scope).href)
         if (rest === 'index.html') urls.add(scope)
+        // クリーンURL（.html除去）でキャッシュされた複製も消す
+        if (rest.endsWith('.html')) {
+          urls.add(new URL(rest.slice(0, -'.html'.length), scope).href)
+        }
       }
     }
     if (urls.size > 0) {

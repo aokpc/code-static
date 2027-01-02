@@ -401,11 +401,11 @@ function serviceWorkerPlugin(): Plugin {
       }
 
       // SWへ注入するマニフェストハッシュ。offline-manifestの除外対象
-      // （SW自体・素通しページ等）は除くが、recovery.htmlは
-      // precache省略判定に要るため含める
+      // （SW自体・素通しページ等）は除く。recovery.htmlは明示保存対象
+      // なので含まれ、precache省略判定にも使われる
       const manifestHashes: Record<string, string> = {}
       for (const [file, sha256] of fileSha256) {
-        if (isOfflineManifestExcluded(file) && file !== 'recovery.html') {
+        if (isOfflineManifestExcluded(file)) {
           continue
         }
         manifestHashes[file] = sha256

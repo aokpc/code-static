@@ -755,12 +755,13 @@
       const MAX_MANIFEST_BYTES = 32 * 1024 * 1024
       const MAX_CENTRAL_BYTES = 64 * 1024 * 1024
       // SW素通しページとSW自体はキャッシュから配信されないため、
-      // app区分に混ざっていても適用しない（offline-manifestの除外と一致）
+      // app区分に混ざっていても適用しない（offline-manifestの除外と一致）。
+      // recovery.htmlはSWがOPFSフォールバックで配信するため適用する
+      // （Cache Storage消去後もオフラインでこのページを開けるように）
       const APP_EXCLUDED_PATHS = new Set([
         'coi-serviceworker.js',
         'offline-manifest.json',
         '_headers',
-        'recovery.html',
         'drive-auth.html',
         'dropbox-auth.html',
         'privacy.html'
@@ -1106,7 +1107,10 @@
         const entries = []
         const excluded = []
         const expectedZipPaths = new Set(['cache-manifest.json'])
-        let computedTotal = 0
+        // manifest.totalBytesは本文SHA-256で重複排除した総容量
+        // （wheelはapp/pyside6両エントリから参照される）。
+        // 比較・表示も同じ定義で計算する
+        const computedBodies = new Map()
         for (const [fullKey, value] of Object.entries(rawEntries)) {
           const slash = fullKey.indexOf('/')
           if (slash <= 0) throw zipError('エントリキーが不正です: ' + fullKey)
@@ -1185,7 +1189,7 @@
             )
           }
           expectedZipPaths.add(zipPath)
-          computedTotal += bytes
+          if (!computedBodies.has(sha256)) computedBodies.set(sha256, bytes)
           entries.push({
             fullKey: category + '/' + normalizedKey,
             category,
@@ -1205,6 +1209,8 @@
             throw zipError('manifestに無いエントリがzipに含まれています: ' + name)
           }
         }
+        let computedTotal = 0
+        for (const bytes of computedBodies.values()) computedTotal += bytes
         return { entries, excluded, computedTotal }
       }
 
@@ -1913,9 +1919,14 @@
             } catch (e) {}
             const urls = new Set()
             for (const entry of plan.entries) {
-              urls.add(entryUrl(entry))
+              const url = entryUrl(entry)
+              urls.add(url)
               if (entry.category === 'app' && entry.key === 'index.html') {
                 urls.add(new URL('./', location.href).href)
+              }
+              // クリーンURL（.html除去）でキャッシュされた複製も消す
+              if (entry.category === 'app' && entry.key.endsWith('.html')) {
+                urls.add(url.slice(0, -'.html'.length))
               }
             }
             const deleted = await deleteCacheStorageDuplicates([...urls], null)

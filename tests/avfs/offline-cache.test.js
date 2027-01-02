@@ -33,11 +33,14 @@ test('offline manifest: 除外対象を取り除きパス順に並べる', () =>
     { path: 'openjdk21/openjdk21.wasm', bytes: 300 }
   ])
   assert.equal(manifest.version, 'abc123')
+  // recovery.htmlは明示保存対象（Cache Storage消去後もオフラインで
+  // 復旧ページを開けるようOPFSへ入れる）なので除外されない
   assert.deepEqual(manifest.files, [
     { path: 'assets/index-abc.js', bytes: 200 },
     { path: 'index.html', bytes: 100 },
     { path: 'openjdk21/openjdk21.wasm', bytes: 300 },
-    { path: 'pyside6/1.0/manifest.json', bytes: 500 }
+    { path: 'pyside6/1.0/manifest.json', bytes: 500 },
+    { path: 'recovery.html', bytes: 10 }
   ])
 })
 
@@ -118,10 +121,17 @@ test('offline manifest: parseは不正形をnullにし除外を落とす', () =>
       version: 'v',
       files: [
         { path: 'index.html', bytes: 1 },
-        { path: 'recovery.html', bytes: 2 }
+        { path: 'drive-auth.html', bytes: 2 },
+        { path: 'recovery.html', bytes: 3 }
       ]
     }),
-    { version: 'v', files: [{ path: 'index.html', bytes: 1 }] }
+    {
+      version: 'v',
+      files: [
+        { path: 'index.html', bytes: 1 },
+        { path: 'recovery.html', bytes: 3 }
+      ]
+    }
   )
 })
 

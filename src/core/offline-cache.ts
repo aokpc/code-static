@@ -878,11 +878,22 @@ async function saveToOpfs(
 
 /** URL群を全キャッシュ横断で削除する（重複削除）。 */
 async function deleteCachedUrls(urls: string[]): Promise<void> {
+  // 同じ本文が別URL形でキャッシュされている複製も消す:
+  // index.html↔スコープ直下、.html資産↔クリーンURL（.html除去）
+  const expanded = new Set(urls)
+  for (const url of urls) {
+    if (url.endsWith('/index.html')) {
+      expanded.add(url.slice(0, -'index.html'.length))
+    }
+    if (url.endsWith('.html')) {
+      expanded.add(url.slice(0, -'.html'.length))
+    }
+  }
   const names = await caches.keys().catch(() => [] as string[])
   await runPool(names, 4, async (name) => {
     const cache = await caches.open(name).catch(() => null)
     if (cache == null) return
-    for (const url of urls) {
+    for (const url of expanded) {
       await cache.delete(url).catch(() => false)
     }
   })
