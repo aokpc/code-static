@@ -215,7 +215,7 @@ if (typeof window === 'undefined') {
         !TOOLCHAIN_PREFIXES.some((prefix) => rest.startsWith(prefix))
       )
     }
-    if (rel != null && (category === 'app' || category.startsWith('pyside6-'))) {
+    if (rel != null && (category === 'app' || category === 'pyside6' || category.startsWith('pyside6-'))) {
       // 復旧ページはオフライン入口として残す（マニフェスト対象外）
       if (rel === 'recovery.html') return false
       const expected = MANIFEST_HASHES[rel]

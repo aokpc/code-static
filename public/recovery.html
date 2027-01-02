@@ -94,7 +94,7 @@
       <h1><span class="prompt">&gt;</span> code-static 復旧</h1>
       <p class="lead">
         cache.zipの適用と、ブラウザ内に保存されたデータの項目ごとの消去を行うページです。
-        このページ自体はService Workerを通らず、IDE本体の読み込みなしで動作します。
+        このページはIDE本体の読み込みなしで動作します（オフライン時はService Workerがキャッシュから配信します）。
       </p>
       <h2 class="section">cache.zip の適用</h2>
       <p class="lead">
@@ -1383,7 +1383,17 @@
       // 索引の原子的置換（一時ファイル→move。moveで上書きできない環境は
       // 削除してからmove、それも駄目ならcreateWritableのclose時置換）
       async function writeOpfsIndexAtomic(cacheDir, entries) {
-        const body = JSON.stringify({ format: 1, entries })
+        // generationは二重スロット索引との新旧判定用（opfs-cache-core.js）
+        let generation = 1
+        try {
+          const current = JSON.parse(
+            await (await (await cacheDir.getFileHandle('index.json')).getFile()).text()
+          )
+          if (Number.isFinite(current.generation)) {
+            generation = current.generation + 1
+          }
+        } catch (e) {}
+        const body = JSON.stringify({ format: 1, generation, entries })
         const tmpName = 'index.json.tmp-' + randomSuffix()
         const tmpHandle = await cacheDir.getFileHandle(tmpName, { create: true })
         const writable = await tmpHandle.createWritable()
@@ -1899,7 +1909,7 @@
               const registration = await navigator.serviceWorker?.getRegistration()
               const target =
                 registration?.active || registration?.waiting || registration?.installing
-              target?.postMessage({ type: 'code-static-cache-index-updated' })
+              target?.postMessage({ type: 'code-static-opfs-cache-updated' })
             } catch (e) {}
             const urls = new Set()
             for (const entry of plan.entries) {

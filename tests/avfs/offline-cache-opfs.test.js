@@ -75,7 +75,7 @@ test('opfs key: CDNはtoolchain+絶対URL、専用キャッシュは論理名', 
       },
       'https://code-static.pages.dev/'
     ),
-    'pyside6-pyodide-gpl-0123456789abcdef/pyside6/1.0/wheel.whl'
+    'pyside6/pyside6/1.0/wheel.whl'
   )
 })
 
