@@ -6307,24 +6307,35 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
 ## cache.zip 設計（2027-01-02、設計のみ）
 
 詳細は `docs/cache-zip-design.md`。目的は低速通信環境での
-アップデート（持ち込み適用）とバージョン固定、IDE 起動不能時の
-入口である復旧ページからの適用。
+アップデート（持ち込み適用）と、Cache Storage 消去で明示保存分を
+失わないこと、IDE 起動不能時の入口である復旧ページからの適用。
+同日改訂で、CORS プロキシ直接取得とバージョン固定は行わないと
+決定した。適用した版は通常の更新条件で上書きされてよい。
 
-- GitHub Release 資産への直接 fetch は CORS 無しで不可（実測）。
-  手動ダウンロード→復旧ページへファイル渡しを基本線とし、
-  直接取得は既存 apt-proxy 方式の CORS プロキシ経由を拡張とする
-- cache.zip は「キャッシュ名 × URL キー × 本文 × Content-Type」の
-  振り分け形式。per-file SHA-256 付き cache-manifest.json を同梱。
-  タグは既存ビルドバージョンで `cache-<version12>`、prerelease 公開、
-  CI 別ワークフローで生成。プレビューホスト分は別オリジンのため
-  含められず温め接続が別途必要
-- 差分更新はファイル単位差分（差分 zip 資産）が本命。バイナリ差分は
-  第 2 段階
-- バージョン固定は復旧ページ単体では実現できず、固定モード
-  （SW 更新確認停止、network-first 例外、SWR 停止、activate 掃除
-  保護、自己修復抑止、一括取得の manifest version 照合）が前提。
-  SW スクリプト自体は zip から適用できない
-- zip は通信量とリクエスト数を減らすが展開後容量は減らない。
-  Quota 問題はカテゴリ選択適用・優先順位・二重保存解消が別途必要
+- 取得は手動ダウンロード→復旧ページへファイル渡しのみ。
+  GitHub Release 資産への直接 fetch は CORS 無しで不可（実測）
+- 明示的なキャッシュ保存（コマンドパレット一括ダウンロード、
+  zip 適用）は OPFS 専用 dir `code-static-cache/` へ保存する。
+  本文は内容アドレス（`objects/<sha256>`）、URL 対応と
+  SHA-256・Content-Type 等のメタデータは `index.json` に集約。
+  通常利用時キャッシュ（cache-first / SWR / precache）は
+  Cache Storage のまま。OPFS と重複する Cache Storage 側は
+  保存完了時と SW activate 時に削除する
+- SW は OPFS → Cache Storage → ネットワークの順で配信する。
+  sync access handle は SW で使えないため非同期 API で読み、
+  File をそのまま Response body にする。precache は OPFS の
+  ハッシュが新マニフェストと一致する分を省略する
+- offline-manifest.json へ per-file SHA-256 を追加し、一致時は
+  fetch しない（SWR 再検証の抑制含む）。ファイル更新時は
+  ハッシュ不一致・削除パスの OPFS エントリを外して GC する
+- cache.zip は OPFS 索引と同形の振り分け形式で、per-file
+  SHA-256 付き cache-manifest.json を同梱。タグは既存ビルド
+  バージョンで `cache-<version12>`、prerelease 公開、CI 別
+  ワークフローで生成。差分更新はファイル単位差分（差分 zip
+  資産）が本命。プレビューホスト分は別オリジンのため含められず
+  温め接続が別途必要
+- OPFS はオリジン全体のクォータを共有するため、展開後容量と
+  永続化無効時の Quota exceeded は解決しない。改善するのは
+  Cache Storage 消去への耐性と重複保存の解消まで
 - 任意 zip 適用は任意コード実行と等しいため、信頼確認と
   SHA-256 検証（zip 自体＋エントリ単位）を入れる
