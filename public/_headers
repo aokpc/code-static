@@ -50,3 +50,9 @@
   Cache-Control: no-cache
 /privacy.html
   Cache-Control: no-cache
+# 復旧ページ。SWがnetwork-firstで配信する前提だが、SW未登録時の
+# 初回取得や素通し経路でも古い版を掴まないようno-cacheにする
+/recovery
+  Cache-Control: no-cache
+/recovery.html
+  Cache-Control: no-cache

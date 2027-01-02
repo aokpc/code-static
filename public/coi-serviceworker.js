@@ -25,10 +25,25 @@
         インストール記録・記録バックアップに無い拡張／バージョンの
         エントリを掃除する（記録が読めない場合は何も消さない）。
         一括取得は src/core/gallery-offline.ts。
-   __CODE_STATIC_BUILD_VERSION__ / __CODE_STATIC_PRECACHE__ /
-   __CODE_STATIC_TOOLCHAIN__ / __CODE_STATIC_MIME__ は vite.config.ts の
-   プラグインがビルド時（dev時は配信時）に差し替える。ツールチェーンURLと
-   MIME表の単一定義は src/core/toolchain.ts / src/core/mime.ts。
+   ビルドバージョン・プリキャッシュ一覧・ツールチェーンURL・MIME表・
+   マニフェストハッシュ・OPFSコアのプレースホルダは vite.config.ts の
+   プラグインがビルド時（dev時は配信時）に差し替える（プレースホルダ名を
+   ここに書くとコメント内まで置換されるため書かない）。
+   ツールチェーンURLとMIME表の単一定義は src/core/toolchain.ts /
+   src/core/mime.ts。マニフェストハッシュは自ビルドの同一オリジン
+   全ファイルのパス→SHA-256（offline-manifest.json 取得に頼らず
+   オフラインinstall時も使えるよう注入する。設計 §5）。
+   OPFSコアは src/core/opfs-cache-core.js の本文をIIFE化した注入で、
+   ページ側と単一定義を共有する（importScriptsは使わない）。
+
+   明示保存分（コマンドパレット一括ダウンロード・cache.zip適用）は
+   OPFS専用dir code-static-cache/ に内容アドレスで保存され（設計 §1・§2）、
+   配信順序は OPFS → Cache Storage → ネットワーク。OPFSヒット時は
+   fetch自体をしないため、明示保存分がCache Storageへ二重に入ることは
+   ない。マニフェストハッシュと一致する同一オリジン資産は
+   stale-while-revalidateの再検証fetchも抑制する（例外: ナビゲーション、
+   offline-manifest.json、プレビュー等の動的経路、SWスクリプト自体）。
+   OPFS読み取り失敗時はCache Storage→ネットワークへフォールスルーする。
 
    3. プレビュー配信: ./preview/<セッションID>/... を横取りし、IDEページへ
       postMessageで問い合わせてZenFS（/workspace・/mnt）から配信する。
@@ -54,6 +69,17 @@ const TOOLCHAIN_PREFIXES =
   typeof __CODE_STATIC_TOOLCHAIN__ !== 'undefined'
     ? __CODE_STATIC_TOOLCHAIN__
     : []
+// 自ビルドの同一オリジンファイル パス→SHA-256（設計 §5）
+const MANIFEST_HASHES =
+  typeof __CODE_STATIC_MANIFEST_HASHES__ !== 'undefined'
+    ? __CODE_STATIC_MANIFEST_HASHES__
+    : {}
+// src/core/opfs-cache-core.js の注入（単一定義）。未注入環境
+// （viteを通さない素配信）ではnullで、OPFS経路は丸ごと無効になる
+const OpfsCacheCore =
+  typeof __CODE_STATIC_OPFS_CORE__ !== 'undefined'
+    ? __CODE_STATIC_OPFS_CORE__
+    : null
 
 if (typeof window === 'undefined') {
   // ---- Service Worker側 ----
@@ -71,6 +97,272 @@ if (typeof window === 'undefined') {
     /AppleWebKit/.test(swSelf.navigator.userAgent) &&
     !/Chrome|Chromium|Edg\//.test(swSelf.navigator.userAgent)
   const COEP_VALUE = IS_WEBKIT ? 'require-corp' : 'credentialless'
+
+  // ---- OPFS明示保存キャッシュ（設計 §2・§3・§5）----
+  // 索引はメモリに保持し、ページからのpostMessage
+  // （code-static-opfs-cache-updated、opfs-cache-core.js の
+  // OPFS_CACHE_UPDATED_MESSAGE）で再読する。SW再起動時は
+  // 次回リクエストで遅延ロードする
+  const opfsStore =
+    OpfsCacheCore != null ? OpfsCacheCore.createOpfsCacheStore() : null
+  const MANIFEST_HASH_COUNT = Object.keys(MANIFEST_HASHES).length
+  /** @type {Map<string, any> | null} 索引キー→エントリ */
+  let opfsEntries = null
+  /** @type {Map<string, string> | null} 相対パス/絶対URL→索引キー */
+  let opfsSuffix = null
+  let opfsLoadPromise = null
+  let opfsUnavailable = false
+  let opfsLoadFailedAt = 0
+
+  function rebuildOpfsMaps(entries) {
+    opfsEntries = new Map(Object.entries(entries))
+    opfsSuffix = new Map()
+    // 専用キャッシュ区分（pyside6 wheel等）のエントリも相対パス／
+    // 絶対URLで引けるようにする。app区分を優先する
+    for (const pass of [true, false]) {
+      for (const key of opfsEntries.keys()) {
+        const slash = key.indexOf('/')
+        const category = key.slice(0, slash)
+        if ((category === 'app') !== pass) continue
+        const rest = key.slice(slash + 1)
+        if (!opfsSuffix.has(rest)) opfsSuffix.set(rest, key)
+      }
+    }
+  }
+
+  // 索引を（再）読する。OPFS不可・破損時はfalseを返し、呼び出し側は
+  // Cache Storage→ネットワークへフォールスルーする（配信を止めない）
+  function loadOpfsIndex(force) {
+    if (opfsStore == null || opfsUnavailable) return Promise.resolve(false)
+    if (opfsEntries != null && !force) return Promise.resolve(true)
+    if (opfsLoadPromise != null) return opfsLoadPromise
+    if (!force && Date.now() - opfsLoadFailedAt < 30_000) {
+      return Promise.resolve(false)
+    }
+    opfsLoadPromise = (async () => {
+      try {
+        // 復旧ページの消去・zip適用で専用dirが作り直されている
+        // 可能性があるため、強制再読ではハンドルキャッシュを捨てる
+        if (force && typeof opfsStore.resetHandles === 'function') {
+          opfsStore.resetHandles()
+        }
+        if (!(await opfsStore.probe())) {
+          // Safariプライベート等、書けない環境では以後試さない
+          // （明示保存側もCache Storageへフォールバックする。設計 §1）
+          opfsUnavailable = true
+          return false
+        }
+        const index = await opfsStore.readIndex()
+        rebuildOpfsMaps(index.entries)
+        return true
+      } catch (e) {
+        console.warn('coi-serviceworker: OPFS索引の読み込みに失敗', e)
+        opfsLoadFailedAt = Date.now()
+        return false
+      } finally {
+        opfsLoadPromise = null
+      }
+    })()
+    return opfsLoadPromise
+  }
+
+  // スコープ相対パス（'' はスコープ直下）。スコープ外はnull
+  function relPathOf(url) {
+    const scopePath = new URL(swSelf.registration.scope).pathname
+    if (!url.pathname.startsWith(scopePath)) return null
+    const rel = url.pathname.slice(scopePath.length)
+    try {
+      return decodeURIComponent(rel)
+    } catch (e) {
+      return rel
+    }
+  }
+
+  // メモリ索引で引く（同期）。クエリ付きURLは動的応答の可能性がある
+  // ため対象外（保存キーはクエリ無しURLと一致させる前提）
+  function opfsLookup(url) {
+    if (opfsEntries == null || opfsSuffix == null || url.search) return null
+    let key = null
+    let rel = null
+    if (url.origin === swSelf.location.origin) {
+      rel = relPathOf(url)
+      if (rel == null) return null
+      if (rel === '') rel = 'index.html'
+      key = opfsEntries.has('app/' + rel)
+        ? 'app/' + rel
+        : (opfsSuffix.get(rel) ?? null)
+    } else {
+      key = opfsEntries.has('toolchain/' + url.href)
+        ? 'toolchain/' + url.href
+        : (opfsSuffix.get(url.href) ?? null)
+    }
+    if (key == null) return null
+    return { key, entry: opfsEntries.get(key), rel }
+  }
+
+  // エントリが現行ビルド・固定範囲に対して古いか（設計 §5）。
+  // app／pyside6専用区分はマニフェストハッシュと照合し、不一致・
+  // 削除済みパスは古い本文を配信しない。toolchain区分は固定
+  // バージョン範囲外を古いとする。その他区分は所有側の管理に任せ、
+  // ここでは判定しない
+  function opfsEntryStale(key, entry, rel) {
+    const slash = key.indexOf('/')
+    const category = key.slice(0, slash)
+    const rest = key.slice(slash + 1)
+    if (category === 'toolchain') {
+      return (
+        TOOLCHAIN_PREFIXES.length > 0 &&
+        !TOOLCHAIN_PREFIXES.some((prefix) => rest.startsWith(prefix))
+      )
+    }
+    if (rel != null && (category === 'app' || category.startsWith('pyside6-'))) {
+      // 復旧ページはオフライン入口として残す（マニフェスト対象外）
+      if (rel === 'recovery.html') return false
+      const expected = MANIFEST_HASHES[rel]
+      if (expected) return entry.sha256 !== expected
+      return MANIFEST_HASH_COUNT > 0
+    }
+    return false
+  }
+
+  // 索引エントリを外す（本文はactivate時gc等で消える）。
+  // メモリ索引からは即座に外し、永続側は非同期に追随する
+  function scheduleOpfsEntryRemoval(key, event) {
+    if (opfsEntries != null) opfsEntries.delete(key)
+    if (opfsSuffix != null) {
+      for (const [suffix, suffixKey] of opfsSuffix) {
+        if (suffixKey === key) opfsSuffix.delete(suffix)
+      }
+    }
+    if (opfsStore == null) return
+    const removal = opfsStore.removeEntries([key]).catch((e) => {
+      console.warn('coi-serviceworker: OPFS索引エントリ削除に失敗', key, e)
+    })
+    if (event) {
+      try {
+        event.waitUntil(removal)
+      } catch (e) {
+        /* waitUntil不可でも削除自体は進む */
+      }
+    }
+  }
+
+  // OPFSから配信する。ヒットしなければnull（呼び出し側が
+  // Cache Storage→ネットワークへ進む）。本文欠落・サイズ不一致を
+  // 検出したらエントリを索引から外してnullを返す（設計 §3）
+  async function serveFromOpfs(request, event, options) {
+    if (!(await loadOpfsIndex(false))) return null
+    const url = new URL(request.url)
+    const hit = opfsLookup(url)
+    if (hit == null) return null
+    if (opfsEntryStale(hit.key, hit.entry, hit.rel)) {
+      scheduleOpfsEntryRemoval(hit.key, event)
+      return null
+    }
+    let file
+    try {
+      file = await opfsStore.getObjectFile(hit.entry.sha256)
+    } catch (e) {
+      // 一時的な読み取り失敗ではエントリを消さずフォールスルーする
+      console.warn('coi-serviceworker: OPFS本文の読み取りに失敗', hit.key, e)
+      return null
+    }
+    if (file == null || file.size !== hit.entry.bytes) {
+      scheduleOpfsEntryRemoval(hit.key, event)
+      return null
+    }
+    const headers = new Headers()
+    headers.set(
+      'Content-Type',
+      hit.entry.contentType ||
+        previewMime(hit.rel != null ? hit.rel : url.pathname)
+    )
+    headers.set('Content-Length', String(file.size))
+    // HTTPキャッシュへ二重に残さず、更新時の陳腐化も避ける
+    headers.set('Cache-Control', 'no-store')
+    const response = new Response(
+      request.method === 'HEAD' ? null : file,
+      { status: 200, headers }
+    )
+    // 復旧ページはCOOP/COEPなしが前提のため合成しない
+    return options != null && options.coi === false
+      ? response
+      : withCoiHeaders(response, request)
+  }
+
+  // activate時のOPFS整理（設計 §4・§5）: マニフェスト不一致・
+  // 削除パス・固定範囲外ツールチェーンのエントリを外し、未参照本文を
+  // gcし、OPFSと重複するCache Storageエントリを横断削除する
+  async function cleanupOpfsOnActivate() {
+    if (opfsStore == null) return
+    if (!(await loadOpfsIndex(true))) return
+    const removeKeys = []
+    for (const [key, entry] of opfsEntries) {
+      const rest = key.slice(key.indexOf('/') + 1)
+      const rel =
+        rest.startsWith('http://') || rest.startsWith('https://')
+          ? null
+          : rest
+      if (opfsEntryStale(key, entry, rel)) removeKeys.push(key)
+    }
+    if (removeKeys.length > 0) {
+      await opfsStore.removeEntries(removeKeys)
+      await loadOpfsIndex(true)
+    }
+    // 重複削除: OPFSにあるURLのCache Storage複製を消す
+    // （通常利用で紛れ込んだ分・移行期の旧保存分の後始末）
+    const urls = new Set()
+    const scope = swSelf.registration.scope
+    for (const key of opfsEntries.keys()) {
+      const rest = key.slice(key.indexOf('/') + 1)
+      if (rest.startsWith('http://') || rest.startsWith('https://')) {
+        urls.add(rest)
+      } else {
+        urls.add(new URL(rest, scope).href)
+        if (rest === 'index.html') urls.add(scope)
+      }
+    }
+    if (urls.size > 0) {
+      for (const name of await caches.keys()) {
+        // プレビュー登録は資産キャッシュではないため触らない
+        if (name === 'code-static-preview-registry') continue
+        const cache = await caches.open(name)
+        for (const request of await cache.keys()) {
+          if (urls.has(request.url)) {
+            await cache.delete(request).catch(() => {})
+          }
+        }
+      }
+    }
+    await opfsStore.gc()
+  }
+
+  // precacheの旧世代コピー（設計 §5）: OPFSに無いコアファイルは、
+  // 旧世代Cache Storageに同一ハッシュの本文があればコピーして
+  // fetchを避ける。ハッシュ付きassetsは名前自体が内容ハッシュのため、
+  // マニフェストが無い場合（dev等）でも名前一致でコピーしてよい
+  async function copyFromPreviousAppCache(url, rel, cache) {
+    const expected = MANIFEST_HASHES[rel]
+    if (!expected && !rel.includes('assets/')) return false
+    if (expected && OpfsCacheCore == null) return false
+    for (const name of await caches.keys()) {
+      if (!name.startsWith('code-static-app-') || name === APP_CACHE) {
+        continue
+      }
+      const cached = await validCached(await caches.open(name), url)
+      if (cached == null) continue
+      if (expected) {
+        const hash = await OpfsCacheCore.sha256Hex(
+          await cached.clone().arrayBuffer()
+        ).catch(() => null)
+        if (hash !== expected) continue
+      }
+      await cache.put(url, cached)
+      return true
+    }
+    return false
+  }
+
   swSelf.addEventListener('install', (event) => {
     event.waitUntil(
       (async () => {
@@ -81,9 +373,26 @@ if (typeof window === 'undefined') {
         // 世代が残るため、失敗したらinstall自体を失敗させて旧SW・旧キャッシュ
         // を保持する（次回更新確認で再試行される）
         const failures = []
+        // OPFSに現行ビルドと同一ハッシュの本文があるコアファイルは
+        // precache自体を省略する（OPFSから配信される。設計 §3）。
+        // OPFS不可・破損時は通常どおり全件取得する
+        await loadOpfsIndex(true)
         await Promise.all(
           PRECACHE_URLS.map(async (url) => {
             try {
+              const rel =
+                url === './' ? 'index.html' : url.replace(/^\.\//, '')
+              const hit = opfsLookup(new URL(url, swSelf.registration.scope))
+              if (
+                hit != null &&
+                !opfsEntryStale(hit.key, hit.entry, rel) &&
+                (await opfsStore
+                  .hasObject(hit.entry.sha256, hit.entry.bytes)
+                  .catch(() => false))
+              ) {
+                return
+              }
+              if (await copyFromPreviousAppCache(url, rel, cache)) return
               const response = await fetch(url, { cache: 'reload' })
               if (!response.ok || response.status !== 200) {
                 throw new Error('HTTP ' + response.status)
@@ -156,6 +465,14 @@ if (typeof window === 'undefined') {
           await pruneGalleryCache()
         } catch (e) {
           console.warn('gallery cache prune failed', e)
+        }
+        // OPFS明示保存分の整理（不一致・削除パス・範囲外の削除、
+        // 未参照本文gc、Cache Storage重複削除。設計 §4・§5）。
+        // 失敗してもactivateは止めない（次回更新時に再試行される）
+        try {
+          await cleanupOpfsOnActivate()
+        } catch (e) {
+          console.warn('opfs cache cleanup failed', e)
         }
         await swSelf.clients.claim()
         // 旧ページコード救済: 旧SW制御下で読み込まれた文書はCOEPヘッダが
@@ -333,12 +650,17 @@ if (typeof window === 'undefined') {
   }
 
   // cache-first（ハッシュ付きアセット / 固定バージョンCDN資産）
-  async function cacheFirst(request, cacheName) {
-    const cache = await caches.open(cacheName)
+  async function cacheFirst(request, cacheName, event) {
     // cache: 'reload' / 'no-store' は再試行側の明示的な再取得要求。
-    // SWキャッシュを引かずネットワークへ行く（成功時は同じキーへ保存）
+    // OPFS・SWキャッシュを引かずネットワークへ行く（成功時は保存）
     const bypassCache =
       request.cache === 'reload' || request.cache === 'no-store'
+    // 配信順序: OPFS → Cache Storage → ネットワーク（設計 §3）
+    if (!bypassCache) {
+      const opfs = await serveFromOpfs(request, event)
+      if (opfs != null) return opfs
+    }
+    const cache = await caches.open(cacheName)
     const cached = bypassCache ? null : await validCached(cache, request)
     if (cached) return withCoiHeaders(cached, request)
     // 旧タブの遅延チャンク: 現世代に無いハッシュ資産は直前世代キャッシュ
@@ -405,8 +727,26 @@ if (typeof window === 'undefined') {
 
   // stale-while-revalidate（同一オリジンの非ハッシュ資産）
   async function staleWhileRevalidate(request, event) {
+    const bypassCache =
+      request.cache === 'reload' || request.cache === 'no-store'
+    if (!bypassCache) {
+      const opfs = await serveFromOpfs(request, event)
+      if (opfs != null) return opfs
+    }
     const cache = await caches.open(APP_CACHE)
     const cached = await validCached(cache, request)
+    // マニフェスト一致時の再検証fetch抑制（設計 §5）: 同一オリジン
+    // ファイルの中身が変わるのはデプロイ時だけで、デプロイされれば
+    // 新しいSW（新しいAPP_CACHE世代）がinstallされる。現世代
+    // キャッシュ内のコピーは現ビルドのものとして再検証しない。
+    // 例外（ナビゲーション・offline-manifest.json・動的経路・
+    // SWスクリプト）はfetchハンドラ側で別経路に振り分け済み
+    if (cached && !bypassCache) {
+      const rel = relPathOf(new URL(request.url))
+      if (rel != null && MANIFEST_HASHES[rel]) {
+        return withCoiHeaders(cached, request)
+      }
+    }
     const network = fetchNetwork(request)
       .then(async (response) => {
         if (response.ok && response.status === 200) {
@@ -430,7 +770,7 @@ if (typeof window === 'undefined') {
 
   // ナビゲーション: network-first（HTTPキャッシュは再検証）、
   // オフライン時はキャッシュしたindex.html
-  async function navigate(request) {
+  async function navigate(request, event) {
     const cache = await caches.open(APP_CACHE)
     const url = new URL(request.url)
     const scopePath = new URL(swSelf.registration.scope).pathname
@@ -456,10 +796,19 @@ if (typeof window === 'undefined') {
             { cache: 'no-cache', credentials: 'same-origin' }
           )
       if (isAppDocument && response.ok && response.status === 200) {
-        await cache.put('./index.html', response.clone()).catch(() => {})
+        // OPFSに現行index.htmlがある場合はCache Storageへ二重に
+        // 入れない（オフライン時はOPFSから配信する）
+        const hit = opfsLookup(url)
+        if (hit == null || opfsEntryStale(hit.key, hit.entry, 'index.html')) {
+          await cache.put('./index.html', response.clone()).catch(() => {})
+        }
       }
       return withCoiHeaders(response, request)
     } catch (e) {
+      // オフライン時: OPFSのindex.html（明示保存分）を優先し、
+      // 無ければCache Storageのコピーを使う（設計 §3）
+      const opfs = await serveFromOpfs(request, event).catch(() => null)
+      if (opfs != null) return opfs
       const cached =
         (await validCached(cache, request)) ||
         (isAppDocument ? await validCached(cache, './index.html') : null)
@@ -477,12 +826,14 @@ if (typeof window === 'undefined') {
   // キーはURL文字列、Vary・Content-Encoding・Content-Lengthを落とし、
   // 既知の拡張子はMIME表でContent-Typeを付け直す（実サーバは.jsでも
   // text/plain + nosniffを返すため）
-  async function galleryCacheFirst(request) {
+  async function galleryCacheFirst(request, event) {
     const cache = await caches.open(GALLERY_CACHE)
     // cache: 'reload' / 'no-store' は明示的な再取得要求（cacheFirstと同じ）
     const bypassCache =
       request.cache === 'reload' || request.cache === 'no-store'
     if (!bypassCache) {
+      const opfs = await serveFromOpfs(request, event)
+      if (opfs != null) return opfs
       const cached = await cache.match(request.url).catch(() => undefined)
       if (cached && cached.status === 200) {
         return withCoiHeaders(cached, request)
@@ -837,6 +1188,27 @@ if (typeof window === 'undefined') {
           isWebKit: IS_WEBKIT,
           scope: swSelf.registration.scope
         })
+      }
+    } else if (data.type === 'code-static-opfs-cache-updated') {
+      // 明示保存（ページ一括ダウンロード・復旧ページzip適用）後の
+      // 索引再読通知（設計 §3）。IDEトップページと復旧ページからだけ受ける
+      const source = /** @type {Client | null} */ (event.source)
+      if (
+        isIdeClient(event) ||
+        (source && typeof source.url === 'string' && isBypassPageUrl(source.url))
+      ) {
+        const port = event.ports && event.ports[0]
+        ;/** @type {ExtendableMessageEvent} */ (event).waitUntil(
+          loadOpfsIndex(true).then((ok) => {
+            if (port) {
+              port.postMessage({
+                type: 'code-static-opfs-cache-updated',
+                ok,
+                entries: opfsEntries != null ? opfsEntries.size : 0
+              })
+            }
+          })
+        )
       }
     } else if (data.type === 'preview-register') {
       if (
@@ -1298,6 +1670,37 @@ if (typeof window === 'undefined') {
     })
   }
 
+  // 復旧ページ配信: network-first＋キャッシュフォールバック。
+  // 従来はSW素通しで、プリキャッシュ済みコピーがあってもオフラインで
+  // 開けなかった（設計 §9の既存不具合）。オンライン時は従来どおり
+  // ネットワーク本文をそのまま返し（COOP/COEPは付けない）、
+  // コピーをAPP_CACHEへ残す。オフライン時はOPFS明示保存分→
+  // Cache Storageコピーの順で返す
+  async function serveRecovery(request, event) {
+    const cache = await caches.open(APP_CACHE)
+    const recoveryUrl = new URL('./recovery.html', swSelf.registration.scope)
+    try {
+      const response = await fetch(recoveryUrl, {
+        cache: 'no-cache',
+        credentials: 'same-origin'
+      })
+      if (response.ok && response.status === 200) {
+        await cache.put('./recovery.html', response.clone()).catch(() => {})
+      }
+      return response
+    } catch (e) {
+      const opfs = await serveFromOpfs(
+        new Request(recoveryUrl),
+        event,
+        { coi: false }
+      ).catch(() => null)
+      if (opfs != null) return opfs
+      const cached = await validCached(cache, './recovery.html')
+      if (cached != null) return cached
+      throw e
+    }
+  }
+
   swSelf.addEventListener('fetch', (event) => {
     const request = event.request
     const url = new URL(request.url)
@@ -1305,9 +1708,12 @@ if (typeof window === 'undefined') {
     // ナビゲーション素通しだけでは不十分で、ページ内script取得が
     // require-corp救済経路に入りSW生成504になっていた
     if (event.clientId && bypassClientIds.has(event.clientId)) return
-    // 復旧ページはSWを通さない（respondWithしない＝ネットワーク直行）。
-    // SWやキャッシュが壊れてIDEが起動しない状態でも開けることが目的で、
-    // navigate() のindex.htmlキャッシュ汚染も防ぐ。
+    // 復旧ページのナビゲーションは network-first＋キャッシュ
+    // フォールバックで配信する（serveRecovery）。オンライン時は
+    // ネットワーク直行と等価でCOOP/COEPも付けないため、SWや
+    // キャッシュが壊れた状態でも開ける性質は維持しつつ、
+    // オフラインでもプリキャッシュ／OPFSコピーを開ける。
+    // ナビゲーション以外の復旧ページ配下要求は従来どおり素通しする。
     // Google Drive認証ページも同様に素通しする: COOP/COEPを付けると
     // GISポップアップのopener連携が切れ、Picker iframeがSafariの
     // require-corpでブロックされるため、認証・PickerはCOOP/COEPなしの
@@ -1326,9 +1732,21 @@ if (typeof window === 'undefined') {
       const rel = url.pathname.startsWith(scopePath)
         ? url.pathname.slice(scopePath.length)
         : null
+      if (rel === 'recovery.html' || rel === 'recovery') {
+        if (request.mode === 'navigate') {
+          event.respondWith(
+            serveRecovery(request, event).catch(
+              () =>
+                new Response('recovery page unavailable offline', {
+                  status: 504,
+                  headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+                })
+            )
+          )
+        }
+        return
+      }
       if (
-        rel === 'recovery.html' ||
-        rel === 'recovery' ||
         rel === 'drive-auth.html' ||
         rel === 'dropbox-auth.html' ||
         rel === 'dropbox-auth' ||
@@ -1431,7 +1849,7 @@ if (typeof window === 'undefined') {
       // navigate()側でクリーンURLを直接取得する（308合成レスポンスは
       // ERR_FAILEDになりWebviewが空白になる。2026-12-16 pages.dev実測）
       if (url.origin === swSelf.location.origin) {
-        safeRespond(event, navigate(request), request)
+        safeRespond(event, navigate(request, event), request)
       }
       return
     }
@@ -1472,8 +1890,20 @@ if (typeof window === 'undefined') {
             ))(),
           request
         )
+      } else if (relPathOf(url) === 'offline-manifest.json') {
+        // 新版確認用マニフェストはfetch抑制の例外。常にno-storeで
+        // ネットワークへ行き、OPFS・Cache Storageへも入れない（設計 §5）
+        safeRespond(
+          event,
+          (async () =>
+            withCoiHeaders(
+              await fetchNetwork(request, { cache: 'no-store' }),
+              request
+            ))(),
+          request
+        )
       } else if (url.pathname.includes('/assets/')) {
-        safeRespond(event, cacheFirst(request, APP_CACHE), request)
+        safeRespond(event, cacheFirst(request, APP_CACHE, event), request)
       } else {
         safeRespond(event, staleWhileRevalidate(request, event), request)
       }
@@ -1489,16 +1919,31 @@ if (typeof window === 'undefined') {
       url.origin === 'https://open-vsx.org' &&
       url.pathname.startsWith('/vscode/unpkg/')
     ) {
-      safeRespond(event, galleryCacheFirst(request), request)
+      safeRespond(event, galleryCacheFirst(request, event), request)
       return
     }
     if (
       request.mode !== 'no-cors' &&
       TOOLCHAIN_PREFIXES.some((prefix) => request.url.startsWith(prefix))
     ) {
-      safeRespond(event, cacheFirst(request, TOOLCHAIN_CACHE), request)
+      safeRespond(event, cacheFirst(request, TOOLCHAIN_CACHE, event), request)
       return
     }
+    // OPFS明示保存分（専用区分等で絶対URLキーを持つもの）は配信する。
+    // respondWith後のフォールスルーはできないため、メモリ索引に
+    // ある場合だけ横取りし、未ロード時は索引読み込みだけ進めて
+    // 今回は素通しする（次回からヒットする）
+    if (opfsEntries != null && opfsLookup(url) != null) {
+      safeRespond(
+        event,
+        (async () =>
+          (await serveFromOpfs(request, event)) ??
+          (await networkOnly(request)))(),
+        request
+      )
+      return
+    }
+    if (opfsEntries == null) void loadOpfsIndex(false)
     // その他のクロスオリジン（Open VSXのアイコン・VSIX取得、gitプロキシ等）は
     // 原則横取りしない。SWがfetch(request)して返すと、no-cors画像等はopaque
     // レスポンス（CORPヘッダ無し）になり、COEP下のクライアントへ渡す際に

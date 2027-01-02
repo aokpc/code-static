@@ -6,6 +6,7 @@ import { MIME_TABLE } from './src/core/mime'
 import { buildVsixFilesWebviewPatch } from './src/core/vsix-webview-sw-patch.js'
 import {
   buildOfflineManifest,
+  isOfflineManifestExcluded,
   OFFLINE_MANIFEST_FILE
 } from './src/core/offline-cache-core.js'
 import { TOOLCHAIN_CACHE_PREFIXES } from './src/core/toolchain'
@@ -23,26 +24,75 @@ const codingameDeps = Object.keys(pkg.dependencies).filter((name) =>
  * - ビルドバージョン: dist内ファイル一覧+サイズのハッシュ。
  *   アプリキャッシュ名に使われ、更新時に旧キャッシュが削除される
  * - プリキャッシュ一覧: index.htmlが参照するアセット + PWAコアファイル
+ * - マニフェストハッシュ: 同一オリジン全ファイルのパス→SHA-256。
+ *   SWがOPFS明示保存分の有効性判定・precache省略・再検証fetch抑制に
+ *   使う（設計 §5）。offline-manifest.json取得方式だとオフライン
+ *   install時に自ビルドのハッシュが引けないため、ツールチェーンURLと
+ *   同じ注入方式にする
+ * - OPFSコア: src/core/opfs-cache-core.js の本文。SWはimportScriptsを
+ *   使わず、ページと単一定義を共有するためIIFE化して注入する
  */
+
+/**
+ * opfs-cache-core.js をSW注入用のIIFE文字列にする。
+ * コアはimportを持たず、exportは `export const/function/class 名前`
+ * の形だけという規約（ファイル冒頭参照）に依存する。規約外の形が
+ * あればビルドを失敗させ、壊れたSWを出荷しない。
+ */
+function opfsCacheCoreInjection(): string {
+  const source = fs.readFileSync(
+    path.resolve('src/core/opfs-cache-core.js'),
+    'utf8'
+  )
+  if (/^import[\s{]/m.test(source) || /^export\s*\{/m.test(source)) {
+    throw new Error(
+      'opfs-cache-core.js: import / export {} はSW注入規約に反します'
+    )
+  }
+  const names = [
+    ...source.matchAll(
+      /^export (?:const|function|class|async function) ([A-Za-z_$][\w$]*)/gm
+    )
+  ].map((match) => match[1])
+  if (names.length === 0) {
+    throw new Error('opfs-cache-core.js: exportが見つかりません')
+  }
+  const body = source.replace(/^export /gm, '')
+  return `(() => {\n${body}\nreturn { ${names.join(', ')} }\n})()`
+}
+
 /** SWプレースホルダを差し替え、残存があれば失敗させる。 */
 function injectServiceWorkerPlaceholders(
   sw: string,
   version: string,
-  precache: string[]
+  precache: string[],
+  manifestHashes: Record<string, string> = {}
 ): string {
+  // 置換文字列中の $& 等を特殊パターンとして解釈させないため
+  // 全て関数置換にする（OPFSコア本文に $ が含まれ得る）
   const injected = sw
-    .replaceAll('__CODE_STATIC_BUILD_VERSION__', version)
-    .replaceAll('__CODE_STATIC_PRECACHE__', JSON.stringify(precache))
-    .replaceAll(
-      '__CODE_STATIC_TOOLCHAIN__',
+    .replaceAll('__CODE_STATIC_BUILD_VERSION__', () => version)
+    .replaceAll('__CODE_STATIC_PRECACHE__', () => JSON.stringify(precache))
+    .replaceAll('__CODE_STATIC_TOOLCHAIN__', () =>
       JSON.stringify(TOOLCHAIN_CACHE_PREFIXES)
     )
-    .replaceAll('__CODE_STATIC_MIME__', JSON.stringify(MIME_TABLE))
+    .replaceAll('__CODE_STATIC_MIME__', () => JSON.stringify(MIME_TABLE))
+    .replaceAll('__CODE_STATIC_MANIFEST_HASHES__', () =>
+      JSON.stringify(manifestHashes)
+    )
+    .replaceAll('__CODE_STATIC_OPFS_CORE__', () => opfsCacheCoreInjection())
   const leftover = injected.match(/__CODE_STATIC_[A-Z_]+__/g)
   if (leftover) {
     throw new Error(
       `service worker placeholder not injected: ${[...new Set(leftover)].join(', ')}`
     )
+  }
+  // 注入結果が構文として壊れていたら出荷前に失敗させる
+  // （プレースホルダがコメント内等に現れて置換される事故の検出）
+  try {
+    new Function(injected)
+  } catch (error) {
+    throw new Error(`service worker syntax error after injection: ${error}`)
   }
   return injected
 }
@@ -278,6 +328,7 @@ function serviceWorkerPlugin(): Plugin {
       walk(distDir)
       const hash = createHash('sha256')
       const fileBytes = new Map<string, number>()
+      const fileSha256 = new Map<string, string>()
       for (const file of files.sort()) {
         hash.update(file)
         // 全ファイルの内容を混ぜる。名前+サイズだけだと、ハッシュ無し
@@ -287,6 +338,10 @@ function serviceWorkerPlugin(): Plugin {
         // SWはプレースホルダ未差し替えの時点で読むため自己参照にならない
         const content = fs.readFileSync(path.join(distDir, file))
         fileBytes.set(file, content.length)
+        fileSha256.set(
+          file.split(path.sep).join('/'),
+          createHash('sha256').update(content).digest('hex')
+        )
         hash.update(content)
       }
       const version = hash.digest('hex').slice(0, 12)
@@ -322,6 +377,9 @@ function serviceWorkerPlugin(): Plugin {
         './icons/icon-512.png',
         './icons/maskable-512.png',
         './lsp/clangd.worker.js',
+        // 復旧ページ: SWがnetwork-first＋キャッシュフォールバックで
+        // 配信するため、オフラインでも開けるようプリキャッシュする
+        './recovery.html',
         // avfs 同梱ファイル zip（guest/シム/シード。オフライン起動でも
         // 展開できるようプリキャッシュする。version 付きファイル名の
         // ため実在するものを列挙する）
@@ -340,11 +398,22 @@ function serviceWorkerPlugin(): Plugin {
         throw new Error(`precache target missing in dist: ${missing.join(', ')}`)
       }
 
+      // SWへ注入するマニフェストハッシュ。offline-manifestの除外対象
+      // （SW自体・素通しページ等）は除くが、recovery.htmlは
+      // precache省略判定に要るため含める
+      const manifestHashes: Record<string, string> = {}
+      for (const [file, sha256] of fileSha256) {
+        if (isOfflineManifestExcluded(file) && file !== 'recovery.html') {
+          continue
+        }
+        manifestHashes[file] = sha256
+      }
       const swPath = path.join(distDir, 'coi-serviceworker.js')
       const sw = injectServiceWorkerPlaceholders(
         fs.readFileSync(swPath, 'utf8'),
         version,
-        precache
+        precache,
+        manifestHashes
       )
       fs.writeFileSync(swPath, sw)
       console.log(
