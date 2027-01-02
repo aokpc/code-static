@@ -77,9 +77,10 @@ Node.js / Linux ELF / Java / Arduino / git / Google Drive同期 /
   アクセスできる。信頼できるものだけ入れること**
 - 内蔵機能は機能ごとの内蔵拡張に分割され、拡張機能ビューの
   @builtinに一覧表示され個別に無効化できる（反映はリロード時）
-- PDF表示: .pdfを開くと内蔵PDFビューア（pdf.jsをCDNから遅延取得、
-  ページ画像描画・ズーム・変更時の再描画）で表示する。
-  テキスト選択・検索は無い
+- PDF表示: .pdfを開くとブラウザ内蔵PDFビューアで表示する
+  （ズーム・検索・印刷・ダウンロードはブラウザ側のUI）。
+  ファイル変更時は再読み込みする。内蔵ビューアが無い環境では
+  ダウンロード／新規タブで開く導線を出す
 - アーカイブ: .vsix / .zip / .debを開くとボタン1つの簡易画面が出る。
   .vsixは拡張機能としてインストール（Web拡張・Node拡張、信頼確認付き）、
   .zipは元ファイルと同じ場所の `<名前>_unzipped` フォルダへ展開、
@@ -608,7 +609,7 @@ gitトークン・キャッシュ・Service Worker登録等を項目ごとに、
 「code-static: オフライン起動用キャッシュを一括ダウンロード」で
 まとめて取得できる。対象はアプリ本体の全資産、clang / clangd、
 Pyodide（pygame-ce・micropip含む）、Pyright（typeshedスタブ含む）、Arduino
-（avr-gcc資産・ヘッダ・example）、pdf.jsとその副資産、
+（avr-gcc資産・ヘッダ・example）、
 xz / fzstd / avr8js / wokwi、Java、tkinter、PySide6 wheel、
 blink-fork、初回追加ファイル、インストール済みギャラリー
 Web拡張、プレビューホストで、合計300〜400MB。実行前に
@@ -966,7 +967,6 @@ Drive/Dropboxの同時同期はロックで止まる。
 | @horang-corp/avr-gcc-wasm 0.2.0（jsDelivr） | avr-gcc / binutils | GPL-3.0 |
 | Arduino core / avr-libc / Wire / SPI / Servo / LiquidCrystal / examples | Arduino資産 | LGPL-2.1+ / BSD系等 |
 | xz-decompress / fzstd（jsDelivr） | .deb展開 | MIT |
-| pdfjs-dist 6.5.438（jsDelivr） | PDF表示（pdf.js） | Apache-2.0 |
 | @wokwi/elements 1.9.2（jsDelivr） | diagram.jsonエディターの部品画像 | MIT |
 | avr8js 0.21.1（jsDelivr） | Arduinoエミュレーター | MIT |
 | Open VSX（open-vsx.org） | 拡張機能ギャラリー | 各拡張のライセンス |

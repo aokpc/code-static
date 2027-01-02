@@ -63,7 +63,6 @@ MIT ライセンスの対象には含まれません。再配布する場合は�
 | @horang-corp/avr-gcc-wasm 0.2.0（avr-gcc / binutils） | GPL-3.0 | jsDelivr |
 | Arduino core / avr-libc / Wire / SPI / Servo / LiquidCrystal / examples | LGPL-2.1+ / BSD 系等 | jsDelivr（GitHub）/ downloads.arduino.cc |
 | xz-decompress 0.2.3 / fzstd 0.1.1 | MIT | jsDelivr |
-| pdfjs-dist 6.5.438（pdf.js） | Apache-2.0 | jsDelivr |
 | @wokwi/elements 1.9.2 | MIT | jsDelivr |
 | avr8js 0.21.1 | MIT | jsDelivr |
 | Open VSX の拡張機能 | 各拡張のライセンス | open-vsx.org（利用者が選択して導入） |

@@ -1,47 +1,55 @@
 // @ts-check
 // Webview内スクリプト。ホスト側TSから ?raw import で読み込み、
-// HTMLへ埋め込む。設定値はホストが window.__codeStaticConfig へ渡す。
+// HTMLへ埋め込む。PDF本文を受け取り、ブラウザ内蔵PDFビューア
+// （iframe＋blob URL）で表示する。通常はホスト側オーバーレイで
+// 表示するため、ここではstatusとフォールバック導線のみ担う。
 const vscode = acquireVsCodeApi();
-const pagesEl = document.getElementById('pages');
 const statusEl = document.getElementById('status');
-const zoomLabel = document.getElementById('zoomLabel');
-const pageLabel = document.getElementById('pageLabel');
-let zoom = 1;
-document.getElementById('zoomIn').addEventListener('click', () => {
-  zoom = Math.min(4, zoom * 1.25);
-  zoomLabel.textContent = Math.round(zoom * 100) + '%';
-  vscode.postMessage({ type: 'zoom', zoom });
+const fallbackEl = document.getElementById('fallback');
+const fallbackTextEl = document.getElementById('fallback-text');
+const openTabButton = document.getElementById('open-tab');
+const downloadButton = document.getElementById('download');
+const pdfFrame = /** @type {HTMLIFrameElement} */ (
+  document.getElementById('pdf')
+);
+let objectUrl = null;
+
+openTabButton.addEventListener('click', () => {
+  vscode.postMessage({ type: 'openTab' });
 });
-document.getElementById('zoomOut').addEventListener('click', () => {
-  zoom = Math.max(0.25, zoom / 1.25);
-  zoomLabel.textContent = Math.round(zoom * 100) + '%';
-  vscode.postMessage({ type: 'zoom', zoom });
+downloadButton.addEventListener('click', () => {
+  vscode.postMessage({ type: 'download' });
 });
+
 window.addEventListener('message', (event) => {
   const msg = event.data;
   if (msg.type === 'status') {
     statusEl.textContent = msg.text;
     statusEl.style.display = msg.text ? 'block' : 'none';
-  } else if (msg.type === 'reset') {
-    pagesEl.innerHTML = '';
-    pageLabel.textContent = msg.numPages ? ('1 / ' + msg.numPages) : '';
-  } else if (msg.type === 'page') {
-    let img = document.getElementById('page-' + msg.pageNumber);
-    if (!img) {
-      img = document.createElement('img');
-      img.id = 'page-' + msg.pageNumber;
-      img.alt = 'Page ' + msg.pageNumber;
-      // ページ順を保つ（描画完了順に届くため挿入位置を決める）
-      const next = [...pagesEl.children].find(
-        (el) => Number(el.id.slice(5)) > msg.pageNumber
-      );
-      pagesEl.insertBefore(img, next ?? null);
+  } else if (msg.type === 'pdf') {
+    statusEl.textContent = '';
+    statusEl.style.display = 'none';
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    const binary = atob(msg.base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    objectUrl = URL.createObjectURL(
+      new Blob([bytes], { type: 'application/pdf' })
+    );
+    if (navigator.pdfViewerEnabled === false) {
+      // 内蔵ビューアが無い環境: ダウンロード／新規タブ導線を出す
+      pdfFrame.hidden = true;
+      fallbackTextEl.textContent = msg.unsupportedText;
+      openTabButton.textContent = msg.openTabText;
+      downloadButton.textContent = msg.downloadText;
+      fallbackEl.hidden = false;
+    } else {
+      fallbackEl.hidden = true;
+      pdfFrame.hidden = false;
+      pdfFrame.src = objectUrl;
     }
-    img.src = msg.dataUrl;
-    img.style.width = msg.cssWidth + 'px';
-    pageLabel.textContent = msg.pageNumber + ' / ' + msg.numPages;
   }
 });
-vscode.postMessage({ type: 'ready', width: document.body.clientWidth });
+vscode.postMessage({ type: 'ready' });
 
 export {}

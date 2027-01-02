@@ -212,13 +212,6 @@ export const AVR8JS_CDN_BASE =
   `https://cdn.jsdelivr.net/npm/avr8js@${AVR8JS_VERSION}/`
 export const AVR8JS_BUNDLE_URL = `${AVR8JS_CDN_BASE}+esm`
 
-/** PDF表示（pdf.js。内蔵PDFビューアが遅延取得する）。 */
-export const PDFJS_VERSION = '6.5.438'
-export const PDFJS_CDN_BASE = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/`
-export const PDFJS_MODULE_URL = `${PDFJS_CDN_BASE}build/pdf.min.mjs`
-export const PDFJS_WORKER_URL = `${PDFJS_CDN_BASE}build/pdf.worker.min.mjs`
-/** cmaps / standard_fonts / wasm の列挙用（jsDelivr data API）。 */
-export const PDFJS_LISTING_URL = `https://data.jsdelivr.com/v1/packages/npm/pdfjs-dist@${PDFJS_VERSION}?structure=flat`
 
 /** diagram.jsonエディターの部品画像（@wokwi/elements。開いた時に遅延取得）。 */
 export const WOKWI_ELEMENTS_VERSION = '1.9.2'
@@ -242,7 +235,7 @@ export const ARDUINO_LIQUIDCRYSTAL_EXAMPLES_BASE =
 
 /**
  * オフライン一括ダウンロードの固定対象（CDN側）。
- * 動的列挙分（pdf.js副資産・Arduino資産・Pyodideパッケージ・
+ * 動的列挙分（Arduino資産・Pyodideパッケージ・
  * Arduino example）と同一オリジン分（offline-manifest.json、
  * typeshed zip含む）は
  * src/core/offline-cache.ts が組み立てる。カテゴリIDの表示名も同所。
@@ -275,9 +268,6 @@ export const OFFLINE_FIXED_TARGETS: readonly OfflineTarget[] = [
   { url: PYRIGHT_WORKER_URL, category: 'pyright', label: 'pyright.worker.js' },
   // typeshedは同一オリジンzip（offline-manifest経由、offline-cache.tsで
   // pyrightカテゴリへ寄せる）で一括取得する
-  { url: PDFJS_MODULE_URL, category: 'pdf', label: 'pdf.min.mjs' },
-  { url: PDFJS_WORKER_URL, category: 'pdf', label: 'pdf.worker.min.mjs' },
-  { url: PDFJS_LISTING_URL, category: 'pdf', label: 'pdf.js index' },
   ...ARDUINO_TOOLS.flatMap((tool) => [
     {
       url: `${ARDUINO_CDN_BASE}tools/${tool}.mjs`,
@@ -320,8 +310,6 @@ export const TOOLCHAIN_CACHE_PREFIXES: readonly string[] = [
   'https://cdn.jsdelivr.net/npm/fzstd@0.1.1/',
   ARDUINO_CDN_BASE,
   AVR8JS_CDN_BASE,
-  PDFJS_CDN_BASE,
-  `https://data.jsdelivr.com/v1/packages/npm/pdfjs-dist@${PDFJS_VERSION}`,
   WOKWI_ELEMENTS_CDN_BASE,
   // Arduino example（タグ固定。末尾スラッシュまで含めて前方一致させる）
   `${ARDUINO_EXAMPLES_BASE}/`,

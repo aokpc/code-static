@@ -11,7 +11,7 @@
 // - Arduino example: src/arduino/arduino-examples-core.js
 // - 初回追加ファイル・世代: src/core/initial-files-core.js
 // 動的列挙の組み立ては src/core/offline-cache.ts の collectAll と
-// 同じ構成（固定＋Pyodideパッケージ＋pdf.js副資産＋Arduino資産＋
+// 同じ構成（固定＋Pyodideパッケージ＋Arduino資産＋
 // example）。ギャラリー拡張・プレビューホストは設計どおり含めない。
 // ブラウザ側と違い、列挙・取得の失敗は全体を失敗させる
 // （欠けたままのzipをReleaseへ出さない）。
@@ -47,7 +47,6 @@ import {
   dedupeOfflineTargets,
   isSha256Hex,
   OFFLINE_MANIFEST_FILE,
-  parseJsdelivrListing,
   parseOfflineManifest,
   resolvePyodideLockPackages
 } from '../src/core/offline-cache-core.js'
@@ -62,8 +61,6 @@ import {
   JAVA_ASSET_DIR,
   JAVA_ASSETS,
   OFFLINE_FIXED_TARGETS,
-  PDFJS_CDN_BASE,
-  PDFJS_LISTING_URL,
   PYODIDE_CDN_BASE,
   PYODIDE_LOCK_URL,
   PYODIDE_OFFLINE_PACKAGES,
@@ -409,9 +406,8 @@ async function fetchWithRetry(url, { json = false } = {}) {
  * offline-cache.ts collectAll のCDN分と同じ構成。
  */
 async function collectToolchainTargets() {
-  const [lock, listing, arduinoManifest] = await Promise.all([
+  const [lock, arduinoManifest] = await Promise.all([
     fetchWithRetry(PYODIDE_LOCK_URL, { json: true }),
-    fetchWithRetry(PDFJS_LISTING_URL, { json: true }),
     fetchWithRetry(new URL('assets/manifest.json', ARDUINO_CDN_BASE).href, {
       json: true
     })
@@ -421,14 +417,6 @@ async function collectToolchainTargets() {
   ])
   if (missing.length > 0) {
     throw new Error(`Pyodide lockに無いパッケージ: ${missing.join(', ')}`)
-  }
-  const pdfEntries = parseJsdelivrListing(listing, [
-    '/cmaps/',
-    '/standard_fonts/',
-    '/wasm/'
-  ])
-  if (pdfEntries.length === 0) {
-    throw new Error('pdf.js資産一覧が空です')
   }
   if (
     arduinoManifest == null ||
@@ -444,12 +432,6 @@ async function collectToolchainTargets() {
       category: 'python',
       label: pkg.fileName,
       sha256: pkg.sha256
-    })),
-    ...pdfEntries.map((entry) => ({
-      url: PDFJS_CDN_BASE + entry.path,
-      category: 'pdf',
-      label: entry.path,
-      bytes: entry.size
     })),
     ...arduinoManifestAssetPaths(arduinoManifest).map((assetPath) => ({
       url: new URL(assetPath, ARDUINO_CDN_BASE).href,

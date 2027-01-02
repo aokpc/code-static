@@ -62,7 +62,6 @@ import {
   dedupeOfflineTargets,
   formatBytes,
   OFFLINE_MANIFEST_FILE,
-  parseJsdelivrListing,
   parseOfflineManifest,
   resolvePyodideLockPackages,
   selectPendingTargets,
@@ -75,8 +74,6 @@ import {
   JAVA_ASSET_DIR,
   JAVA_ASSETS,
   OFFLINE_FIXED_TARGETS,
-  PDFJS_CDN_BASE,
-  PDFJS_LISTING_URL,
   PYODIDE_CDN_BASE,
   PYODIDE_LOCK_URL,
   PYODIDE_OFFLINE_PACKAGES,
@@ -156,7 +153,6 @@ const CATEGORY_ORDER = [
   'pyright',
   'arduino',
   'arduinoExamples',
-  'pdf',
   'misc',
   'initialFiles',
   'gallery',
@@ -181,8 +177,6 @@ function categoryLabel(category: string): string {
       return t('offline.category.arduino')
     case 'arduinoExamples':
       return t('offline.category.arduinoExamples')
-    case 'pdf':
-      return t('offline.category.pdf')
     case 'misc':
       return t('offline.category.misc')
     case 'initialFiles':
@@ -381,25 +375,6 @@ async function collectPyodidePackages(
   }
 }
 
-async function collectPdfAssets(signal: AbortSignal): Promise<Collected> {
-  const listing = await fetchJson(PDFJS_LISTING_URL, signal)
-  const entries = parseJsdelivrListing(listing, [
-    '/cmaps/',
-    '/standard_fonts/',
-    '/wasm/'
-  ])
-  if (entries.length === 0) throw new Error(t('offline.listingEmpty'))
-  return {
-    targets: entries.map((entry) => ({
-      url: PDFJS_CDN_BASE + entry.path,
-      category: 'pdf',
-      label: entry.path,
-      bytes: entry.size
-    })),
-    errors: []
-  }
-}
-
 async function collectArduino(): Promise<Collected> {
   const manifest = await fetchArduinoManifest()
   return {
@@ -451,7 +426,6 @@ async function collectAll(signal: AbortSignal): Promise<Collected> {
   const parts = await Promise.all([
     wrap('app', () => collectAppTargets(signal)),
     wrap('python', () => collectPyodidePackages(signal)),
-    wrap('pdf', () => collectPdfAssets(signal)),
     wrap('arduino', async () => {
       for (let attempt = 0; ; attempt++) {
         try {

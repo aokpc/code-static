@@ -171,3 +171,8 @@ button:disabled { opacity: 0.4; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sync-resolve { min-height: 44px; flex: none; font-size: 13px;
   padding: 0 10px; }
+
+#pdf-frame { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
+#pdf-fallback { padding: 24px; text-align: center; }
+#pdf-fallback a { display: inline-block; margin: 4px; }
+#editor-body[hidden], #pdf-frame[hidden], #pdf-fallback[hidden] { display: none; }

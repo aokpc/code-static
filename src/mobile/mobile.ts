@@ -142,6 +142,12 @@ app.innerHTML = `
       <button id="editor-save" type="button"></button>
       <button id="editor-run" type="button"></button>
     </div>
+    <iframe id="pdf-frame" title="PDF" hidden></iframe>
+    <div id="pdf-fallback" hidden>
+      <p id="pdf-fallback-text"></p>
+      <a id="pdf-open-tab" target="_blank" rel="noopener"></a>
+      <a id="pdf-download" download></a>
+    </div>
     <div id="editor-body">
       <pre id="editor-lines" aria-hidden="true"><code id="editor-lines-code"></code></pre>
       <div id="editor-code">
@@ -1124,12 +1130,53 @@ editorText.addEventListener('keydown', (event) => {
   }
 })
 
+let pdfObjectUrl: string | null = null
+
+function hidePdf(): void {
+  $('pdf-frame').hidden = true
+  $('pdf-fallback').hidden = true
+  $('editor-body').hidden = false
+  if (pdfObjectUrl != null) {
+    URL.revokeObjectURL(pdfObjectUrl)
+    pdfObjectUrl = null
+  }
+}
+
 async function openFile(path: string): Promise<void> {
   const bytes = new Uint8Array(await zenfsPromises.readFile(path))
+  if (/\.pdf$/i.test(path)) {
+    // ブラウザ内蔵PDFビューアに任せる
+    hidePdf()
+    editorPath = path
+    editorDirty = false
+    pdfObjectUrl = URL.createObjectURL(
+      new Blob([bytes as BlobPart], { type: 'application/pdf' })
+    )
+    $('editor-body').hidden = true
+    if (navigator.pdfViewerEnabled === false) {
+      $('pdf-fallback-text').textContent = t('pdf.unsupported')
+      const openTab = $<HTMLAnchorElement>('pdf-open-tab')
+      openTab.href = pdfObjectUrl
+      openTab.textContent = t('pdf.openInNewTab')
+      const download = $<HTMLAnchorElement>('pdf-download')
+      download.href = pdfObjectUrl
+      download.download = path.split('/').pop() ?? 'document.pdf'
+      download.textContent = t('pdf.download')
+      $('pdf-fallback').hidden = false
+    } else {
+      const frame = $<HTMLIFrameElement>('pdf-frame')
+      frame.src = pdfObjectUrl
+      frame.hidden = false
+    }
+    updateEditorHead()
+    showView('editor')
+    return
+  }
   if (bytes.includes(0)) {
     setStatus(t('mobile.binary'))
     return
   }
+  hidePdf()
   editorPath = path
   editorLanguage = languageForPath(path)
   editorText.value = new TextDecoder().decode(bytes)

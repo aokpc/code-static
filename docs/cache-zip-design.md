@@ -136,7 +136,7 @@ SW から OPFS を読む。`FileSystemSyncAccessHandle` は Dedicated Worker 専
 | 区分 | 内容 | 備考 |
 |---|---|---|
 | アプリ本体 | offline-manifest の全資産（398 件・約 189MB） | ハッシュ付き assets、openjdk21、tkinter、blink-fork、typeshed zip、index/mobile HTML 等 |
-| ツールチェーン | clang、clangd、Pyodide＋pygame-ce/micropip、Pyright worker、pdf.js 副資産、Arduino 資産・example、misc | 版固定 CDN URL をキーにする。件数の支配項は Arduino ヘッダ等の小ファイル群で、zip 化の効果が最も大きい |
+| ツールチェーン | clang、clangd、Pyodide＋pygame-ce/micropip、Pyright worker、Arduino 資産・example、misc | 版固定 CDN URL をキーにする。件数の支配項は Arduino ヘッダ等の小ファイル群で、zip 化の効果が最も大きい |
 | PySide6 wheel | 専用キャッシュ分 | OPFS では内容アドレスで 1 件に集約される |
 | 初回追加ファイル | cli-tools / demos / feature-docs | ワークスペース FS 配置分。世代マーカー（localStorage）も合わせて書く |
 

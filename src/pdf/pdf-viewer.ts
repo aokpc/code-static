@@ -1,89 +1,26 @@
-// 内蔵PDFビューア（pdf.js）。
+// 内蔵PDFビューア（ブラウザ既存のPDF表示に任せる）。
 //
 // Open VSXのvscode-pdf（tomoki1207.pdf）はmainのみでbrowserエントリが
-// 無いnode-main拡張のため、Web拡張のみ許可するこのIDEでは動かない
-// （vsix.tsのvalidateManifestが拒否し、ギャラリーもwebOnly）。
-// 代替として、pdf.jsをCDNから遅延取得する内蔵カスタムエディタで
-// .pdfファイルを表示する。
+// 無いnode-main拡張のため、Web拡張のみ許可するこのIDEでは動かない。
+// 代替として .pdf をカスタムエディタで開き、本文をblob URL化して
+// ブラウザ内蔵PDFビューア（iframe）へ渡す。ズーム・検索・印刷・
+// ダウンロードはブラウザ側のUIに任せ、カスタムUIは持たない。
 //
-// 描画は拡張ホスト側（メインスレッド）で行い、ページ画像（PNG data URL）を
-// Webviewへ送る。Webview内からCDNスクリプトを読む形にするとCSP/COEPの
-// 制約を受けるため。pdf.js本体とWorkerはSHA-256照合済みバイト列を
-// blob URLで読み込む（Workerはクロスオリジン直接指定ができないため）。
+// Webview内iframeでは表示できない: Chrome系はサンドボックス付き
+// iframe内でPDFプラグインをブロックし（実測: 壊れたアイコン表示）、
+// FirefoxはWebviewのCSP下で内蔵ビューアが本文を読めない（実測:
+// 0ページ）。そのためホストDOMへiframeを重ねて表示する
+// （Webview要素の矩形に追従）。
+// 内蔵ビューアが無い環境（navigator.pdfViewerEnabled === false）では
+// ダウンロード／新規タブで開く導線を出す。
 import * as vscode from 'vscode'
 import { t } from '../i18n'
 import pdfViewerScript from './pdf-viewer.webview.js?raw'
-import { fetchBytesCapped, importVerifiedModule, verifySha256 } from '../core/integrity'
-import {
-  PDFJS_CDN_BASE,
-  PDFJS_MODULE_URL,
-  PDFJS_WORKER_URL
-} from '../core/toolchain'
 import { onVfsChange, zenfsPromises } from '../core/vfs'
-
-const PDFJS_MODULE_SHA256 =
-  '3a88402882cfa3e7e72c2c9b5149f52f0f88baf1c5b62aa11a41abdbc2072440'
-const PDFJS_WORKER_SHA256 =
-  '1e64c8240e54735ec5913b37acd5134747799cb8c6bb3777c70adbc01232d2aa'
-
-interface PdfViewport {
-  width: number
-  height: number
-}
-interface PdfPage {
-  getViewport(options: { scale: number }): PdfViewport
-  render(options: {
-    canvasContext: CanvasRenderingContext2D
-    viewport: PdfViewport
-  }): { promise: Promise<void> }
-  cleanup(): void
-}
-interface PdfDocument {
-  numPages: number
-  getPage(pageNumber: number): Promise<PdfPage>
-  destroy(): Promise<void>
-}
-interface PdfJsModule {
-  GlobalWorkerOptions: { workerSrc: string }
-  getDocument(options: Record<string, unknown>): {
-    promise: Promise<PdfDocument>
-  }
-}
-
-let pdfjsPromise: Promise<PdfJsModule> | null = null
-
-async function loadPdfJs(): Promise<PdfJsModule> {
-  pdfjsPromise ??= (async () => {
-    const [mod, workerBytes] = await Promise.all([
-      importVerifiedModule<PdfJsModule>(PDFJS_MODULE_URL, PDFJS_MODULE_SHA256, {
-        blob: true,
-        label: 'pdf.js'
-      }),
-      fetchBytesCapped(PDFJS_WORKER_URL, 16 * 1024 * 1024, 'pdf.js worker')
-    ])
-    await verifySha256(workerBytes, PDFJS_WORKER_SHA256, 'pdf.js worker')
-    mod.GlobalWorkerOptions.workerSrc = URL.createObjectURL(
-      new Blob([workerBytes as BlobPart], { type: 'text/javascript' })
-    )
-    return mod
-  })().catch((e) => {
-    pdfjsPromise = null
-    throw e
-  })
-  return pdfjsPromise
-}
 
 class PdfDocumentHandle implements vscode.CustomDocument {
   constructor(public uri: vscode.Uri) {}
   dispose(): void {}
-}
-
-interface ViewerState {
-  zoom: number
-  /** 描画世代。ズーム変更・再読み込みで古い描画を打ち切る */
-  generation: number
-  document: PdfDocument | null
-  disposed: boolean
 }
 
 function viewerHtml(): string {
@@ -91,35 +28,101 @@ function viewerHtml(): string {
 <html>
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src blob:; object-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <style>
-  body { margin: 0; font-family: sans-serif; background: var(--vscode-editor-background); color: var(--vscode-editor-foreground); }
-  #toolbar { position: sticky; top: 0; display: flex; gap: 8px; align-items: center; padding: 6px 10px; background: var(--vscode-editorWidget-background, #333); border-bottom: 1px solid var(--vscode-editorWidget-border, #555); z-index: 1; }
-  #toolbar button { min-width: 28px; height: 24px; cursor: pointer; }
-  #pages { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 12px; }
-  #pages img { max-width: 100%; box-shadow: 0 2px 12px rgba(0,0,0,.4); background: white; }
+  html, body { margin: 0; height: 100%; font-family: sans-serif; background: var(--vscode-editor-background); color: var(--vscode-editor-foreground); }
+  #pdf { display: block; width: 100%; height: 100%; border: 0; }
+  #fallback { padding: 24px; text-align: center; }
+  #fallback button { margin: 4px; padding: 6px 14px; cursor: pointer; }
   #status { padding: 16px; text-align: center; }
 </style>
 </head>
 <body>
-<div id="toolbar">
-  <button id="zoomOut" title="Zoom out">−</button>
-  <span id="zoomLabel">100%</span>
-  <button id="zoomIn" title="Zoom in">+</button>
-  <span id="pageLabel"></span>
-</div>
 <div id="status"></div>
-<div id="pages"></div>
+<div id="fallback" hidden>
+  <p id="fallback-text"></p>
+  <button id="open-tab" type="button"></button>
+  <button id="download" type="button"></button>
+</div>
+<iframe id="pdf" hidden title="PDF"></iframe>
 <script type="module">${pdfViewerScript}</script>
 </body>
 </html>`
 }
 
-async function renderAllPages(
+interface ViewerState {
+  disposed: boolean
+  /** 描画世代。再読み込みで古い読み込みを打ち切る */
+  generation: number
+  blobUrl: string | null
+  overlay: HTMLIFrameElement | null
+  rafId: number
+  observer: MutationObserver | null
+}
+
+function fileNameOf(uri: vscode.Uri): string {
+  return uri.path.split('/').pop() || 'document.pdf'
+}
+
+/**
+ * オーバーレイiframeをWebview要素の矩形へ追従させる。
+ * Webview要素はresolve時点で未配置の場合があるため、追加を監視し、
+ * 見つからなければエディタグループの矩形で代用する。
+ */
+function trackOverlay(
+  panel: vscode.WebviewPanel,
+  state: ViewerState,
+  existing: Set<Element>
+): void {
+  const overlay = state.overlay
+  if (overlay == null) return
+  let target: Element | null = null
+  const findGroupRect = (): DOMRect | null => {
+    const groups = document.querySelectorAll('.editor-group-container')
+    const group = groups[(panel.viewColumn ?? 1) - 1] ?? groups[0]
+    if (group == null) return null
+    const container = group.querySelector('.editor-container') ?? group
+    return container.getBoundingClientRect()
+  }
+  const update = (): void => {
+    if (state.disposed) return
+    state.rafId = requestAnimationFrame(update)
+    if (!panel.visible) {
+      overlay.style.display = 'none'
+      return
+    }
+    const rect =
+      target != null && target.isConnected
+        ? target.getBoundingClientRect()
+        : findGroupRect()
+    if (rect == null || rect.width === 0 || rect.height === 0) {
+      overlay.style.display = 'none'
+      return
+    }
+    overlay.style.display = 'block'
+    overlay.style.left = `${rect.left}px`
+    overlay.style.top = `${rect.top}px`
+    overlay.style.width = `${rect.width}px`
+    overlay.style.height = `${rect.height}px`
+  }
+  state.observer = new MutationObserver(() => {
+    for (const el of document.querySelectorAll('iframe.webview')) {
+      if (!existing.has(el)) {
+        target = el
+        state.observer?.disconnect()
+        state.observer = null
+        break
+      }
+    }
+  })
+  state.observer.observe(document.body, { childList: true, subtree: true })
+  update()
+}
+
+async function loadPdf(
   panel: vscode.WebviewPanel,
   uri: vscode.Uri,
-  state: ViewerState,
-  viewWidth: number
+  state: ViewerState
 ): Promise<void> {
   const generation = ++state.generation
   const post = (message: Record<string, unknown>): void => {
@@ -129,50 +132,32 @@ async function renderAllPages(
   }
   post({ type: 'status', text: t('pdf.loading') })
   try {
-    const pdfjs = await loadPdfJs()
     const bytes = new Uint8Array(await zenfsPromises.readFile(uri.path))
-    if (state.document != null) {
-      await state.document.destroy().catch(() => {})
-      state.document = null
+    if (state.disposed || generation !== state.generation) return
+    const previousUrl = state.blobUrl
+    state.blobUrl = URL.createObjectURL(
+      new Blob([bytes as BlobPart], { type: 'application/pdf' })
+    )
+    if (previousUrl != null) {
+      // 表示中iframeの読み込みを壊さないよう遅れて解放する
+      setTimeout(() => URL.revokeObjectURL(previousUrl), 10_000)
     }
-    const doc = await pdfjs.getDocument({
-      data: bytes,
-      cMapUrl: `${PDFJS_CDN_BASE}cmaps/`,
-      cMapPacked: true,
-      standardFontDataUrl: `${PDFJS_CDN_BASE}standard_fonts/`,
-      wasmUrl: `${PDFJS_CDN_BASE}wasm/`,
-      useSystemFonts: true
-    }).promise
-    if (state.disposed || generation !== state.generation) {
-      await doc.destroy().catch(() => {})
-      return
-    }
-    state.document = doc
-    post({ type: 'reset', numPages: doc.numPages })
-    post({ type: 'status', text: '' })
-    const dpr = Math.min(2, window.devicePixelRatio || 1)
-    for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber++) {
-      if (state.disposed || generation !== state.generation) return
-      const page = await doc.getPage(pageNumber)
-      const base = page.getViewport({ scale: 1 })
-      // 既定は横幅フィット（余白24px分を引く）。ズームはその倍率
-      const fitScale = Math.max(0.1, (viewWidth - 24) / base.width)
-      const cssWidth = Math.round(base.width * fitScale * state.zoom)
-      const scale = fitScale * state.zoom * dpr
-      const viewport = page.getViewport({ scale })
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.ceil(viewport.width)
-      canvas.height = Math.ceil(viewport.height)
-      const context = canvas.getContext('2d')
-      if (context == null) throw new Error('canvas 2d context unavailable')
-      await page.render({ canvasContext: context, viewport }).promise
-      page.cleanup()
+    if (state.overlay != null) {
+      state.overlay.src = state.blobUrl
+      post({ type: 'status', text: '' })
+    } else {
+      // WebviewのpostMessageはUint8Arrayを保てないためbase64で渡す
+      let binary = ''
+      for (let i = 0; i < bytes.length; i += 0x8000) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+      }
       post({
-        type: 'page',
-        pageNumber,
-        numPages: doc.numPages,
-        dataUrl: canvas.toDataURL('image/png'),
-        cssWidth
+        type: 'pdf',
+        base64: btoa(binary),
+        fileName: fileNameOf(uri),
+        unsupportedText: t('pdf.unsupported'),
+        openTabText: t('pdf.openInNewTab'),
+        downloadText: t('pdf.download')
       })
     }
   } catch (e) {
@@ -189,41 +174,58 @@ async function renderAllPages(
 export function registerPdfViewer(api: typeof vscode): vscode.Disposable[] {
   const provider: vscode.CustomReadonlyEditorProvider<PdfDocumentHandle> = {
     openCustomDocument: (uri) => new PdfDocumentHandle(uri),
-    resolveCustomEditor: (document, panel) => {
+    resolveCustomEditor: (doc, panel) => {
       const state: ViewerState = {
-        zoom: 1,
+        disposed: false,
         generation: 0,
-        document: null,
-        disposed: false
+        blobUrl: null,
+        overlay: null,
+        rafId: 0,
+        observer: null
       }
-      let viewWidth = 800
+      const existingWebviews = new Set(document.querySelectorAll('iframe.webview'))
       panel.webview.options = { enableScripts: true }
       panel.webview.html = viewerHtml()
+      if (navigator.pdfViewerEnabled !== false) {
+        const overlay = document.createElement('iframe')
+        overlay.title = 'PDF'
+        overlay.style.cssText =
+          'position:fixed;z-index:35;border:0;display:none;background:#fff'
+        document.body.appendChild(overlay)
+        state.overlay = overlay
+        trackOverlay(panel, state, existingWebviews)
+        // オーバーレイ表示はWebviewのreadyを待たずに読み込む
+        void loadPdf(panel, doc.uri, state)
+      }
       const messageSub = panel.webview.onDidReceiveMessage(
-        (message: { type?: string; zoom?: number; width?: number }) => {
+        (message: { type?: string }) => {
           if (message.type === 'ready') {
-            if (typeof message.width === 'number' && message.width > 0) {
-              viewWidth = message.width
-            }
-            void renderAllPages(panel, document.uri, state, viewWidth)
-          } else if (message.type === 'zoom' && typeof message.zoom === 'number') {
-            state.zoom = message.zoom
-            void renderAllPages(panel, document.uri, state, viewWidth)
+            void loadPdf(panel, doc.uri, state)
+          } else if (message.type === 'openTab' && state.blobUrl != null) {
+            window.open(state.blobUrl, '_blank')
+          } else if (message.type === 'download' && state.blobUrl != null) {
+            const anchor = document.createElement('a')
+            anchor.href = state.blobUrl
+            anchor.download = fileNameOf(doc.uri)
+            anchor.click()
           }
         }
       )
-      // ファイルが書き換わったら再描画する（clang出力PDF等）
+      // ファイルが書き換わったら再読み込みする（dvipdfmx出力等）
       const changeSub = onVfsChange((path, type) => {
-        if (path === document.uri.path && type !== 'deleted') {
-          void renderAllPages(panel, document.uri, state, viewWidth)
+        if (path === doc.uri.path && type !== 'deleted') {
+          void loadPdf(panel, doc.uri, state)
         }
       })
       panel.onDidDispose(() => {
         state.disposed = true
         state.generation++
+        cancelAnimationFrame(state.rafId)
+        state.observer?.disconnect()
+        state.overlay?.remove()
+        if (state.blobUrl != null) URL.revokeObjectURL(state.blobUrl)
         messageSub.dispose()
         changeSub.dispose()
-        void state.document?.destroy().catch(() => {})
       })
     }
   }

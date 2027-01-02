@@ -6339,3 +6339,25 @@ Full Dropboxを採用する理由は共有フォルダへのアクセスのた�
   Cache Storage 消去への耐性と重複保存の解消まで
 - 任意 zip 適用は任意コード実行と等しいため、信頼確認と
   SHA-256 検証（zip 自体＋エントリ単位）を入れる
+
+## PDF表示をブラウザ内蔵ビューアへ【2027-01-02】
+
+彼の指示で、pdf.jsによる自前描画を廃止し、ブラウザ既存のPDF表示に
+任せる形へ変更した。.pdfを開くと本文をblob URL化してiframeへ渡し、
+ズーム・検索・印刷・ダウンロードはブラウザ側UIに任せる。
+ファイル変更時は再読み込みする。カスタムUIは残さない。
+
+- Webview内iframeでは表示できない。Chrome系はサンドボックス付き
+  iframe内でPDFプラグインをブロックし（実測: http/blobいずれも
+  壊れたアイコン）、FirefoxはWebviewのCSP下で内蔵ビューアが本文を
+  読めない（実測: 0ページ）。そのためホストDOMへiframeを重ね、
+  Webview要素の矩形に追従させる（見つからなければエディタグループ
+  矩形で代用）。Chrome/Firefox実測で表示確認
+- 内蔵ビューアが無い環境（navigator.pdfViewerEnabled === false）では
+  ダウンロード／新規タブで開く導線を出す
+- モバイル軽量版もiframe＋blob URLで表示し、不可時は同じ導線を出す
+- pdf.js資産（本体・Worker・cmaps/standard_fonts/wasm副資産、計203件・
+  約5.1MB）はオフライン一括ダウンロード対象・cache.zip・SWツール
+  チェーンキャッシュ対象から外した。pdfjs-distは依存関係にも
+  THIRD_PARTY_NOTICESにも残っていない（元々CDN遅延取得のみ）
+- オフラインでも本文はVFS（OPFS/IndexedDB）から読むため表示できる
