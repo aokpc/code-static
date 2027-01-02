@@ -43,17 +43,28 @@ export function isOfflineManifestExcluded(path) {
   return path.split('/').includes('corresponding-source')
 }
 
+/** SHA-256（小文字hex 64桁）として妥当か。 */
+export function isSha256Hex(value) {
+  return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value)
+}
+
 /**
- * distファイル一覧（相対パス＋bytes）から offline-manifest.json の
- * 中身を作る。除外対象を取り除き、パス順に並べる。
+ * distファイル一覧（相対パス＋bytes＋任意でsha256）から
+ * offline-manifest.json の中身を作る。除外対象を取り除き、パス順に並べる。
+ * sha256 は妥当な形式のものだけ載せる（欠落manifestも読める後方互換は
+ * parseOfflineManifest 側で担保する）。
  * @param {string} version ビルドバージョン
- * @param {{path: string, bytes: number}[]} files
+ * @param {{path: string, bytes: number, sha256?: string}[]} files
  */
 export function buildOfflineManifest(version, files) {
   const byPath = new Map()
   for (const file of files) {
     if (isOfflineManifestExcluded(file.path)) continue
-    byPath.set(file.path, { path: file.path, bytes: file.bytes })
+    byPath.set(file.path, {
+      path: file.path,
+      bytes: file.bytes,
+      ...(isSha256Hex(file.sha256) ? { sha256: file.sha256 } : {})
+    })
   }
   return {
     version,
@@ -66,8 +77,11 @@ export function buildOfflineManifest(version, files) {
 /**
  * offline-manifest.json の中身を検証する。不正なら null。
  * 除外対象が混ざっていても取り除いて返す（古い生成物への防御）。
+ * sha256 は欠落を許す（旧形式manifestの後方互換）が、
+ * 存在して形式が不正なものは全体を不正とする。
  * @param {unknown} value
- * @returns {{version: string, files: {path: string, bytes: number}[]} | null}
+ * @returns {{version: string,
+ *   files: {path: string, bytes: number, sha256?: string}[]} | null}
  */
 export function parseOfflineManifest(value) {
   if (value == null || typeof value !== 'object' || Array.isArray(value)) {
@@ -80,13 +94,19 @@ export function parseOfflineManifest(value) {
   const files = []
   for (const entry of record.files) {
     if (entry == null || typeof entry !== 'object') return null
-    const { path, bytes } = /** @type {Record<string, unknown>} */ (entry)
+    const { path, bytes, sha256 } =
+      /** @type {Record<string, unknown>} */ (entry)
     if (typeof path !== 'string' || path === '') return null
     if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
       return null
     }
+    if (sha256 !== undefined && !isSha256Hex(sha256)) return null
     if (isOfflineManifestExcluded(path)) continue
-    files.push({ path, bytes })
+    files.push({
+      path,
+      bytes,
+      ...(sha256 === undefined ? {} : { sha256 })
+    })
   }
   return { version: record.version, files }
 }

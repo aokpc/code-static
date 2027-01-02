@@ -15,12 +15,7 @@ import {
 import { writeBytes, zenfsPromises } from '../core/vfs'
 import { ensureEmptyDiagram } from './diagram-seed'
 import { fetchWithTimeout } from '../core/net'
-import {
-  ARDUINO_CORE_LIBRARIES_BASE,
-  ARDUINO_EXAMPLES_BASE,
-  ARDUINO_LIQUIDCRYSTAL_EXAMPLES_BASE,
-  ARDUINO_SERVO_EXAMPLES_BASE
-} from '../core/toolchain'
+import { ARDUINO_EXAMPLE_CATALOG } from './arduino-examples-core.js'
 
 export interface ArduinoExample {
   /** 表示名（スケッチ名） */
@@ -38,92 +33,24 @@ export interface ArduinoExample {
   requiresLibrary?: string
 }
 
-const OFFICIAL_BASE = ARDUINO_EXAMPLES_BASE
-const CORE_BASE = ARDUINO_CORE_LIBRARIES_BASE
-
-function official(
-  category: string,
-  name: string,
-  descriptionKey: PlainMessageKey
-): ArduinoExample {
-  return {
-    name,
-    source: t('arduino.example.official'),
-    category,
-    description: t(descriptionKey),
-    url: `${OFFICIAL_BASE}/${category}/${name}/${name}.ino`
-  }
-}
-
-function bundled(
-  library: string,
-  name: string,
-  url: string,
-  descriptionKey?: PlainMessageKey,
-  requiresLibrary?: string
-): ArduinoExample {
-  return {
-    name,
-    source: t('arduino.example.librarySource', { library }),
-    description: descriptionKey == null ? undefined : t(descriptionKey),
-    url,
-    requiresLibrary
-  }
-}
-
-/** 公式＋同梱ライブラリのexampleカタログ（ATmega328Pで使える代表例）。 */
-export const ARDUINO_EXAMPLES: ArduinoExample[] = [
-  official('01.Basics', 'Blink', 'arduino.example.blink'),
-  official('01.Basics', 'Fade', 'arduino.example.fade'),
-  official('01.Basics', 'AnalogReadSerial', 'arduino.example.analogReadSerial'),
-  official('01.Basics', 'DigitalReadSerial', 'arduino.example.digitalReadSerial'),
-  official('01.Basics', 'ReadAnalogVoltage', 'arduino.example.readAnalogVoltage'),
-  official('02.Digital', 'Button', 'arduino.example.button'),
-  official('02.Digital', 'Debounce', 'arduino.example.debounce'),
-  official('03.Analog', 'AnalogInOutSerial', 'arduino.example.analogInOutSerial'),
-  official('03.Analog', 'Fading', 'arduino.example.fading'),
-  official('04.Communication', 'ASCIITable', 'arduino.example.asciiTable'),
-  official('04.Communication', 'Dimmer', 'arduino.example.dimmer'),
-  official('05.Control', 'Arrays', 'arduino.example.arrays'),
-  official('08.Strings', 'StringLength', 'arduino.example.stringLength'),
-  bundled(
-    'Wire',
-    'master_writer',
-    `${CORE_BASE}/Wire/examples/master_writer/master_writer.ino`,
-    'arduino.example.i2cMaster'
-  ),
-  bundled(
-    'Wire',
-    'slave_receiver',
-    `${CORE_BASE}/Wire/examples/slave_receiver/slave_receiver.ino`,
-    'arduino.example.i2cSlave'
-  ),
-  bundled(
-    'SPI',
-    'DigitalPotControl',
-    `${CORE_BASE}/SPI/examples/DigitalPotControl/DigitalPotControl.ino`,
-    'arduino.example.spiPot'
-  ),
-  bundled(
-    'Servo',
-    'Sweep',
-    `${ARDUINO_SERVO_EXAMPLES_BASE}/Sweep/Sweep.ino`,
-    'arduino.example.sweep'
-  ),
-  bundled(
-    'Servo',
-    'Knob',
-    `${ARDUINO_SERVO_EXAMPLES_BASE}/Knob/Knob.ino`,
-    'arduino.example.knob'
-  ),
-  bundled(
-    'LiquidCrystal',
-    'HelloWorld',
-    `${ARDUINO_LIQUIDCRYSTAL_EXAMPLES_BASE}/HelloWorld/HelloWorld.ino`,
-    'arduino.example.lcdHello',
-    'LiquidCrystal'
-  )
-]
+/**
+ * 公式＋同梱ライブラリのexampleカタログ（ATmega328Pで使える代表例）。
+ * 一覧自体は arduino-examples-core.js の単一定義で、ここでは
+ * 出所・説明文のi18n解決だけを行う。
+ */
+export const ARDUINO_EXAMPLES: ArduinoExample[] = ARDUINO_EXAMPLE_CATALOG.map(
+  (entry) => ({
+    name: entry.name,
+    source:
+      entry.library == null
+        ? t('arduino.example.official')
+        : t('arduino.example.librarySource', { library: entry.library }),
+    category: entry.category,
+    description: t(entry.descriptionKey as PlainMessageKey),
+    url: entry.url,
+    requiresLibrary: entry.requiresLibrary
+  })
+)
 
 /** インストール済みユーザーライブラリのexamplesフォルダを走査する。 */
 export async function userLibraryExamples(): Promise<ArduinoExample[]> {

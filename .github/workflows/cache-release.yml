@@ -1,0 +1,118 @@
+name: cache.zip Release
+
+# オフライン資産一式 cache.zip を生成し、prerelease として公開する
+# （docs/cache-zip-design.md §6）。利用者は手動でダウンロードし、
+# 復旧ページへ渡して適用する（直接取得はしない）。
+# タグは cache-<version12>（version は dist 内容ハッシュ先頭12桁）。
+# 同タグの Release が既にあればスキップする（冪等）。
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'cache-*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cache-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      # タグpushで既にReleaseがある場合はビルド前に終わる
+      - name: Check existing release (tag push)
+        id: existing
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME already exists; skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.existing.outputs.skip != 'true'
+        with:
+          # workflow_dispatch は main、タグpush はそのタグを対象にする
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
+
+      - uses: actions/setup-node@v4
+        if: steps.existing.outputs.skip != 'true'
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+        if: steps.existing.outputs.skip != 'true'
+
+      # 型エラーがある場合は生成/公開へ進めない（pages.yml と同じ門番）
+      - run: npm run typecheck
+        if: steps.existing.outputs.skip != 'true'
+
+      - run: npm run build
+        if: steps.existing.outputs.skip != 'true'
+
+      - name: Build cache.zip
+        if: steps.existing.outputs.skip != 'true'
+        run: node scripts/build-cache-zip.mjs --out cache-release
+
+      - name: Resolve release tag
+        id: tag
+        if: steps.existing.outputs.skip != 'true'
+        run: |
+          version="$(node -e "console.log(require('./cache-release/cache-manifest.json').version)")"
+          tag="cache-${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::pushed tag $GITHUB_REF_NAME does not match built version tag $tag"
+            exit 1
+          fi
+
+      - name: Create prerelease
+        if: steps.existing.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG already exists; skipping"
+            exit 0
+          fi
+          notes="$(node -e "
+            const m = require('./cache-release/cache-manifest.json')
+            const fs = require('node:fs')
+            const zipSha = fs.readFileSync('./cache-release/cache.zip.sha256', 'utf8').split(/\s+/)[0]
+            console.log([
+              'オフライン資産一式（復旧ページから適用）。',
+              '',
+              '- version: ' + m.version,
+              '- gitSha: ' + m.gitSha,
+              '- generatedAt: ' + m.generatedAt,
+              '- entries: ' + m.entryCount,
+              '- totalBytes: ' + m.totalBytes,
+              '- cache.zip sha256: ' + zipSha
+            ].join('\n'))
+          ")"
+          # タグが既にあればそのタグへ、無ければcheckout先HEADへ付ける
+          target_args=()
+          if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            target_args=(--target "$(git rev-parse HEAD)")
+          fi
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --prerelease \
+            "${target_args[@]}" \
+            --title "cache.zip ${VERSION}" \
+            --notes "$notes" \
+            cache-release/cache.zip \
+            cache-release/cache-manifest.json \
+            cache-release/cache.zip.sha256

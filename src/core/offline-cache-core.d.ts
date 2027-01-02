@@ -18,6 +18,8 @@ export interface OfflineTarget {
 export interface OfflineManifestFile {
   path: string
   bytes: number
+  /** 本文のSHA-256（小文字hex）。旧形式manifestでは欠落する。 */
+  sha256?: string
 }
 
 export interface OfflineManifest {
@@ -41,6 +43,8 @@ export interface OfflineCategorySummary {
 export declare const OFFLINE_MANIFEST_FILE: string
 
 export declare function isOfflineManifestExcluded(path: string): boolean
+
+export declare function isSha256Hex(value: unknown): value is string
 
 export declare function buildOfflineManifest(
   version: string,
