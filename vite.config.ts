@@ -387,7 +387,19 @@ function serviceWorkerPlugin(): Plugin {
         // ため実在するものを列挙する）
         ...fs.readdirSync(path.join(distDir, 'avfs-files'))
           .filter((name) => name.endsWith('.zip'))
-          .map((name) => `./avfs-files/${name}`)
+          .map((name) => `./avfs-files/${name}`),
+        // VSCode Webview用HTML（host index / fake / 拡張ホストiframe等）と
+        // Webview用SW。iframe URLには毎回ランダムなクエリが付き、通常の
+        // ナビゲーション経路ではキャッシュへ保存されないため、明示保存
+        // （OPFS）が現行版でないとオフライン初回表示で開けなかった
+        // （2027-01-02 Arduinoエミュレータ実機報告）。プリキャッシュして
+        // SW更新時点で現行版を必ず手元に置く
+        ...fs.readdirSync(path.join(distDir, 'assets'))
+          .filter(
+            (name) =>
+              name.endsWith('.html') || /^service-worker-.*\.js$/.test(name)
+          )
+          .map((name) => `./assets/${name}`)
       ]
       const precache = [...new Set([...core, ...referenced])]
       // プリキャッシュ対象がdistに無い＝不完全なプリキャッシュになる。

@@ -640,16 +640,45 @@ if (typeof window === 'undefined') {
 
   // キャッシュ済みレスポンスが正常（200）か。過去の不具合や手動操作で
   // 非200が混入していたら捨ててネットワークへ行く（掴み続けない）
-  async function validCached(cache, request) {
+  async function validCached(cache, request, ignoreSearch) {
     // Vary（CDNのAccept-Encoding等）で照合が外れるとオフラインで
     // 取得済み資産が引けないため、URL一致で引く
-    const cached = await cache.match(request, { ignoreVary: true })
+    const cached = await cache.match(request, {
+      ignoreVary: true,
+      ignoreSearch: !!ignoreSearch
+    })
     if (!cached) return null
     if (cached.status !== 200) {
-      await cache.delete(request).catch(() => {})
+      await cache.delete(request, { ignoreSearch: !!ignoreSearch }).catch(
+        () => {}
+      )
       return null
     }
     return cached
+  }
+
+  // マニフェスト既知の同一オリジン静的資産か（クエリで本文が変わらない）。
+  // Webview iframeは毎回ランダムなクエリ付きURLで開かれるため、
+  // 保存・照合はクエリ無しURLへ正規化しないとオフラインで引けない
+  function manifestRelOf(url) {
+    if (url.origin !== swSelf.location.origin) return null
+    let rel = relPathOf(url)
+    if (rel == null) return null
+    if (rel === '') rel = 'index.html'
+    if (MANIFEST_HASHES[rel]) return rel
+    if (MANIFEST_HASHES[rel + '.html']) return rel + '.html'
+    return null
+  }
+
+  function querylessHref(url, rel) {
+    const clean = new URL(url.href)
+    clean.search = ''
+    clean.hash = ''
+    if (rel != null) {
+      const scopePath = new URL(swSelf.registration.scope).pathname
+      clean.pathname = scopePath + rel
+    }
+    return clean.href
   }
 
   // ハッシュ付き資産が404 = 古いindex.html（削除済み資産を参照）を
@@ -687,7 +716,17 @@ if (typeof window === 'undefined') {
       if (opfs != null) return opfs
     }
     const cache = await caches.open(cacheName)
-    const cached = bypassCache ? null : await validCached(cache, request)
+    const manifestRel = manifestRelOf(new URL(request.url))
+    const cached = bypassCache
+      ? null
+      : (await validCached(cache, request)) ||
+        (manifestRel != null
+          ? await validCached(
+              cache,
+              querylessHref(new URL(request.url), manifestRel),
+              true
+            )
+          : null)
     if (cached) return withCoiHeaders(cached, request)
     // 旧タブの遅延チャンク: 現世代に無いハッシュ資産は直前世代キャッシュ
     // （activate時にassetsのみ保持）から供給する。現世代へコピーしない
@@ -702,7 +741,15 @@ if (typeof window === 'undefined') {
           if (!name.startsWith('code-static-app-') || name === APP_CACHE) {
             continue
           }
-          const prev = await validCached(await caches.open(name), request)
+          const prev =
+            (await validCached(await caches.open(name), request)) ||
+            (manifestRel != null
+              ? await validCached(
+                  await caches.open(name),
+                  querylessHref(url, manifestRel),
+                  true
+                )
+              : null)
           if (prev) return withCoiHeaders(prev, request)
         }
       }
@@ -732,7 +779,16 @@ if (typeof window === 'undefined') {
       await new Promise((r) => setTimeout(r, 500 * 3 ** attempt))
     }
     if (response.ok && response.status === 200) {
-      await cache.put(request, response.clone()).catch(() => {})
+      // マニフェスト既知資産はクエリ無しURLで保存する（次回の
+      // ランダムクエリ付き要求でも引けるように）
+      await cache
+        .put(
+          manifestRel != null
+            ? querylessHref(new URL(request.url), manifestRel)
+            : request,
+          response.clone()
+        )
+        .catch(() => {})
     } else {
       // 404等のエラーレスポンスはキャッシュしない（掴み続けない）
       await cache.delete(request).catch(() => {})
@@ -760,23 +816,36 @@ if (typeof window === 'undefined') {
       if (opfs != null) return opfs
     }
     const cache = await caches.open(APP_CACHE)
-    const cached = await validCached(cache, request)
+    const manifestRel = manifestRelOf(new URL(request.url))
+    const cached =
+      (await validCached(cache, request)) ||
+      (manifestRel != null
+        ? await validCached(
+            cache,
+            querylessHref(new URL(request.url), manifestRel),
+            true
+          )
+        : null)
     // マニフェスト一致時の再検証fetch抑制（設計 §5）: 同一オリジン
     // ファイルの中身が変わるのはデプロイ時だけで、デプロイされれば
     // 新しいSW（新しいAPP_CACHE世代）がinstallされる。現世代
     // キャッシュ内のコピーは現ビルドのものとして再検証しない。
     // 例外（ナビゲーション・offline-manifest.json・動的経路・
     // SWスクリプト）はfetchハンドラ側で別経路に振り分け済み
-    if (cached && !bypassCache) {
-      const rel = relPathOf(new URL(request.url))
-      if (rel != null && MANIFEST_HASHES[rel]) {
-        return withCoiHeaders(cached, request)
-      }
+    if (cached && !bypassCache && manifestRel != null) {
+      return withCoiHeaders(cached, request)
     }
     const network = fetchNetwork(request)
       .then(async (response) => {
         if (response.ok && response.status === 200) {
-          await cache.put(request, response.clone()).catch(() => {})
+          await cache
+            .put(
+              manifestRel != null
+                ? querylessHref(new URL(request.url), manifestRel)
+                : request,
+              response.clone()
+            )
+            .catch(() => {})
         } else if (response.status === 404) {
           // 削除されたファイルの古いキャッシュを残さない
           await cache.delete(request).catch(() => {})
@@ -805,6 +874,33 @@ if (typeof window === 'undefined') {
       : url.pathname
     const isAppDocument =
       request.destination === 'document' && (rel === '' || rel === 'index.html')
+    // マニフェスト既知の静的資産へのiframeナビゲーション
+    // （VSCode Webview host/fake/拡張ホスト等。URLには毎回ランダムな
+    // クエリが付く）は、本文がビルドで固定されるためキャッシュ優先で
+    // 配信する。従来はnetwork-firstで保存もされず、明示保存（OPFS）が
+    // 現行版でない環境ではオフライン初回表示がエラー頁になっていた
+    // （2027-01-02 Arduinoエミュレータ実機報告）
+    const manifestRel = isAppDocument ? null : manifestRelOf(url)
+    if (manifestRel != null) {
+      const opfs = await serveFromOpfs(request, event).catch(() => null)
+      if (opfs != null) return opfs
+      const clean = querylessHref(url, manifestRel)
+      const cached =
+        (await validCached(cache, clean, true)) ||
+        (await validCached(cache, request, true))
+      if (cached) return withCoiHeaders(cached, request)
+      for (const name of await caches.keys()) {
+        if (!name.startsWith('code-static-app-') || name === APP_CACHE) {
+          continue
+        }
+        const prev = await validCached(
+          await caches.open(name),
+          clean,
+          true
+        )
+        if (prev) return withCoiHeaders(prev, request)
+      }
+    }
     try {
       // GitHub PagesのCache-Control（max-age=600）で古いindex.htmlが
       // HTTPキャッシュから返り、削除済みハッシュ資産を参照し続けるのを防ぐ
@@ -821,23 +917,47 @@ if (typeof window === 'undefined') {
             request.url.replace(/\.html(\?|$)/, '$1'),
             { cache: 'no-cache', credentials: 'same-origin' }
           )
-      if (isAppDocument && response.ok && response.status === 200) {
-        // OPFSに現行index.htmlがある場合はCache Storageへ二重に
-        // 入れない（オフライン時はOPFSから配信する）
-        const hit = opfsLookup(url)
-        if (hit == null || opfsEntryStale(hit.key, hit.entry, 'index.html')) {
-          await cache.put('./index.html', response.clone()).catch(() => {})
+      if (response.ok && response.status === 200) {
+        if (isAppDocument) {
+          // OPFSに現行index.htmlがある場合はCache Storageへ二重に
+          // 入れない（オフライン時はOPFSから配信する）
+          const hit = opfsLookup(url)
+          if (hit == null || opfsEntryStale(hit.key, hit.entry, 'index.html')) {
+            await cache.put('./index.html', response.clone()).catch(() => {})
+          }
+        } else if (manifestRel != null) {
+          // 次回のオフライン表示用にクエリ無しURLで保存する
+          await cache
+            .put(querylessHref(url, manifestRel), response.clone())
+            .catch(() => {})
         }
       }
       return withCoiHeaders(response, request)
     } catch (e) {
-      // オフライン時: OPFSのindex.html（明示保存分）を優先し、
-      // 無ければCache Storageのコピーを使う（設計 §3）
+      // オフライン時: OPFS（明示保存分）を優先し、無ければ
+      // Cache Storageのコピーを使う（設計 §3）。クエリ付きURLは
+      // クエリ無し保存分・直前世代分も引く
       const opfs = await serveFromOpfs(request, event).catch(() => null)
       if (opfs != null) return opfs
-      const cached =
-        (await validCached(cache, request)) ||
+      let cached =
+        (await validCached(cache, request, true)) ||
+        (manifestRel != null
+          ? await validCached(cache, querylessHref(url, manifestRel), true)
+          : null) ||
         (isAppDocument ? await validCached(cache, './index.html') : null)
+      if (!cached && manifestRel != null) {
+        for (const name of await caches.keys()) {
+          if (!name.startsWith('code-static-app-') || name === APP_CACHE) {
+            continue
+          }
+          cached = await validCached(
+            await caches.open(name),
+            querylessHref(url, manifestRel),
+            true
+          )
+          if (cached) break
+        }
+      }
       if (cached) return withCoiHeaders(cached, request)
       throw e
     }
