@@ -6,6 +6,7 @@ import {
   dedupeOfflineTargets,
   formatBytes,
   isOfflineManifestExcluded,
+  isSha256Hex,
   parseJsdelivrListing,
   parseOfflineManifest,
   resolvePyodideLockPackages,
@@ -38,6 +39,59 @@ test('offline manifest: 除外対象を取り除きパス順に並べる', () =>
     { path: 'openjdk21/openjdk21.wasm', bytes: 300 },
     { path: 'pyside6/1.0/manifest.json', bytes: 500 }
   ])
+})
+
+test('offline manifest: per-file SHA-256を載せ、不正形式は落とす', () => {
+  const sha = 'a'.repeat(64)
+  const manifest = buildOfflineManifest('abc123', [
+    { path: 'index.html', bytes: 100, sha256: sha },
+    { path: 'assets/index-abc.js', bytes: 200, sha256: 'not-a-hash' },
+    { path: 'openjdk21/openjdk21.wasm', bytes: 300 }
+  ])
+  assert.deepEqual(manifest.files, [
+    { path: 'assets/index-abc.js', bytes: 200 },
+    { path: 'index.html', bytes: 100, sha256: sha },
+    { path: 'openjdk21/openjdk21.wasm', bytes: 300 }
+  ])
+  assert.equal(isSha256Hex(sha), true)
+  assert.equal(isSha256Hex('A'.repeat(64)), false)
+  assert.equal(isSha256Hex('a'.repeat(63)), false)
+  assert.equal(isSha256Hex(undefined), false)
+})
+
+test('offline manifest: parseはsha256欠落（旧形式）も読める', () => {
+  const sha = 'b'.repeat(64)
+  assert.deepEqual(
+    parseOfflineManifest({
+      version: 'v',
+      files: [
+        { path: 'index.html', bytes: 1 },
+        { path: 'assets/a.js', bytes: 2, sha256: sha }
+      ]
+    }),
+    {
+      version: 'v',
+      files: [
+        { path: 'index.html', bytes: 1 },
+        { path: 'assets/a.js', bytes: 2, sha256: sha }
+      ]
+    }
+  )
+  // 存在して不正なsha256は全体を不正とする
+  assert.equal(
+    parseOfflineManifest({
+      version: 'v',
+      files: [{ path: 'index.html', bytes: 1, sha256: 'xyz' }]
+    }),
+    null
+  )
+  assert.equal(
+    parseOfflineManifest({
+      version: 'v',
+      files: [{ path: 'index.html', bytes: 1, sha256: 42 }]
+    }),
+    null
+  )
 })
 
 test('offline manifest: 除外判定はcorresponding-source区間を見る', () => {

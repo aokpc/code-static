@@ -278,6 +278,7 @@ function serviceWorkerPlugin(): Plugin {
       walk(distDir)
       const hash = createHash('sha256')
       const fileBytes = new Map<string, number>()
+      const fileSha256 = new Map<string, string>()
       for (const file of files.sort()) {
         hash.update(file)
         // 全ファイルの内容を混ぜる。名前+サイズだけだと、ハッシュ無し
@@ -287,6 +288,9 @@ function serviceWorkerPlugin(): Plugin {
         // SWはプレースホルダ未差し替えの時点で読むため自己参照にならない
         const content = fs.readFileSync(path.join(distDir, file))
         fileBytes.set(file, content.length)
+        // offline-manifest.json の per-file SHA-256（cache.zip 設計§5）。
+        // この時点で成果物パッチは適用済みのため、最終dist内容と一致する
+        fileSha256.set(file, createHash('sha256').update(content).digest('hex'))
         hash.update(content)
       }
       const version = hash.digest('hex').slice(0, 12)
@@ -360,7 +364,8 @@ function serviceWorkerPlugin(): Plugin {
         version,
         files.map((file) => ({
           path: file.split(path.sep).join('/'),
-          bytes: fileBytes.get(file) ?? 0
+          bytes: fileBytes.get(file) ?? 0,
+          sha256: fileSha256.get(file)
         }))
       )
       fs.writeFileSync(
