@@ -4,12 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="robots" content="noindex" />
-    <title>code-static 復旧（ストレージ消去）</title>
+    <title>code-static 復旧（cache.zip適用・ストレージ消去）</title>
     <!--
       復旧用ページ。IDE本体のJSバンドルに依存せず、このファイル単体で動く。
       Service Workerのfetchハンドラはこのページを素通しする
       （public/coi-serviceworker.js の recovery.html 除外）ため、
       SWやキャッシュが壊れてIDEが起動しない状態でも開ける。
+      cache.zip適用（docs/cache-zip-design.md §6・§8）とストレージ消去を行う。
       消去は同一オリジンのストレージのみ対象。別オリジン
       （プレビューホスト等）のデータはここからは消せない。
     -->
@@ -58,15 +59,91 @@
       footer { color: #808080; font-size: 13px; margin-top: 32px; }
       a { color: #4daafc; }
       code { font-family: ui-monospace, Consolas, monospace; }
+      h2.section { font-size: 16px; margin: 28px 0 4px; }
+      #zip-drop {
+        border: 2px dashed #3c3c3c; border-radius: 6px; padding: 20px 16px;
+        text-align: center; color: #9d9d9d; font-size: 14px; margin: 12px 0;
+        background: #252526;
+      }
+      #zip-drop.dragover { border-color: #4ec9b0; color: #d4d4d4; }
+      #zip-drop input[type='file'] { display: block; margin: 10px auto 0; color: #d4d4d4; }
+      .zip-table { border-collapse: collapse; font-size: 13px; margin: 8px 0; }
+      .zip-table th, .zip-table td {
+        border: 1px solid #3c3c3c; padding: 4px 10px; text-align: right;
+      }
+      .zip-table th:first-child, .zip-table td:first-child { text-align: left; }
+      .zip-info { font-size: 13px; color: #b8b8b8; margin: 6px 0; }
+      .zip-info .mono { font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
+      .zip-warn { color: #e8d28a; }
+      .zip-trust {
+        border: 1px solid #8a6d1a; background: #2d2612; color: #e8d28a;
+        border-radius: 6px; padding: 10px 14px; font-size: 14px; margin: 12px 0;
+      }
+      .zip-trust label { display: block; margin-top: 8px; cursor: pointer; }
+      #zip-expected {
+        width: 100%; box-sizing: border-box; margin-top: 6px; padding: 6px 8px;
+        background: #1e1e1e; color: #d4d4d4; border: 1px solid #3c3c3c;
+        border-radius: 4px; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+      }
+      #zip-progress { width: 100%; height: 18px; margin: 10px 0 4px; }
+      [hidden] { display: none !important; }
     </style>
   </head>
   <body>
     <main>
       <h1><span class="prompt">&gt;</span> code-static 復旧</h1>
       <p class="lead">
-        IDEが起動しない・状態が壊れたときに、ブラウザ内に保存されたデータを項目ごとに消去するページです。
+        cache.zipの適用と、ブラウザ内に保存されたデータの項目ごとの消去を行うページです。
         このページ自体はService Workerを通らず、IDE本体の読み込みなしで動作します。
       </p>
+      <h2 class="section">cache.zip の適用</h2>
+      <p class="lead">
+        別回線・別端末で入手した cache.zip を渡すと、オフライン起動用資産をまとめて保存します。
+        保存先はOPFSの専用ディレクトリ（code-static-cache/）で、Cache Storageの消去では失われません。
+        OPFSが使えない環境ではCache Storageへ保存します。
+      </p>
+      <div id="zip-drop">
+        ここに cache.zip をドラッグ＆ドロップ
+        <input type="file" id="zip-file" accept=".zip,application/zip" />
+      </div>
+      <p class="zip-info" id="zip-status"></p>
+      <div id="zip-panel" hidden>
+        <div class="zip-info" id="zip-summary"></div>
+        <table class="zip-table" id="zip-categories" hidden>
+          <thead>
+            <tr><th>区分</th><th>件数</th><th>容量</th><th>追加</th><th>置換</th><th>省略</th></tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+        <div class="zip-info" id="zip-diff"></div>
+        <div class="zip-info" id="zip-storage"></div>
+        <div class="zip-trust">
+          <div id="zip-trust-info"></div>
+          <div>
+            適用すると、このzipに含まれるJS/WASMがIDE本体としてこのオリジンで実行されます。
+            ワークスペースや保存済みトークンにも到達できるため、入手元を信頼できる場合のみ適用してください。
+          </div>
+          <label>
+            cache.zip 自体のSHA-256期待値（任意。Release資産 cache.zip.sha256 の内容を貼り付け）
+            <input type="text" id="zip-expected" autocomplete="off" spellcheck="false"
+              placeholder="64桁の16進数（未入力でも適用できます）" />
+          </label>
+          <div class="zip-info" id="zip-hash-state"></div>
+          <label>
+            <input type="checkbox" id="zip-trust" />
+            入手元を信頼し、上記を理解したうえで適用します
+          </label>
+        </div>
+        <div class="item-actions">
+          <button type="button" id="zip-apply" disabled>適用する</button>
+          <button type="button" id="zip-cancel" hidden>中止する</button>
+          <span class="result" id="zip-result"></span>
+        </div>
+        <progress id="zip-progress" max="100" value="0" hidden></progress>
+        <div class="zip-info" id="zip-progress-text"></div>
+        <div class="zip-info" id="zip-after" hidden></div>
+      </div>
+      <h2 class="section">ストレージ消去</h2>
       <div class="warn">
         消去は取り消せません。ワークスペースを消すとファイルが失われます。
         消去前にIDEのタブをすべて閉じてください（開いたままだと消去がブロックされることがあります）。
@@ -128,16 +205,13 @@
           dbs: ['code-static-workspace', 'browser-ide-workspace']
         },
         {
+          // 実DBは vscode-web-db で、vscode-userdata-store /
+          // vscode-logs-store はその中のストア名。以前はストア名を
+          // DB名として指していて個別消去がno-opだった
           id: 'userdata',
-          name: '設定・ユーザーデータ',
-          desc: 'VSCodeのユーザーデータ（settings.json、キーバインド、開いていたタブ等の状態、インストール済み拡張の記録）。消すと設定が初期化されます。',
-          dbs: ['vscode-userdata-store']
-        },
-        {
-          id: 'logs',
-          name: 'ログ',
-          desc: 'VSCodeのログ保存領域。消しても動作に影響はありません。',
-          dbs: ['vscode-logs-store']
+          name: '設定・ユーザーデータ・ログ',
+          desc: 'VSCodeのユーザーデータ（settings.json、キーバインド、開いていたタブ等の状態、インストール済み拡張の記録）とログ。同じDB（vscode-web-db）の別ストアのため、まとめて消えます。消すと設定が初期化されます。',
+          dbs: ['vscode-web-db']
         },
         {
           id: 'extensions',
@@ -163,6 +237,12 @@
           desc: 'Arduinoライブラリのオブジェクトキャッシュとライブラリ索引キャッシュ。消しても再取得・再コンパイルで復旧します。',
           dbs: ['code-static-arduino-cache', 'browser-ide-arduino-cache'],
           caches: ['code-static-arduino-index']
+        },
+        {
+          id: 'opfs-cache',
+          name: '明示保存キャッシュ（OPFS）',
+          desc: 'コマンドパレットの一括ダウンロードとcache.zip適用で保存したオフライン起動用資産（OPFSの code-static-cache/）。Cache Storageの消去では失われませんが、ここで消すとオフライン起動用資産が失われ、再取得が必要になります。ワークスペースには影響しません。',
+          opfsDirs: ['code-static-cache']
         },
         {
           id: 'cache-storage',
@@ -655,6 +735,1332 @@
           currentItems = await render()
           showEstimate()
         })
+
+      // ---- cache.zip 適用（docs/cache-zip-design.md §6・§8） ----
+      // 共通契約:
+      // - OPFS code-static-cache/objects/<sha256先頭2桁>/<sha256> に本文、
+      //   index.json {format:1, entries:{"<区分>/<キー>":
+      //   {sha256,bytes,contentType,source,savedAt,version}}}
+      //   区分 app=同一オリジン相対パス、toolchain=絶対URL、
+      //   その他専用キャッシュは既存の論理名（キャッシュ名）
+      // - cache.zip は cache-manifest.json
+      //   {format:1,version,gitSha,generatedAt,totalBytes,entries:上記同形}
+      //   ＋ files/app/<相対パス> ＋ files/toolchain/<sha256>
+      //   （専用キャッシュ分は files/<区分>/<sha256>）
+      const OPFS_CACHE_DIR = 'code-static-cache'
+      const INDEX_LOCK_NAME = 'code-static-cache-index'
+      const MAX_ZIP_ENTRIES = 100000
+      const MAX_DECLARED_TOTAL_BYTES = 4 * 1024 * 1024 * 1024
+      const MAX_ENTRY_BYTES = 1024 * 1024 * 1024
+      const MAX_MANIFEST_BYTES = 32 * 1024 * 1024
+      const MAX_CENTRAL_BYTES = 64 * 1024 * 1024
+      // SW素通しページとSW自体はキャッシュから配信されないため、
+      // app区分に混ざっていても適用しない（offline-manifestの除外と一致）
+      const APP_EXCLUDED_PATHS = new Set([
+        'coi-serviceworker.js',
+        'offline-manifest.json',
+        '_headers',
+        'recovery.html',
+        'drive-auth.html',
+        'dropbox-auth.html',
+        'privacy.html'
+      ])
+      // 初回追加ファイルの配置先プレフィックス（initial-files-core.js）
+      const INITIAL_FILE_PREFIXES = ['cli-tools/', 'demos/', 'feature-docs/']
+
+      // 増分SHA-256（WebCryptoは一括のみで、ストリーミング照合に使えない）
+      const SHA256_K = new Uint32Array([
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b,
+        0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
+        0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7,
+        0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+        0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152,
+        0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+        0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+        0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
+        0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
+        0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+        0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+      ])
+      function sha256Block(h, data, offset, w) {
+        for (let i = 0; i < 16; i++) {
+          const j = offset + i * 4
+          w[i] =
+            (data[j] << 24) | (data[j + 1] << 16) | (data[j + 2] << 8) | data[j + 3]
+        }
+        for (let i = 16; i < 64; i++) {
+          const x = w[i - 15]
+          const y = w[i - 2]
+          const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)
+          const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10)
+          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0
+        }
+        let a = h[0], b = h[1], c = h[2], d = h[3]
+        let e = h[4], f = h[5], g = h[6], hh = h[7]
+        for (let i = 0; i < 64; i++) {
+          const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))
+          const ch = (e & f) ^ (~e & g)
+          const t1 = (hh + s1 + ch + SHA256_K[i] + w[i]) | 0
+          const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))
+          const maj = (a & b) ^ (a & c) ^ (b & c)
+          const t2 = (s0 + maj) | 0
+          hh = g; g = f; f = e; e = (d + t1) | 0
+          d = c; c = b; b = a; a = (t1 + t2) | 0
+        }
+        h[0] = (h[0] + a) | 0; h[1] = (h[1] + b) | 0
+        h[2] = (h[2] + c) | 0; h[3] = (h[3] + d) | 0
+        h[4] = (h[4] + e) | 0; h[5] = (h[5] + f) | 0
+        h[6] = (h[6] + g) | 0; h[7] = (h[7] + hh) | 0
+      }
+      class Sha256 {
+        constructor() {
+          this.h = new Uint32Array([
+            0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f,
+            0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+          ])
+          this.w = new Uint32Array(64)
+          this.buf = new Uint8Array(64)
+          this.bufLen = 0
+          this.total = 0
+        }
+        update(data) {
+          this.total += data.length
+          let offset = 0
+          if (this.bufLen > 0) {
+            const take = Math.min(64 - this.bufLen, data.length)
+            this.buf.set(data.subarray(0, take), this.bufLen)
+            this.bufLen += take
+            offset += take
+            if (this.bufLen === 64) {
+              sha256Block(this.h, this.buf, 0, this.w)
+              this.bufLen = 0
+            }
+          }
+          while (offset + 64 <= data.length) {
+            sha256Block(this.h, data, offset, this.w)
+            offset += 64
+          }
+          if (offset < data.length) {
+            this.buf.set(data.subarray(offset), 0)
+            this.bufLen = data.length - offset
+          }
+        }
+        digestHex() {
+          const h = new Uint32Array(this.h)
+          const w = new Uint32Array(64)
+          const tailLen = this.bufLen < 56 ? 64 : 128
+          const tail = new Uint8Array(tailLen)
+          tail.set(this.buf.subarray(0, this.bufLen), 0)
+          tail[this.bufLen] = 0x80
+          const view = new DataView(tail.buffer)
+          view.setUint32(tailLen - 4, (this.total << 3) >>> 0)
+          view.setUint32(tailLen - 8, Math.floor(this.total / 0x20000000))
+          for (let offset = 0; offset < tailLen; offset += 64) {
+            sha256Block(h, tail, offset, w)
+          }
+          return [...h]
+            .map((word) => (word >>> 0).toString(16).padStart(8, '0'))
+            .join('')
+        }
+      }
+
+      function zipError(message) {
+        return new Error(message)
+      }
+      // zip内パス・app相対パスの正規化検証。絶対パス・..・空セグメント・
+      // バックスラッシュ・制御文字を拒否する
+      function isSafeRelativePath(path) {
+        if (typeof path !== 'string' || path === '') return false
+        if (path.startsWith('/') || path.includes('\\')) return false
+        if (/[\u0000-\u001f\u007f]/.test(path)) return false
+        return path
+          .split('/')
+          .every((segment) => segment !== '' && segment !== '.' && segment !== '..')
+      }
+
+      // 中央ディレクトリだけを読む（zip全体をメモリに載せない）。
+      // 展開は適用時に File.slice で範囲を切り出して行う
+      async function readZipCentralDirectory(file) {
+        if (file.size < 22) throw zipError('zipファイルとして小さすぎます')
+        const tailSize = Math.min(file.size, 22 + 0xffff)
+        const tail = new Uint8Array(
+          await file.slice(file.size - tailSize).arrayBuffer()
+        )
+        const tailView = new DataView(tail.buffer, tail.byteOffset, tail.byteLength)
+        const tailStart = file.size - tailSize
+        let eocd = -1
+        for (let i = tail.length - 22; i >= 0; i--) {
+          if (tailView.getUint32(i, true) !== 0x06054b50) continue
+          if (i + 22 + tailView.getUint16(i + 20, true) !== tail.length) continue
+          const centralOffset = tailView.getUint32(i + 16, true)
+          const centralSize = tailView.getUint32(i + 12, true)
+          const isZip64 =
+            tailView.getUint16(i + 10, true) === 0xffff ||
+            centralSize === 0xffffffff ||
+            centralOffset === 0xffffffff
+          if (isZip64 || centralOffset + centralSize === tailStart + i) {
+            eocd = i
+            break
+          }
+        }
+        if (eocd < 0) throw zipError('zipの終端（EOCD）が見つかりません')
+        const count = tailView.getUint16(eocd + 10, true)
+        const centralSize = tailView.getUint32(eocd + 12, true)
+        const centralOffset = tailView.getUint32(eocd + 16, true)
+        if (
+          count === 0xffff ||
+          centralSize === 0xffffffff ||
+          centralOffset === 0xffffffff
+        ) {
+          throw zipError('ZIP64形式は未対応です')
+        }
+        if (
+          tailView.getUint16(eocd + 4, true) !== 0 ||
+          tailView.getUint16(eocd + 6, true) !== 0 ||
+          tailView.getUint16(eocd + 8, true) !== count
+        ) {
+          throw zipError('マルチディスクzipは未対応です')
+        }
+        if (count > MAX_ZIP_ENTRIES) {
+          throw zipError('zipエントリ数が上限（' + MAX_ZIP_ENTRIES + '）を超えています')
+        }
+        if (centralSize > MAX_CENTRAL_BYTES) {
+          throw zipError('zip中央ディレクトリが大きすぎます')
+        }
+        if (centralOffset + centralSize > file.size) {
+          throw zipError('zip中央ディレクトリがファイル範囲外です')
+        }
+        const central = new Uint8Array(
+          await file.slice(centralOffset, centralOffset + centralSize).arrayBuffer()
+        )
+        const view = new DataView(central.buffer, central.byteOffset, central.byteLength)
+        const decoder = new TextDecoder()
+        const files = new Map()
+        let offset = 0
+        let declaredTotal = 0
+        for (let n = 0; n < count; n++) {
+          if (offset + 46 > central.length || view.getUint32(offset, true) !== 0x02014b50) {
+            throw zipError('zip中央ディレクトリが壊れています')
+          }
+          const flags = view.getUint16(offset + 8, true)
+          const method = view.getUint16(offset + 10, true)
+          const compressedSize = view.getUint32(offset + 20, true)
+          const size = view.getUint32(offset + 24, true)
+          const nameLength = view.getUint16(offset + 28, true)
+          const extraLength = view.getUint16(offset + 30, true)
+          const commentLength = view.getUint16(offset + 32, true)
+          const localOffset = view.getUint32(offset + 42, true)
+          const nameStart = offset + 46
+          const entryEnd = nameStart + nameLength + extraLength + commentLength
+          if (entryEnd > central.length) {
+            throw zipError('zip中央ディレクトリが壊れています')
+          }
+          const name = decoder.decode(central.subarray(nameStart, nameStart + nameLength))
+          offset = entryEnd
+          if (
+            compressedSize === 0xffffffff ||
+            size === 0xffffffff ||
+            localOffset === 0xffffffff
+          ) {
+            throw zipError('ZIP64形式は未対応です: ' + name)
+          }
+          if (flags & 0x0001) throw zipError('暗号化エントリは未対応です: ' + name)
+          if (name.endsWith('/')) {
+            if (name !== '/' && !isSafeRelativePath(name.slice(0, -1))) {
+              throw zipError('不正なパスです: ' + name)
+            }
+            continue
+          }
+          if (!isSafeRelativePath(name)) {
+            throw zipError('不正なパスです: ' + name)
+          }
+          if (files.has(name)) throw zipError('zipエントリが重複しています: ' + name)
+          if (method !== 0 && method !== 8) {
+            throw zipError('未対応の圧縮方式です: ' + name)
+          }
+          declaredTotal += size
+          if (declaredTotal > MAX_DECLARED_TOTAL_BYTES) {
+            throw zipError(
+              '宣言展開サイズ累計が上限（' + fmtBytes(MAX_DECLARED_TOTAL_BYTES) + '）を超えています'
+            )
+          }
+          files.set(name, { name, method, compressedSize, size, localOffset })
+        }
+        if (offset !== central.length) {
+          throw zipError('zip中央ディレクトリが壊れています')
+        }
+        return { files, declaredTotal }
+      }
+
+      // 1エントリをストリーミング展開し、チャンクごとに onChunk を呼ぶ。
+      // 実展開量が宣言サイズを超えたら打ち切る（zip爆弾対策）
+      async function streamZipEntry(file, entry, onChunk, isCancelled) {
+        const header = new Uint8Array(
+          await file.slice(entry.localOffset, entry.localOffset + 30).arrayBuffer()
+        )
+        if (header.length < 30) throw zipError('ローカルヘッダが壊れています: ' + entry.name)
+        const view = new DataView(header.buffer, header.byteOffset, header.byteLength)
+        if (view.getUint32(0, true) !== 0x04034b50) {
+          throw zipError('ローカルヘッダが壊れています: ' + entry.name)
+        }
+        const nameLength = view.getUint16(26, true)
+        const extraLength = view.getUint16(28, true)
+        const nameBytes = new Uint8Array(
+          await file
+            .slice(entry.localOffset + 30, entry.localOffset + 30 + nameLength)
+            .arrayBuffer()
+        )
+        if (new TextDecoder().decode(nameBytes) !== entry.name) {
+          throw zipError('ローカルヘッダの名前が一致しません: ' + entry.name)
+        }
+        const dataStart = entry.localOffset + 30 + nameLength + extraLength
+        const dataEnd = dataStart + entry.compressedSize
+        if (dataEnd > file.size) {
+          throw zipError('エントリがzipの範囲外です: ' + entry.name)
+        }
+        const compressed = file.slice(dataStart, dataEnd)
+        let stream
+        if (entry.method === 0) {
+          if (entry.compressedSize !== entry.size) {
+            throw zipError('storedエントリのサイズが一致しません: ' + entry.name)
+          }
+          stream = compressed.stream()
+        } else {
+          if (typeof DecompressionStream === 'undefined') {
+            throw zipError('このブラウザはDecompressionStreamに未対応のため展開できません')
+          }
+          stream = compressed
+            .stream()
+            .pipeThrough(new DecompressionStream('deflate-raw'))
+        }
+        const reader = stream.getReader()
+        let total = 0
+        try {
+          for (;;) {
+            if (isCancelled && isCancelled()) {
+              await reader.cancel().catch(() => {})
+              throw zipError('中止しました')
+            }
+            const { done, value } = await reader.read()
+            if (done) break
+            total += value.length
+            if (total > entry.size) {
+              await reader.cancel().catch(() => {})
+              throw zipError('実展開サイズが宣言を超えました: ' + entry.name)
+            }
+            await onChunk(value)
+          }
+        } catch (e) {
+          if (e instanceof Error && /中止|実展開/.test(e.message)) throw e
+          throw zipError('展開に失敗しました: ' + entry.name + '（' + (e && e.message ? e.message : e) + '）')
+        }
+        if (total !== entry.size) {
+          throw zipError('展開後サイズが宣言と一致しません: ' + entry.name)
+        }
+        return total
+      }
+
+      async function readZipEntryBytes(file, entry, capBytes) {
+        if (entry.size > capBytes) {
+          throw zipError(entry.name + ' が大きすぎます（上限 ' + fmtBytes(capBytes) + '）')
+        }
+        const chunks = []
+        await streamZipEntry(file, entry, (chunk) => chunks.push(chunk), null)
+        const out = new Uint8Array(entry.size)
+        let offset = 0
+        for (const chunk of chunks) {
+          out.set(chunk, offset)
+          offset += chunk.length
+        }
+        return out
+      }
+      const SHA256_RE = /^[0-9a-f]{64}$/
+      const CATEGORY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+      const CONTENT_TYPE_RE =
+        /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+\/[!#$%&'*+\-.^_`|~0-9A-Za-z]+(;[^\r\n]*)?$/
+
+      // cache-manifest.json を検証し、適用計画（エントリ一覧）を作る。
+      // manifestに無いzipエントリ、zipに無いmanifestエントリ、
+      // 宣言サイズ不一致はすべて拒否する
+      function validateCacheManifest(manifest, zipFiles) {
+        if (manifest == null || typeof manifest !== 'object' || Array.isArray(manifest)) {
+          throw zipError('cache-manifest.json が不正です')
+        }
+        if (manifest.format !== 1) {
+          throw zipError('cache-manifest.json の format が未対応です: ' + manifest.format)
+        }
+        for (const field of ['version', 'gitSha', 'generatedAt']) {
+          if (typeof manifest[field] !== 'string' || manifest[field].length > 128) {
+            throw zipError('cache-manifest.json の ' + field + ' が不正です')
+          }
+        }
+        if (!Number.isInteger(manifest.totalBytes) || manifest.totalBytes < 0) {
+          throw zipError('cache-manifest.json の totalBytes が不正です')
+        }
+        const rawEntries = manifest.entries
+        if (rawEntries == null || typeof rawEntries !== 'object' || Array.isArray(rawEntries)) {
+          throw zipError('cache-manifest.json の entries が不正です')
+        }
+        const entries = []
+        const excluded = []
+        const expectedZipPaths = new Set(['cache-manifest.json'])
+        let computedTotal = 0
+        for (const [fullKey, value] of Object.entries(rawEntries)) {
+          const slash = fullKey.indexOf('/')
+          if (slash <= 0) throw zipError('エントリキーが不正です: ' + fullKey)
+          const category = fullKey.slice(0, slash)
+          const key = fullKey.slice(slash + 1)
+          if (!CATEGORY_RE.test(category)) {
+            throw zipError('区分が不正です: ' + category)
+          }
+          if (value == null || typeof value !== 'object') {
+            throw zipError('エントリが不正です: ' + fullKey)
+          }
+          const { sha256, bytes, contentType } = value
+          if (typeof sha256 !== 'string' || !SHA256_RE.test(sha256)) {
+            throw zipError('sha256が不正です: ' + fullKey)
+          }
+          if (!Number.isInteger(bytes) || bytes < 0 || bytes > MAX_ENTRY_BYTES) {
+            throw zipError('bytesが不正です: ' + fullKey)
+          }
+          if (
+            typeof contentType !== 'string' ||
+            contentType.length > 256 ||
+            !CONTENT_TYPE_RE.test(contentType)
+          ) {
+            throw zipError('contentTypeが不正です: ' + fullKey)
+          }
+          let normalizedKey = key
+          if (category === 'app') {
+            normalizedKey = key.replace(/^\.\//, '')
+            if (!isSafeRelativePath(normalizedKey)) {
+              throw zipError('appキーが不正です: ' + fullKey)
+            }
+            if (APP_EXCLUDED_PATHS.has(normalizedKey)) {
+              excluded.push(fullKey)
+              continue
+            }
+          } else if (category === 'toolchain') {
+            let url
+            try {
+              url = new URL(key)
+            } catch (e) {
+              throw zipError('toolchainキーがURLではありません: ' + fullKey)
+            }
+            if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') {
+              throw zipError('toolchainキーは認証情報なしのhttps URLのみ対応です: ' + fullKey)
+            }
+            normalizedKey = url.href
+          } else if (/^https?:\/\//.test(key)) {
+            let url
+            try {
+              url = new URL(key)
+            } catch (e) {
+              throw zipError('キーがURLとして不正です: ' + fullKey)
+            }
+            if (url.username !== '' || url.password !== '') {
+              throw zipError('認証情報付きURLは対応しません: ' + fullKey)
+            }
+            normalizedKey = url.href
+          } else {
+            normalizedKey = key.replace(/^\.\//, '')
+            if (!isSafeRelativePath(normalizedKey)) {
+              throw zipError('キーが不正です: ' + fullKey)
+            }
+          }
+          const zipPath =
+            category === 'app'
+              ? 'files/app/' + normalizedKey
+              : 'files/' + category + '/' + sha256
+          const zipEntry = zipFiles.get(zipPath)
+          if (zipEntry == null) {
+            throw zipError('zip内にファイルがありません: ' + zipPath + '（' + fullKey + '）')
+          }
+          if (zipEntry.size !== bytes) {
+            throw zipError(
+              '宣言サイズがmanifestと一致しません: ' + zipPath +
+                '（zip ' + zipEntry.size + ' / manifest ' + bytes + '）'
+            )
+          }
+          expectedZipPaths.add(zipPath)
+          computedTotal += bytes
+          entries.push({
+            fullKey: category + '/' + normalizedKey,
+            category,
+            key: normalizedKey,
+            sha256,
+            bytes,
+            contentType,
+            zipPath,
+            zipEntry
+          })
+        }
+        if (entries.length === 0) {
+          throw zipError('適用対象エントリがありません')
+        }
+        for (const name of zipFiles.keys()) {
+          if (!expectedZipPaths.has(name)) {
+            throw zipError('manifestに無いエントリがzipに含まれています: ' + name)
+          }
+        }
+        return { entries, excluded, computedTotal }
+      }
+
+      // エントリの配信URL（Cache Storage重複削除・フォールバック保存用）
+      function entryUrl(entry) {
+        if (/^https?:\/\//.test(entry.key)) return entry.key
+        // encodeURIComponentだと '+' が %2B になり、実際にfetchされた
+        // URL（キャッシュキー）と一致しなくなる。URLパーサの正規化に寄せる
+        return new URL(entry.key, new URL('./', location.href)).href
+      }
+
+      async function runPool(items, concurrency, worker) {
+        let index = 0
+        const runners = Array.from(
+          { length: Math.min(concurrency, items.length) },
+          async () => {
+            while (index < items.length) {
+              const item = items[index++]
+              await worker(item)
+            }
+          }
+        )
+        await Promise.all(runners)
+      }
+
+      function randomSuffix() {
+        return Math.random().toString(36).slice(2, 10)
+      }
+
+      // OPFSが実際に書けるか確認する。書けなければnull（Cache Storageへ
+      // フォールバック）。zip選択時に呼ぶため、空ディレクトリが残ることがある
+      async function probeOpfsCacheDir() {
+        const root = await opfsRoot()
+        if (root == null) return null
+        try {
+          const dir = await root.getDirectoryHandle(OPFS_CACHE_DIR, { create: true })
+          const probeName = '.probe-' + randomSuffix()
+          const handle = await dir.getFileHandle(probeName, { create: true })
+          const writable = await handle.createWritable()
+          await writable.write(new Uint8Array([0]))
+          await writable.close()
+          await dir.removeEntry(probeName)
+          return dir
+        } catch (e) {
+          return null
+        }
+      }
+
+      // 索引を読む。無い場合は空、壊れている場合は警告付きで空として扱う
+      // （適用で上書きして復旧する）
+      async function readOpfsIndex(cacheDir) {
+        let handle
+        try {
+          handle = await cacheDir.getFileHandle('index.json')
+        } catch (e) {
+          if (e && e.name === 'NotFoundError') return { entries: {}, warning: null }
+          throw e
+        }
+        try {
+          const parsed = JSON.parse(await (await handle.getFile()).text())
+          if (
+            parsed == null ||
+            parsed.format !== 1 ||
+            parsed.entries == null ||
+            typeof parsed.entries !== 'object' ||
+            Array.isArray(parsed.entries)
+          ) {
+            return { entries: {}, warning: '既存のOPFS索引が不正なため、空として扱います' }
+          }
+          const entries = {}
+          let dropped = 0
+          for (const [key, value] of Object.entries(parsed.entries)) {
+            if (
+              value != null &&
+              typeof value.sha256 === 'string' &&
+              SHA256_RE.test(value.sha256) &&
+              Number.isInteger(value.bytes) &&
+              value.bytes >= 0 &&
+              typeof value.contentType === 'string'
+            ) {
+              entries[key] = value
+            } else {
+              dropped++
+            }
+          }
+          return {
+            entries,
+            warning: dropped > 0 ? '既存索引の不正エントリ' + dropped + '件を除きました' : null
+          }
+        } catch (e) {
+          return { entries: {}, warning: '既存のOPFS索引が読めないため、空として扱います' }
+        }
+      }
+
+      async function objectExists(cacheDir, sha256, bytes) {
+        try {
+          const objects = await cacheDir.getDirectoryHandle('objects')
+          const sub = await objects.getDirectoryHandle(sha256.slice(0, 2))
+          const handle = await sub.getFileHandle(sha256)
+          return (await handle.getFile()).size === bytes
+        } catch (e) {
+          return false
+        }
+      }
+
+      async function moveHandle(handle, destDir, destName, srcDir, srcName) {
+        if (typeof handle.move === 'function') {
+          try {
+            if (destDir === srcDir) await handle.move(destName)
+            else await handle.move(destDir, destName)
+            return
+          } catch (e) {
+            // move不可環境はコピーへフォールバック
+          }
+        }
+        const file = await handle.getFile()
+        const dest = await destDir.getFileHandle(destName, { create: true })
+        const writable = await dest.createWritable()
+        try {
+          await file.stream().pipeTo(writable)
+        } catch (e) {
+          await writable.abort().catch(() => {})
+          throw e
+        }
+        await srcDir.removeEntry(srcName).catch(() => {})
+      }
+
+      // 本文を一時ファイルへストリーミング書き込みし、SHA-256照合後に
+      // objects/ へ移す。照合失敗・途中失敗では一時ファイルを消し、
+      // 索引は触らない（再実行で差分適用できる）
+      async function writeObject(cacheDir, sha256, bytes, produce, onProgress) {
+        const tmpName = 'tmp-' + randomSuffix()
+        const tmpHandle = await cacheDir.getFileHandle(tmpName, { create: true })
+        const writable = await tmpHandle.createWritable()
+        const hash = new Sha256()
+        let total = 0
+        try {
+          await produce(async (chunk) => {
+            hash.update(chunk)
+            total += chunk.length
+            if (total > bytes) throw zipError('展開サイズがmanifestを超えました')
+            await writable.write(chunk)
+            if (onProgress) onProgress(chunk.length)
+          })
+          await writable.close()
+        } catch (e) {
+          await writable.abort().catch(() => {})
+          await cacheDir.removeEntry(tmpName).catch(() => {})
+          throw e
+        }
+        if (total !== bytes || hash.digestHex() !== sha256) {
+          await cacheDir.removeEntry(tmpName).catch(() => {})
+          throw zipError(
+            'SHA-256がmanifestと一致しません（期待 ' + sha256 + '）'
+          )
+        }
+        const objects = await cacheDir.getDirectoryHandle('objects', { create: true })
+        const sub = await objects.getDirectoryHandle(sha256.slice(0, 2), {
+          create: true
+        })
+        let existingSize = null
+        try {
+          existingSize = (await (await sub.getFileHandle(sha256)).getFile()).size
+        } catch (e) {}
+        if (existingSize === bytes) {
+          await cacheDir.removeEntry(tmpName).catch(() => {})
+          return 'exists'
+        }
+        if (existingSize != null) {
+          await sub.removeEntry(sha256).catch(() => {})
+        }
+        await moveHandle(tmpHandle, sub, sha256, cacheDir, tmpName)
+        return 'written'
+      }
+
+      // 索引の原子的置換（一時ファイル→move。moveで上書きできない環境は
+      // 削除してからmove、それも駄目ならcreateWritableのclose時置換）
+      async function writeOpfsIndexAtomic(cacheDir, entries) {
+        const body = JSON.stringify({ format: 1, entries })
+        const tmpName = 'index.json.tmp-' + randomSuffix()
+        const tmpHandle = await cacheDir.getFileHandle(tmpName, { create: true })
+        const writable = await tmpHandle.createWritable()
+        await writable.write(body)
+        await writable.close()
+        try {
+          await moveHandle(tmpHandle, cacheDir, 'index.json', cacheDir, tmpName)
+          return
+        } catch (e) {}
+        await cacheDir.removeEntry(tmpName).catch(() => {})
+        const handle = await cacheDir.getFileHandle('index.json', { create: true })
+        const direct = await handle.createWritable()
+        await direct.write(body)
+        await direct.close()
+      }
+
+      async function withIndexLock(fn) {
+        if (navigator.locks && typeof navigator.locks.request === 'function') {
+          return navigator.locks.request(INDEX_LOCK_NAME, fn)
+        }
+        return fn()
+      }
+
+      // OPFS索引にあるURLのCache Storage側重複を全キャッシュ横断で消す
+      async function deleteCacheStorageDuplicates(urls, keepCacheName) {
+        if (typeof caches === 'undefined') return 0
+        const names = (await caches.keys().catch(() => [])).filter(
+          (name) => name !== keepCacheName
+        )
+        let deleted = 0
+        const tasks = []
+        for (const url of urls) {
+          for (const name of names) tasks.push([name, url])
+        }
+        await runPool(tasks, 16, async ([name, url]) => {
+          try {
+            if (await (await caches.open(name)).delete(url)) deleted++
+          } catch (e) {}
+        })
+        return deleted
+      }
+
+      // フォールバック保存先のキャッシュ名。専用キャッシュ区分は
+      // 既存の論理名（＝キャッシュ名）をそのまま使う。
+      // pyside6区分だけはloaderの命名から導出する
+      async function fallbackCacheName(entry, serverVersion, zipVersion) {
+        if (entry.category === 'toolchain') return 'code-static-toolchain-v1'
+        if (entry.category === 'pyside6') {
+          return 'pyside6-pyodide-gpl-' + entry.sha256.slice(0, 16)
+        }
+        if (entry.category !== 'app') return entry.category
+        const names = await caches.keys().catch(() => [])
+        if (serverVersion && names.includes('code-static-app-' + serverVersion)) {
+          return 'code-static-app-' + serverVersion
+        }
+        const existing = names.filter((name) => name.startsWith('code-static-app-'))
+        if (existing.length > 0) return existing[existing.length - 1]
+        return 'code-static-app-' + (serverVersion || zipVersion)
+      }
+      const zipEls = {
+        drop: document.getElementById('zip-drop'),
+        file: document.getElementById('zip-file'),
+        status: document.getElementById('zip-status'),
+        panel: document.getElementById('zip-panel'),
+        summary: document.getElementById('zip-summary'),
+        categories: document.getElementById('zip-categories'),
+        diff: document.getElementById('zip-diff'),
+        storage: document.getElementById('zip-storage'),
+        trustInfo: document.getElementById('zip-trust-info'),
+        expected: document.getElementById('zip-expected'),
+        hashState: document.getElementById('zip-hash-state'),
+        trust: document.getElementById('zip-trust'),
+        apply: document.getElementById('zip-apply'),
+        cancel: document.getElementById('zip-cancel'),
+        result: document.getElementById('zip-result'),
+        progress: document.getElementById('zip-progress'),
+        progressText: document.getElementById('zip-progress-text'),
+        after: document.getElementById('zip-after')
+      }
+      // QA・状態確認用（表示とは別に機械可読な現在状態）
+      window.__recoveryState = { zipPhase: 'idle', zipResult: '' }
+      const zipState = {
+        file: null,
+        manifest: null,
+        plan: null, // {entries, excluded, computedTotal}
+        cacheDir: null, // OPFS可ならdir、不可ならnull（フォールバック）
+        indexEntries: {},
+        indexWarning: null,
+        objectPresent: new Map(), // sha256 -> bool
+        cachePresent: new Set(), // フォールバック時の既存URL
+        serverVersion: null,
+        zipSha256: null,
+        zipHashError: null,
+        applying: false,
+        cancelled: false
+      }
+
+      function setZipPhase(phase, resultText) {
+        window.__recoveryState.zipPhase = phase
+        if (resultText != null) window.__recoveryState.zipResult = resultText
+      }
+      function categoryLabel(category) {
+        if (category === 'app') return 'アプリ本体（app）'
+        if (category === 'toolchain') return 'ツールチェーン（toolchain）'
+        return category
+      }
+      function expectedZipHash() {
+        const match = zipEls.expected.value.toLowerCase().match(/[0-9a-f]{64}/)
+        return match ? match[0] : null
+      }
+      function refreshApplyEnabled() {
+        const expected = expectedZipHash()
+        const hashOk =
+          expected == null ||
+          (zipState.zipSha256 != null && zipState.zipSha256 === expected)
+        zipEls.apply.disabled = !(
+          zipState.plan != null &&
+          !zipState.applying &&
+          zipEls.trust.checked &&
+          hashOk
+        )
+        let hashText
+        if (zipState.zipHashError) {
+          hashText = 'zip自体のSHA-256計算に失敗しました: ' + zipState.zipHashError
+        } else if (zipState.zipSha256 == null) {
+          hashText = 'zip自体のSHA-256を計算中…'
+        } else {
+          hashText = 'zip自体のSHA-256: ' + zipState.zipSha256
+          if (expected != null) {
+            hashText +=
+              zipState.zipSha256 === expected
+                ? '（期待値と一致）'
+                : '（期待値と不一致のため適用できません）'
+          } else if (zipEls.expected.value.trim() !== '') {
+            hashText += '（期待値の形式が不正です。64桁の16進数を入力してください）'
+          }
+        }
+        zipEls.hashState.textContent = hashText
+      }
+
+      async function fetchServerVersion() {
+        try {
+          const controller = new AbortController()
+          const timer = setTimeout(() => controller.abort(), 5000)
+          const response = await fetch(
+            new URL('offline-manifest.json', new URL('./', location.href)),
+            { cache: 'no-store', signal: controller.signal }
+          )
+          clearTimeout(timer)
+          if (!response.ok) return null
+          const json = await response.json()
+          return typeof json.version === 'string' ? json.version : null
+        } catch (e) {
+          return null
+        }
+      }
+
+      // 差分（追加・置換・省略）と必要容量を計算して事前表示する
+      async function refreshZipPlanDisplay() {
+        const { manifest, plan } = zipState
+        const byCategory = new Map()
+        const totals = { add: 0, replace: 0, skip: 0, addBytes: 0, replaceBytes: 0, skipBytes: 0 }
+        for (const entry of plan.entries) {
+          let kind
+          if (zipState.cacheDir != null) {
+            const current = zipState.indexEntries[entry.fullKey]
+            kind = current == null ? 'add' : current.sha256 === entry.sha256 ? 'skip' : 'replace'
+          } else {
+            kind = zipState.cachePresent.has(entryUrl(entry)) ? 'replace' : 'add'
+          }
+          entry.diffKind = kind
+          totals[kind]++
+          totals[kind + 'Bytes'] += entry.bytes
+          if (!byCategory.has(entry.category)) {
+            byCategory.set(entry.category, { count: 0, bytes: 0, add: 0, replace: 0, skip: 0 })
+          }
+          const cat = byCategory.get(entry.category)
+          cat.count++
+          cat.bytes += entry.bytes
+          cat[kind]++
+        }
+        // 新規書き込みが必要な本文（内容アドレスで重複排除）
+        const needed = new Map()
+        for (const entry of plan.entries) {
+          if (zipState.cacheDir != null && zipState.objectPresent.get(entry.sha256)) {
+            continue
+          }
+          if (!needed.has(entry.sha256)) needed.set(entry.sha256, entry.bytes)
+        }
+        const neededBytes = [...needed.values()].reduce((sum, b) => sum + b, 0)
+        zipState.neededBytes = neededBytes
+        zipState.neededObjects = needed
+
+        const lines = []
+        lines.push(
+          'ファイル: ' + zipState.file.name + '（' + fmtBytes(zipState.file.size) + '）'
+        )
+        lines.push(
+          'version: ' + manifest.version + ' / gitSha: ' + (manifest.gitSha || '不明') +
+            ' / 生成日時: ' + (manifest.generatedAt || '不明')
+        )
+        lines.push(
+          'エントリ: ' + plan.entries.length + ' 件 / 総容量: ' +
+            fmtBytes(plan.computedTotal) +
+            (manifest.totalBytes !== plan.computedTotal
+              ? '（manifest記載 ' + fmtBytes(manifest.totalBytes) + ' と差があります）'
+              : '')
+        )
+        if (zipState.serverVersion == null) {
+          lines.push('現行サーバ版: 不明（offline-manifest.jsonを取得できませんでした）')
+        } else if (zipState.serverVersion === manifest.version) {
+          lines.push('現行サーバ版: ' + zipState.serverVersion + '（このzipと一致）')
+        } else {
+          lines.push(
+            '現行サーバ版: ' + zipState.serverVersion + '（このzipと異なります。' +
+              '版は固定しないため、オンライン接続後は通常の更新で新しい版へ進みます）'
+          )
+        }
+        lines.push(
+          zipState.cacheDir != null
+            ? '保存先: OPFS ' + OPFS_CACHE_DIR + '/（Cache Storageの消去では失われません）'
+            : '保存先: Cache Storage（この環境ではOPFSが使えないため）'
+        )
+        if (plan.excluded.length > 0) {
+          lines.push(
+            '適用しないエントリ（SW素通しページ等）: ' + plan.excluded.join(', ')
+          )
+        }
+        if (zipState.indexWarning) lines.push(zipState.indexWarning)
+        zipEls.summary.textContent = ''
+        for (const line of lines) {
+          const div = document.createElement('div')
+          div.textContent = line
+          zipEls.summary.appendChild(div)
+        }
+
+        const tbody = zipEls.categories.querySelector('tbody')
+        tbody.textContent = ''
+        for (const [category, cat] of byCategory) {
+          const row = document.createElement('tr')
+          for (const cell of [
+            categoryLabel(category),
+            cat.count + ' 件',
+            fmtBytes(cat.bytes),
+            cat.add + ' 件',
+            cat.replace + ' 件',
+            cat.skip + ' 件'
+          ]) {
+            const td = document.createElement('td')
+            td.textContent = cell
+            row.appendChild(td)
+          }
+          tbody.appendChild(row)
+        }
+        zipEls.categories.hidden = false
+
+        zipEls.diff.textContent =
+          (zipState.cacheDir != null ? 'OPFS索引との差分: ' : 'Cache Storageとの差分: ') +
+          '追加 ' + totals.add + ' 件（' + fmtBytes(totals.addBytes) + '）/ ' +
+          '置換 ' + totals.replace + ' 件（' + fmtBytes(totals.replaceBytes) + '）/ ' +
+          '省略 ' + totals.skip + ' 件（' + fmtBytes(totals.skipBytes) + '）。' +
+          '新規書き込みは本文 ' + needed.size + ' 件・' + fmtBytes(neededBytes) + ' です。'
+
+        let storageText = ''
+        if (navigator.storage && navigator.storage.estimate) {
+          try {
+            const estimate = await navigator.storage.estimate()
+            const free =
+              estimate.quota != null && estimate.usage != null
+                ? estimate.quota - estimate.usage
+                : null
+            storageText =
+              '使用量: ' + fmtBytes(estimate.usage) + ' / 上限 ' +
+              fmtBytes(estimate.quota) + ' / 空き目安 ' + fmtBytes(free) + '。'
+            if (free != null && neededBytes > free) {
+              storageText += '新規書き込み量が空き目安を超えています。容量不足で失敗する可能性があります。'
+            }
+          } catch (e) {}
+        }
+        if (navigator.storage && navigator.storage.persisted) {
+          try {
+            const persisted = await navigator.storage.persisted()
+            storageText += persisted
+              ? '永続化: 有効。'
+              : '永続化: 無効（適用開始時に要求します。許可されない場合、容量逼迫時にブラウザが消去することがあります）。'
+          } catch (e) {}
+        }
+        zipEls.storage.textContent = storageText
+
+        zipEls.trustInfo.textContent =
+          '入手元: ' + zipState.file.name + ' / version ' + manifest.version +
+          ' / gitSha ' + (manifest.gitSha || '不明') +
+          ' / 生成日時 ' + (manifest.generatedAt || '不明')
+        refreshApplyEnabled()
+      }
+
+      async function computeZipSha256(file) {
+        const hash = new Sha256()
+        const chunkSize = 8 * 1024 * 1024
+        for (let offset = 0; offset < file.size; offset += chunkSize) {
+          if (zipState.file !== file) return null
+          const buf = await file.slice(offset, offset + chunkSize).arrayBuffer()
+          hash.update(new Uint8Array(buf))
+        }
+        return hash.digestHex()
+      }
+
+      async function onZipFile(file) {
+        if (zipState.applying) return
+        zipState.file = file
+        zipState.manifest = null
+        zipState.plan = null
+        zipState.zipSha256 = null
+        zipState.zipHashError = null
+        zipState.serverVersion = null
+        zipEls.panel.hidden = true
+        zipEls.after.hidden = true
+        zipEls.result.textContent = ''
+        zipEls.progress.hidden = true
+        zipEls.progressText.textContent = ''
+        zipEls.trust.checked = false
+        setZipPhase('parsing', '')
+        zipEls.status.textContent = file.name + ' を検証中…'
+        try {
+          const { files } = await readZipCentralDirectory(file)
+          const manifestEntry = files.get('cache-manifest.json')
+          if (manifestEntry == null) {
+            throw zipError('cache-manifest.json がzipに含まれていません')
+          }
+          const manifestBytes = await readZipEntryBytes(
+            file,
+            manifestEntry,
+            MAX_MANIFEST_BYTES
+          )
+          let manifest
+          try {
+            manifest = JSON.parse(new TextDecoder().decode(manifestBytes))
+          } catch (e) {
+            throw zipError('cache-manifest.json がJSONとして読めません')
+          }
+          const plan = validateCacheManifest(manifest, files)
+          zipState.manifest = manifest
+          zipState.plan = plan
+          zipState.cacheDir = await probeOpfsCacheDir()
+          if (zipState.cacheDir != null) {
+            const index = await readOpfsIndex(zipState.cacheDir)
+            zipState.indexEntries = index.entries
+            zipState.indexWarning = index.warning
+            const unique = new Map()
+            for (const entry of plan.entries) unique.set(entry.sha256, entry.bytes)
+            zipState.objectPresent = new Map()
+            await runPool([...unique], 32, async ([sha256, bytes]) => {
+              zipState.objectPresent.set(
+                sha256,
+                await objectExists(zipState.cacheDir, sha256, bytes)
+              )
+            })
+          } else {
+            zipState.indexEntries = {}
+            zipState.indexWarning = null
+            zipState.cachePresent = new Set()
+            if (typeof caches !== 'undefined') {
+              const urls = [...new Set(plan.entries.map(entryUrl))]
+              await runPool(urls, 32, async (url) => {
+                try {
+                  if ((await caches.match(url, { ignoreVary: true })) != null) {
+                    zipState.cachePresent.add(url)
+                  }
+                } catch (e) {}
+              })
+            }
+          }
+          zipEls.status.textContent = ''
+          zipEls.panel.hidden = false
+          setZipPhase('ready', '')
+          await refreshZipPlanDisplay()
+          // 現行版確認とzip自体のハッシュは表示を止めずに後から反映する
+          fetchServerVersion().then(async (version) => {
+            if (zipState.file !== file) return
+            zipState.serverVersion = version
+            await refreshZipPlanDisplay()
+          })
+          computeZipSha256(file)
+            .then((hex) => {
+              if (zipState.file !== file || hex == null) return
+              zipState.zipSha256 = hex
+              refreshApplyEnabled()
+            })
+            .catch((e) => {
+              if (zipState.file !== file) return
+              zipState.zipHashError = String(e && e.message ? e.message : e)
+              refreshApplyEnabled()
+            })
+          refreshApplyEnabled()
+        } catch (e) {
+          setZipPhase('error', String(e && e.message ? e.message : e))
+          zipEls.status.textContent =
+            '検証に失敗しました: ' + (e && e.message ? e.message : e)
+        }
+      }
+
+      async function applyZip() {
+        const { file, manifest, plan } = zipState
+        zipState.applying = true
+        zipState.cancelled = false
+        setZipPhase('applying', '')
+        zipEls.apply.disabled = true
+        zipEls.file.disabled = true
+        zipEls.cancel.hidden = false
+        zipEls.progress.hidden = false
+        zipEls.progress.value = 0
+        zipEls.after.hidden = true
+        zipEls.result.className = 'result'
+        zipEls.result.textContent = '適用中…'
+        const isCancelled = () => zipState.cancelled
+        let lastProgressAt = 0
+        const showProgress = (doneBytes, totalBytes, doneCount, totalCount, label) => {
+          const now = Date.now()
+          if (now - lastProgressAt < 100 && doneBytes < totalBytes) return
+          lastProgressAt = now
+          zipEls.progress.value =
+            totalBytes > 0 ? Math.floor((doneBytes / totalBytes) * 100) : 100
+          zipEls.progressText.textContent =
+            doneCount + ' / ' + totalCount + ' 件、' + fmtBytes(doneBytes) +
+            ' / ' + fmtBytes(totalBytes) + (label ? '（' + label + '）' : '')
+        }
+        try {
+          if (navigator.storage && navigator.storage.persist) {
+            await navigator.storage.persist().catch(() => false)
+          }
+          let summaryText
+          if (zipState.cacheDir != null) {
+            const cacheDir = zipState.cacheDir
+            // 古い一時ファイルの掃除（1時間以上前のものだけ）
+            try {
+              for await (const [name, handle] of cacheDir.entries()) {
+                if (!name.startsWith('tmp-') && !name.startsWith('index.json.tmp-')) {
+                  continue
+                }
+                const modified = (await handle.getFile()).lastModified
+                if (Date.now() - modified > 60 * 60 * 1000) {
+                  await cacheDir.removeEntry(name).catch(() => {})
+                }
+              }
+            } catch (e) {}
+            // 書き込みが必要な本文を内容アドレスで重複排除する。
+            // 索引が一致していても本文が欠けていれば書き直す（修復）
+            const objects = new Map()
+            for (const entry of plan.entries) {
+              if (!objects.has(entry.sha256)) objects.set(entry.sha256, entry)
+            }
+            const toWrite = []
+            for (const entry of objects.values()) {
+              if (!(await objectExists(cacheDir, entry.sha256, entry.bytes))) {
+                toWrite.push(entry)
+              }
+            }
+            const totalBytes = toWrite.reduce((sum, e) => sum + e.bytes, 0)
+            let doneBytes = 0
+            let doneCount = 0
+            let actualInflated = 0
+            for (const entry of toWrite) {
+              if (isCancelled()) throw zipError('中止しました')
+              showProgress(doneBytes, totalBytes, doneCount, toWrite.length, entry.zipPath)
+              await writeObject(
+                cacheDir,
+                entry.sha256,
+                entry.bytes,
+                async (writeChunk) => {
+                  await streamZipEntry(
+                    file,
+                    entry.zipEntry,
+                    async (chunk) => {
+                      actualInflated += chunk.length
+                      if (actualInflated > MAX_DECLARED_TOTAL_BYTES) {
+                        throw zipError('実展開累計が上限を超えました')
+                      }
+                      await writeChunk(chunk)
+                    },
+                    isCancelled
+                  )
+                },
+                (chunkBytes) => {
+                  doneBytes += chunkBytes
+                  showProgress(doneBytes, totalBytes, doneCount, toWrite.length, entry.zipPath)
+                }
+              )
+              doneCount++
+              showProgress(doneBytes, totalBytes, doneCount, toWrite.length, '')
+            }
+            // 全本文完了後に索引をマージして原子的置換する。
+            // 途中失敗時はここへ到達せず、索引は未更新のまま
+            const savedAt = new Date().toISOString()
+            await withIndexLock(async () => {
+              const current = await readOpfsIndex(cacheDir)
+              const merged = { ...current.entries }
+              for (const entry of plan.entries) {
+                merged[entry.fullKey] = {
+                  sha256: entry.sha256,
+                  bytes: entry.bytes,
+                  contentType: entry.contentType,
+                  source: 'zip',
+                  savedAt,
+                  version: manifest.version
+                }
+              }
+              await writeOpfsIndexAtomic(cacheDir, merged)
+              zipState.indexEntries = merged
+            })
+            // SWへ索引更新を通知（対応SWはメモリ索引を再読する。
+            // 未対応でもSW再起動・次回リクエストで読み直される）
+            try {
+              const registration = await navigator.serviceWorker?.getRegistration()
+              const target =
+                registration?.active || registration?.waiting || registration?.installing
+              target?.postMessage({ type: 'code-static-cache-index-updated' })
+            } catch (e) {}
+            const urls = new Set()
+            for (const entry of plan.entries) {
+              urls.add(entryUrl(entry))
+              if (entry.category === 'app' && entry.key === 'index.html') {
+                urls.add(new URL('./', location.href).href)
+              }
+            }
+            const deleted = await deleteCacheStorageDuplicates([...urls], null)
+            summaryText =
+              '適用完了: ' + plan.entries.length + ' 件をOPFS ' + OPFS_CACHE_DIR +
+              '/ へ保存しました（本文新規書き込み ' + toWrite.length + ' 件、' +
+              'Cache Storageの重複削除 ' + deleted + ' 件）。'
+          } else {
+            // OPFS不可: Cache Storageへ直接保存する（索引は無いため、
+            // 途中失敗分は保存済みのまま残る）
+            const byUrl = new Map()
+            for (const entry of plan.entries) {
+              if (!byUrl.has(entryUrl(entry))) byUrl.set(entryUrl(entry), entry)
+            }
+            const targets = [...byUrl.values()]
+            const totalBytes = targets.reduce((sum, e) => sum + e.bytes, 0)
+            let doneBytes = 0
+            let doneCount = 0
+            let actualInflated = 0
+            const homeCacheByUrl = new Map()
+            for (const entry of targets) {
+              if (isCancelled()) throw zipError('中止しました')
+              const url = entryUrl(entry)
+              showProgress(doneBytes, totalBytes, doneCount, targets.length, entry.fullKey)
+              const chunks = []
+              const hash = new Sha256()
+              await streamZipEntry(
+                file,
+                entry.zipEntry,
+                (chunk) => {
+                  actualInflated += chunk.length
+                  if (actualInflated > MAX_DECLARED_TOTAL_BYTES) {
+                    throw zipError('実展開累計が上限を超えました')
+                  }
+                  hash.update(chunk)
+                  chunks.push(chunk)
+                  doneBytes += chunk.length
+                  showProgress(doneBytes, totalBytes, doneCount, targets.length, entry.fullKey)
+                },
+                isCancelled
+              )
+              if (hash.digestHex() !== entry.sha256) {
+                throw zipError('SHA-256がmanifestと一致しません: ' + entry.fullKey)
+              }
+              const cacheName = await fallbackCacheName(
+                entry,
+                zipState.serverVersion,
+                manifest.version
+              )
+              homeCacheByUrl.set(url, cacheName)
+              const cache = await caches.open(cacheName)
+              await cache.put(
+                url,
+                new Response(new Blob(chunks, { type: entry.contentType }), {
+                  headers: { 'Content-Type': entry.contentType }
+                })
+              )
+              doneCount++
+              showProgress(doneBytes, totalBytes, doneCount, targets.length, '')
+            }
+            let deleted = 0
+            for (const name of await caches.keys().catch(() => [])) {
+              const cache = await caches.open(name)
+              for (const [url, homeCache] of homeCacheByUrl) {
+                if (name === homeCache) continue
+                if (await cache.delete(url).catch(() => false)) deleted++
+              }
+            }
+            summaryText =
+              '適用完了: ' + targets.length + ' 件をCache Storageへ保存しました' +
+              '（OPFS不可のため。重複削除 ' + deleted + ' 件）。'
+          }
+          zipEls.result.className = 'result ok'
+          zipEls.result.textContent = summaryText
+          setZipPhase('done', summaryText)
+          // 完了後の案内: 初回追加ファイル・プレビューホスト・IDE導線
+          const initialPresent = INITIAL_FILE_PREFIXES.filter((prefix) =>
+            plan.entries.some(
+              (entry) => entry.category === 'app' && entry.key.startsWith(prefix)
+            )
+          )
+          zipEls.after.textContent = ''
+          const afterLines = [
+            initialPresent.length > 0
+              ? '初回追加ファイル（' + initialPresent.join('、') + '）は保存済みです。' +
+                'IDEの初回起動時にキャッシュからワークスペースへ配置され、世代マーカーも' +
+                'その時点で更新されます（オフラインでも配置できます）。'
+              : '初回追加ファイル（cli-tools/、demos/、feature-docs/）はこのzipに含まれていません。',
+            'プレビューホスト資産は別オリジンのためこのzipには含まれません。' +
+              'オンライン時にIDEを起動し、コマンドパレットの「オフライン起動用に一括ダウンロード」' +
+              'を実行するか、一度プレビューを開いて温めてください。'
+          ]
+          for (const line of afterLines) {
+            const div = document.createElement('div')
+            div.textContent = line
+            zipEls.after.appendChild(div)
+          }
+          const ideLink = document.createElement('a')
+          ideLink.href = './'
+          ideLink.textContent = 'IDEを開く'
+          zipEls.after.appendChild(ideLink)
+          zipEls.after.hidden = false
+          // 差分表示と消去項目の状態を最新化する
+          if (zipState.cacheDir != null) {
+            for (const entry of plan.entries) {
+              zipState.objectPresent.set(entry.sha256, true)
+            }
+          }
+          await refreshZipPlanDisplay()
+          currentItems = await render()
+          showEstimate()
+        } catch (e) {
+          const message = String(e && e.message ? e.message : e)
+          zipEls.result.className = 'result ng'
+          zipEls.result.textContent =
+            '適用に失敗しました: ' + message +
+            (zipState.cacheDir != null
+              ? '。索引は更新されていません。保存済みの本文は残るため、再実行すると差分だけ適用されます。'
+              : '。保存済みの分はCache Storageに残ります。再実行で上書き適用できます。')
+          setZipPhase('error', message)
+        } finally {
+          zipState.applying = false
+          zipEls.file.disabled = false
+          zipEls.cancel.hidden = true
+          refreshApplyEnabled()
+        }
+      }
+
+      zipEls.file.addEventListener('change', () => {
+        const file = zipEls.file.files && zipEls.file.files[0]
+        if (file) onZipFile(file)
+      })
+      for (const eventName of ['dragenter', 'dragover']) {
+        zipEls.drop.addEventListener(eventName, (event) => {
+          event.preventDefault()
+          zipEls.drop.classList.add('dragover')
+        })
+      }
+      for (const eventName of ['dragleave', 'drop']) {
+        zipEls.drop.addEventListener(eventName, (event) => {
+          event.preventDefault()
+          zipEls.drop.classList.remove('dragover')
+        })
+      }
+      zipEls.drop.addEventListener('drop', (event) => {
+        const file =
+          event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0]
+        if (file) onZipFile(file)
+      })
+      zipEls.expected.addEventListener('input', refreshApplyEnabled)
+      zipEls.trust.addEventListener('change', refreshApplyEnabled)
+      zipEls.apply.addEventListener('click', applyZip)
+      zipEls.cancel.addEventListener('click', () => {
+        zipState.cancelled = true
+      })
     </script>
   </body>
 </html>
